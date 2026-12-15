@@ -783,15 +783,17 @@ TEST(TestGpuBlockScalePlanDevice, ExecutePackedSubByteQuantizeAndDequantizeMatch
         gpuScale.markDeviceModified();
 
         const auto dGraph = hipdnn_test_sdk::utilities::mutateGraph(
-            createValidBlockScaleDequantizeMxGraph(
-                subByteType, DataType::FP8_E8M0, DataType::FLOAT),
+            createValidBlockScaleDequantizeGraph(strides,
+                                                 dims,
+                                                 subByteType,
+                                                 DataType::FLOAT,
+                                                 false,
+                                                 DataType::FP8_E8M0,
+                                                 DataType::FLOAT),
             [&](GraphT& g) {
-                g.tensors[0]->dims = dims;
-                g.tensors[0]->strides = strides;
                 g.tensors[1]->dims = scaleDims;
                 g.tensors[1]->strides = scaleStrides;
-                g.tensors[2]->dims = dims;
-                g.tensors[2]->strides = strides;
+                g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size = {2};
             });
         ASSERT_TRUE(gpuExecutor.isApplicable(dGraph.GetBufferPointer(), dGraph.GetSize()));
         ASSERT_TRUE(cpuExecutor.isApplicable(dGraph.GetBufferPointer(), dGraph.GetSize()));
