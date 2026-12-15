@@ -1,7 +1,13 @@
-# OOB BBS TN exact tuning 2026-12-04, category 4, M573776_N7936_K6512: FUSED GEMM kernels (Bias [s, B] + ScaleAlphaVec + hipblaslt_all, ActivationFuncCall true, CompactLoopStore true), converted from pure_LdaPadded/tuning/M573776_N7936_K6512.yaml.
-# Codegen: origin/develop 1904ba4513e + PR #17162. LDA = LDB = ceil(K/128)*128. Called as the pure GEMM problem in the OOB bench:
-# after the Tensile build set use-bias=0, use-scaleAlphaVec=0, activation none, init-beta=Zero in ClientParameters.ini.
-# 128 pure groups -> 128 fused groups (identical after the conversion merged). Winner: RULER (group 1 = RULER = the 11/27 winner).
+# 2026-12-14 (retune_1215_fork): + 32 groups = LocalSplitU {1,2} x (LDSSegmentInterleave, LDSSegmentBRotate) {(0,0),(1,0),(1,1)} x ClusterDim [x ClusterAIDMapping {-1,-2}] forks of the delivered winner; codegen develop 54619ebbb9a + c126a266e51 + b3fecbcfaaa + 501eecbbdac. Confirm winner: REF (REF kept).
+# OOB BBS TN exact tuning 2026-12-13 (retune_1212_cat34), category 4, M573776_N7936_K6512: the FULL candidate set as run, FUSED GEMM kernels
+# (Bias [s, B] + ScaleAlphaVec + hipblaslt_all, ActivationFuncCall true, CompactLoopStore true) benched as the PURE GEMM problem via
+# BenchmarkFinalParameters PureGemmCall [Pure] (#17324: bias / ScaleAlphaVec off, activation none, beta 0 -> the pure-gemm runtime bit).
+# Codegen: origin/develop e08175b905f (no unmerged changes). The candidates were TUNED as pure kernels on the pure problem type;
+# this file is that config converted to the fused problem type. LDA = LDB = 6528, LDC = LDD = 573824. I$ code-object rotation IcacheRotateCopies 16,
+# no I$ flush, RotatingBufferSize 384, NumBenchmarks 3 (benchmark 0 resolves the rotation copies' kernel handles -> use benchmarks 1..2).
+# Groups: RULER (12/04 winner RULER) + the 12/04 full candidate set + 12/04 phase-2 rules + new forks (ClusterDim x SourceSwap x
+# StoreVectorWidth x TDMStoreInst x ClusterAIDMapping {-1,-2} on up to 6 bases (cat 4: 2-3)). 240 pure groups -> 240 fused groups (identical after the conversion merged).
+# Winner (3 interleaved confirm rounds vs RULER; rule: fused kernel + pure problem >= +0.5 % in every round): B1:N1:CD1x1:SS1:SVW8:SI0.
 GlobalParameters:
   MinimumRequiredVersion: 5.0.0
   SleepPercent: 0
@@ -29,6 +35,7 @@ GlobalParameters:
   NumBenchmarks: 3
   CpuThreads: 32
   PrintSolutionRejectionReason: true
+  IcacheRotateCopies: 16
 BenchmarkProblems:
 - - OperationType: GEMM
     DataType: B
@@ -85,12 +92,8 @@ BenchmarkProblems:
     - MIArchVgpr: [true]
     - ClusterAIDMapping: [-1]
     - StreamKAtomic: [0]
-    - LDSSegmentBRotate: [0]
     - ActivationFuncCall: [true]
-    - SourceSwap: [true]
-    - VectorWidthA: [4]
     - VectorWidthB: [2]
-    - StoreVectorWidth: [4]
     - LdsBlockSizePerPadB: [512]
     - PrefetchAcrossPersistent: [0]
     - WorkGroupMappingXCC: [1]
@@ -102,9 +105,14 @@ BenchmarkProblems:
     - WorkGroupMapping: [16]
     - PrefetchLocalRead: [1]
     - PrefetchGL2SAddr: [false]
+    - StoreRemapVectorWidth: [0]
+    - CompactLoopStore: [true]
     - Groups:
-      - - AdaptiveGemm: 1
-          CompactLoopStore: true
+      - - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -114,8 +122,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -125,8 +136,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -136,8 +150,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -147,8 +164,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -158,8 +178,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -169,8 +192,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -180,8 +206,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -191,8 +220,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -202,8 +234,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -213,8 +248,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -224,8 +262,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -235,8 +276,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -246,8 +290,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -257,8 +304,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -268,8 +318,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -279,8 +332,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -290,8 +346,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -301,8 +360,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -312,8 +374,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -323,8 +388,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -334,8 +402,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -345,8 +416,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -356,8 +430,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -367,8 +444,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -378,8 +458,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -389,8 +472,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -400,8 +486,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -411,8 +500,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -422,8 +514,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -433,8 +528,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -444,8 +542,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -455,8 +556,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -466,8 +570,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -477,8 +584,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -488,8 +598,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -499,8 +612,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -510,8 +626,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -521,8 +640,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -532,8 +654,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -543,8 +668,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -554,8 +682,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -565,8 +696,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -576,8 +710,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -587,8 +724,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -598,8 +738,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -609,8 +752,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -620,8 +766,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -631,8 +780,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -642,8 +794,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -653,8 +808,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -664,8 +822,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -675,8 +836,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -686,8 +850,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -697,8 +864,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -708,8 +878,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -719,8 +892,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -730,8 +906,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -741,8 +920,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -752,8 +934,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -763,8 +948,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -774,8 +962,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -785,8 +976,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -796,8 +990,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -807,8 +1004,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 1
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -818,8 +1018,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -829,8 +1032,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -840,8 +1046,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -851,8 +1060,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -862,8 +1074,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -873,8 +1088,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -884,8 +1102,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -895,8 +1116,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -906,8 +1130,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -917,8 +1144,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -928,8 +1158,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -939,8 +1172,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -950,8 +1186,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -961,8 +1200,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -972,8 +1214,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -983,8 +1228,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -994,8 +1242,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1005,8 +1256,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1016,8 +1270,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1027,8 +1284,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1038,8 +1298,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1049,8 +1312,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1060,8 +1326,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1071,8 +1340,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1082,8 +1354,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1093,8 +1368,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1104,8 +1382,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1115,8 +1396,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1126,8 +1410,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 2
@@ -1137,8 +1424,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1148,8 +1438,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 2
@@ -1159,8 +1452,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1170,8 +1466,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1181,8 +1480,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1192,8 +1494,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1203,8 +1508,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1214,8 +1522,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1225,8 +1536,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1236,8 +1550,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [1, 1]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1247,8 +1564,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1258,8 +1578,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1269,8 +1592,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1280,8 +1606,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1291,8 +1620,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1302,8 +1634,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1313,8 +1648,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1324,8 +1662,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [2, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1335,8 +1676,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1346,8 +1690,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1357,8 +1704,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1368,8 +1718,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1379,8 +1732,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1390,8 +1746,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1401,8 +1760,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1412,8 +1774,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 2]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1423,8 +1788,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1434,8 +1802,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1445,8 +1816,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1456,8 +1830,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 1
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1467,8 +1844,11 @@ BenchmarkProblems:
           TDMStoreInst: false
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1478,8 +1858,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 0
           HalfPLR: 1
@@ -1489,8 +1872,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 1
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1500,8 +1886,11 @@ BenchmarkProblems:
           TDMStoreInst: true
           TDMFuse: 0
           SwInstructionPrefetch: 0
-        - AdaptiveGemm: 0
-          CompactLoopStore: true
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
           ClusterDim: [4, 4]
           LDSSegmentInterleave: 1
           HalfPLR: 1
@@ -1510,14 +1899,2031 @@ BenchmarkProblems:
           DepthU: 128
           TDMStoreInst: true
           TDMFuse: 1
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 2
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 1
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 4
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: false
+          VectorWidthA: 4
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 1
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 4
+          StoreVectorWidth: 2
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 0
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: true
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 2]
+          WorkGroup: [32, 1, 1]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 1, 2]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 0
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 0
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [1, 1]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [2, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 2]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
+          SwInstructionPrefetch: 0
+        - LDSSegmentBRotate: 1
+          SourceSwap: true
+          VectorWidthA: 8
+          StoreVectorWidth: 8
+          AdaptiveGemm: 1
+          ClusterDim: [4, 4]
+          LDSSegmentInterleave: 1
+          HalfPLR: 1
+          MatrixInstruction: [16, 16, 32, 1, 1, 8, 10, 2, 1]
+          WorkGroup: [32, 1, 2]
+          DepthU: 128
+          TDMStoreInst: false
+          TDMFuse: 0
           SwInstructionPrefetch: 0
     BenchmarkJoinParameters: null
     BenchmarkFinalParameters:
     - ProblemSizes:
-      - Exact: [573776, 7936, 1, 6512, 573776, 573776, 6528, 6528]
+      - Exact: [573776, 7936, 1, 6512, 573824, 573824, 6528, 6528]
     - BiasTypeArgs: [s]
     - ActivationArgs:
       - - Enum: none
+    - PureGemmCall: [Pure]
 LibraryLogic:
   ScheduleName: gfx1250
   DeviceNames: [Device 73f0]

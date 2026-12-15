@@ -5,6 +5,48 @@ the sections below that describe them are history (last version: commit 8b3eaa0a
 category, use the fused problem type (Bias + ScaleAlphaVec, ActivationFuncCall true on every solution), and key
 ExactLogic on [M, N, 1, K] only (no strides).
 
+## 2026-12-14 update: LocalSplitU / LDSSegment fork retune, 0 of 10 sizes changed (`fused_ldaPadded/tuning` only)
+
+- **Codegen**: develop 54619ebbb9a + #17758 (c126a266e51, pure-gemm bit) + #17665 (b3fecbcfaaa) + #17751 (501eecbbdac).
+- **New forks** (appended to `tuning/<size>.yaml`, the previous full set is kept): LocalSplitU {1,2} (4-wave bases: MIWaveGroup halved, MIWaveTile
+  doubled or kept; LSU2 + SourceSwap 0 needs StoreVectorWidth <= VectorWidthA -> SVW = VWA or SourceSwap 1) x (LDSSegmentInterleave,
+  LDSSegmentBRotate) {(0,0),(1,0),(1,1)} (LSI1 also with the active tensor's VectorWidth = MIWaveTile) x ClusterDim [x ClusterAIDMapping {-1,-2}].
+- **Method**: fused kernels benched as the pure problem (`PureGemmCall: [Pure]`), I$ rotation 16, RotatingBufferSize 384, LDA/LDB/LDC/LDD padded,
+  MEAN; 3 interleaved confirm rounds vs the current winner, replace only with >= +0.5 % in every round (> +1 % if AssertFree0ElementMultiple > 1).
+- No winner changed. M315952 LSI1 + CD4x4 + CAIDM -2 was +0.96 % (rounds +1.0 / +1.1 / +0.8 %) but is AssertFree0ElementMultiple 8, which
+  needs > +1 % in every round -> kept the current winner.
+- Mean %MAIDAS (this confirm) 89.4 %.
+
+## 2026-12-13 update: retune on develop e08175b905f (`fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: origin/develop e08175b905f, no unmerged changes. It includes #17519, which makes ClusterAIDMapping -2 (per-AID cluster remap) work for any cluster count and padded grid.
+- **Tuning** (Tensile client, GPU1, pure GEMM, beta 0, LDA = LDB = ceil(K/128)*128, LDC = LDD = ceil(M/128)*128, IcacheRotateCopies 16, no I$ flush, RotatingBufferSize 384, benchmark 0 dropped):
+  - RULER = the 12/04 winner;
+  - the full 12/04 candidate set and the 12/04 phase-2 rules (persistent DP/SK x PAP x ClusterDim);
+  - new forks on up to 6 bases (category 4: 2-3): ClusterDim {1x1, 2x2, 4x2, 4x4, own (+2x1/1x2/4x1/1x4 for small grids)} x SourceSwap {0,1} x StoreVectorWidth {1,2,4,8} x TDMStoreInst {0,1} x ClusterAIDMapping {-1,-2};
+  - ActivationFuncCall true; no GSU > 1, no TDMSplit.
+- **Confirm**: RULER + top candidates, 3 interleaved rounds. Each candidate is measured as a pure kernel and as a fused kernel called as the pure problem (PureGemmCall [Pure]). A candidate replaces RULER only if the **fused kernel + pure problem** is >= 0.5 % faster in **every** round.
+- This category: **9 of 10 sizes switched**; fused geomean **+3.66 %**; %MAIDAS (fused, mean) 85.5 % -> 88.7 %.
+- `fused_ldaPadded/logic`: the fused build state of every winner (12/04 winners rebuilt on this codegen), ActivationFuncCall true, ExactLogic [M, N, 1, K], no name stamps / SolutionUID.
+- `fused_ldaPadded/tuning/<size>.yaml`: the **full** candidate config as run, converted to the fused problem type. CompactLoopStore true; identical groups are merged; PureGemmCall [Pure]. It contains the previous (12/04) candidate set.
+- Checks:
+  - TensileCreateLibrary (gfx1250, every reject logged): 0 rejects, 0 codegen failures; the built kernel names are the measured fused kernels.
+  - Every tuning yaml passes BenchmarkProcess.
+  - Validation of the new winners (Tensile client, BoundsCheck, all elements): pure, fused EPI (bias + ScaleAlphaVec + relu, beta 1) and fused NOEPI (PureGemmCall Pure); real size (M = 4096) and 1031/1032x517 x K {real, DepthU+1}; LDA = K and padded. 0 FAILED. DID_NOT_SATISFY_ASSERTS only on the M = 1031 rows of AF0EM > 1 kernels, by design.
+
+| size (MxNxK) | MAIDAS us | 12/04 winner fused us | new fused us | fused +% | pure +% | %MAIDAS (fused) | winner |
+|---|---|---|---|---|---|---|---|
+| 11600x7936x6048 | 338.04 | 393.346 | 393.346 | +0.00% | +0.00% | 85.9% -> 85.9% | 12/04 winner (kept) |
+| 168464x3200x6368 | 2037.76 | 2320.456 | 2162.780 | +7.29% | +7.24% | 87.8% -> 94.2% | new |
+| 315952x3696x1424 | 1153.90 | 1348.136 | 1303.495 | +3.42% | +2.36% | 85.6% -> 88.5% | new |
+| 411648x3248x5008 | 4031.32 | 4773.023 | 4648.321 | +2.68% | +2.14% | 84.5% -> 86.7% | new |
+| 540528x7600x1008 | 2886.03 | 3405.153 | 3322.660 | +2.48% | +3.49% | 84.8% -> 86.9% | new |
+| 563008x2192x8080 | 6000.28 | 7131.511 | 6537.241 | +9.09% | +6.67% | 84.1% -> 91.8% | new |
+| 573776x7936x6512 | 17463.58 | 19957.250 | 19526.950 | +2.20% | +2.20% | 87.5% -> 89.4% | new |
+| 721520x6032x1072 | 3227.64 | 4041.176 | 3932.942 | +2.75% | -0.02% | 79.9% -> 82.1% | new |
+| 814128x5376x2912 | 7758.79 | 8869.987 | 8658.225 | +2.45% | +2.40% | 87.5% -> 89.6% | new |
+| 838752x5696x3584 | 10095.91 | 11523.750 | 11027.058 | +4.50% | +4.61% | 87.6% -> 91.6% | new |
+
 ## 2026-12-04 update: phase-1 retune on develop + #17162 (`pure_LdaPadded/` and `fused_ldaPadded/` logic + tuning)
 
 - **Codegen**: origin/develop 1904ba4513e + PR #17162 (TailFolding for MX / NN / NT / TT / one-wave; merged into develop as a3b17cd4b6d).
