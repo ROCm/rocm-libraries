@@ -2226,7 +2226,8 @@ rocke_value_t* py__conv_silu(rocke_ir_builder_t* b,
     std::vector<rocke_value_t*> lst_1;
     std::vector<rocke_value_t*> lst_2;
     std::vector<rocke_value_t*> list_3 = std::vector<rocke_value_t*>(h.begin(), h.end());
-    lst_2.insert(lst_2.end(), list_3.begin(), list_3.end());
+    for(rocke_value_t* v_ : list_3)
+        lst_2.push_back(v_);
     lst_2.push_back(x);
     for(int64_t i_4 = 0; i_4 < std::min<int64_t>({py::len(lst_2), py::len(w)}); ++i_4)
     {
@@ -2304,7 +2305,8 @@ void py__store_shifted_taps(const py_Lane_t* ln,
     std::vector<rocke_value_t*> lst_2;
     const auto& seq_3 = py::slice(taps, 1, py::len(taps));
     std::vector<rocke_value_t*> list_4 = std::vector<rocke_value_t*>(seq_3.begin(), seq_3.end());
-    lst_2.insert(lst_2.end(), list_4.begin(), list_4.end());
+    for(rocke_value_t* v_ : list_4)
+        lst_2.push_back(v_);
     lst_2.push_back(x);
     for(int64_t i_5 = 0; i_5 < py::len(lst_2); ++i_5)
     {
@@ -3765,7 +3767,8 @@ void py__shift_conv_taps(const py_Lane_t* ln,
                                         py::len(py::at(py::at(py::deref(taps), ki), i)));
                         std::vector<rocke_value_t*> list_8
                             = std::vector<rocke_value_t*>(seq_7.begin(), seq_7.end());
-                        lst_6.insert(lst_6.end(), list_8.begin(), list_8.end());
+                        for(rocke_value_t* v_ : list_8)
+                            lst_6.push_back(v_);
                         lst_6.push_back(py::at(py::at(raw, ki), i));
                         shifted.insert(shifted.end(), lst_6.begin(), lst_6.end());
                     }
@@ -3794,7 +3797,8 @@ void py__shift_conv_taps(const py_Lane_t* ln,
                                         py::len(py::at(py::at(py::deref(taps), ki), i)));
                         std::vector<rocke_value_t*> list_15
                             = std::vector<rocke_value_t*>(seq_14.begin(), seq_14.end());
-                        lst_13.insert(lst_13.end(), list_15.begin(), list_15.end());
+                        for(rocke_value_t* v_ : list_15)
+                            lst_13.push_back(v_);
                         lst_13.push_back(py::at(py::at(raw, ki), i));
                         shifted.insert(shifted.end(), lst_13.begin(), lst_13.end());
                     }
