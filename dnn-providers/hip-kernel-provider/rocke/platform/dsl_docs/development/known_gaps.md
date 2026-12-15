@@ -324,15 +324,19 @@ cross-engine parity test and the representative golden above.
   excludes it because it has not yet been validated or timed on gfx950.
   Unblocked by enabling it on gfx950 with gfx950 numeric, C++ spec-vector, and
   benchmark verification.
-- **`qk_lookahead=True` scope clauses on `gfx942`:** `supports_attention_dense()`
-  in `library/kernels/gfx942/attention_dense.py` gates `qk_lookahead` via
-  `NOT_YET_IMPLEMENTED` clauses to BF16 D128 top-left causal persistent
-  attention on the unpadded swizzled KDB/VPF/CFVST configuration (see
+- **`qk_lookahead=True` `NOT_YET_IMPLEMENTED` backlog on `gfx942`:**
+  `supports_attention_dense()` in `library/kernels/gfx942/attention_dense.py`
+  reserves `NOT_YET_IMPLEMENTED` for the real scope shortcuts — `block_m=256`
+  only, without LSE, paged KV, or `kv_segments > 1` (on top of the KDB/VPF
+  pipeline's BF16 D128 top-left causal `block_n=64` scope without sliding
+  window, sinks, or additive bias). The pad clauses (`lds_row_pad=0`,
+  `v_row_pad=0` for the 64 KiB LDS budget) and algorithm-exclusive layout /
+  schedule clauses (KDB/VPF/CFVST/V-swizzle/`causal_diag_split`, and no `iglp`,
+  `pv_priority`, or `pv_sched_fence_mask`) are hardware or algorithm invariants,
+  not backlog items; see
   [`gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating`](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating)
-  for the single authoritative gate list, including additive bias, LSE, sliding
-  window, sinks, paged KV, and KV-segment exclusions). Dispatch offers it only
-  with `persist_decode="xcd_local"` (the measured configuration, not a kernel
-  limit).
+  for the single authoritative gate list. Dispatch offers it only with
+  `persist_decode="xcd_local"` (the measured configuration, not a kernel limit).
 
 ## 8. Tiling primitives — Python-only authoring layer
 

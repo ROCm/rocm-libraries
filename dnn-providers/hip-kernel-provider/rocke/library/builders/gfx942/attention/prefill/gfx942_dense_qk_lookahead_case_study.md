@@ -662,14 +662,19 @@ The optimization-specific eligibility conditions:
   (`PersistXcdLocal.check`). Requires Hq and `num_persistent` divisible by
   `chiplet_num_xcds`. It is legal without `qk_lookahead`. `persist_decode="auto"`
   never resolves to it.
-- **QK lookahead (`qk_lookahead=True`):** checked by `supports_attention_dense()`.
-  Requires BF16 D128 top-left causal attention on the persistent grid with
-  `block_m=256`, `block_n=64`, `lds_num_buffers=2`, `v_reg_prefetch=True`,
-  `causal_diag_split=True`, `lds_row_pad=0`, and the CFVST V path with
-  `v_row_pad=0` and its V swizzle. It rejects additive bias (`use_additive_bias`,
-  refused on the KDB/VPF pipeline), sliding window, `window_wave_skip`,
-  attention sinks, LSE output, paged KV, `kv_segments > 1`, `iglp`,
-  `pv_priority` and `pv_sched_fence_mask`.
+- **QK lookahead (`qk_lookahead=True`):** checked by `supports_attention_dense()`
+  across four distinct categories (on top of the KDB/VPF pipeline's BF16 D128
+  top-left causal `persistent=True`, `block_n=64` scope without additive bias
+  `use_additive_bias`, sliding window, `window_wave_skip`, or attention sinks):
+  - *Algorithm prerequisites:* `lds_num_buffers=2`, `v_reg_prefetch=True`,
+    CFVST with its V swizzle, and `causal_diag_split=True`.
+  - *64 KiB LDS hardware limit:* `lds_row_pad=0` and `v_row_pad=0` (two K and
+    two V^T slots fill exactly 64 KiB).
+  - *Algorithm-exclusive schedule:* rejects `iglp`, `pv_priority`, and
+    `pv_sched_fence_mask` because `qk_lookahead` places every MFMA and VALU op
+    itself.
+  - *`NOT_YET_IMPLEMENTED` shortcuts:* `block_m=256` only, without LSE output,
+    paged KV, or `kv_segments > 1`.
 - **QK lookahead on `xcd_local` (dispatch only):** the kernel accepts
   `qk_lookahead` on every persistent decode, since each feeds the same
   work-item body. Dispatch (`_gfx942_dense_pairing` in
