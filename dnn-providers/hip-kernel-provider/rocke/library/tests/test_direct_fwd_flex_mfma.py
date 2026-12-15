@@ -33,7 +33,7 @@ from kernels.common.conv_direct_fwd_flex_mfma import (
     fwd_flex_mfma_reason,
 )
 from kernels.common.conv_direct_grouped import DirectConvProblem
-from kernels.conv.direct_aot_jobs import FWD_FLEX_KNOBS, FWD_FLEX_LAYERS
+from kernels.conv.direct_aot_jobs import FWD_FLEX_KEPT, FWD_FLEX_LAYERS, _flex_knobs
 
 from ._direct_conv_numeric import direct_fwd_reference, launch_direct_kernel, poisoned
 
@@ -344,6 +344,22 @@ def test_ir_is_shape_independent():
     assert ir() == ir(N=5, H=64, W=17, C=256, K=512)
 
 
+@pytest.mark.parametrize("sw", [False, True])
+def test_lds_dma_waits_one_state_after_the_m0_write(sw):
+    """GFX9 needs one wait state between an SALU write of M0 and an LDS DMA
+    reading it. The hazard recognizer cannot see inside the inline asm, so
+    every M0 write of both DMA forms (``s_mov_b32`` per instruction, ``sw``'s
+    ``s_add_u32`` off one stage base) is followed by an ``s_nop 0``."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    spec = FwdFlexMfmaSpec(problem=_problem(), sw=sw)
+    ir = lower_kernel_to_llvm(build_fwd_flex_mfma(spec, arch="gfx950"), arch="gfx950")
+    n_m0 = ir.count("s_mov_b32 m0, ") + ir.count("s_add_u32 m0, ")
+    assert n_m0 > 0
+    assert ir.count("s_add_u32 m0, " if sw else "s_mov_b32 m0, ") > 0
+    assert ir.count("\\0A\\09s_nop 0\\0A\\09buffer_load_dwordx4 ") == n_m0
+
+
 def test_aot_grid():
     from kernels.conv.direct_aot_jobs import (
         DIRECT_CAPABILITIES,
@@ -359,9 +375,7 @@ def test_aot_grid():
         assert not list(_knob_grid(_VARIANT, "gfx942", "bf16", caps))
         assert not list(_knob_grid(_VARIANT, "gfx1250", "bf16", caps))
 
-    # The plain (bk, split_c) knobs are valid for every caps entry on gfx950;
-    # the WIP knob cells (sw, c_tail, cs, ...) are candidates the sweep drops
-    # where its validator refuses them (_caps_jobs), as here.
+    # Every kept knob set the grid offers a cell is valid on its probe
     built = set()
     for caps in caps_list:
         for dtype in ("bf16", "fp16"):
@@ -371,19 +385,13 @@ def test_aot_grid():
                 probe = probe_problem(caps, dtype, _VARIANT, knobs)
                 spec = make_direct_spec(_VARIANT, probe, knobs)
                 ok, why = validate_direct_spec(_VARIANT, spec, "gfx950")
-                if set(knobs) == {"bk", "split_c"}:
-                    assert ok, (caps, knobs, why)
-                elif not ok:
-                    continue
-                built.add(
-                    (caps.KH, caps.kw or caps.KH, knobs["bk"], knobs["split_c"], dtype)
-                )
+                assert ok, (caps, knobs, why)
+                built.add((knobs["bk"], knobs.get("split_c", 1)))
 
-    # Every (bk, split_c) combination from FWD_FLEX_KNOBS must appear (the
-    # bk 192 cells come on top)
-    knob_pairs = {(bk, sc) for bk, sc in FWD_FLEX_KNOBS}
-    built_pairs = {(bk, sc) for _, _, bk, sc, _ in built}
-    assert knob_pairs <= built_pairs, knob_pairs - built_pairs
+    # Every (bk, split_c) combination of FWD_FLEX_KEPT must appear
+    kept = [_flex_knobs(k) for k in FWD_FLEX_KEPT]
+    knob_pairs = {(k["bk"], k.get("split_c", 1)) for k in kept}
+    assert built == knob_pairs, (built, knob_pairs)
 
     # Each split_c > 1 kernel brings its split-C fold job into the AOT cell.
     import json
@@ -397,7 +405,12 @@ def test_aot_grid():
         for _, job in jobs
         if job.identity.algorithm == DIRECT_SPLIT_REDUCE
     }
-    assert folds == {sc for _, sc in FWD_FLEX_KNOBS if sc > 1}
+    degrees = {
+        json.loads(job.identity.knobs).get("split_c", 1)
+        for _, job in jobs
+        if job.identity.algorithm == _VARIANT
+    }
+    assert folds == {sc for sc in degrees if sc > 1}
 
 
 def test_variant_wiring():
