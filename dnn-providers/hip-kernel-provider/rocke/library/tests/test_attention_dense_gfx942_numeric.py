@@ -1471,14 +1471,16 @@ def test_codegen_knob_is_bit_identical_to_default(dtype, d, persistent, override
 
 
 # (batch, S, Hq, Hkv) xcd_local layouts on the default body (qk_lookahead off), all
-# with Hq and NP 304 divisible by the 8 XCDs and more than one batch: Hkv 8 and 16
-# at the measured Hq 32, and Hq 48 (6 Q heads per XCD) with a GQA ratio that
-# divides it (Hkv 16) and one that does not (Hkv 6, ratio 8).
+# with Hq and NP 304 divisible by the 8 XCDs: Hkv 8 and 16 at the measured Hq 32,
+# Hq 48 (6 Q heads per XCD) with a GQA ratio that divides it (Hkv 16) and one
+# that does not (Hkv 6, ratio 8), and Hq 64 at S 2048, whose 64 items per XCD
+# exceed its 38 CTAs with a remainder (one full round and a partial one).
 _XCD_LOCAL_BIT_LAYOUTS = [
     pytest.param(2, 1024, 32, 8, id="b2-s1024-hq32-hkv8"),
     pytest.param(3, 768, 32, 16, id="b3-s768-hq32-hkv16"),
     pytest.param(2, 512, 48, 16, id="b2-s512-hq48-hkv16"),
     pytest.param(2, 512, 48, 6, id="b2-s512-hq48-hkv6"),
+    pytest.param(1, 2048, 64, 8, id="b1-s2048-hq64-hkv8"),
 ]
 
 
@@ -1518,19 +1520,26 @@ def test_xcd_local_bit_layouts_are_legal(dtype, batch, sq, hq, hkv):
 @pytest.mark.parametrize("batch,sq,hq,hkv", _XCD_LOCAL_BIT_LAYOUTS)
 def test_xcd_local_is_bit_identical_to_bt_hkv_minor(dtype, batch, sq, hq, hkv):
     """xcd_local only changes which CTA decodes which (qb, hq, bt) item, so on the
-    default body its output must equal bt_hkv_minor's bit for bit (0 ULP)."""
+    default body its output must equal bt_hkv_minor's bit for bit (0 ULP). K and V
+    sit between NaN guard rows and O between zero ones: neither decode may read
+    past K/V or write outside O."""
     base, xcd = _xcd_local_bit_specs(dtype, batch, sq, hq, hkv)
     scale = 1.0 / math.sqrt(128)
     rng = np.random.default_rng(7)
     q = operand(rng, (batch, sq, hq, 128), dtype)
-    k = operand(rng, (batch, sq, hkv, 128), dtype)
-    v = operand(rng, (batch, sq, hkv, 128), dtype)
+    k = _nan_guarded_operand(rng, (batch, sq, hkv, 128), dtype)
+    v = _nan_guarded_operand(rng, (batch, sq, hkv, 128), dtype)
     outs = []
     for spec in (base, xcd):
-        out = filled((batch, sq, hq, 128), dtype)
+        out = guarded((batch, sq, hq, 128), dtype, float("nan"), guard_fill=0.0)
         run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+        assert guard_intact(out, 0.0), f"{spec.persist_decode} wrote outside O"
         outs.append(out)
-    assert np.isfinite(values(outs[1])).all(), "xcd_local left an item unwritten"
+    assert guard_intact(k, float("nan")) and guard_intact(v, float("nan"))
+    assert np.isfinite(values(outs[0])).all(), "bt_hkv_minor read a K/V guard row"
+    assert np.isfinite(
+        values(outs[1])
+    ).all(), "xcd_local left an item unwritten or read a K/V guard row"
     max_abs = max_abs_error(values(outs[0]), values(outs[1]))
     assert same_bits(host_values(outs[0]), host_values(outs[1])), (
         f"{dtype} b{batch} S{sq} Hq{hq} Hkv{hkv}: xcd_local diverged from "
@@ -2628,8 +2637,11 @@ def test_qk_lookahead_reads_no_kv_past_the_tensors(sq, skv):
     """K and V sit between NaN guard rows, the last batch's rows ending at the
     trailing guard. The clamped K lookahead (the K(j+2) DMA of the last tiles) and
     the swizzled K / V^T addressing must read only the tensors: the output stays
-    finite and within the bf16 tolerance of the fp32 reference, and the guards are
-    unchanged."""
+    finite and within the bf16 tolerance of the float64 reference, and the guards
+    are unchanged."""
+    # No qk_lookahead on-vs-off bit comparison: the lookahead body keeps per-half
+    # row sums and adds the halves once after the KV loop (the default body adds
+    # them every tile), so its rounding differs and bit equality does not apply.
     batch, hq, hkv = 3, 32, 8
     spec = _qkla_spec(batch, sq, hkv, skv)
     rng = np.random.default_rng(11)
