@@ -6,7 +6,11 @@
  * the same floor division, string compare, repr and range behaviour as CPython.
  *
  * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. Maintained by hand, like the sources that include it.
+ * not API; EXPERIMENTAL. This file is the single home of these helpers for the
+ * library twins. Translator packages and the translator prelude (tr/prelude/,
+ * added by the translator PR) carry byte-identical copies, updated together
+ * with this file; tr.regen copies the prelude next to generated sources and
+ * never over an existing copy.
  */
 #ifndef ROCKE_ROCKE_PY_HPP
 #define ROCKE_ROCKE_PY_HPP
