@@ -50,8 +50,10 @@ namespace rpptest {
 // RAII wrapper around an rpp handle for the given backend.
 class RppHandle {
    public:
-    RppHandle(RppBackend backend, std::size_t batchSize) : backend_(backend) {
-        if (rppCreate(&handle_, batchSize, 0, nullptr, backend_) != rppStatusSuccess)
+    // numThreads 0 lets rpp pick the HOST thread count.
+    RppHandle(RppBackend backend, std::size_t batchSize, Rpp32u numThreads = 0)
+        : backend_(backend) {
+        if (rppCreate(&handle_, batchSize, numThreads, nullptr, backend_) != rppStatusSuccess)
             throw std::runtime_error("rppCreate failed");
     }
     ~RppHandle() {

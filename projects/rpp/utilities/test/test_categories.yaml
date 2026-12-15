@@ -14,6 +14,7 @@ test_categories:
       - "Sample*Test.*"
       - "SrcTexelTest.*"
       - "BorderIndexTest.*"
+      - "TensorSumThreadTest.*"
       - "*/*_U8toU8_PKD3_FullRoi_*"
       - "*/*_F32toF32_PKD3_FullRoi_*"
       - "Image_DataExchange/ColorToGreyscaleTest.*_U8toU8_PKD3toPLN1_FullRoi_*"

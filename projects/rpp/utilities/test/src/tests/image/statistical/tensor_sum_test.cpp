@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <cstring>
 #include <vector>
 
 #include "framework/backend_memory.hpp"
@@ -111,3 +112,25 @@ INSTANTIATE_TEST_SUITE_P(
         // 137x167 spans several HIP blocks in x and y.
         {presets::kDefaultSize, presets::kTailWidthSize, presets::kSubVectorSize, {2, 137, 167}})),
     config_param_name);
+
+// HOST float sums merge partials in a fixed order, so the thread count must not change a bit.
+TEST(TensorSumThreadTest, HostF32IndependentOfThreadCount) {
+    const TestConfig cfg{RPP_HOST_BACKEND, DType::F32, DType::F32,   Layout::PKD3,
+                         Layout::PKD3,     Roi::Full,  {1, 240, 320}};
+    RpptDesc desc = make_src_descriptor(cfg);
+    const std::size_t outLen = reduction_length(desc);
+    std::vector<RpptROI> roi = make_roi(desc, cfg.roi);
+    std::vector<Rpp32f> input(element_count(desc));
+    fill_input<Rpp32f>(input.data(), input.size(), cfg.dtype);
+
+    auto sum = [&](Rpp32u threads) {
+        std::vector<Rpp32f> out(outLen);
+        RppHandle handle(cfg.backend, cfg.size.n, threads);
+        EXPECT_EQ(rppt_tensor_sum(input.data(), &desc, out.data(), static_cast<Rpp32u>(outLen),
+                                  roi.data(), XYWH, handle.get(), cfg.backend),
+                  RPP_SUCCESS);
+        return out;
+    };
+    const std::vector<Rpp32f> one = sum(1), many = sum(8);
+    EXPECT_EQ(std::memcmp(one.data(), many.data(), outLen * sizeof(Rpp32f)), 0);
+}
