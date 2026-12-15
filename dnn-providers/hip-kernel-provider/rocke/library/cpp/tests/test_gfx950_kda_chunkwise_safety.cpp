@@ -20,6 +20,21 @@ bool check(bool cond, const char* msg)
     return cond;
 }
 
+// A validator refusal must carry exactly `want`, so a guard that is removed or
+// reworded cannot pass on some later check's refusal.
+bool check_reason(bool valid, const char* reason, const char* want, const char* label)
+{
+    const bool ok = !valid && std::strcmp(reason, want) == 0;
+    if(!ok)
+        std::fprintf(stderr,
+                     "FAIL [%s]: valid=%d reason='%s', want '%s'\n",
+                     label,
+                     int(valid),
+                     reason,
+                     want);
+    return ok;
+}
+
 bool check_builder_refusal(rocke_ir_builder_t& b, rocke_kernel_def_t* k, const char* label)
 {
     const bool ok = (k == nullptr) && !rocke_ir_builder_ok(&b)
@@ -215,22 +230,34 @@ bool test_integer_overflow_rejections()
 
     auto scan_bad_occ = rocke_gfx950_kda_chunk_scan_spec_default();
     scan_bad_occ.min_occupancy = 0;
-    ok &= check(
-        !rocke_gfx950_kda_is_valid_scan_spec(&scan_bad_occ, "gfx950", reason, sizeof(reason)),
+    ok &= check_reason(
+        rocke_gfx950_kda_is_valid_scan_spec(&scan_bad_occ, "gfx950", reason, sizeof(reason)),
+        reason,
+        "min_occupancy (0) must be positive",
         "scan min_occupancy=0 rejected");
     scan_bad_occ.min_occupancy = -1;
-    ok &= check(
-        !rocke_gfx950_kda_is_valid_scan_spec(&scan_bad_occ, "gfx950", reason, sizeof(reason)),
+    ok &= check_reason(
+        rocke_gfx950_kda_is_valid_scan_spec(&scan_bad_occ, "gfx950", reason, sizeof(reason)),
+        reason,
+        "min_occupancy (-1) must be positive",
         "scan min_occupancy=-1 rejected");
 
     // 5. Negative / zero head_k in prep must never divide by zero or pass.
     auto prep_zero_dk = rocke_gfx950_kda_chunk_prep_spec_default();
     prep_zero_dk.head_k = 0;
-    ok &= check(!rocke_gfx950_kda_is_valid_spec(&prep_zero_dk, "gfx950", reason, sizeof(reason)),
-                "prep head_k=0 rejected");
+    ok &= check_reason(
+        rocke_gfx950_kda_is_valid_spec(&prep_zero_dk, "gfx950", reason, sizeof(reason)),
+        reason,
+        "block_size (256) must be a multiple of head_k (0), at least 2x, for the grouped "
+        "cumulative sum",
+        "prep head_k=0 rejected");
     prep_zero_dk.head_k = -16;
-    ok &= check(!rocke_gfx950_kda_is_valid_spec(&prep_zero_dk, "gfx950", reason, sizeof(reason)),
-                "prep head_k=-16 rejected");
+    ok &= check_reason(
+        rocke_gfx950_kda_is_valid_spec(&prep_zero_dk, "gfx950", reason, sizeof(reason)),
+        reason,
+        "block_size (256) must be a multiple of head_k (-16), at least 2x, for the grouped "
+        "cumulative sum",
+        "prep head_k=-16 rejected");
     // 6. Scan grid 64-bit -> 32-bit int narrowing overflow must return false without writing out[].
     auto scan_ovf_grid = rocke_gfx950_kda_chunk_scan_spec_default();
     scan_ovf_grid.value_splits = 8;
