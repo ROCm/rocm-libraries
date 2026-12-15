@@ -1,0 +1,74 @@
+{
+ "X": {
+  "ptr": 125899523489792,
+  "nbytes": 2621440,
+  "dtype": "torch.float8_e4m3fn",
+  "shape": [
+   512,
+   5120
+  ],
+  "stride": [
+   5120,
+   1
+  ]
+ },
+ "SX": {
+  "ptr": 125899936710656,
+  "nbytes": 81920,
+  "dtype": "torch.uint8",
+  "shape": [
+   512,
+   160
+  ],
+  "stride": [
+   160,
+   1
+  ]
+ },
+ "W": {
+  "ptr": 125899526111232,
+  "nbytes": 5898240,
+  "dtype": "torch.float8_e4m3fn",
+  "shape": [
+   1152,
+   5120
+  ],
+  "stride": [
+   5120,
+   1
+  ]
+ },
+ "SW": {
+  "ptr": 125899936874496,
+  "nbytes": 204800,
+  "dtype": "torch.uint8",
+  "shape": [
+   1280,
+   160
+  ],
+  "stride": [
+   160,
+   1
+  ]
+ },
+ "Y": {
+  "ptr": 125899532009472,
+  "nbytes": 1179648,
+  "dtype": "torch.bfloat16",
+  "shape": [
+   512,
+   1152
+  ],
+  "stride": [
+   1152,
+   1
+  ]
+ },
+ "_alloc_trace": [
+  [
+   "alloc",
+   125899532009472,
+   1179648
+  ]
+ ]
+}

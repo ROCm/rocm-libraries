@@ -1,0 +1,28 @@
+{
+ "backend": "hipbmm",
+ "data": "probe",
+ "solution_index": -1,
+ "call": "plain AITER; shipped config table",
+ "check": {
+  "ok": true,
+  "rel_l2": 0.0016630979953333735,
+  "bad_elems": 0,
+  "max_err_over_bound": 0.4803607761859894
+ },
+ "repeat_bitwise": true,
+ "hipblaslt": {
+  "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+  "sha256": "c9c5470d46daf47785598fd9576e5d57b52ba267e0aebfa8b86ad6f549412771"
+ },
+ "env": {
+  "TENSILE_DB": "0x28000",
+  "ASMLAB_T": "512",
+  "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+  "ASMLAB_LIB": "prod",
+  "ASMLAB_H2": "1152",
+  "ASMLAB_H1": "5120",
+  "ASMLAB_DIR": "results/cap/hipbmm-512_5120_1152",
+  "ASMLAB_RE": "^Cijk_|^gemm_"
+ },
+ "flydsl": "0.4.0"
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m1152-n512-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263",
+    "kernel": "generation/new-tuned-accepted/m1152-n512-k5120--new_tuned--plsin1.s",
+    "config_sha256": "b216d781b1a91267c6c2c126822433b5c60e141383b89c5fe1e3aa39e031cdbc",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": false,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 64,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 8,
+      "TileProcessingStrategy": "None",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263.s",
+    "original_sha256": "39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263"
+  },
+  {
+    "case": "m1152-n512-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263",
+    "kernel": "generation/new-tuned-accepted/m1152-n512-k5120--new_tuned--plsin0.s",
+    "config_sha256": "93b1b36f61ffa4254e44934c7b144f8605b1400c2149739635eebc7bad9890d3",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 64,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 8,
+      "TileProcessingStrategy": "None",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263.s",
+    "original_sha256": "39a3389f4d882600e42030a79ea08d1e8e91bf3d6a731b471e474764e0973263"
+  }
+]

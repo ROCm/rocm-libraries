@@ -1,0 +1,374 @@
+{
+  "code_candidate": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+  "all_identical": true,
+  "rows": [
+    {
+      "case": "m1152-n512-k5120",
+      "label": "tuned",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "89d44de35ea0e40d34e7dcb4b3dc7a905609c3f5983fe07dfa596f5bbbb27640",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "tuned",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "89d44de35ea0e40d34e7dcb4b3dc7a905609c3f5983fe07dfa596f5bbbb27640",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "base",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "0adc7714d9f42869ed1ffa9405aeee32eae7d3161cf7fc632cc4cf89004d8818",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "base",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "0adc7714d9f42869ed1ffa9405aeee32eae7d3161cf7fc632cc4cf89004d8818",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "preshuffle",
+      "mode": 1,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "06bc00237bfaf411549432a701446e9511e4d61b22df97172d710b39d24c0524",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "preshuffle",
+      "mode": 0,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "06bc00237bfaf411549432a701446e9511e4d61b22df97172d710b39d24c0524",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "registers",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "3a0c4190276f847d08ec3559250252c574182c29bd19ffb13a7fcaa9e38ecfe4",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "registers",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "3a0c4190276f847d08ec3559250252c574182c29bd19ffb13a7fcaa9e38ecfe4",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "custom",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "23669f208bfcbccf31427322151cf427a8bdf9bd3638b17f4a4ae6032ab22353",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "custom",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "23669f208bfcbccf31427322151cf427a8bdf9bd3638b17f4a4ae6032ab22353",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "ring",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "a9c8947dc7e363fd81e2b87490c51f61c8b2308454f58d235add8dd80ac7e47f",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "ring",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "a9c8947dc7e363fd81e2b87490c51f61c8b2308454f58d235add8dd80ac7e47f",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "prologue",
+      "mode": 1,
+      "prefix": "0e825ad995b855c9732f61e4ef2b2f4ec57b7666",
+      "sha256": "17be4239d6969c200d303ec62913a100ff21d58d53563e9309023b27c23a454a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "prologue",
+      "mode": 0,
+      "prefix": "0e825ad995b855c9732f61e4ef2b2f4ec57b7666",
+      "sha256": "17be4239d6969c200d303ec62913a100ff21d58d53563e9309023b27c23a454a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "whole",
+      "mode": 1,
+      "prefix": "0e825ad995b855c9732f61e4ef2b2f4ec57b7666",
+      "sha256": "b2cf797c2a7719286071404cdfa6800f87d7c868f431246e6702fa070d83a5f4",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "whole",
+      "mode": 0,
+      "prefix": "0e825ad995b855c9732f61e4ef2b2f4ec57b7666",
+      "sha256": "b2cf797c2a7719286071404cdfa6800f87d7c868f431246e6702fa070d83a5f4",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "decoupled",
+      "mode": 1,
+      "prefix": "e205163cdb302f1d0dbc382d90f37e7b6dfcd2bf",
+      "sha256": "de6948df243bc94d2c75711983b4604e50debea0c5872f82b5cb6eec39d47cf5",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "decoupled",
+      "mode": 0,
+      "prefix": "e205163cdb302f1d0dbc382d90f37e7b6dfcd2bf",
+      "sha256": "de6948df243bc94d2c75711983b4604e50debea0c5872f82b5cb6eec39d47cf5",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "special",
+      "mode": 1,
+      "prefix": "e205163cdb302f1d0dbc382d90f37e7b6dfcd2bf",
+      "sha256": "9df9ee795c085211f444a2a06641872c463ddfe9f61cfd8d92dca8d00d77210a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "special",
+      "mode": 0,
+      "prefix": "e205163cdb302f1d0dbc382d90f37e7b6dfcd2bf",
+      "sha256": "9df9ee795c085211f444a2a06641872c463ddfe9f61cfd8d92dca8d00d77210a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "direct",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "1c1b238ec0662548ad214770a356191b1e3c9b78d92b4e2e1cc19570bf07ed11",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "direct",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "1c1b238ec0662548ad214770a356191b1e3c9b78d92b4e2e1cc19570bf07ed11",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "scale",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "b90b98fd4e1e882d5851535b82a5da22449186a41fa654937dd87b339251ad03",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "scale",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "b90b98fd4e1e882d5851535b82a5da22449186a41fa654937dd87b339251ad03",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "coalesced",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "959ca8882a983fa56f996ce0af2eba8a52d57044f4dd168e2b7fa705a4ecb84a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "coalesced",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "959ca8882a983fa56f996ce0af2eba8a52d57044f4dd168e2b7fa705a4ecb84a",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "depth",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "f9a67d0c63cab91acc179975e2de8245c97f5ab97d982e1f9ea74b815d760def",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "depth",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "f9a67d0c63cab91acc179975e2de8245c97f5ab97d982e1f9ea74b815d760def",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "lookahead",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "115657d79a1c9ef559ac569ec5666a4fb9c39de1b1bbfe9eb59620e6a11b06f3",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "lookahead",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "115657d79a1c9ef559ac569ec5666a4fb9c39de1b1bbfe9eb59620e6a11b06f3",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "trim",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "4e60f7e71c847ba0cf25fe3330c31feca2af7300d8967fb7ade76040edf9dff1",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "trim",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "4e60f7e71c847ba0cf25fe3330c31feca2af7300d8967fb7ade76040edf9dff1",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "nt",
+      "mode": 1,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "ce7c8c2498f396593f1a38933f0a7d9bb12fc8e38d3a62551dc9384c2544c567",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "nt",
+      "mode": 0,
+      "prefix": "a960038b9bfb7065927da72b61d97120a2f82768",
+      "sha256": "ce7c8c2498f396593f1a38933f0a7d9bb12fc8e38d3a62551dc9384c2544c567",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "grouped",
+      "mode": 1,
+      "prefix": "6360941bbc51eb6b34986250a01930c6d113a2c3",
+      "sha256": "78ac22f15c35aca1e2685fa13e485bdab955b196b86ebd0fb45179f69b31ebb8",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "grouped",
+      "mode": 0,
+      "prefix": "6360941bbc51eb6b34986250a01930c6d113a2c3",
+      "sha256": "78ac22f15c35aca1e2685fa13e485bdab955b196b86ebd0fb45179f69b31ebb8",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "xcc",
+      "mode": 1,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "54d0a5bb618846f564a4ec4055f6d9e29ffd0e48dfd21dc00476af9a7d9114ef",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "xcc",
+      "mode": 0,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "54d0a5bb618846f564a4ec4055f6d9e29ffd0e48dfd21dc00476af9a7d9114ef",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "wide",
+      "mode": 1,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "ec53fd396d303c911a62a2c53960529286b2f245a915fff92a17eb1195aa4553",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "wide",
+      "mode": 0,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "ec53fd396d303c911a62a2c53960529286b2f245a915fff92a17eb1195aa4553",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "compact",
+      "mode": 1,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "a288055f16b1a55224cb361eb53a9859ab1248330a49da11af9c59ec5fd20226",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "compact",
+      "mode": 0,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "a288055f16b1a55224cb361eb53a9859ab1248330a49da11af9c59ec5fd20226",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "copy",
+      "mode": 1,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "2bb1937e572d8ea8765d3498c3c2bc15aebcb65c56a10cf7c0e66c8821a13407",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "copy",
+      "mode": 0,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "2bb1937e572d8ea8765d3498c3c2bc15aebcb65c56a10cf7c0e66c8821a13407",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "setup",
+      "mode": 1,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "5affa8f91dd01e73a1c6c7567bdc2b8375527409c41bf0d32be636613bbc8ebc",
+      "identical": true
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "label": "setup",
+      "mode": 0,
+      "prefix": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+      "sha256": "5affa8f91dd01e73a1c6c7567bdc2b8375527409c41bf0d32be636613bbc8ebc",
+      "identical": true
+    }
+  ]
+}

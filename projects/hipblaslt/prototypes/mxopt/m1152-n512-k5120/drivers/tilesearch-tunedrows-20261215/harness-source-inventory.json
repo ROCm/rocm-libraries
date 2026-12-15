@@ -1,0 +1,851 @@
+{
+  "records": [
+    {
+      "shape": "1152_128_5120",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_128_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "25600_32_6144",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_512_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "5120_32_2048",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "8192_32_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "4096_128_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1792_32_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6",
+      "source": null
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "source": "harness-revisions/replay-9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd.py"
+    },
+    {
+      "shape": "1152_32_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "1152_2048_5120",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 1,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 1,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 1,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 2,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 2,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 2,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 3,
+      "name": "/workspace/patches/rt.py",
+      "sha256": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+      "source": "patches/rt.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 3,
+      "name": "/workspace/patches/fixture.py",
+      "sha256": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "source": "patches/fixture.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/replay.py",
+      "sha256": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+      "source": "asmlab/scripts/replay.py"
+    },
+    {
+      "shape": "4096_32_1280",
+      "order": 3,
+      "name": "/workspace/asmlab/scripts/lab.py",
+      "sha256": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800",
+      "source": "asmlab/scripts/lab.py"
+    }
+  ],
+  "missing_source": [
+    {
+      "name": "/workspace/patches/rt.py",
+      "sha256": "c02c7b065749beff4a2d6eaa0f250b18d126a7fa062d9bb06b9d8d596fc796e6"
+    }
+  ],
+  "note": "Earlier paired wrapper source snapshot is unavailable; its exact hash, raw events and gates survive. Both measured graph_timer source revisions are archived and match their recorded SHA256."
+}
