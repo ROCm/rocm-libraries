@@ -2918,7 +2918,11 @@ class Solution(collections.abc.Mapping):
     if mxopt_error:
       reject(state, printRejectionReason, mxopt_error)
       return
-    pass
+    if (mxopt.enabled(state, 'activation-lookahead')
+            and mxopt.activation_lookahead.activation_lookahead_validate_dependencies(
+                printRejectionReason, state)
+    ):
+        return
     if (mxopt.enabled(state, 'k-loop-unroll', exclude_variants=('mt256',))
             and mxopt.k_loop_unroll.k_loop_unroll_validate_exact_geometry(
                 printRejectionReason, state)
@@ -2964,8 +2968,8 @@ class Solution(collections.abc.Mapping):
                 printRejectionReason, state)
     ):
         return
-    if (mxopt.enabled(state, 'activation-lookahead')
-            and mxopt.activation_lookahead.activation_lookahead_validate_dependencies(
+    if (mxopt.enabled(state, 'wide-output-store')
+            and mxopt.wide_output_store.wide_output_store_validate_dependencies(
                 printRejectionReason, state)
     ):
         return
