@@ -343,6 +343,11 @@
       "name": "reduce_ws_replicas",
       "type": "int",
       "default_value": 0
+    },
+    {
+      "name": "atomic_16bit_split_k",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

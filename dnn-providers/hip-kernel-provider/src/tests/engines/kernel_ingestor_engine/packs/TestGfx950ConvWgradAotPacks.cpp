@@ -694,7 +694,7 @@ TEST_F(TestGfx950ConvWgradAotPacks, DeclaresTheConfiguredSdkVersion)
 
 TEST_F(TestGfx950ConvWgradAotPacks, ExposesTheConfiguredKnobs)
 {
-    ASSERT_EQ(_set->engine.knobs.size(), 60U);
+    ASSERT_EQ(_set->engine.knobs.size(), 61U);
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "kernel_family"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "direct_variant"),
@@ -816,6 +816,9 @@ TEST_F(TestGfx950ConvWgradAotPacks, ExposesTheConfiguredKnobs)
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "reduce_ws_replicas"),
               _set->engine.knobs.end());
+    EXPECT_NE(
+        std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "atomic_16bit_split_k"),
+        _set->engine.knobs.end());
 }
 
 TEST_F(TestGfx950ConvWgradAotPacks, DeclaresItsConfiguredBehaviorNotes)

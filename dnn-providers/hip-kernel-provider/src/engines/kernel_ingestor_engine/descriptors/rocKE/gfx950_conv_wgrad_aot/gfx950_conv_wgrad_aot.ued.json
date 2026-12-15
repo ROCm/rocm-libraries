@@ -73,7 +73,8 @@
     "gather_grouped",
     "wave_q4",
     "taps",
-    "reduce_ws_replicas"
+    "reduce_ws_replicas",
+    "atomic_16bit_split_k"
   ],
   "behavior_notes": [
     "supports_graph_capture"

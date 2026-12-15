@@ -1,9 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """``allow_16bit_atomic_split_k=False`` refuses only the single-stage split-K
-instances (packed 16-bit atomic into dW), as the provider does under
-``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; two-stage and unsplit ones go on to
-rocKE's own offer."""
+instances (packed 16-bit atomic into dW), as the provider does under its
+``atomic_16bit_split_k=0`` knob pin; two-stage and unsplit ones go on to rocKE's
+own offer."""
 
 from types import SimpleNamespace
 

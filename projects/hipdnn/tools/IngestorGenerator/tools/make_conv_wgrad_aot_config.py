@@ -217,7 +217,36 @@ def engine_knobs() -> tuple:
         "split_k",
         "two_stage",
     )
-    return fixed + tuple(_knob_fields())
+    return fixed + tuple(_knob_fields()) + (ATOMIC_16BIT_FIELD,)
+
+
+#: The engine's 16-bit atomic split-K opt-out, as a UED knob: 1 on exactly the
+#: instances that reduce through the packed 16-bit atomic into dW (a
+#: single-stage implicit-GEMM instance with a split-K epilogue), 0 on every
+#: other. An engine config pinning ``atomic_16bit_split_k=0`` drops those
+#: instances through the SDK's knob filter, and the rest are ranked as before
+#: (the two-stage instances still split, through their fp32 workspace). The
+#: rocKE dispatcher states the same setting as
+#: ``ConvGroupedRequest.allow_16bit_atomic_split_k``. Matcher-only: no builder
+#: reads it, so it is stated per shape as ``resolved`` metadata and changes no
+#: binary.
+ATOMIC_16BIT_FIELD = "atomic_16bit_split_k"
+
+
+def atomic_16bit_split_k(spec) -> int:
+    """:data:`ATOMIC_16BIT_FIELD`'s value for ``spec``: rocKE's own
+    ``wgrad_uses_packed_16bit_atomic`` predicate (the one the dispatcher and the
+    adapter read), not a restatement of it."""
+    from types import SimpleNamespace
+
+    from kernels.common.conv_split_k import wgrad_uses_packed_16bit_atomic
+
+    if spec.is_direct:
+        return 0
+    identity = SimpleNamespace(
+        split_k=spec.split_k, two_stage=bool(spec.two_stage), dtype_d=spec.dtype
+    )
+    return int(wgrad_uses_packed_16bit_atomic(identity))
 
 
 IMPLICIT_VARIANT_NAME = "gfx950_conv_wgrad_aot_{dtype}_{instance_id}"
@@ -238,18 +267,22 @@ def kmd_fields() -> list:
     """The KMD: SPEC_ORDER required, then the direct fields and knobs with
     defaults."""
     int_fields = _int_fields()
-    return [
-        {"name": name, "type": "int" if name in int_fields else "string"}
-        for name in spec_order()
-    ] + [
-        {
-            "name": name,
-            "type": "int" if name in int_fields else "string",
-            "default_value": default,
-            "builder_default": True,
-        }
-        for name, default in {**DIRECT_FIELDS, **_knob_fields()}.items()
-    ]
+    return (
+        [
+            {"name": name, "type": "int" if name in int_fields else "string"}
+            for name in spec_order()
+        ]
+        + [
+            {
+                "name": name,
+                "type": "int" if name in int_fields else "string",
+                "default_value": default,
+                "builder_default": True,
+            }
+            for name, default in {**DIRECT_FIELDS, **_knob_fields()}.items()
+        ]
+        + [{"name": ATOMIC_16BIT_FIELD, "type": "int", "default_value": 0}]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +457,16 @@ def shard_name(spec, sharding: str = "pipeline") -> str:
     return f"{spec.dtype}_implicit"
 
 
+def _variant(name: str, order: tuple, specs: list) -> dict:
+    """:func:`conv_aot_common.variant`, plus :data:`ATOMIC_16BIT_FIELD` as
+    matcher-only metadata each shape states as ``resolved``."""
+    out = _common.variant(name, order, specs)
+    out["metadata"].append(ATOMIC_16BIT_FIELD)
+    for shape, spec in zip(out["shapes"], specs):
+        shape["resolved"] = {ATOMIC_16BIT_FIELD: atomic_16bit_split_k(spec)}
+    return out
+
+
 def build_config(
     specs: list,
     engine_name: str | None = None,
@@ -443,9 +486,7 @@ def build_config(
         variants = []
         implicit = [s for s in shards[shard] if not s.is_direct]
         if implicit:
-            variants.append(
-                _common.variant(IMPLICIT_VARIANT_NAME, spec_order(), implicit)
-            )
+            variants.append(_variant(IMPLICIT_VARIANT_NAME, spec_order(), implicit))
         for variant_name in _DIRECT_VARIANT_NAMES:
             members = [
                 s
@@ -457,7 +498,7 @@ def build_config(
                     variant_name, ()
                 )
                 variants.append(
-                    _common.variant(_DIRECT_VARIANT_NAMES[variant_name], order, members)
+                    _variant(_DIRECT_VARIANT_NAMES[variant_name], order, members)
                 )
         packs.append(
             {
@@ -493,7 +534,7 @@ def build_config(
         "graph_match": {"shape": "shared_shape", "discriminator": "none"},
         "specialization": {
             "metadata_fields": metadata,
-            "matcher_only_fields": [],
+            "matcher_only_fields": [ATOMIC_16BIT_FIELD],
             "bindings": {name: {"field": name} for name in metadata},
         },
         "packs": packs,

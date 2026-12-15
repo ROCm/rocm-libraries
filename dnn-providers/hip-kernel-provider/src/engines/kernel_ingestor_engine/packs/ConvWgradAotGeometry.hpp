@@ -1040,34 +1040,20 @@ inline std::optional<int64_t>
 /// the packed-atomic gate never meets one today; a single-stage split-K instance with
 /// vector_size_c==0 is refused (fails closed) until the fallback is ported.
 ///
-/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K, parsed: unset or empty allows the single-stage
-/// split_k>1 instances (true), "1" refuses them (false); any other value is malformed
-/// (nullopt). Every catalog dtype is fp16 or bf16, so each of those instances reduces
-/// through the packed 16-bit atomic; the two-stage instances still split either way. A
-/// refusal, not a held degree, so a ranker trained with the atomic instances still orders
-/// what remains (gfx950_conv_wgrad_aot_plan's allow_16bit_atomic_split_k=False).
-inline std::optional<bool> parseAtomic16BitSplitKAllowed(std::string_view value)
+/// Whether an implicit-GEMM instance reduces through the packed 16-bit atomic into dW: a
+/// single-stage instance with a split-K epilogue (every catalog dtype is fp16 or bf16).
+/// rocKE's wgrad_uses_packed_16bit_atomic; the KMD field atomic_16bit_split_k states it per
+/// kernel (parseAotInstance refuses a kernel whose field disagrees), so the engine's opt-out
+/// is a knob pin, atomic_16bit_split_k=0, that drops exactly these instances before any plan
+/// is made -- the two-stage instances still split. The rocKE dispatcher states the same
+/// setting as ConvGroupedRequest.allow_16bit_atomic_split_k.
+inline bool usesPacked16BitAtomic(const ImplicitInstance& instance)
 {
-    if(value.empty())
-    {
-        return true;
-    }
-    if(value == "1")
-    {
-        return false;
-    }
-    return std::nullopt;
+    return instance.splitK > 1 && !instance.twoStage;
 }
 
-inline bool implicitAdmits(const Problem& p,
-                           const Geometry& g,
-                           const ImplicitInstance& instance,
-                           bool allowAtomic16BitSplitK)
+inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
 {
-    if(!allowAtomic16BitSplitK && instance.splitK > 1 && !instance.twoStage)
-    {
-        return false;
-    }
     const auto gm = std::max<int64_t>(1, instance.groupMerge);
     int64_t extentA = g.kpg;
     int64_t extentB = g.cpg;
@@ -1272,11 +1258,10 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
 /// over the unmerged problem, gz = groups/group_merge * splitK; group_merge is depthwise-
 /// only, and its plans are among the golden-vector digests), then dispatch to the single- or two-
 /// stage leg.
-inline std::optional<Plan>
-    implicitPlan(const Problem& p, const ImplicitInstance& instance, bool allowAtomic16BitSplitK)
+inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance& instance)
 {
     const auto g = deriveGeometry(p);
-    if(!g || !implicitAdmits(p, *g, instance, allowAtomic16BitSplitK))
+    if(!g || !implicitAdmits(p, *g, instance))
     {
         return std::nullopt;
     }
@@ -1874,16 +1859,14 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     return plan;
 }
 
-/// @p allowAtomic16BitSplitK: an explicit engine setting -- ConvWgradAotNative.cpp reads it
-/// once from ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K at its entry point and passes it here, as
-/// the Python dispatcher's ConvGroupedRequest.allow_16bit_atomic_split_k carries it; tests
-/// pass it directly.
-inline std::optional<Plan>
-    instancePlan(const Problem& p, const AotInstance& instance, bool allowAtomic16BitSplitK)
+/// The launch plan of @p instance on @p p, or nullopt when it does not serve @p p. The
+/// 16-bit atomic opt-out is not an argument: it is the atomic_16bit_split_k knob pin, which
+/// the SDK applies before this runs (usesPacked16BitAtomic).
+inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& instance)
 {
     if(instance.implicit)
     {
-        return implicitPlan(p, *instance.implicit, allowAtomic16BitSplitK);
+        return implicitPlan(p, *instance.implicit);
     }
     if(instance.direct)
     {
@@ -2148,6 +2131,14 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         if(instance.twoStage && instance.splitK == 1)
         {
             return std::nullopt; // "two_stage=1 requires split_k != 1"
+        }
+        // atomic_16bit_split_k is matcher-only (the opt-out's knob): a KDP that misstates it
+        // would let a packed-atomic instance past a pin of 0, so it must agree with the
+        // fields that decide it.
+        const auto atomic16Bit = metadata.intField("atomic_16bit_split_k");
+        if(!atomic16Bit || *atomic16Bit != (usesPacked16BitAtomic(instance) ? 1 : 0))
+        {
+            return std::nullopt;
         }
         out.implicit = instance;
         return out;

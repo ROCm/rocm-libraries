@@ -206,7 +206,10 @@ def _instance_fields(spec) -> str:
     parts = []
     for field in _cfg.kmd_fields():
         name = field["name"]
-        value = getattr(spec, name)
+        if name == _cfg.ATOMIC_16BIT_FIELD:
+            value = _cfg.atomic_16bit_split_k(spec)
+        else:
+            value = getattr(spec, name)
         if name in defaults and value == defaults[name]:
             continue
         parts.append(f"{name}={value}")

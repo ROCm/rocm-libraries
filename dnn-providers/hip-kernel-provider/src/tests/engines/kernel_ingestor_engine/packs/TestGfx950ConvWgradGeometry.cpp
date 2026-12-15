@@ -89,9 +89,8 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
         {
             const auto& entry = entries[i];
             const bool expected = row.served[i] == '1';
-            const auto plan = entry.isHelper()
-                                  ? std::nullopt
-                                  : wgrad::instancePlan(problem, *entry.instance, true);
+            const auto plan
+                = entry.isHelper() ? std::nullopt : wgrad::instancePlan(problem, *entry.instance);
             EXPECT_EQ(plan.has_value(), expected)
                 << entry.text("direct_variant") << " " << entry.text("instance_id") << " on "
                 << describe(problem) << " " << row.dtype;
@@ -136,15 +135,19 @@ TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
         const auto& entry = catalog::catalog(row.dtype)[full.instance];
         SCOPED_TRACE(entry.text("direct_variant") + " " + entry.text("instance_id") + " on "
                      + describe(problem));
-        const auto plan = wgrad::instancePlan(problem, *entry.instance, true);
+        const auto plan = wgrad::instancePlan(problem, *entry.instance);
         ASSERT_TRUE(plan);
         EXPECT_EQ(wgrad::serializePlan(*plan), full.serialized);
     }
 }
 
-TEST(TestGfx950ConvWgradGeometry, DisablingThe16BitAtomicRefusesOnlySingleStageSplitK)
+// The 16-bit atomic opt-out is the atomic_16bit_split_k knob: pinning it to 0 drops exactly
+// the single-stage split_k > 1 instances (usesPacked16BitAtomic) and keeps the two-stage
+// ones, so both kinds must serve golden problems and every instance must state the field as
+// the predicate decides it.
+TEST(TestGfx950ConvWgradGeometry, The16BitAtomicKnobMarksOnlySingleStageSplitK)
 {
-    size_t refused = 0;
+    size_t atomic = 0;
     size_t twoStageKept = 0;
     for(const auto& row : vectors::servedMatrix())
     {
@@ -158,20 +161,44 @@ TEST(TestGfx950ConvWgradGeometry, DisablingThe16BitAtomicRefusesOnlySingleStageS
         {
             if(entry.isHelper() || !entry.instance->implicit)
             {
+                EXPECT_EQ(entry.integer("atomic_16bit_split_k"), 0) << entry.text("instance_id");
                 continue;
             }
             const auto& instance = *entry.instance->implicit;
-            const bool admitted = wgrad::implicitAdmits(problem, *geometry, instance, true);
-            const bool atomicSplit = instance.splitK > 1 && !instance.twoStage;
-            EXPECT_EQ(wgrad::implicitAdmits(problem, *geometry, instance, false),
-                      admitted && !atomicSplit)
-                << entry.text("instance_id") << " on " << describe(problem) << " " << row.dtype;
-            refused += (admitted && atomicSplit) ? 1 : 0;
-            twoStageKept += (admitted && instance.twoStage) ? 1 : 0;
+            const bool packedAtomic = instance.splitK > 1 && !instance.twoStage;
+            EXPECT_EQ(wgrad::usesPacked16BitAtomic(instance), packedAtomic);
+            EXPECT_EQ(entry.integer("atomic_16bit_split_k"), packedAtomic ? 1 : 0)
+                << entry.text("instance_id");
+            if(wgrad::implicitAdmits(problem, *geometry, instance))
+            {
+                atomic += packedAtomic ? 1 : 0;
+                twoStageKept += instance.twoStage ? 1 : 0;
+            }
         }
     }
-    EXPECT_GT(refused, 0U) << "no single-stage split-K instance served a golden problem";
+    EXPECT_GT(atomic, 0U) << "no single-stage split-K instance served a golden problem";
     EXPECT_GT(twoStageKept, 0U) << "no two-stage instance served a golden problem";
+}
+
+// A KDP that misstates atomic_16bit_split_k would let a packed-atomic instance past a knob pin
+// of 0 (or drop a two-stage one), so parseAotInstance refuses any disagreement.
+TEST(TestGfx950ConvWgradGeometry, MisstatedAtomic16BitKnobIsRefused)
+{
+    for(const bool atomicInstance : {true, false})
+    {
+        const auto& implicit = catalog::firstEntry("fp16", [&](const catalog::Entry& e) {
+            return e.integer("kernel_family") == 0
+                   && e.integer("atomic_16bit_split_k") == (atomicInstance ? 1 : 0);
+        });
+        ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{implicit.fields}));
+        auto fields = implicit.fields;
+        fields["atomic_16bit_split_k"] = int64_t{atomicInstance ? 0 : 1};
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << atomicInstance;
+        fields["atomic_16bit_split_k"] = int64_t{2};
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << atomicInstance;
+        fields.erase("atomic_16bit_split_k");
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << atomicInstance;
+    }
 }
 
 TEST(TestGfx950ConvWgradGeometry, GridWithMoreThan32BitWorkItemsAlongXIsRefused)
@@ -216,7 +243,8 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
                                                     "vector_size_a",
                                                     "vector_size_b",
                                                     "vector_size_c",
-                                                    "grouped"};
+                                                    "grouped",
+                                                    "atomic_16bit_split_k"};
     const std::vector<std::string> tiledRequired{
         "dtype",     "layout",   "wave_size",  "kernel_family", "direct_variant", "filter_h",
         "filter_w",  "stride_h", "stride_w",   "pad_h",         "pad_w",          "cpg",
@@ -344,7 +372,7 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
     for(const auto& row : vectors::servedMatrix())
     {
         const auto problem = catalog::toProblem(row.problem);
-        const auto plan = wgrad::instancePlan(problem, *tiled.instance, true);
+        const auto plan = wgrad::instancePlan(problem, *tiled.instance);
         if(!plan)
         {
             continue;
@@ -372,21 +400,11 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
     for(const auto& row : vectors::servedMatrix())
     {
         const auto problem = catalog::toProblem(row.problem);
-        if(const auto plan = wgrad::instancePlan(problem, *dw16.instance, true))
+        if(const auto plan = wgrad::instancePlan(problem, *dw16.instance))
         {
             EXPECT_EQ(plan->steps.size(), 1U) << describe(problem);
             EXPECT_EQ(wgrad::helperExtras(problem, *dw16.instance).second, 0);
         }
-    }
-}
-
-TEST(TestGfx950ConvWgradGeometry, The16BitAtomicOptOutAcceptsOnlyUnsetOrOne)
-{
-    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(""), std::optional<bool>(true));
-    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed("1"), std::optional<bool>(false));
-    for(const auto* malformed : {"0", "true", "yes", "2", " 1"})
-    {
-        EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(malformed), std::nullopt) << malformed;
     }
 }
 
@@ -401,6 +419,8 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideAutoOneOrMoreIsRefused)
     {
         auto fields = implicit.fields;
         fields["split_k"] = splitK;
+        // The opt-out's knob follows split_k (a single-stage split > 1 is the packed atomic).
+        fields["atomic_16bit_split_k"] = int64_t{splitK > 1 ? 1 : 0};
         EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
     }
     for(const int64_t splitK : {int64_t{0}, int64_t{-2}, int64_t{-64}})
@@ -455,7 +475,7 @@ TEST(TestGfx950ConvWgradGeometry, TwoStageWorkspacePastTheI32KernargIsRefused)
     EXPECT_FALSE(wgrad::wgradWorkspaceBytes(1, replicas, 4096, int64_t{4096} * 9));
     EXPECT_FALSE(wgrad::implicitTwoStagePlan(
         wide, *wideGeometry, instance, {1, 1, 2}, instance.warpM * instance.warpN * 64, 2));
-    EXPECT_FALSE(wgrad::instancePlan(wide, *twoStage.instance, true));
+    EXPECT_FALSE(wgrad::instancePlan(wide, *twoStage.instance));
 
     // The same instance and degree on C=K=512 builds, its workspace exactly the formula's.
     const wgrad::Problem narrow{1, 7, 7, 512, 512, 3, 3, 1, 1, 1, 1, 1, 1, 1};
@@ -491,19 +511,19 @@ TEST(TestGfx950ConvWgradGeometry, PackedAtomicGateFailsClosed)
     const auto evenGeometry = wgrad::deriveGeometry(even);
     const auto oddGeometry = wgrad::deriveGeometry(odd);
     ASSERT_TRUE(evenGeometry && oddGeometry);
-    EXPECT_TRUE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
+    EXPECT_TRUE(wgrad::implicitAdmits(even, *evenGeometry, instance));
     instance.vectorSizeC = 0;
-    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
-    EXPECT_FALSE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance));
+    EXPECT_FALSE(wgrad::implicitAdmits(odd, *oddGeometry, instance));
     instance.vectorSizeC = 1;
-    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
+    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance));
     // A two-stage or unsplit instance never meets the packed atomic.
     instance.vectorSizeC = 0;
     instance.twoStage = true;
-    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance));
     instance.twoStage = false;
     instance.splitK = 1;
-    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance));
 }
 
 // helperExtras (which keys the fold helper) and directPlan (which sizes the workspace and
@@ -549,7 +569,7 @@ TEST(TestGfx950ConvWgradGeometry, PlainDirectWgradIsNotYetImplemented)
     for(const auto& row : vectors::servedMatrix())
     {
         const auto problem = catalog::toProblem(row.problem);
-        EXPECT_FALSE(wgrad::instancePlan(problem, instance, true)) << describe(problem);
+        EXPECT_FALSE(wgrad::instancePlan(problem, instance)) << describe(problem);
     }
 }
 

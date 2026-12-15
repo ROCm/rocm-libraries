@@ -1103,7 +1103,8 @@ def wgrad_uses_packed_16bit_atomic(identity) -> bool:
     (``split_k > 1``) and an fp16 or bf16 dW. The one predicate behind the
     ``allow_16bit_atomic_split_k`` opt-out, read by the dispatcher
     (``dispatch.grouped_convolution._admits``) and the AOT adapter
-    (``_implicit_plan``); the provider's C++ ``implicitAdmits`` mirrors it."""
+    (``_implicit_plan``); the provider's C++ ``usesPacked16BitAtomic`` mirrors
+    it, and its KDPs state it per kernel as the ``atomic_16bit_split_k`` knob."""
     return (
         identity.split_k > 1
         and not identity.two_stage

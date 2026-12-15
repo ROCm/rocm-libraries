@@ -17,9 +17,9 @@ helpers they pull in, as the IngestorGenerator wgrad tools package them:
   values follow;
 * ``gfx950_conv_wgrad_aot_problem_for_request`` and
   ``supports_gfx950_conv_wgrad_aot_problem`` are the graph contract;
-* ``allow_16bit_atomic_split_k=False`` (the provider's
-  ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``) refuses exactly the single-stage
-  split-K instances that would otherwise serve.
+* ``allow_16bit_atomic_split_k=False`` (the provider's ``atomic_16bit_split_k=0``
+  knob pin) refuses exactly the single-stage split-K instances that would
+  otherwise serve.
 """
 
 from __future__ import annotations

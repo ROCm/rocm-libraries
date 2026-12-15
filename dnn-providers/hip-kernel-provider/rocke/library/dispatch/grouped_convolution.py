@@ -313,9 +313,9 @@ class ConvGroupedRequest(OperatorRequest):
     # instances, which reduce through the packed 16-bit atomic (every catalog
     # dtype is fp16 or bf16). False refuses them and only them: two-stage
     # instances still split, through their fp32 workspace. The provider
-    # engine's ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1 is this setting at its
-    # entry point (ConvWgradAotGeometry.hpp's instancePlan takes it as an
-    # argument); here it is part of the request, never read from the process.
+    # engine states the same setting as its atomic_16bit_split_k knob (an
+    # engine config pinning it to 0 drops the same instances); here it is part
+    # of the request, never read from the process.
     allow_16bit_atomic_split_k: bool = True
 
     def __post_init__(self) -> None:

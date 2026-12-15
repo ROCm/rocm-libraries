@@ -219,3 +219,31 @@ def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     for path in written:
         assert tool.stabilize_ids(path) > 0
         assert path.read_text() == (_BUNDLE / path.name).read_text(), path.name
+
+
+def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
+    """``atomic_16bit_split_k`` is the engine's 16-bit atomic opt-out: a UED knob,
+    matcher-only (no builder reads it), 1 on exactly the single-stage split-K
+    implicit-GEMM instances, so pinning it to 0 drops those and keeps the
+    two-stage ones."""
+    field = tool.ATOMIC_16BIT_FIELD
+    ued = json.loads((_BUNDLE / "gfx950_conv_wgrad_aot.ued.json").read_text())
+    assert field in ued["knobs"]
+    assert field in tool.engine_knobs()
+    defaults = _kmd_defaults()
+    assert defaults[field] == 0
+    for path in _kdps():
+        contract = json.loads(path.read_text())["provenance"]["specialization_contract"]
+        assert field in contract["consumers"][0]["matcher_only_fields"], path.name
+    marked = collections.Counter()
+    for path, kernel in _kernels():
+        metadata = dict(defaults, **kernel["metadata"])
+        assert field not in kernel["kernel_source"]["spec"], kernel["name"]
+        expected = int(
+            metadata["kernel_family"] == 0
+            and metadata["split_k"] > 1
+            and not metadata["two_stage"]
+        )
+        assert metadata[field] == expected, (path.name, kernel["name"])
+        marked[(metadata[field], metadata["two_stage"])] += 1
+    assert marked[(1, 0)] > 0 and marked[(0, 1)] > 0, marked
