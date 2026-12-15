@@ -33,8 +33,10 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -75,16 +77,29 @@ namespace
         return hipsparseBfloat16::bfloat16_to_float(v);
     }
 
+    void delay_stream(void*)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
     // A = B = diag(1, 2), alpha = 2, C pre-filled with 1 and beta = 0.5:
     // C' = 2 * diag(1, 4) + 0.5 * C = diag(2.5, 8.5), exact in 16 bits.
+    // In device pointer mode, beta only becomes 0.5 in stream order, after a delay: a host
+    // read of beta at call time sees 0 and gives diag(2, 8).
     template <typename T>
     void check_spgemm_copy(hipDataType type, hipsparsePointerMode_t mode)
     {
+        hipStream_t stream = nullptr;
+        ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+        std::unique_ptr<std::remove_pointer_t<hipStream_t>, decltype(&hipStreamDestroy)>
+            stream_guard(stream, &hipStreamDestroy);
+
         hipsparseHandle_t handle = nullptr;
         ASSERT_EQ(hipsparseCreate(&handle), HIPSPARSE_STATUS_SUCCESS);
         std::unique_ptr<std::remove_pointer_t<hipsparseHandle_t>, decltype(&hipsparseDestroy)>
             handle_guard(handle, &hipsparseDestroy);
         ASSERT_EQ(hipsparseSetPointerMode(handle, mode), HIPSPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(hipsparseSetStream(handle, stream), HIPSPARSE_STATUS_SUCCESS);
 
         const device_ptr dptr = device_copy(std::vector<int32_t>{0, 1, 2});
         const device_ptr dind = device_copy(std::vector<int32_t>{0, 1});
@@ -169,8 +184,18 @@ namespace
         ASSERT_EQ(hipsparseCsrSetPointers(C, cptr.get(), cind.get(), cval.get()),
                   HIPSPARSE_STATUS_SUCCESS);
 
+        if(mode == HIPSPARSE_POINTER_MODE_DEVICE)
+        {
+            static const T zero(0.0f), late_beta(0.5f);
+            T*             dbeta = static_cast<T*>(dscalars.get()) + 1;
+            ASSERT_EQ(hipMemcpy(dbeta, &zero, sizeof(T), hipMemcpyHostToDevice), hipSuccess);
+            ASSERT_EQ(hipLaunchHostFunc(stream, delay_stream, nullptr), hipSuccess);
+            ASSERT_EQ(hipMemcpyAsync(dbeta, &late_beta, sizeof(T), hipMemcpyHostToDevice, stream),
+                      hipSuccess);
+        }
         ASSERT_EQ(hipsparseSpGEMM_copy(handle, op, op, alpha, A, A, beta, C, type, alg, descr),
                   HIPSPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
         std::vector<T> result(2);
         ASSERT_EQ(hipMemcpy(result.data(), cval.get(), sizeof(T) * 2, hipMemcpyDeviceToHost),
                   hipSuccess);
@@ -179,22 +204,27 @@ namespace
     }
 }
 
-TEST(spgemm_copy_16bit, f16_host_pointer_mode)
+// The pre_checkin prefix is the name CI selects: TheRock matches pre_checkin/* and Jenkins
+// matches *checkin*.
+class spgemm_copy_16bit : public testing::TestWithParam<int>
 {
-    check_spgemm_copy<hipsparseFloat16>(HIP_R_16F, HIPSPARSE_POINTER_MODE_HOST);
+};
+
+TEST_P(spgemm_copy_16bit, f16_and_bf16_in_host_and_device_pointer_mode)
+{
+    for(const auto mode : {HIPSPARSE_POINTER_MODE_HOST, HIPSPARSE_POINTER_MODE_DEVICE})
+    {
+        SCOPED_TRACE(mode == HIPSPARSE_POINTER_MODE_HOST ? "host pointer mode"
+                                                         : "device pointer mode");
+        {
+            SCOPED_TRACE("f16");
+            check_spgemm_copy<hipsparseFloat16>(HIP_R_16F, mode);
+        }
+        {
+            SCOPED_TRACE("bf16");
+            check_spgemm_copy<hipsparseBfloat16>(HIP_R_16BF, mode);
+        }
+    }
 }
 
-TEST(spgemm_copy_16bit, f16_device_pointer_mode)
-{
-    check_spgemm_copy<hipsparseFloat16>(HIP_R_16F, HIPSPARSE_POINTER_MODE_DEVICE);
-}
-
-TEST(spgemm_copy_16bit, bf16_host_pointer_mode)
-{
-    check_spgemm_copy<hipsparseBfloat16>(HIP_R_16BF, HIPSPARSE_POINTER_MODE_HOST);
-}
-
-TEST(spgemm_copy_16bit, bf16_device_pointer_mode)
-{
-    check_spgemm_copy<hipsparseBfloat16>(HIP_R_16BF, HIPSPARSE_POINTER_MODE_DEVICE);
-}
+INSTANTIATE_TEST_SUITE_P(pre_checkin, spgemm_copy_16bit, testing::Values(0));
