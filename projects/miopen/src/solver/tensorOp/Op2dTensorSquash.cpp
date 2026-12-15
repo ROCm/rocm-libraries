@@ -44,6 +44,9 @@ bool Op2dTensorSquash::IsApplicable([[maybe_unused]] const ExecutionContext& con
     const auto& bTensorDesc = problem.GetBTensorDesc();
     const auto& cTensorDesc = problem.GetCTensorDesc();
 
+    if(cTensorDesc.GetType() == miopenBFloat16)
+        return false; // BF16 falls through to Op3dTensorGeneric for FP32 arithmetic.
+
     const auto& alens = aTensorDesc.GetLengths();
     const auto& blens = bTensorDesc.GetLengths();
     const auto& clens = cTensorDesc.GetLengths();

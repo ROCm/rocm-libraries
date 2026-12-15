@@ -40,6 +40,9 @@ namespace tensorOp {
 bool Op4dTensorGeneric::IsApplicable([[maybe_unused]] const ExecutionContext& context,
                                      const miopen::tensorOp::ProblemDescription& problem) const
 {
+    if(problem.GetCTensorDesc().GetType() == miopenBFloat16)
+        return false;
+
     const auto& aTensorDesc = problem.GetATensorDesc();
     const auto& alens       = aTensorDesc.GetLengths();
     auto asize              = alens.size();
