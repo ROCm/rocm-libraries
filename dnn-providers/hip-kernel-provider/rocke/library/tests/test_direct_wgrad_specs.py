@@ -429,8 +429,28 @@ def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
         check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)
 
 
+def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    # a 1x1 conv with K = C = 3 has 9 dW elements: the fold's last quad would
+    # store past dW and read past the scratch
+    for n_el in (9, 10, 11):
+        with pytest.raises(ValueError, match="multiple of 4"):
+            check_wgrad_slab_fold_launch(2, 2, n_el, 4 * 2 * n_el)
+    check_wgrad_slab_fold_launch(2, 2, 12, 4 * 2 * 12)
+    # the scratch size is an i32 kernarg
+    n_el = 1 << 20
+    with pytest.raises(ValueError, match="2 GiB"):
+        check_wgrad_slab_fold_launch(512, 512, n_el, 4 * 512 * n_el)
+    check_wgrad_slab_fold_launch(511, 511, n_el, 4 * 511 * n_el)
+    # a caller's scratch past the i32 range cannot wrap the A_bytes kernarg
+    with pytest.raises(ValueError, match="A_bytes=2147483648"):
+        check_wgrad_slab_fold_launch(2, 2, 12, 1 << 31)
+    check_wgrad_slab_fold_launch(2, 2, 12, (1 << 31) - 4)
+
+
 def test_reserved_parity_indices_are_refusals(monkeypatch):
-    """Parity configs 433..449 and 464..526 of conv_direct_grouped_emit.py are
+    """Parity configs 433..449, 464..496 and 506..526 of conv_direct_grouped_emit.py are
     held for sibling changes: the emitter refuses them with ValueError (a builder-style
     refusal the gates accept), not the "unknown config" exit that ends the
     family, so the fold block shapes from 450 stay reachable."""
@@ -454,9 +474,12 @@ def test_reserved_parity_indices_are_refusals(monkeypatch):
     assert emit._spec(450)[0] == "dw_wgrad_fold"
     assert emit._DW_ADIR_CFG_BASE == 461
     assert emit._spec(461)[0] == "dw_wgrad_mfma"
-    # 464..526 belong to other open changes to the emitter: refused too, so the
-    # flex helper block from 527 stays reachable.
-    for idx in (464, 526):
+    # 464..496 and 506..526 belong to other open changes to the emitter: refused
+    # too, so this change's pp_sched block (497..505) and the flex helper block
+    # from 527 stay reachable.
+    assert emit._WGRAD_PPS_CFG_BASE == 497
+    assert emit._spec(497)[0] == "wgrad_tiled"
+    for idx in (464, 496, 506, 526):
         with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
             emit._spec(idx)
     assert emit._spec(527) is not None

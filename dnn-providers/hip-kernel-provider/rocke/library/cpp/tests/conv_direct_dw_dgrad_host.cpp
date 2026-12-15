@@ -1418,6 +1418,57 @@ static void test_wgrad_tiled_geometry(void)
           reason);
 }
 
+/* pp_sched needs the ping-pong; pk16 sums its splits in fp16, so at most 64
+ * of them (Python's texts). */
+static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+    s.problem = dense_problem(16, 32, 64, 64);
+    s.rows_per_seg = 12;
+    s.pp_sched = true;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled accepted pp_sched without the ping-pong");
+    CHECK(strcmp(reason, "pp_sched needs the ping-pong") == 0,
+          "wgrad_tiled pp_sched reason: %s",
+          reason);
+    s.pingpong = true;
+    reason[0] = '\0';
+    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled pp_sched with the ping-pong refused: %s",
+          reason);
+
+    const int heights[2] = {96, 99};
+    const int want_splits[2] = {64, 66};
+    for(int i = 0; i < 2; ++i)
+    {
+        rocke_direct_wgrad_tiled_spec_t k = rocke_direct_wgrad_tiled_spec_default();
+        k.problem = dense_problem(heights[i], 32, 64, 64);
+        k.problem.KH = 3;
+        k.problem.KW = 3;
+        k.problem.PAD = 1;
+        k.problem.dtype = "fp16";
+        k.pk16 = true;
+        k.rows_per_seg = 3;
+        int splits = rocke_direct_wgrad_tiled_n_splits(&k);
+        CHECK(splits == want_splits[i], "wgrad_tiled pk16 H=%d: %d splits", heights[i], splits);
+        reason[0] = '\0';
+        bool ok = rocke_direct_wgrad_tiled_is_valid_spec(&k, "gfx950", reason, sizeof(reason));
+        if(splits <= 64)
+        {
+            CHECK(ok, "wgrad_tiled pk16 at %d splits refused: %s", splits, reason);
+        }
+        else
+        {
+            CHECK(!ok, "wgrad_tiled pk16 accepted %d splits", splits);
+            CHECK(strcmp(reason, "pk16 sums its splits in fp16: at most 64") == 0,
+                  "wgrad_tiled pk16 reason: %s",
+                  reason);
+        }
+    }
+}
+
 /* Every validator whose builder keeps a channel total in an int refuses
  * groups * cpg or groups * kpg past INT32_MAX first, with Python's
  * channel_totals_reason text (test_conv_direct_grouped_backend_parity.py pins
@@ -1881,6 +1932,7 @@ int main(void)
     test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
+    test_wgrad_tiled_pp_sched_and_pk16_cap();
     test_total_channels_past_i32();
     test_ceil_floor_div();
     test_problem_output_extents();

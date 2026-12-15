@@ -2153,10 +2153,10 @@ in fp32.
 
 | Spec | Serves | Output |
 |---|---|---|
-| `DirectWgradTiledSpec` | dense and grouped, stride 1, `cpg`/`kpg` multiples of 8 | `global_atomic_add` into a zeroed fp32 `dW[K, KH, KW, cpg]` |
+| `DirectWgradTiledSpec` | dense and grouped, stride 1, `cpg` a multiple of 8 and `kpg` a multiple of 4 (3x3, 5x5, 1xN / Nx1 filters); the grouped gather takes `kpg` 8 or 16 | `global_atomic_add` into a zeroed fp32 `dW[K, KH, KW, cpg]`; with `one_split` / `dw16` / `pk16` / `slab` the 16-bit dW directly (see below) |
 | `DwWgradLdsSpec` | depthwise, `C % 8 == 0`, 3x3 to 7x7 (`lane_ch` 8, 4 or 2 channels per lane so the filter's accumulators fit), stride 1/2 | partial slots `ws[part][tap][c]` |
 | `DwWgradColsSpec` | depthwise, `C <= 8` (stem layers), any filter | partial slots `ws[part][tap][c]` |
-| `WgradGatherSpec` | dense, small `C` (`KW * C <= 96`), any stride | partial slots `ws[part][(r, s, c)][k]` |
+| `WgradGatherSpec` | dense, small `C` (`KW * C <= 96`), any stride; with `grouped=True` grouped layers with `cpg = kpg` in 8 / 16, any stride | partial slots `ws[part][(r, s, c)][k]` |
 | `DwWgradMfmaSpec` | depthwise, `C % 8 == 0`, any filter, stride 1 or 2 (stride 2 as four phased stride-1 sub-problems) | partial slots `ws[part][tap][c]` |
 | `GroupedWgradMfmaSpec` | grouped, `cpg = kpg` in (4, 8), stride 1 | partial slots `ws[part][(r, s, c)][k]` |
 | `DwWgradFoldSpec` | the fold after a partial-slot pass | `dW` written whole (no zeroing) |
@@ -2186,6 +2186,31 @@ in fp32.
   barrier skips the LDS wait (each MFMA waits for its own fragment); one extra
   row buffer (`n_buffers = prefetch + 2`) keeps the refill clear of reads still
   in flight. Each segment starts staggered and ends realigned.
+- **16-bit dW and tiled knobs.** The base tiled kernel adds into an fp32 dW
+  that the caller zeroes and casts afterwards. Four epilogue modes remove
+  those passes: `one_split` (one block per channel tile walks every segment, so
+  the epilogue stores instead of adding; for small images with a large
+  `C x K`), `one_split` + `dw16` (the store is in the activation dtype, one
+  launch), `pk16` (atomic tiles add packed 16-bit pairs into the 16-bit dW,
+  after a zero-fill), and `slab` (block `split` stores its fp32 tile into
+  slab `split` of an `[n_splits][dW]` scratch that `WgradSlabFoldSpec`
+  sums into the 16-bit dW, so no zero-fill and no cast). `pk16` sums every
+  split's partial in fp16, so it is refused above 64 splits. A 16-bit dW
+  binds through the direct wgrad signature
+  (`conv_direct_args_signature(..., direction="wgrad", dw16=True)`: `D` in the
+  activation dtype). Other knobs: `q_groups=4` and `pp_tight` (half ping-pong), `pp_sched`
+  (schedule fences keep the ping-pong's next-row DMA setup inside the memory
+  phase, and a row's DMA addresses are all formed before its first DMA),
+  `row_tail` (auto launch
+  runs whole unrolled blocks plus a tail of row tests instead of rounding `H`
+  up), 16x16 wave tiles for 5x5, `gpack` (small groups: each wave owns a whole
+  group), `unfold_n` above 4 for a 1xN layer run as its Nx1 exchanged view, and
+  `l64` (segments address dY / X through descriptors rebased to their first
+  image, so one launch covers a batch past the 2^31-byte buffer range).
+- **Gather, grouped.** `grouped=True` stages only the X channels of the
+  block's groups (a block owns whole groups of `cpg = kpg` in 8 / 16); the
+  MFMA's cross-group products are computed and dropped by the epilogue.
+  Output is the same partial slots plus `DwWgradFoldSpec`.
 - **gfx950 depthwise wgrad knobs.** `xcd_pair` (`DwWgradLdsSpec`,
   `DwWgradMfmaSpec`; tag `xcdp`) re-keys the sibling channel tiles of one
   partition onto one XCD when `C` is not a multiple of the channel tile, so
@@ -2239,16 +2264,22 @@ in fp32.
 C++ engine twins: `rocke_build_direct_wgrad_tiled` (`library/cpp/instances/common/conv_direct_wgrad_tiled.cpp`,
 also `rocke_direct_wgrad_pick_swizzle`), `rocke_build_dw_wgrad_{fold,cols,lds}`
 (`conv_direct_dw_wgrad.cpp`), `rocke_build_direct_wgrad_gather`
-(`conv_direct_wgrad_gather.cpp`), `rocke_build_dw_wgrad_mfma`
+(`conv_direct_wgrad_gather.cpp`), `rocke_build_wgrad_slab_fold` (the slab fold, in `conv_direct_wgrad_tiled.cpp`), `rocke_build_dw_wgrad_mfma`
 (`conv_direct_dw_wgrad_mfma.cpp`), `rocke_build_grouped_wgrad_mfma`
 (`conv_direct_grouped_wgrad_mfma.cpp`); byte-identity gated by
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (configs 114+; auto
-launch 359+; single-group ping-pong 364+), Python IR golden
+launch 359+; single-group ping-pong 364+; tiled knobs, slab fold and grouped
+gather 371+; `pp_sched` and the `pk16` split cap 480+), Python IR golden
 `conv_direct_wgrad/*` in `library/tests/test_conv_ir_golden.py`.
 On-GPU numeric coverage: `TestDirectWgradAotKernelsCorrectness` in
 `library/tests/test_direct_conv_correctness.py` (built on the cache probe,
 launched on other shapes); the two-step plans:
-`library/tests/test_direct_kernel_cache.py`.
+`library/tests/test_direct_kernel_cache.py`. The tiled knobs and the grouped
+gather have `library/tests/test_direct_wgrad_tiled_gather.py` (CPU: label
+counts, kept-set tables, job round trip, kernel builds, `dw16` signature,
+launch plans, refusals, the 1xN routes; GPU, gfx950 runner lane: atomic, `dw16`, `pk16`, slab + fold, `l64`,
+grouped and dense gather against a float64 reference). On gfx950 (fp16 /
+bf16) the direct AOT grid serves these variants per layer cell.
 
 ### gfx1250 WMMA and depthwise VALU direct wgrad
 

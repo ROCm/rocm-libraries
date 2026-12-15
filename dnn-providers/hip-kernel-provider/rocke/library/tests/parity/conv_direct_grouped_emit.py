@@ -35,8 +35,11 @@
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
 # knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, indices
 # 433..449 are reserved for sibling changes, from index 450 the
-# DwWgradFoldSpec block shapes, and from index 461 the DwWgradMfmaSpec adir
-# form), builds the kernel via the matching
+# DwWgradFoldSpec block shapes, from index 461 the DwWgradMfmaSpec adir
+# form, indices 464..496 are reserved for sibling changes, from index 497 the
+# tiled wgrad pp_sched and pk16 split cap configs, indices 506..526 are
+# reserved for sibling changes, and from index 527 the helpers of the flex
+# kernels), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2993,7 +2996,7 @@ def _wgrad_sk_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 433..449 and 464..526 belong to sibling changes to this emitter. Until
+# Indices 433..449, 464..496 and 506..526 belong to sibling changes to this emitter. Until
 # they land both engines refuse them (a ValueError here, a builder refusal in the
 # C twin; not the "unknown config" that ends the family), so the configs past
 # them stay reachable.
@@ -3079,6 +3082,56 @@ def _dw_adir_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
+# Tiled wgrad pp_sched and the pk16 split cap, indices 497..505: pp_sched on
+# the two-group ping-pong (slab, auto launch with the row tail) and on the
+# ping-pong in halves, pk16 at exactly 64 splits, the q_groups 2 epilogue with
+# dw16 / pk16, pk16 at kpg % 8 == 4 and slab with column padding; then
+# pp_sched without the ping-pong and pk16 over 66 splits, which both engines
+# must reject. Follows the indices reserved for sibling changes (427..496, bar the adir block).
+# ---------------------------------------------------------------------------
+_WGRAD_PPS_CFG_BASE = 497
+#: First index past the tiled wgrad pp_sched block (497..505).
+_WGRAD_PPS_END = 506
+
+
+def _wgrad_pps_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_PPS_CFG_BASE + idx``, or None."""
+    ts = DirectWgradTiledSpec
+    q2 = dict(q_groups=2, pingpong=True, waves_k=2, wave_k16=1, prefetch=3)
+    auto = dict(row_tail=True, rows_per_seg=0)
+    table = {
+        0: ts(
+            problem=_wp(H=13, dtype="fp16"),
+            pp_sched=True,
+            slab=True,
+            target_blocks=64,
+            **q2,
+            **auto,
+        ),
+        1: ts(problem=_wp(), pingpong=True, pp_sched=True, slab=True, rows_per_seg=12),
+        2: ts(problem=_wp(H=96, dtype="fp16"), pk16=True, rows_per_seg=3),
+        3: ts(problem=_wp(H=13), one_split=True, dw16=True, **q2, **auto),
+        4: ts(
+            problem=_wp(H=13, dtype="fp16"), pk16=True, target_blocks=64, **q2, **auto
+        ),
+        5: ts(problem=_wp(kpg=36, dtype="fp16"), pk16=True, rows_per_seg=12),
+        6: ts(
+            problem=_wp(W=30, pad_w=0, dtype="fp16"),
+            slab=True,
+            rows_per_seg=15,
+            row_unroll=3,
+        ),
+        # Must reject: pp_sched without the ping-pong; pk16 over 66 splits.
+        7: ts(problem=_wp(), pp_sched=True, rows_per_seg=12),
+        8: ts(problem=_wp(H=99, dtype="fp16"), pk16=True, rows_per_seg=3),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("wgrad_tiled", sel, "gfx950")
+
+
+# ---------------------------------------------------------------------------
 # The helpers of the gfx950 flex kernels (conv_direct_fwd_flex_mfma), indices
 # 527..534: the tiled runtime-channel weight transpose of the dgrad flex tiles
 # (fp16 3x3 with partial k / c tiles, bf16 2x2 over two groups), the split-C
@@ -3126,6 +3179,13 @@ def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
     if idx >= _FLEX_HELPER_CFG_BASE:
         sel = _flex_helper_spec(idx - _FLEX_HELPER_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _WGRAD_PPS_END:
+        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _WGRAD_PPS_CFG_BASE:
+        sel = _wgrad_pps_spec(idx - _WGRAD_PPS_CFG_BASE)
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
