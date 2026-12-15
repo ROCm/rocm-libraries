@@ -128,6 +128,25 @@ def _scan_spec(req: OperatorRequest) -> KdaChunkScanSpec:
     )
 
 
+def _scan_validator(spec: KdaChunkScanSpec, arch: str) -> Tuple[bool, str]:
+    """A scan is selectable only if the tile builder that feeds it is too.
+
+    The scan validates the staging copies and the state partition; the tile
+    builder additionally validates the grouped cumulative sum, whose row-group
+    rules the scan has no equivalent of. ``head_k=32`` and ``96`` pass the scan
+    alone and leave the split pair unlaunchable, so admit neither half there.
+    """
+    ok, why = is_valid_scan_spec(spec, arch=arch)
+    if not ok:
+        return False, why
+    prep = KdaChunkPrepSpec(
+        head_k=spec.head_k, head_v=spec.head_v, dtype=spec.dtype, tile=spec.tile
+    )
+    ok, why = is_valid_spec(prep, arch=arch)
+    if not ok:
+        return False, f"tile builder for this scan is unbuildable: {why}"
+    return True, "ok"
+
 
 def _make_candidate(
     *,
@@ -303,7 +322,7 @@ def _scan_candidate() -> KernelCandidate:
             supports_features=_STATE_FEATURES,
         ),
         spec_for=_scan_spec,
-        validator=is_valid_scan_spec,
+        validator=_scan_validator,
         builder=build_kda_chunk_scan,
         grid_for=_scan_grid,
         signature_for=kda_chunk_scan_signature,
