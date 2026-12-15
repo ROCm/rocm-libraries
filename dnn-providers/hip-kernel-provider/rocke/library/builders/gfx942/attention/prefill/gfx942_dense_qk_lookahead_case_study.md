@@ -769,10 +769,11 @@ one. Both kernels were
 checked against an FP32 PyTorch SDPA causal GQA reference from the same bf16
 inputs and had the same maximum absolute error at every shape (8.06e-3 to
 1.02e-2). The gfx942 dense numeric suite
-(`library/tests/test_attention_dense_gfx942_numeric.py`, 389 tests collected at
-this head; full-file gfx942 re-run pending after the earlier 353-test pass and
-targeted gfx942 runs of the added `xcd_local` and `qk_lookahead` cases) covers
-both levers.
+(`library/tests/test_attention_dense_gfx942_numeric.py`) covers both levers: all
+393 tests of the file passed on gfx942 at commit
+`25fc07a33e632736b66e8ee43216103fd48746c9` (0 failed, 0 skipped; the earlier
+353-test figure predates the `xcd_local` bit-identity, NaN-guarded K/V tail and
+other-decode `qk_lookahead` tests added in review).
 
 ### Benchmark environment and provenance (earlier AITER measurement)
 
