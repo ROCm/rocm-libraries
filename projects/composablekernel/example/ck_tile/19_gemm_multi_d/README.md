@@ -55,8 +55,8 @@ This will result in an executable `build/bin/tile_example_gemm_multi_d_fp16`
 
 [`gemm_bias_relu.hpp`](gemm_bias_relu.hpp) computes
 `Y[m,n] = BF16_RNE(max(0, dot(X[m,:], W[n,:]) + bias[n]))` in one kernel.
-All buffers are contiguous BF16. The column-major view of `W` needs no transpose
-or packing. Pass the `N`-element bias as the only row-major D with stride zero.
+All buffers are contiguous BF16. By default the column-major view of `W` needs
+no transpose or packing. Pass the `N`-element bias as the only row-major D with stride zero.
 
 The default CShuffle applies D after converting the accumulator to the shuffle
 type, normally the output type. `CShuffleEpilogue<Problem, CShuffleRowBroadcast>`
@@ -73,11 +73,28 @@ cmake --build . --target tile_example_gemm_bias_relu test_gemm_bias_relu_bf16
 ./bin/test_gemm_bias_relu_bf16
 ./bin/tile_example_gemm_bias_relu -m=1152 -n=12288 -k=256
 ./bin/tile_example_gemm_bias_relu -m=131 -n=264 -k=136
+# gfx950 only: pack W once, then reuse it for all warmups and timed launches
+./bin/tile_example_gemm_bias_relu -m=1152 -n=12288 -k=256 --prepack-w
 ```
 
 The example checks every output bit against a host FP32 reference. Use `-v=0`
-to time just the kernel without running validation. Partial tiles are supported;
+to skip validation. With raw W (`-prepack_w=0`), partial tiles are supported;
 `N` and `K` must be multiples of eight for vectorized memory access.
+
+`--prepack-w` (alias `-prepack_w=1`) selects the double-buffered weight
+preshuffle V2 pipeline. It requires gfx950, positive `M`, `N`, `K` divisible
+by 64, 128, 64 respectively, and buffers smaller than 2 GiB. Unsupported
+requests fail before packing; the example never treats packed W as raw.
+Both paths use the same FP32 bias and ReLU epilogue. GEMM timing excludes
+allocation, transfers and the one-time host shuffle, which is reported separately.
+
+For reuse across inputs, view contiguous `W[N,K]` as `B[K,N]` with strides
+`{1,K}`. Apply `ck_tile::shuffle_b_v0<gemm_bias_relu::WeightLayout>(B)` once
+and upload the result. In the packed buffer `W[j,p]` is indexed as
+`[j/16, p/8, j%16, p%8]` in a contiguous `[N/16,K/8,16,8]` tensor.
+Pass that device pointer to `gemm_bias_relu::run<gemm_bias_relu::PackedKernel>`
+for each new X. Repack when W changes. If W changes frequently, compare the
+total cost with the default raw path.
 
 ### Arguments
 

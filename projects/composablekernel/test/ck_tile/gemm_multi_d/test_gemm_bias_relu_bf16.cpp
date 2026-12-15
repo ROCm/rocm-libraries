@@ -53,6 +53,76 @@ TEST(GemmBiasRelu, SingleTile) { check_bias_relu(2, 8, 64); }
 
 TEST(GemmBiasRelu, PartialTiles) { check_bias_relu(131, 264, 136); }
 
+TEST(GemmBiasRelu, PackedLayoutReuseAndRounding)
+{
+    if(!is_gfx95_supported())
+        GTEST_SKIP() << "Packed W requires gfx950";
+
+    constexpr int m = 128, n = 256, k = 256;
+    HostTensor<bf16_t> x({m, k}), w({k, n}, {1, k}), bias({n}), y({m, n});
+    for(int j = 0; j < n; ++j)
+    {
+        for(int p = 0; p < k; ++p)
+            w(p, j) = float_to_bf16(((7 * j + p) % 29 - 14) / 16.f);
+        w(0, j)     = float_to_bf16(1.f);
+        w(k - 1, j) = float_to_bf16(1.f / 512);
+        // Cancellation and both directions of a BF16 rounding tie.
+        const float b[] = {-1.f, 1.f / 512, 5.f / 512};
+        bias(j)         = float_to_bf16(b[j % 3]);
+    }
+
+    const auto packed = shuffle_b_v0<gemm_bias_relu::WeightLayout>(w);
+    for(int j = 0; j < n; ++j)
+        for(int p = 0; p < k; ++p)
+        {
+            const int offset = (((j / 16) * (k / 8) + p / 8) * 16 + j % 16) * 8 + p % 8;
+            ASSERT_EQ(bit_cast<uint16_t>(packed.data()[offset]), bit_cast<uint16_t>(w(p, j)));
+        }
+
+    DeviceMem dx(x.get_element_space_size_in_bytes()), dw(packed), db(bias),
+        dy(y.get_element_space_size_in_bytes());
+    // Reuse the same packed device buffer for two inputs covering all K positions.
+    for(int base : {0, m})
+    {
+        std::fill(x.begin(), x.end(), float_to_bf16(0.f));
+        for(int i = 0; i < m; ++i)
+            x(i, base + i) = float_to_bf16(1.f);
+        if(base == 0)
+            x(0, k - 1) = float_to_bf16(1.f);
+        dx.ToDevice(x.data());
+        gemm_bias_relu::run<gemm_bias_relu::PackedKernel>(dx.GetDeviceBuffer(),
+                                                          dw.GetDeviceBuffer(),
+                                                          db.GetDeviceBuffer(),
+                                                          dy.GetDeviceBuffer(),
+                                                          m,
+                                                          n,
+                                                          k);
+        dy.FromDevice(y.data());
+        for(int i = 0; i < m; ++i)
+            for(int j = 0; j < n; ++j)
+            {
+                const float dot = bf16_to_float(w(base + i, j)) + (base + i == 0 ? 1.f / 512 : 0.f);
+                const auto expected =
+                    float_to_bf16_rtn_raw(std::max(0.f, dot + bf16_to_float(bias(j))));
+                ASSERT_EQ(bit_cast<uint16_t>(y(i, j)), expected)
+                    << "base " << base << ", row " << i << ", column " << j;
+            }
+    }
+}
+
+TEST(GemmBiasRelu, RejectUnsupportedPackedShapes)
+{
+    const auto reject = [](int m, int n, int k) {
+        EXPECT_THROW(gemm_bias_relu::run<gemm_bias_relu::PackedKernel>(
+                         nullptr, nullptr, nullptr, nullptr, m, n, k),
+                     std::invalid_argument);
+    };
+    reject(65, 128, 256);
+    reject(64, 136, 256);
+    reject(64, 128, 264);
+    reject(64, 32768, 32768); // W reaches the 2 GiB buffer limit.
+}
+
 TEST(GemmBiasRelu, RejectNonBroadcastStride)
 {
     using Kernel    = gemm_bias_relu::Kernel;
