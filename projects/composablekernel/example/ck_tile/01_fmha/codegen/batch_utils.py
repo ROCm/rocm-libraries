@@ -16,28 +16,22 @@ _SPEC_RE = re.compile(
 )
 
 
-def _strip_arch_guard(lines: List[str]) -> Tuple[List[str], List[str], List[str]]:
-    """Separate leading #include lines, outer #if/#endif arch guard, and inner body."""
-    includes: List[str] = []
-    body: List[str] = []
-    guard_open: List[str] = []
-    guard_close: List[str] = []
+def _strip_arch_guard(lines: List[str]) -> Tuple[List[str], List[str], List[str], List[str]]:
+    """Separate preamble (everything through the last #include), outer #if/#endif arch guard, and inner body."""
+    last_inc = -1
+    for idx, line in enumerate(lines):
+        if line.strip().startswith("#include"):
+            last_inc = idx
 
-    i = 0
-    n = len(lines)
-    while i < n:
-        s = lines[i].strip()
-        if s.startswith("#include") or s.startswith("//") or s == "":
-            if s.startswith("#include"):
-                includes.append(lines[i])
-            i += 1
-            continue
-        break
-
-    # Check if the remaining block is wrapped in a single #if ... #endif arch guard
-    rem = lines[i:]
+    preamble = lines[: last_inc + 1] if last_inc >= 0 else []
+    rem = lines[last_inc + 1 :]
+    while rem and rem[0].strip() == "":
+        rem.pop(0)
     while rem and rem[-1].strip() == "":
         rem.pop()
+
+    guard_open: List[str] = []
+    guard_close: List[str] = []
     if (
         len(rem) >= 2
         and rem[0].strip().startswith("#if")
@@ -49,7 +43,7 @@ def _strip_arch_guard(lines: List[str]) -> Tuple[List[str], List[str], List[str]
     else:
         body = rem
 
-    return includes, guard_open, guard_close, body
+    return preamble, guard_open, guard_close, body
 
 
 def _wrap_sibling(idx: int, filename: str, body_lines: List[str]) -> str:
@@ -61,10 +55,10 @@ def _wrap_sibling(idx: int, filename: str, body_lines: List[str]) -> str:
 
     decls = code[: m.start()]
     func = code[m.start() :]
-    # Qualify `<trait,` or `<trait>` in the specialization signature with `sib_{idx}::trait`
-    func = re.sub(r"<\s*trait\s*([,>])", rf"<sib_{idx}::trait\1", func, count=1)
-    # Inject `using namespace sib_{idx};` right after the function's opening `{`
-    func = re.sub(r"(\)\s*\n?\s*\{)", rf"\1\n    using namespace sib_{idx};", func, count=1)
+    # Qualify `<trait,` / `<trait_0,` / `<trait>` in specialization signatures with `sib_{idx}::`
+    func = re.sub(r"<\s*(trait(?:_[0-9]+)?)\s*([,>])", rf"<sib_{idx}::\1\2", func)
+    # Inject `using namespace sib_{idx};` right after each specialization's opening `{`
+    func = re.sub(r"(\)\s*\n?\s*\{)", rf"\1\n    using namespace sib_{idx};", func)
     return (
         f"// === sibling {idx}: {filename} ===\n"
         f"namespace sib_{idx} {{\n{decls}\n}} // namespace sib_{idx}\n"
@@ -141,19 +135,15 @@ def combine_templates(chunk: Sequence, get_text: Callable) -> str:
     if len(chunk) == 1:
         return get_text(chunk[0])
 
-    all_includes: List[str] = []
-    seen_inc = set()
+    preamble: List[str] = []
     guard_open: List[str] = []
     guard_close: List[str] = []
     wrapped: List[str] = []
 
     for i, k in enumerate(chunk):
-        inc, g_open, g_close, body = _strip_arch_guard(get_text(k).splitlines())
-        for line in inc:
-            if line not in seen_inc:
-                seen_inc.add(line)
-                all_includes.append(line)
+        pre, g_open, g_close, body = _strip_arch_guard(get_text(k).splitlines())
         if i == 0:
+            preamble = pre
             guard_open = g_open
             guard_close = g_close
         wrapped.append(_wrap_sibling(i, k.filename, body))
@@ -161,7 +151,7 @@ def combine_templates(chunk: Sequence, get_text: Callable) -> str:
     parts = [
         "// SPDX-License-Identifier: MIT",
         "// Auto-generated batched FMHA TU",
-        *all_includes,
+        *preamble,
         "",
         *guard_open,
         *wrapped,
