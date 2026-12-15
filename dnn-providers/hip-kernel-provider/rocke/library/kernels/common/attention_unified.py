@@ -1095,6 +1095,50 @@ def _gfx950_d64_window_prefill(problem: "UnifiedAttentionProblem", arch: str) ->
     )
 
 
+# Query rows x query heads at or below which gfx950 single-batch D64 prefill
+# is too small to fill the device with the combo's 4-warp, 32-row CTAs.
+_GFX950_D64_SMALL_WORK = 1 << 15
+
+
+def _gfx950_d64_small_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx950 single-batch D64 GQA (4 to 16 query heads per KV head) prefill past
+    256 query tokens whose query rows times query heads stay at or below
+    ``_GFX950_D64_SMALL_WORK``. Shared scope of the two small-work rules below;
+    it does not read the combo predicate, which declines the windowed half."""
+    return (
+        arch == "gfx950"
+        and problem.num_seqs == 1
+        and problem.dtype in ("bf16", "fp16")
+        and not problem.use_fp8
+        and problem.softcap == 0
+        and problem.head_size == 64
+        and 4 <= problem.num_queries_per_kv <= 16
+        and problem.block_size in (16, 64)
+        and not _has_score_bias(problem)
+        and problem.max_seqlen_q > 256
+        and problem.max_seqlen_q * problem.num_query_heads <= _GFX950_D64_SMALL_WORK
+    )
+
+
+def _gfx950_d64_window_narrow(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """Small-work gfx950 single-batch D64 sliding-window prefill leaves the combo
+    for the narrow 16x16 path at two warps, the 64-key tile and waves_per_eu 4,
+    which is faster at every measured window, sink setting, sequence length and
+    head count in scope. Larger work keeps the combo."""
+    return problem.sliding_window > 0 and _gfx950_d64_small_prefill(problem, arch)
+
+
+def _gfx950_d64_sink_small(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """Small-work gfx950 single-batch D64 sink prefill without a window stays on
+    the combo at one warp, waves_per_eu 4 and no V double-buffer, which is faster
+    at every measured sequence length and head count in scope."""
+    return (
+        problem.use_sinks
+        and problem.sliding_window == 0
+        and _gfx950_d64_small_prefill(problem, arch)
+    )
+
+
 def _gfx950_d128_window_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     """gfx950 single-batch head_size-128 sliding-window prefill.
 
@@ -1599,7 +1643,9 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # (bit-exact). This
     # supersedes the older T=64 SW choice, which assumed num_warps=4 / no
     # combo and a much heavier prelude.
-    if _gfx950_d64_window_prefill(problem, arch):
+    if _gfx950_d64_window_prefill(problem, arch) or _gfx950_d64_window_narrow(
+        problem, arch
+    ):
         return 64
     if _enable_combo_2d(problem, arch) and problem.sliding_window > 0:
         return problem.block_size
@@ -1739,6 +1785,8 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         return 4
     if _gfx942_sink_prefill(problem, arch):
         return 4 if _gfx942_sink_ring(problem) else 2
+    if _gfx950_d64_window_narrow(problem, arch):
+        return 2
     route = _gfx942_4warp_route(problem, arch)
     if route is not None:
         # Cache-key discriminator only; the real launch (block=(256,1,1) /
@@ -1820,7 +1868,9 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # (V+A=173, LDS=24 KB). So when the small-tile cohort is active, force
         # nw=2 here, overriding the S>=2048 -> nw=4 rule. When the small-tile
         # gate is OFF this branch is byte-for-byte the prior behavior.
-        if problem.head_size == 64:
+        if _gfx950_d64_sink_small(problem, arch):
+            target = 1
+        elif problem.head_size == 64:
             target = 4
         elif _enable_softmax_mfma_interleave(problem, arch):
             # d128 softmax-MFMA-interleave cohort: widen to nw=4. The interleaved
@@ -2210,8 +2260,11 @@ def _select_2d_waves_per_eu(
     # before the combo wpe=4 rule because the single-batch geometry is
     # smaller-grid and prefers fewer waves. (The small-tile lever uses nw=2 + T=32
     # which is 2 WG/CU at wpe=2; wpe=2 is correct for that cohort too.)
-    if _gfx950_d64_window_prefill(problem, arch) or _gfx942_window_ring_prefill(
-        problem, arch
+    if (
+        _gfx950_d64_window_prefill(problem, arch)
+        or _gfx950_d64_window_narrow(problem, arch)
+        or _gfx950_d64_sink_small(problem, arch)
+        or _gfx942_window_ring_prefill(problem, arch)
     ):
         return 4
     if _gfx942_sink_prefill(problem, arch):
@@ -2368,6 +2421,8 @@ def _enable_single_batch_combo(problem: UnifiedAttentionProblem, arch: str) -> b
         return False
     if problem.softcap > 0:
         return False
+    if _gfx950_d64_window_narrow(problem, arch):
+        return False
     # FP8 K/V rides the combo through the sync-dequant loader (K/V land in LDS
     # at the working dtype), with no sliding window and no sinks.
     if problem.use_fp8 and (problem.sliding_window > 0 or problem.use_sinks):
@@ -2418,6 +2473,8 @@ def _enable_v_double_buffer(problem: UnifiedAttentionProblem, arch: str) -> bool
     if problem.use_fp8:
         return False
     if _enable_early_v_schedule(problem, arch):
+        return False
+    if _gfx950_d64_sink_small(problem, arch):
         return False
     # d128: vdbuf is a net drag (see docstring) -- OFF; the nw=2 / no-prefetch
     # path is the winner. This also auto-disables sched_barrier. d192 follows

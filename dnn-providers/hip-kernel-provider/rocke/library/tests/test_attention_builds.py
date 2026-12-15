@@ -2944,6 +2944,120 @@ class TestAttentionHelpers(unittest.TestCase):
         with _patch_resolved_arch("gfx942"):
             self.assertFalse(au._gfx950_d64_window_prefill(_make_problem(), "gfx942"))
 
+    def test_gfx950_d64_small_work_cohorts(self):
+        """Single-batch D64 GQA 4-16 prefill with query rows x query heads at or
+        below 2^15: a window leaves the combo for two narrow warps on the 64-key
+        tile at waves_per_eu 4; sinks without a window keep the combo at one
+        warp, waves_per_eu 4, no V double-buffer. Larger work and near misses
+        keep their previous picks."""
+        import kernels.common.attention_unified as au
+        from builders.common.attention_spec_builder import _tiled_spec_from_problem
+
+        def _make_problem(**overrides):
+            base = dict(
+                total_q=512,
+                num_seqs=1,
+                num_query_heads=64,
+                num_kv_heads=8,
+                head_size=64,
+                block_size=64,
+                max_seqlen_q=512,
+                max_seqlen_k=512,
+                dtype="bf16",
+                sliding_window=128,
+            )
+            base.update(overrides)
+            return UnifiedAttentionProblem(**base)
+
+        def _narrow(spec):
+            return (
+                spec.num_warps,
+                spec.block_m_per_warp,
+                spec.tile_size,
+                spec.waves_per_eu,
+                spec.use_mfma_32x32,
+                spec.use_transposed_qk_32x32,
+            )
+
+        narrow = (2, 16, 64, 4, False, False)
+        with _patch_resolved_arch("gfx950"):
+            for label, p in (
+                ("w128_sinks", _make_problem(use_sinks=True)),
+                ("w256_fp16", _make_problem(sliding_window=256, dtype="fp16")),
+                (
+                    "gqa4_s1024_bs16",
+                    _make_problem(
+                        num_query_heads=32,
+                        total_q=1024,
+                        max_seqlen_q=1024,
+                        max_seqlen_k=1024,
+                        block_size=16,
+                    ),
+                ),
+                ("gqa16", _make_problem(num_query_heads=32, num_kv_heads=2)),
+            ):
+                with self.subTest(window=label):
+                    self.assertTrue(au._gfx950_d64_window_narrow(p, "gfx950"))
+                    self.assertFalse(au._enable_single_batch_combo(p, "gfx950"))
+                    self.assertEqual(
+                        _narrow(_tiled_spec_from_problem(p, "gfx950")), narrow
+                    )
+
+            for label, p in (
+                ("causal", _make_problem(sliding_window=0, use_sinks=True)),
+                (
+                    "gqa4_s768_fp16",
+                    _make_problem(
+                        sliding_window=0,
+                        use_sinks=True,
+                        num_query_heads=32,
+                        dtype="fp16",
+                        total_q=768,
+                        max_seqlen_q=768,
+                        max_seqlen_k=768,
+                    ),
+                ),
+            ):
+                with self.subTest(sinks=label):
+                    self.assertTrue(au._gfx950_d64_sink_small(p, "gfx950"))
+                    spec = _tiled_spec_from_problem(p, "gfx950")
+                    self.assertEqual(
+                        (spec.num_warps, spec.waves_per_eu, spec.use_v_double_buffer),
+                        (1, 4, False),
+                    )
+                    self.assertTrue(spec.use_transposed_qk_32x32)
+
+            for label, p in (
+                (
+                    "work_past_2e15",
+                    _make_problem(total_q=513, max_seqlen_q=513, max_seqlen_k=513),
+                ),
+                (
+                    "s256",
+                    _make_problem(total_q=256, max_seqlen_q=256, max_seqlen_k=256),
+                ),
+                ("gqa2", _make_problem(num_kv_heads=32)),
+                ("gqa32", _make_problem(num_kv_heads=2)),
+                ("block_size_32", _make_problem(block_size=32)),
+                ("head_size_128", _make_problem(head_size=128)),
+                ("multi_batch", _make_problem(num_seqs=2, total_q=1024)),
+                ("softcap", _make_problem(softcap=30.0)),
+                ("no_window_no_sinks", _make_problem(sliding_window=0)),
+            ):
+                with self.subTest(near_miss=label):
+                    self.assertFalse(au._gfx950_d64_window_narrow(p, "gfx950"))
+                    self.assertFalse(au._gfx950_d64_sink_small(p, "gfx950"))
+                    spec = _tiled_spec_from_problem(p, "gfx950")
+                    self.assertNotEqual(_narrow(spec), narrow)
+                    self.assertFalse(spec.num_warps == 1 and spec.waves_per_eu == 4)
+        with _patch_resolved_arch("gfx942"):
+            self.assertFalse(au._gfx950_d64_window_narrow(_make_problem(), "gfx942"))
+            self.assertFalse(
+                au._gfx950_d64_sink_small(
+                    _make_problem(sliding_window=0, use_sinks=True), "gfx942"
+                )
+            )
+
     def test_gfx942_window_ring_prefill_cohort(self):
         """gfx942 GQA sliding-window prefill without sinks takes the transposed-x8
         depth-2 sliced-K ring (bf16 with the scalar softmax state), off both the

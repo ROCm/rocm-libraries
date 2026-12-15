@@ -681,6 +681,53 @@ static void test_gfx942_spec(void)
         h.num_query_heads = h.num_kv_heads;
         check_gate("H MHA", "4warp_fast", rocke_unified_attn_gfx942_4warp_fast(&h, "gfx942"), true);
     }
+    /* gfx950 small-work D64 (query rows x query heads <= 2^15): a window leaves
+     * the combo for two narrow warps on the 64-key tile at waves_per_eu 4;
+     * sinks without a window keep the combo at one warp, waves_per_eu 4, no V
+     * double-buffer. One row past 2^15 keeps the combo picks. */
+    {
+        rocke_unified_attention_problem_t w = base();
+        rocke_unified_attention_problem_t k;
+        rocke_attention_tiled_2d_spec_t s;
+        w.num_query_heads = 64;
+        w.head_size = 64;
+        w.block_size = 64;
+        w.total_q = 512;
+        w.max_seqlen_q = 512;
+        w.max_seqlen_k = 512;
+        w.sliding_window = 128;
+        k = w;
+        k.sliding_window = 0;
+        k.use_sinks = true;
+
+        check_gate("small D64 window",
+                   "single_batch_combo",
+                   rocke_unified_attn_enable_single_batch_combo(&w, "gfx950"),
+                   false);
+        s = rocke_unified_attn_tiled_spec_from_problem(&w, "gfx950");
+        check_int("gfx950 small window", "num_warps", s.num_warps, 2);
+        check_int("gfx950 small window", "block_m_per_warp", s.block_m_per_warp, 16);
+        check_int("gfx950 small window", "tile_size", s.has_tile_size ? s.tile_size : -2, 64);
+        check_int(
+            "gfx950 small window", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx950 small window", "use_mfma_32x32", s.use_mfma_32x32, false);
+
+        s = rocke_unified_attn_tiled_spec_from_problem(&k, "gfx950");
+        check_int("gfx950 small sinks", "num_warps", s.num_warps, 1);
+        check_int("gfx950 small sinks", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx950 small sinks", "use_v_double_buffer", s.use_v_double_buffer, false);
+        check_spec_flag(
+            "gfx950 small sinks", "use_transposed_qk_32x32", s.use_transposed_qk_32x32, true);
+
+        w.total_q = w.max_seqlen_q = w.max_seqlen_k = 513;
+        k.total_q = k.max_seqlen_q = k.max_seqlen_k = 513;
+        check_gate("D64 window past 2^15",
+                   "single_batch_combo",
+                   rocke_unified_attn_enable_single_batch_combo(&w, "gfx950"),
+                   true);
+        s = rocke_unified_attn_tiled_spec_from_problem(&k, "gfx950");
+        check_int("gfx950 sinks past 2^15", "num_warps", s.num_warps, 4);
+    }
     /* Sink prefill: transposed-x8 with the scalar softmax state. 2048 x 32 x 128
      * query elements take the four-warp ring; 512 x 32 x 64 the two-warp body. */
     {
@@ -1086,7 +1133,7 @@ static void test_bias(void)
     c = make_case("sink wpe3", "gfx950", 128, 4, 32, 2, NA);
     c.p.head_size = 64;
     c.p.use_sinks = true;
-    c.p.max_seqlen_q = 1024;
+    c.p.max_seqlen_q = 2048; /* above the small-work sinks cohort */
     run_case(&c);
     c.name = "sink wpe3 additive";
     c.waves_per_eu = 2;

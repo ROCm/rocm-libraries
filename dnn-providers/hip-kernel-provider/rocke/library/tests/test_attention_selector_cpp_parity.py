@@ -422,6 +422,25 @@ def _matrix_problems():
         p(8192, 4, 128, 8, 128, 64, 2048, 2048, use_sinks=True, sliding_window=128),
         p(2048, 1, 64, 8, 64, 64, 2048, 2048, use_sinks=True, use_fp8=True),
         p(2048, 1, 32, 8, 256, 16, 2048, 2048, use_sinks=True),
+        # gfx950 small-work D64: window leaves the combo, sinks take one warp.
+        # Work = query rows x query heads; 2^15 is in, past it is out.
+        p(512, 1, 64, 8, 64, 64, 512, 512, sliding_window=256, dtype="fp16"),
+        p(513, 1, 64, 8, 64, 64, 513, 513, sliding_window=256, dtype="fp16"),
+        p(1024, 1, 32, 8, 64, 16, 1024, 1024, sliding_window=128, use_sinks=True),
+        p(384, 1, 128, 8, 64, 64, 384, 384, sliding_window=128),
+        p(384, 1, 16, 2, 64, 64, 384, 384, sliding_window=128),
+        p(256, 1, 64, 8, 64, 64, 256, 256, sliding_window=128),
+        p(512, 1, 64, 2, 64, 64, 512, 512, sliding_window=128),
+        p(512, 1, 64, 32, 64, 64, 512, 512, sliding_window=128),
+        p(512, 1, 64, 8, 64, 32, 512, 512, sliding_window=128),
+        p(512, 1, 64, 8, 64, 64, 512, 512, sliding_window=128, softcap=30.0),
+        p(512, 1, 64, 8, 64, 64, 512, 512, use_sinks=True),
+        p(513, 1, 64, 8, 64, 64, 513, 513, use_sinks=True),
+        p(768, 1, 32, 8, 64, 64, 768, 768, use_sinks=True, dtype="fp16"),
+        p(512, 1, 64, 8, 64, 16, 512, 512, use_sinks=True),
+        p(512, 1, 64, 8, 64, 64, 512, 512),
+        p(512, 1, 64, 8, 64, 64, 512, 512, use_sinks=True, use_fp8=True),
+        p(1024, 2, 32, 8, 64, 64, 512, 512, use_sinks=True),
         # D256 gfx950 fast path
         p(2048, 1, 32, 8, 256, 64, 2048, 2048),
         # mask band (gfx950 only), incl. the D256 fast path

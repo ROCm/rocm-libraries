@@ -127,6 +127,28 @@ static bool enable_combo_2d(const rocke_unified_attention_problem_t* p, const ch
     return true;
 }
 
+/* Python: _GFX950_D64_SMALL_WORK and _gfx950_d64_small_prefill(problem, arch).
+ * Single-batch D64 GQA (4 to 16 query heads per KV head) prefill past 256
+ * query tokens whose query rows times query heads stay at or below 2^15. */
+#define GFX950_D64_SMALL_WORK (1LL << 15)
+static bool gfx950_d64_small_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return arch_is(arch, "gfx950") && p->num_seqs == 1
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && p->softcap == 0 && p->head_size == 64 && nqpk(p) >= 4 && nqpk(p) <= 16
+           && (p->block_size == 16 || p->block_size == 64) && !has_score_bias(p)
+           && p->max_seqlen_q > 256
+           && (long long)p->max_seqlen_q * p->num_query_heads <= GFX950_D64_SMALL_WORK;
+}
+
+/* Python: _gfx950_d64_window_narrow(problem, arch). Small-work D64 window
+ * prefill leaves the combo for the narrow 16x16 path: two warps, the 64-key
+ * tile, waves_per_eu 4. */
+static bool gfx950_d64_window_narrow(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return p->sliding_window > 0 && gfx950_d64_small_prefill(p, arch);
+}
+
 /* Python: _enable_single_batch_combo(problem). Single-batch (num_seqs == 1)
  * d128/d64 prefill -> full 32x32 combo. The combinatorial autotuner proved
  * the full combo is 1.5-2.7x faster than the legacy 16x16x32 path for this cohort
@@ -149,6 +171,10 @@ static bool enable_single_batch_combo(const rocke_unified_attention_problem_t* p
     /* ALiBi and QQ bias are admitted: the transposed softmax body applies them
        per score. */
     if(p->softcap > 0)
+    {
+        return false;
+    }
+    if(gfx950_d64_window_narrow(p, arch))
     {
         return false;
     }
@@ -186,6 +212,14 @@ static bool gfx950_d64_window_prefill(const rocke_unified_attention_problem_t* p
 {
     return enable_single_batch_combo(p, arch) && p->head_size == 64 && p->sliding_window > 0
            && nqpk(p) >= 4 && (p->block_size == 16 || p->block_size == 64) && !has_score_bias(p);
+}
+
+/* Python: _gfx950_d64_sink_small(problem, arch). Small-work D64 sink prefill
+ * without a window stays on the combo at one warp, waves_per_eu 4 and no V
+ * double-buffer. */
+static bool gfx950_d64_sink_small(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return p->use_sinks && p->sliding_window == 0 && gfx950_d64_small_prefill(p, arch);
 }
 
 /* Python: _gfx942_window_ring_prefill(problem). GQA sliding-window prefill
@@ -427,6 +461,10 @@ static bool enable_v_double_buffer(const rocke_unified_attention_problem_t* p, c
         return false;
     }
     if(enable_early_v_schedule(p, arch))
+    {
+        return false;
+    }
+    if(gfx950_d64_sink_small(p, arch))
     {
         return false;
     }
@@ -764,7 +802,7 @@ static int select_2d_tile_size(const rocke_unified_attention_problem_t* p, const
     {
         return 64;
     }
-    if(gfx950_d64_window_prefill(p, arch))
+    if(gfx950_d64_window_prefill(p, arch) || gfx950_d64_window_narrow(p, arch))
     {
         return 64;
     }
@@ -850,6 +888,10 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem
     {
         return gfx942_sink_ring(p) ? 4 : 2;
     }
+    if(gfx950_d64_window_narrow(p, arch))
+    {
+        return 2;
+    }
     if(gfx942_4warp_route(p, arch, &route))
     {
         return route.num_warps;
@@ -909,7 +951,11 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem
         int HD = p->head_size;
         int BS = p->block_size;
         int T = select_2d_tile_size(p, arch);
-        if(p->head_size == 64)
+        if(gfx950_d64_sink_small(p, arch))
+        {
+            t2 = 1;
+        }
+        else if(p->head_size == 64)
         {
             t2 = 4;
         }
@@ -1108,7 +1154,8 @@ bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attention_pro
     {
         wpe = p->waves_per_eu;
     }
-    else if(gfx950_d64_window_prefill(p, arch) || gfx942_window_ring_prefill(p, arch))
+    else if(gfx950_d64_window_prefill(p, arch) || gfx950_d64_window_narrow(p, arch)
+            || gfx950_d64_sink_small(p, arch) || gfx942_window_ring_prefill(p, arch))
     {
         wpe = 4;
     }

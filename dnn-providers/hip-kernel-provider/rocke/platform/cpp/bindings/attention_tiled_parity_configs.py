@@ -4244,6 +4244,48 @@ GFX950_ATTENTION_TILED_2D += [
     },
 ]
 
+
+# idx128-129: the selector's gfx950 single-batch small-work D64 defaults.
+GFX950_ATTENTION_TILED_2D += [
+    {
+        "head_size": 64,
+        "block_size": 64,
+        "num_query_heads": 64,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 256,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 4,
+        "tile_size": 64,
+        "block_m_per_warp": 16,
+    },
+    {
+        "head_size": 64,
+        "block_size": 64,
+        "num_query_heads": 64,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 1,
+        "waves_per_eu": 4,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_transposed_half_local_pv": True,
+        "use_mfma32_skip_legacy_qreg": True,
+        "use_transposed_mask_limit": True,
+    },
+]
+
 GFX942_ATTENTION_TILED_3D += [
     {
         "head_size": 128,
