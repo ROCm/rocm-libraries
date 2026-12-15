@@ -96,6 +96,8 @@ set(REGRESSION_TESTS
     test_ck_tile_mx_gemm_tdm_scheduled
     test_ck_tile_mx_gemm_tdm_scheduled_large_cases
     test_ck_tile_mx_gemm_tdm_v3_readahead_large_cases
+    test_ck_tile_mx_gemm_tdm_ring
+    test_ck_tile_mx_gemm_tdm_ring_large_cases
     test_ck_tile_grouped_gemm_multi_d
     test_ck_tile_grouped_gemm_preshuffle
     test_memory_copy

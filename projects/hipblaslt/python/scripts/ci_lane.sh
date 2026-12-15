@@ -8,7 +8,7 @@
 # up as that step. It runs on Linux and in Git Bash on Windows. With no step named, it runs them
 # all in a temporary directory, which is how to reproduce a lane locally:
 #
-#   HIPBLASLT_PY_ROCM_VERSION=10.3.0a20261116 HIPBLASLT_PY_DEVICE=gfx942 \
+#   HIPBLASLT_PY_ROCM_VERSION=10.4.0a20261207 HIPBLASLT_PY_DEVICE=gfx942 \
 #     bash projects/hipblaslt/python/scripts/ci_lane.sh
 #
 # Usage: ci_lane.sh [venv|rocm|build|test|clean]...
@@ -21,7 +21,7 @@
 # Each command is echoed before it runs, so the log shows exactly what a lane did.
 #
 # Environment:
-#   HIPBLASLT_PY_ROCM_VERSION  the nightly to install (required by rocm), e.g. 10.3.0a20261116
+#   HIPBLASLT_PY_ROCM_VERSION  the nightly to install (required by rocm), e.g. 10.4.0a20261207
 #   HIPBLASLT_PY_ROCM_INDEX    the wheel index (default: TheRock's nightly index)
 #   HIPBLASLT_PY_DEVICE        a device wheel to add, e.g. gfx942; empty for a CPU-only lane
 #   HIPBLASLT_PY_REQUIRE_GPU   1 on GPU lanes, so "no device" skips become failures

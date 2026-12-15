@@ -2401,6 +2401,7 @@ def _sparseState(fuse, mx, numWaves, sparse, enableTDMMetadata=True):
     state = _maskState(fuse, mx, numWaves)
     state["ProblemType"]["Sparse"] = sparse
     state["enableTDMMetadata"] = enableTDMMetadata
+    state["HalfPLR"] = 0
     return state
 
 
@@ -2423,7 +2424,7 @@ def _recordIncrements(writer, monkeypatch):
     monkeypatch.setitem(KernelWriterAssembly.tdmIncrementABWaveSperated.__globals__,
                         "TensorDataMoverLoad", types.SimpleNamespace(find=lambda w: comp))
     for name in ("tdmIncrementABWaveSperated", "_tdmIncrementMetadataWaveSeparated",
-                 "_tdmPairedParityOrder"):
+                 "_tdmIncrementMetadata", "hplrMasksMetadataIncrement", "_tdmPairedParityOrder"):
         fn = getattr(KernelWriterAssembly, name, None)
         if fn is not None:
             setattr(writer, name, fn.__get__(writer, type(writer)))

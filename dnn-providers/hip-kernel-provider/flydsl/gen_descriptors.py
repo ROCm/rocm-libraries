@@ -186,8 +186,8 @@ SPLIT_SHARED_WORKSPACE = "ws.bytes"
 # stem of its file ``<arch>.<stem>.kdp.json``; ``extra_pack`` names the pack a row belongs to.
 EXTRA_PACKS = {
     "sdpa_bwd_prep": {"sink": "sink"},
-    "sdpa_bwd_dq": {"reduce": "reduce", "u2": "dq_u2"},
-    "sdpa_bwd_dkdv": {"u2": "u2"},
+    "sdpa_bwd_dq": {"reduce": "reduce", "u2": "dq_u2", "split_kv": "dq_split_kv"},
+    "sdpa_bwd_dkdv": {"u2": "u2", "split_q": "dkdv_split_q"},
     "sdpa_bwd_merged": {"reduce": "reduce"},
 }
 # The companion roles (the first field of a companion's ``spec``): the standalone dBias reduce of a gfx11 dQ row (the reduce of a
@@ -203,6 +203,7 @@ DVONLY_ROLE = "dvonly"
 # any slot is (``COMPANION_ONLY_OPS``); a prep row names its object of the row's dtype by a path into that op's folder, as the
 # merged rows name the dQ tail-zero objects. The prep manifest therefore carries no companion and its digest is the prep op's alone.
 DSINK_REDUCE_ROLE = "dsink_reduce"
+SPLIT_REDUCE_ROLE = "split_reduce"
 COMPANION_ONLY_OPS = ("sdpa_bwd_dsink_reduce",)
 # The launches of a row, in launch order, and the ops whose rows are launched through ``sources``: the op's own object first, then
 # its dBias reduce when it has one, then the tail-zero companion. A dQ row that stores no dB is ``{dq, tailzero}`` and a merged row
@@ -324,6 +325,8 @@ GRAPH_DETERMINED_FIELDS = {
     "bias_stage_resolved",
     "u2_role",
     "grid",
+    "split_q",
+    "split_kv",
 }
 
 # Fields that say when an object is preferred rather than how it was built: the
@@ -377,9 +380,11 @@ TUNING_FIELDS = {
 # `tests/test_sdpa_bwd_enumeration.py` checks both directions over the shipped catalogue.
 ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_bwd_prep": frozenset({"head_dim", "padded", "floor"}),
-    "sdpa_bwd_dkdv": frozenset({"head_dim", "padded", "floor", "dform", "gqa_pack"}),
+    "sdpa_bwd_dkdv": frozenset(
+        {"head_dim", "padded", "floor", "dform", "gqa_pack", "split_q"}
+    ),
     "sdpa_bwd_dq": frozenset(
-        {"head_dim", "padded", "floor", "dform", "bias_stage", "store_db"}
+        {"head_dim", "padded", "floor", "dform", "bias_stage", "store_db", "split_kv"}
     ),
     "sdpa_bwd_merged": frozenset({"padded", "gqa_pack", "store_db"}),
 }
@@ -408,7 +413,7 @@ FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_cdna": frozenset(
         {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}
     ),
-    "sdpa_cdna_dualwave": frozenset({"any_diagonal"}),
+    "sdpa_cdna_dualwave": frozenset({"any_diagonal", "qk_mask"}),
     "sdpa_aiw": frozenset({"head_dim", "head_dim_max", "bias_kstrided"}),
     "sdpa_rdna": frozenset({"head_dim", "head_dim_max"}),
     "sdpa_rdna_decode": frozenset({"head_dim"}),
@@ -418,7 +423,11 @@ FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # Per op, the knobs an instance row may leave out, which the KMD reads at the value given here. The KMD of an op is one for every arch,
 # so its schema holds these knobs whichever arch's rows are being described: prep's ``vec_tail`` is set only on the padded gfx942 and
 # gfx90a rows, so the rows of every other arch (and the unset rows) do not carry it.
-KMD_DEFAULTS: dict[str, dict[str, Any]] = {"sdpa_bwd_prep": {"vec_tail": -1}}
+KMD_DEFAULTS: dict[str, dict[str, Any]] = {
+    "sdpa_bwd_prep": {"vec_tail": -1},
+    "sdpa_bwd_dkdv": {"split_q": 0},
+    "sdpa_bwd_dq": {"split_kv": 0},
+}
 
 
 def alternative_knobs(op: str) -> frozenset[str]:
@@ -846,6 +855,15 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                         f"but no {COMPANION_ONLY_OPS[0]}/{arch} manifest has one; generate it first, into the same content root"
                     )
                 row_companions[DSINK_REDUCE_ROLE] = dsink
+            if (op == "sdpa_bwd_dkdv" and knobs.get("split_q") == 1) or (
+                op == "sdpa_bwd_dq" and knobs.get("split_kv") == 1
+            ):
+                split_reduce = by_key.get((SPLIT_REDUCE_ROLE, record["dtype"]))
+                if split_reduce is None:
+                    raise ValueError(
+                        f"{path}: {op} split row requires {SPLIT_REDUCE_ROLE} companion for dtype {record['dtype']}"
+                    )
+                row_companions[SPLIT_REDUCE_ROLE] = split_reduce
             if op in MAIN_LAUNCH and TAILZERO_ROLE not in row_companions:
                 raise ValueError(
                     f"{path}: {op} rows launch the {tailzero_role} companion, but {manifest_path} has none "
@@ -961,7 +979,7 @@ def rne_pin_problem(spec: Spec) -> str | None:
     truncated user-visible dB. gfx950 has no ``rne`` knob and is exempt: its bf16 narrowing is the hardware's
     round-to-nearest-even conversion (``v_cvt_pk_bf16_f32``), the same for every row.
     """
-    if spec.kernel not in ("dkdv", "dq") or spec.dtype != "bf16":
+    if spec.kernel not in ("dkdv", "dq", "merged") or spec.dtype != "bf16":
         return None
     if "rne" not in knobs_of(spec.kernel, spec.arch, spec.dtype) or spec.rne == 1:
         return None
@@ -982,7 +1000,7 @@ def require_rne_pins(entries: list[KernelEntry]) -> None:
     problems = [
         f"{entry.path.name}: {problem}"
         for entry in entries
-        if entry.op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq")
+        if entry.op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_merged")
         for key in _spec_keys(entry)
         if (problem := rne_pin_problem(Spec.parse(key))) is not None
     ]
@@ -1216,6 +1234,7 @@ def kmd_knobs(entry: KernelEntry, lds_limits: dict[str, int]) -> dict[str, Any]:
     A field the manifest does not carry is not added (the schema is whatever the op's rows carry).
     """
     knobs = dict(entry.record["knobs"])
+    knobs.pop("schedule", None)
     if "bias_f32" in knobs:
         knobs["bias_f32"] = int(knobs["bias_f32"] == 1)
     if "u2" in knobs:
@@ -1293,11 +1312,15 @@ def extra_pack(entry: KernelEntry) -> str | None:
     if entry.op == "sdpa_bwd_dq":
         if entry.record["knobs"].get("u2") == "dq":
             return "u2"
+        if SPLIT_REDUCE_ROLE in companions:
+            return "split_kv"
         return "reduce" if REDUCE_ROLE in companions else None
     if entry.op == "sdpa_bwd_merged":
         return "reduce" if REDUCE_ROLE in companions else None
     if entry.op == "sdpa_bwd_dkdv":
-        return "u2" if DVONLY_ROLE in companions else None
+        if DVONLY_ROLE in companions:
+            return "u2"
+        return "split_q" if SPLIT_REDUCE_ROLE in companions else None
     if entry.op == "sdpa_bwd_prep":
         return "sink" if DSINK_REDUCE_ROLE in companions else None
     return None
@@ -1373,6 +1396,7 @@ def _arch_documents(
                     for role in (
                         REDUCE_ROLE,
                         DVONLY_ROLE,
+                        SPLIT_REDUCE_ROLE,
                         TAILZERO_ROLE,
                         DSINK_REDUCE_ROLE,
                     )
@@ -1454,10 +1478,10 @@ class SplitEngine:
     Each slot names its own KMD and carries only the tuning fields of its own schema as
     knobs. The engine has no ranker (the loader falls back to priority, then id), no
     top-level ``metadata``, ``sort_kernel_catalog``, ``knobs`` or
-    ``predict_applicable_kernels``, and does not author the serialization note: a slotted
-    engine's plans cannot be saved. Its estimate is engine-level and models the whole
-    program (RFC 0021): like every engine's, the `default` slot plus each trained model
-    installed under ``sdpa_bwd_split/heuristics/``.
+    ``predict_applicable_kernels``, and does not author the serialization note: the runtime
+    computes it from the dispatch handlers of the slots' packs. Its estimate is engine-level
+    and models the whole program (RFC 0021): like every engine's, the `default` slot plus
+    each trained model installed under ``sdpa_bwd_split/heuristics/``.
     """
 
     def __init__(

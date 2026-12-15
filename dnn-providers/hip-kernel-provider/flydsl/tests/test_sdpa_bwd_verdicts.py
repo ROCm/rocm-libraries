@@ -903,13 +903,29 @@ def test_gfx12_routing_is_what_the_reference_derives():
     assert derived == sv.load_selection(GFX12_MODEL.selection_csv)
 
 
+@pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
+def test_cdna9_routing_is_what_the_reference_derives(arch: str):
+    """The committed CDNA9 routing CSV is ``selection_from_reference`` of the arch's reference."""
+    import csv  # noqa: PLC0415
+
+    model = sv.MODELS[arch]
+    with model.reference_csv.open(newline="") as fh:
+        derived = sv.selection_from_reference(list(csv.DictReader(fh)), model)
+    assert derived == sv.load_selection(model.selection_csv)
+
+
 def test_gfx12_ids_unique_and_every_hash_is_an_installed_object(gfx12_rows):
     require_gfx12_content()
     assert len({r["id"] for r in gfx12_rows}) == len(gfx12_rows)
     assert {r["verdict"] for r in gfx12_rows} == {"served", "declined"}
     have = sv.in_tree_hashes(arch="gfx12-generic")
-    # 666 split rows (72 of them exact twins); the dQ manifest's companions are the 3 standalone reduces and the 5 tail-zero objects.
-    assert [len(have[k]) for k in ("prep", "dkdv", "dq", "reduce")] == [42, 328, 296, 8]
+    # 738 split rows (incl. dSink prep twins and split_q/split_kv rows); the dQ manifest's companions are the 3 standalone reduces, 5 tail-zero, and 2 split_reduce objects.
+    assert [len(have[k]) for k in ("prep", "dkdv", "dq", "reduce")] == [
+        84,
+        356,
+        298,
+        10,
+    ]
     for r in gfx12_rows:
         for slot in sv.SLOT_COLUMNS:
             if r[slot]:
@@ -976,3 +992,10 @@ def test_gfx12_ladder_ends_at_512_and_the_matcher_declines_above(gfx12_rows):
         assert by_id[f"bnd-{dtype}-d513"]["verdict"] == "declined"
         assert by_id[f"bnd-{dtype}-d513"]["rule"] == "DT-4"
     assert not any(r["rule"] == sv.NO_ROW for r in gfx12_rows)
+
+
+def test_layout_rule_key_axis_store_suppression_sentinel_bound():
+    assert sv.layout_rule("f16", (1, 32, 1 << 20), 2048, 60, False) == "DT-9"
+    assert sv.layout_rule("f16", (1, 32, (1 << 20) - 128), 2048, 60, False) == ""
+    assert sv.layout_rule("f16", (1, 32, (1 << 20) - 192), 2048, 60, True) == ""
+    assert sv.layout_rule("f16", (1, 32, (1 << 20) - 128), 2048, 60, True) == "DT-9"

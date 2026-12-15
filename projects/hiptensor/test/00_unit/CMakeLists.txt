@@ -62,6 +62,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/batched_contraction_test.cpp
      )
+add_hiptensor_unit_test(contraction_mode_validation_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_mode_validation_test.cpp
+    )
 add_hiptensor_unit_test(elementwise_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_mode_test.cpp
@@ -81,6 +85,10 @@ add_hiptensor_unit_test(elementwise_instance_selection_test
 add_hiptensor_unit_test(reduction_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/reduction_mode_test.cpp
+    )
+add_hiptensor_unit_test(reduction_plan_check_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_plan_check_test.cpp
     )
 add_hiptensor_unit_test(operator_validation_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
@@ -109,6 +117,29 @@ add_hiptensor_unit_test(tensor_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/tensor_descriptor_test.cpp
     )
+add_hiptensor_unit_test(contraction_runnable_selection_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_runnable_selection_test.cpp
+    )
+add_hiptensor_unit_test(contraction_workspace_estimate_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_workspace_estimate_test.cpp
+    )
+# The cases that need the actor-critic tables for row-major strides, which are selected when the
+# process starts. They report that message when the tables are not selected.
+set(_HIPTENSOR_ROW_MAJOR_TABLES_ENV "HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF")
+if(WIN32)
+    list(APPEND _HIPTENSOR_ROW_MAJOR_TABLES_ENV
+        "PATH=${CMAKE_INSTALL_PREFIX}/bin$<SEMICOLON>${CMAKE_RUNTIME_OUTPUT_DIRECTORY}$<SEMICOLON>$ENV{PATH}")
+endif()
+add_test(NAME contraction_runnable_selection_test_row_major_tables
+         COMMAND contraction_runnable_selection_test
+                 --gtest_filter=ActorCriticRowMajorTablesTest.*)
+set_tests_properties(contraction_runnable_selection_test_row_major_tables PROPERTIES
+    ENVIRONMENT "${_HIPTENSOR_ROW_MAJOR_TABLES_ENV}"
+    SKIP_REGULAR_EXPRESSION "HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device"
+    FAIL_REGULAR_EXPRESSION "Needs the row-major actor-critic tables"
+    WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp

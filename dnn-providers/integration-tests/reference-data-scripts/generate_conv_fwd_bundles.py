@@ -705,6 +705,11 @@ def rules(lv):
             for name in ("relu_clip0", "relu_slope0"):
                 for pair in (P.PAIRS[0], P.PAIRS[2]):
                     add(fuse(b.S("S2", 2, pair), topo, act=name))
+        # X4 fp16 (accumulation 18,432) varies from run to run in MIOpen and is graded
+        # by the dynamic tolerance alone, so it runs on every PR rather than in full.
+        # Last, so no id moves.
+        for lay in P.LAYOUTS:
+            add(b.X("X4", (lay, "half")))
 
     elif lv == 2:  # nightly: what should we test each day, wider per engine?
         for r in (1, 2, 3, 4):
@@ -815,6 +820,8 @@ def rules(lv):
                     add(b.Ls(s, r, pair))
         for xid in ("X1", "X2", "X4"):
             for pair in P.PAIRS:
+                if xid == "X4" and pair[1] == "half":
+                    continue  # in standard
                 add(b.X(xid, pair))
         add(b.X("X3", ("cf", "half")))
         add(b.X("X3", ("cl", "bfloat16")))
