@@ -32,19 +32,7 @@ void binaryInto(detail::BinaryOperation operation, const Tensor& left, const Ten
     detail::runBinary(invocation, operation);
 }
 
-Tensor binarySameType(detail::BinaryOperation operation, const Tensor& left, const Tensor& right) {
-    if (left.type() != right.type())
-        throw std::runtime_error(
-            "Implicit elementwise operations require operands with the same type.");
-    const ScalarType type = left.type();
-    return binary(operation, left, right, type, detail::implicitElementwiseComputeType(type),
-                  std::nullopt);
-}
 }  // namespace
-
-Tensor add(const Tensor& left, const Tensor& right) {
-    return binarySameType(detail::BinaryOperation::Add, left, right);
-}
 
 Tensor add(const Tensor& left, const Tensor& right, ScalarType outputType, ScalarType computeType,
            std::optional<Layout> outputLayout) {
@@ -63,10 +51,6 @@ void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType 
                order);
 }
 
-Tensor subtract(const Tensor& left, const Tensor& right) {
-    return binarySameType(detail::BinaryOperation::Subtract, left, right);
-}
-
 Tensor subtract(const Tensor& left, const Tensor& right, ScalarType outputType,
                 ScalarType computeType, std::optional<Layout> outputLayout) {
     return binary(detail::BinaryOperation::Subtract, left, right, outputType, computeType,
@@ -82,10 +66,6 @@ void subtractInto(const Tensor& left, const Tensor& right, Tensor output, Scalar
                   const std::set<size_t>& indices, const Permutation& order) {
     binaryInto(detail::BinaryOperation::Subtract, left, right, std::move(output), computeType,
                indices, order);
-}
-
-Tensor multiply(const Tensor& left, const Tensor& right) {
-    return binarySameType(detail::BinaryOperation::Multiply, left, right);
 }
 
 Tensor multiply(const Tensor& left, const Tensor& right, ScalarType outputType,

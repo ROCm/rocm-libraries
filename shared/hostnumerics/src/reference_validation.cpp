@@ -16,13 +16,6 @@ void requireRank(const Shape& shape, size_t rank, std::string_view operation, co
                                  std::to_string(rank) + ".");
 }
 
-void validateRuntimeVector(const Tensor& view, size_t expected, std::string_view operation,
-                           const char* name) {
-    requireRank(view.shape(), 1, operation, name);
-    if (view.shape()[0] != expected)
-        throw std::runtime_error(std::string(operation) + " " + name + " length mismatch.");
-}
-
 bool tensorStorageRangesOverlap(const Tensor& left, const Tensor& right) {
     return byteRangesOverlap(left.rawEncodedBackingStorage(), right.rawEncodedBackingStorage());
 }

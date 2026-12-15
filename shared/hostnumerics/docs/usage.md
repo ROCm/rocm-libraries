@@ -174,12 +174,13 @@ operations, zero extents, and comparison diagnostics.
 ## Reference operations
 
 The component provides CPU references for matrix multiplication, elementwise
-tensor arithmetic and activations, product epilogues, softmax, LayerNorm,
-reductions, and structured sparsity. Storage, compute, accumulator, and result
+tensor arithmetic and activations, product epilogues, reductions, and
+structured sparsity. The tutorials build softmax and LayerNorm from reductions,
+broadcast arithmetic, exponentials and square roots. Storage, compute, accumulator, and result
 types stay explicit because the purpose is to model low-precision behavior
 rather than silently promote every calculation to the host's preferred type.
 
-Operations have two forms. The ordinary form accepts tensors and options, then
+Some operations have two forms. The ordinary form accepts tensors and options, then
 allocates and returns its output tensors. An `...Into` form accepts
 caller-owned destinations when a product needs a particular layout, wants
 in-place operation where it is valid, or needs only selected outputs. Product

@@ -68,8 +68,8 @@ endif()
 
 foreach(_private_header
         reference_common
-        reference_softmax
-        reference_layer_norm)
+        reduction_slices
+        wrapping_arithmetic)
     if(EXISTS
        "${HOSTNUMERICS_SOURCE_DIR}/include/roc/hostnumerics/detail/${_private_header}.hpp"
     )

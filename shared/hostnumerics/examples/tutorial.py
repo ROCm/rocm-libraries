@@ -205,35 +205,26 @@ class HostNumericsTutorial(unittest.TestCase):
         values = hn.copy_from_numpy(
             np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), layout="compact"
         )
-        sums = hn.reference_sum(
-            values,
-            output_type=hn.ScalarType.Float32,
-            accumulator_type=hn.ScalarType.Float32,
-            axes=[1],
-        )
+        sums = hn.sum(values, axis=1)
         np.testing.assert_array_equal(hn.decode_to_numpy(sums), np.asarray([3.0, 7.0]))
 
-        probabilities = hn.reference_softmax(
-            values,
-            axis=1,
-            output_type=hn.ScalarType.Float32,
-            accumulator_type=hn.ScalarType.Float32,
-        )
+        weights = hn.exp(values - hn.max(values, axis=1, keepdims=True))
+        probabilities = weights / hn.sum(weights, axis=1, keepdims=True)
         np.testing.assert_allclose(
             np.sum(hn.decode_to_numpy(probabilities), axis=1),
             np.ones(2),
             rtol=1e-6,
         )
 
-        normalized = hn.reference_layer_norm(
-            values,
-            output_type=hn.ScalarType.Float32,
-            statistics_type=hn.ScalarType.Float32,
-            axis=1,
-            accumulator_type=hn.ScalarType.Float32,
-            epsilon=1e-5,
+        conversion = hn.ScalarConversionOptions(
+            hn.IntegerRounding.TowardZero, hn.IntegerOverflow.Identity
         )
-        self.assertEqual(normalized.mean.shape, [2])
+        x = values.to(hn.ScalarType.Float64, conversion)
+        d = x - hn.mean(x, axis=1, keepdims=True)
+        normalized = d / hn.sqrt(hn.mean(d * d, axis=1, keepdims=True) + 1e-5)
+        np.testing.assert_allclose(
+            hn.decode_to_numpy(normalized), [[-1, 1], [-1, 1]], atol=2e-5
+        )
 
         pattern = hn.StructuredSparsityPattern(
             axis=1,

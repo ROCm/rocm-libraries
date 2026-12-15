@@ -9,6 +9,7 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_runtime_api.h>
 #include <hipblaslt/hipblaslt-ext-op.h>
+#include <hipblaslt/hostnumerics/ExtOpReference.hpp>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <hipblaslt/hostnumerics/Types.hpp>
 #include <roc/hostnumerics/validation.hpp>
@@ -81,8 +82,8 @@ TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
     err = hipMemcpyDtoH(output.data(), gpuOutput, m * n * sizeof(float));
     ASSERT_EQ(err, hipSuccess);
 
-    Tensor expected(ScalarType::Float32, Shape{m, n});
-    referenceSoftmaxInto(input, expected, 1, ScalarType::Float32);
+    const Tensor           weights    = exp(input - maximum(input, 1, true));
+    const Tensor           expected   = weights / sum(weights, 1, true);
     const ComparisonReport comparison = compare(
         copyTensorFromEncodedStorage(
             output.data(), output.size(), Layout::contiguousLastDimensionFastest(Shape{m, n})),
@@ -161,18 +162,7 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
     const Layout tensorLayout     = Layout::contiguousLastDimensionFastest(Shape{m, n});
     const Layout statisticsLayout = Layout::contiguousLastDimensionFastest(Shape{m});
 
-    LayerNormOptions options{
-        .axis            = 1,
-        .accumulatorType = roc::hostnumerics::ScalarType::Float32,
-        .gamma           = gamma,
-        .beta            = beta,
-        .epsilon         = 1e-5,
-    };
-    const LayerNormOutputs reference = referenceLayerNorm(input,
-                                                          {.output          = ScalarType::Float32,
-                                                           .mean            = ScalarType::Float32,
-                                                           .inverseVariance = ScalarType::Float32},
-                                                          options);
+    const auto reference = layerNorm(input, &gamma, &beta, 1e-5);
 
     const ComparisonOptions comparisonOptions = nearComparisonOptions(1e-5);
     const ComparisonReport  outputComparison
@@ -185,7 +175,7 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
 
     const ComparisonReport meanComparison
         = compare(copyTensorFromEncodedStorage(mean.data(), mean.size(), statisticsLayout),
-                  *reference.mean,
+                  reference.mean,
                   comparisonOptions);
     EXPECT_TRUE(meanComparison.passed())
         << "LayerNorm mean mismatches: " << meanComparison.mismatches
@@ -193,10 +183,11 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
 
     const ComparisonReport inverseVarianceComparison
         = compare(copyTensorFromEncodedStorage(invvar.data(), invvar.size(), statisticsLayout),
-                  *reference.inverseVariance,
+                  reference.inverseStdDev,
                   comparisonOptions);
     EXPECT_TRUE(inverseVarianceComparison.passed())
-        << "LayerNorm inverse-variance mismatches: " << inverseVarianceComparison.mismatches
+        << "LayerNorm inverse standard deviation mismatches: "
+        << inverseVarianceComparison.mismatches
         << ", max absolute difference: " << inverseVarianceComparison.maxAbsoluteDifference;
 
     err = hipFree(gpuOutput);

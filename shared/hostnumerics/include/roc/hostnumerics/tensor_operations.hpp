@@ -8,16 +8,42 @@
 #include <type_traits>
 #include <utility>
 
+#include <roc/hostnumerics/arithmetic.hpp>
 #include <roc/hostnumerics/operation_types.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
-// NumPy-style elementwise arithmetic. Inputs use trailing-axis
-// broadcasting, including rank-zero tensors. The short overloads require equal
-// input types and preserve that type; explicit overloads make mixed/storage
-// conversion semantics visible.
-Tensor add(const Tensor& left, const Tensor& right);
+template <NativeScalar Number>
+Tensor add(const Tensor& tensor, Number value) {
+    return tensor + value;
+}
+
+template <NativeScalar Number>
+Tensor add(Number value, const Tensor& tensor) {
+    return value + tensor;
+}
+
+template <NativeScalar Number>
+Tensor subtract(const Tensor& tensor, Number value) {
+    return tensor - value;
+}
+
+template <NativeScalar Number>
+Tensor subtract(Number value, const Tensor& tensor) {
+    return value - tensor;
+}
+
+template <NativeScalar Number>
+Tensor multiply(const Tensor& tensor, Number value) {
+    return tensor * value;
+}
+
+template <NativeScalar Number>
+Tensor multiply(Number value, const Tensor& tensor) {
+    return value * tensor;
+}
+
 Tensor add(const Tensor& left, const Tensor& right, ScalarType outputType, ScalarType computeType,
            std::optional<Layout> outputLayout);
 void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
@@ -25,22 +51,6 @@ void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType 
 void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
              const std::set<size_t>& indices, const Permutation& order);
 
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor add(const Tensor& tensor, Number value) {
-    return add(tensor, Tensor::scalar(tensor.type(), std::move(value),
-                                      detail::operationStoreOptions(tensor.type())));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor add(Number value, const Tensor& tensor) {
-    return add(Tensor::scalar(tensor.type(), std::move(value),
-                              detail::operationStoreOptions(tensor.type())),
-               tensor);
-}
-
-Tensor subtract(const Tensor& left, const Tensor& right);
 Tensor subtract(const Tensor& left, const Tensor& right, ScalarType outputType,
                 ScalarType computeType, std::optional<Layout> outputLayout);
 void subtractInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
@@ -48,43 +58,12 @@ void subtractInto(const Tensor& left, const Tensor& right, Tensor output, Scalar
 void subtractInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const std::set<size_t>& indices, const Permutation& order);
 
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor subtract(const Tensor& tensor, Number value) {
-    return subtract(tensor, Tensor::scalar(tensor.type(), std::move(value),
-                                           detail::operationStoreOptions(tensor.type())));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor subtract(Number value, const Tensor& tensor) {
-    return subtract(Tensor::scalar(tensor.type(), std::move(value),
-                                   detail::operationStoreOptions(tensor.type())),
-                    tensor);
-}
-
-Tensor multiply(const Tensor& left, const Tensor& right);
 Tensor multiply(const Tensor& left, const Tensor& right, ScalarType outputType,
                 ScalarType computeType, std::optional<Layout> outputLayout);
 void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const IndexRange& range, const Permutation& order);
 void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const std::set<size_t>& indices, const Permutation& order);
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor multiply(const Tensor& tensor, Number value) {
-    return multiply(tensor, Tensor::scalar(tensor.type(), std::move(value),
-                                           detail::operationStoreOptions(tensor.type())));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor multiply(Number value, const Tensor& tensor) {
-    return multiply(Tensor::scalar(tensor.type(), std::move(value),
-                                   detail::operationStoreOptions(tensor.type())),
-                    tensor);
-}
 
 Tensor activate(const Tensor& input, ActivationFunction function);
 Tensor activate(const Tensor& input, ActivationFunction function, ScalarType outputType,
@@ -125,58 +104,6 @@ inline Tensor swish(const Tensor& input, double beta) {
 
 inline Tensor clip(const Tensor& input, double minimum, double maximum) {
     return activate(input, ClampActivation{minimum, maximum});
-}
-
-inline Tensor operator+(const Tensor& left, const Tensor& right) {
-    return add(left, right);
-}
-
-inline Tensor operator-(const Tensor& left, const Tensor& right) {
-    return subtract(left, right);
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator-(const Tensor& tensor, Number value) {
-    return subtract(tensor, std::move(value));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator-(Number value, const Tensor& tensor) {
-    return subtract(std::move(value), tensor);
-}
-
-inline Tensor operator-(const Tensor& tensor) {
-    return multiply(tensor, -1);
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator+(const Tensor& tensor, Number value) {
-    return add(tensor, std::move(value));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator+(Number value, const Tensor& tensor) {
-    return add(std::move(value), tensor);
-}
-
-inline Tensor operator*(const Tensor& left, const Tensor& right) {
-    return multiply(left, right);
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator*(const Tensor& tensor, Number value) {
-    return multiply(tensor, std::move(value));
-}
-
-template <typename Number>
-    requires NativeScalar<Number>
-Tensor operator*(Number value, const Tensor& tensor) {
-    return multiply(std::move(value), tensor);
 }
 
 template <typename Indices>

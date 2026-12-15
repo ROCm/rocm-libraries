@@ -54,8 +54,6 @@ void testReferenceReduction();
 void testStructuredSparsity();
 void testIndexedGeneration();
 void testTensorOperations();
-void testReferenceSoftmax();
-void testReferenceLayerNorm();
 void testReferenceOperationAliasing();
 void testStridedAndOffsetViews();
 void testGenerationAndComparison();

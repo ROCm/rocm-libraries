@@ -256,13 +256,6 @@ class RuntimeTensorReader {
         return m_load(m_storage, preparedElementOffset(m_layout, indices));
     }
 
-    auto alongAxis(std::span<const size_t> origin, size_t axis) const {
-        const auto offsets = offsetsAlongAxis(m_layout, origin, axis);
-        return [offsets, storage = m_storage, load = m_load](size_t index) {
-            return load(storage, offsets[index]);
-        };
-    }
-
    private:
     std::span<const std::byte> m_storage;
     Layout m_layout;
@@ -283,13 +276,6 @@ class RuntimeTensorWriter {
 
     void store(std::span<const size_t> indices, Accumulator value) const {
         m_store(m_storage, preparedElementOffset(m_layout, indices), value);
-    }
-
-    auto alongAxis(std::span<const size_t> origin, size_t axis) const {
-        const auto offsets = offsetsAlongAxis(m_layout, origin, axis);
-        return [offsets, storage = m_storage, store = m_store](size_t index, Accumulator value) {
-            store(storage, offsets[index], value);
-        };
     }
 
    private:

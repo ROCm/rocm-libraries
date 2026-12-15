@@ -15,10 +15,8 @@
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/gemm.hpp>
 #include <roc/hostnumerics/generation.hpp>
-#include <roc/hostnumerics/layer_norm.hpp>
 #include <roc/hostnumerics/mx.hpp>
 #include <roc/hostnumerics/reduction.hpp>
-#include <roc/hostnumerics/softmax.hpp>
 #include <roc/hostnumerics/structured_sparsity.hpp>
 #include <roc/hostnumerics/tensor_operations.hpp>
 
@@ -168,22 +166,21 @@ void blockScaledMxGeneration() {
 void higherLevelOperations() {
     const Tensor input =
         Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{1.0f, 2.0f, 3.0f, 4.0f});
-    const Tensor sums = referenceSum(input, {1}, ScalarType::Float32, ScalarType::Float32);
+    const Tensor sums = sum(input, 1);
     check(sums.shape() == Shape{2} && sums.loadAs<float>({0}, conversion) == 3.0f &&
               sums.loadAs<float>({1}, conversion) == 7.0f,
           "Reduction mismatch.");
 
-    const Tensor probabilities =
-        referenceSoftmax(input, 1, ScalarType::Float32, ScalarType::Float32);
+    const Tensor weights = exp(input - maximum(input, 1, true));
+    const Tensor probabilities = weights / sum(weights, 1, true);
     check(std::abs(probabilities.loadAs<float>({0, 0}, conversion) +
                    probabilities.loadAs<float>({0, 1}, conversion) - 1.0f) < 1e-6f,
           "Softmax row does not sum to one.");
 
-    const LayerNormOutputs normalized =
-        referenceLayerNorm(input, {.output = ScalarType::Float32, .mean = ScalarType::Float32},
-                           {.axis = 0, .accumulatorType = ScalarType::Float32, .epsilon = 1e-5});
-    check(normalized.mean && normalized.mean->shape() == Shape{2},
-          "LayerNorm statistics mismatch.");
+    const Tensor centered = input - mean(input, 0, true);
+    const Tensor normalized = centered / sqrt(mean(centered * centered, 0, true) + 1e-5f);
+    check(std::abs(normalized.loadAs<float>({0, 0}, conversion) + 1.0f) < 1e-5f,
+          "LayerNorm first value mismatch.");
 
     StructuredSparsityPattern pattern{
         .axis = 1,
