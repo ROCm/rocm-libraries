@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2335,9 +2336,7 @@ def test_a_solo_run_reclaims_the_whole_scratch_tree(tmp_path):
 
 
 def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_path):
-    """The whole reason the children are marked: a sibling group is assembling
-    into the same parent right now, and kernel basenames come from the ISA, so
-    taking the parent would delete files a live build is still writing."""
+    """A group child's cleanup preserves scratch belonging to other groups."""
     from tensilelite.create_library import run as Run
 
     mine, sibling = _scratch_tree(tmp_path, [GFX1250_STRICT])
@@ -2346,7 +2345,7 @@ def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_p
     assert Run.removeScratch(tmp_path / "Tensile", mine) is True
     assert not mine.exists()
     assert (sibling / "kernel.s").is_file()
-    # The parent stays for whichever of the two finishes last.
+    # The parent still contains another group's scratch.
     assert Run.buildTmpRoot(tmp_path / "Tensile").is_dir()
 
 
@@ -2726,7 +2725,7 @@ def test_all_is_expanded_before_partitioning():
 
 
 # =========================================================================== #
-# Fan-out. Each group is handed to its own process, because a run settles
+# Group builds. Each group is handed to its own process, because a run settles
 # arch-dependent state process-wide. The children are this same entry point
 # re-invoked, so what they are handed has to be a faithful narrowing of what
 # this process was handed.
@@ -2766,7 +2765,7 @@ def _spawnedCommands(monkeypatch, groups, argv=PARENT_ARGV, requestedJobs=-1):
     # The dispatcher's command line, so a child built from sys.argv instead of
     # the argv handed in would carry the command name.
     monkeypatch.setattr(Run.sys, "argv", ["tensilelite", "create-library"] + argv)
-    monkeypatch.setattr(Run.subprocess, "Popen", _popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
     Run._buildGroupsSeparately(groups, requestedJobs, argv)
     return spawned
 
@@ -2829,7 +2828,7 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
         spawned.append(cmd)
         return MagicMock(wait=lambda: 0, poll=lambda: 0)
 
-    monkeypatch.setattr(Run.subprocess, "Popen", popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
     monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
     monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
 
@@ -2873,7 +2872,7 @@ def test_each_group_finishes_before_the_next_starts(monkeypatch):
         events.append("start")
         return _Proc()
 
-    monkeypatch.setattr(Run.subprocess, "Popen", popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
     Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
 
     assert events == ["start", "wait", "start", "wait"]
@@ -2916,7 +2915,11 @@ def test_a_failed_group_stops_the_build(monkeypatch, returnCodes):
             return self._rc
 
     results = iter(returnCodes)
-    monkeypatch.setattr(Run.subprocess, "Popen", lambda cmd, env=None: _Proc(next(results)))
+
+    def popen(cmd, env=None):
+        return _Proc(next(results))
+
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
 
     with pytest.raises(SystemExit):
         Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
@@ -2967,7 +2970,7 @@ def test_the_active_child_is_terminated_and_reaped_on_interrupt(monkeypatch):
         assert not events
         return _Running()
 
-    monkeypatch.setattr(Run.subprocess, "Popen", _popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
 
     with pytest.raises(KeyboardInterrupt):
         Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
@@ -2983,8 +2986,6 @@ def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
     an ISA (gfx1250 and gfx1250-strict) splits into one child per group, and a
     child handed that name would take it for its LogicPath and shift every
     positional after it."""
-    from types import SimpleNamespace
-
     from tensilelite import cli
 
     Run = importlib.import_module("tensilelite.create_library.run")
@@ -3309,9 +3310,7 @@ def test_a_build_asked_to_keep_its_scratch_keeps_it(
 def test_a_fanned_out_build_clears_only_its_own_scratch(
     monkeypatch, tmp_path, restore_global_parameters
 ):
-    """End to end, through run() rather than the cleanup alone: this is the case
-    where a sibling process is writing into the same parent, and a build that
-    reclaimed the parent would delete the other stepping's kernels mid-build."""
+    """The full build path preserves another group's scratch directory."""
     from tensilelite.create_library import run as Run
 
     sibling = Run.buildTmpRoot(tmp_path / "out") / "OUT"
