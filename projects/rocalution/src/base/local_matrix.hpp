@@ -1012,6 +1012,9 @@ namespace rocalution
         void ConvertTo(unsigned int matrix_format, int blockdim = 1);
 
         /** \brief Perform matrix-vector multiplication, out = this * in;
+      * \details
+      * The input and output vectors must be distinct.
+      *
       * \par Example
       * \code{.cpp}
       * // rocALUTION structures
@@ -1032,7 +1035,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Apply(const LocalVector<ValueType>& in, LocalVector<ValueType>* out) const;
 
-        /** \brief Perform matrix-vector multiplication, out = scalar * this * in;
+        /** \brief Perform matrix-vector multiplication and addition, out += scalar * this * in;
+      * \details
+      * The input and output vectors must be distinct.
+      *
       * \par Example
       * \code{.cpp}
       * // rocALUTION structures
@@ -1045,10 +1051,10 @@ namespace rocalution
       * x.Allocate("x", A.GetN());
       * y.Allocate("y", A.GetM());
       *
-      * // Fill data in A matrix and x vector
+      * // Fill data in A and initialize x and y
       *
       * T scalar = 2.0;
-      * A.Apply(x, scalar, &y);
+      * A.ApplyAdd(x, scalar, &y);
       * \endcode
       */
         ROCALUTION_EXPORT

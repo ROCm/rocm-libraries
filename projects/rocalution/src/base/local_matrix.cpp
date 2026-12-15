@@ -2244,6 +2244,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::Apply()", (const void*&)in, out);
 
         assert(out != NULL);
+        assert(&in != out);
 
 #ifdef DEBUG_MODE
         this->Check();
@@ -2276,6 +2277,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::ApplyAdd()", (const void*&)in, scalar, out);
 
         assert(out != NULL);
+        assert(&in != out);
 
 #ifdef DEBUG_MODE
         this->Check();

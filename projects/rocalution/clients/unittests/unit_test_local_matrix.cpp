@@ -4465,6 +4465,8 @@ TEST(local_matrix_preconditions, violations_end_the_program)
     auto x = make_local_vector(Backend::Host, std::vector<double>(3, 1.0));
     auto y = make_local_vector(Backend::Host, std::vector<double>(4, 1.0));
     EXPECT_ASSERT_DEATH(A->Apply(*x, y.get()), "in.GetSize");
+    EXPECT_ASSERT_DEATH(A->Apply(*y, y.get()), "&in != out");
+    EXPECT_ASSERT_DEATH(A->ApplyAdd(*y, 2.0, y.get()), "&in != out");
     EXPECT_ASSERT_DEATH(A->CopyFromCOO(ref.col.data(), ref.col.data(), ref.val.data()),
                         "GetFormat");
     EXPECT_ASSERT_DEATH(make_local_matrix(Backend::Host, ref, Format{COO, 1})
