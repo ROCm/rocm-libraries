@@ -250,7 +250,8 @@ struct PoolingForwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdF
     }
 };
 
-struct PerformanceConfigPoolingForwardNaive : PerfConfigBase<PerformanceConfigPoolingForwardNaive>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingForwardNaive
+    : PerfConfigBase<PerformanceConfigPoolingForwardNaive>
 {
     int local_size0;
     int local_size1;
@@ -283,7 +284,8 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-struct PoolingForwardNaive final : PoolingTunableSolver<PerformanceConfigPoolingForwardNaive>
+struct MIOPEN_INTERNALS_EXPORT PoolingForwardNaive final
+    : PoolingTunableSolver<PerformanceConfigPoolingForwardNaive>
 {
     const std::string& SolverDbId() const override { return GetSolverDbId<PoolingForwardNaive>(); }
     bool IsDynamic() const override { return true; }
@@ -304,10 +306,7 @@ struct PoolingForwardNaive final : PoolingTunableSolver<PerformanceConfigPooling
     PerformanceConfigPoolingForwardNaive
     Search(const ExecutionContext& context,
            const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+           const AnyInvokeParams& invoke_context) const override;
 };
 
 template <class Inner>

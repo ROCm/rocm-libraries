@@ -6,6 +6,7 @@
 #include <miopen/db_disable.hpp>
 #include <miopen/find_solution.hpp>
 #include <miopen/generic_search.hpp>
+#include <miopen/hipoc_kernel.hpp>
 #include <miopen/pooling/invoke_params.hpp>
 #include <miopen/pooling/solvers.hpp>
 #include <miopen/temp_file.hpp>
@@ -18,6 +19,7 @@
 #include <hip/hip_runtime_api.h>
 #endif
 #include <vector>
+#include "gtest_common.hpp"
 #include "pooling2d_common.hpp"
 
 // On gfx12 the Y and Z workgroup IDs are only 16 bits wide, so a launch with more than 65536
@@ -121,13 +123,19 @@ constexpr size_t exact_nc = size_t{1} << 27;
 constexpr size_t x_limit  = size_t{1} << 32;
 const PoolingDescriptor average{miopenPoolingAverage, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
 
-TensorDescriptor Shape(size_t n, size_t c = 1, size_t h = 1)
+TensorDescriptor Shape(size_t n, size_t c = 1, size_t h = 1, size_t w = 1)
 {
-    return {miopenHalf, std::vector<size_t>{n, c, h, 1}};
+    return {miopenHalf, std::vector<size_t>{n, c, h, w}};
+}
+
+TensorDescriptor NhwcShape(size_t n, size_t c, size_t h, size_t w = 1)
+{
+    return {miopenHalf, miopenTensorNHWC, std::vector<size_t>{n, c, h, w}};
 }
 
 template <class Solver>
-constexpr bool IsForward = std::is_same_v<Solver, PoolingForward2d>;
+constexpr bool IsForward =
+    std::is_same_v<Solver, PoolingForward2d> || std::is_same_v<Solver, TransposedPoolingFwd2d>;
 
 template <class Solver>
 ProblemDescription Identity(const TensorDescriptor& t, const PoolingDescriptor& pool = average)
@@ -136,16 +144,6 @@ ProblemDescription Identity(const TensorDescriptor& t, const PoolingDescriptor& 
         return {pool, t, t, false};
     else
         return {pool, t, t, t, t};
-}
-
-size_t FoldThreshold(const Handle& handle)
-{
-    const auto arch = handle.GetDeviceName();
-    if(arch.compare(0, 6, "gfx120") == 0)
-        return 65536;
-    if(arch.compare(0, 6, "gfx125") == 0)
-        return 65535;
-    return std::numeric_limits<size_t>::max();
 }
 
 template <class Solver>
@@ -399,7 +397,7 @@ void SelectSmall(const ExecutionContext& ctx, const TensorDescriptor& tensor, Co
     result = solutions.front();
     ASSERT_EQ(result.solver_id, Solver{}.SolverDbId());
     const auto nc     = tensor.GetElementSize();
-    const bool folded = nc > FoldThreshold(ctx.GetStream());
+    const bool folded = nc > GetMaxWorkgroupsYZ(ctx.GetStream().GetDeviceName());
     ASSERT_EQ(result.construction_params.size(), 1);
     const auto local = result.construction_params.front().l_wk;
     ASSERT_EQ(local.size(), 3);
@@ -418,7 +416,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, FoldBoundaries)
 
     const auto& handle = get_handle();
     const ExecutionContext ctx{&handle};
-    const auto threshold = FoldThreshold(handle);
+    const auto threshold = GetMaxWorkgroupsYZ(handle.GetDeviceName());
     CheckBoundaries<PoolingForward2d>(ctx, threshold);
     CheckBoundaries<PoolingBackward2d>(ctx, threshold);
 }
@@ -430,7 +428,8 @@ TEST_P(GPU_Pooling2dGeometry_FP16, WrongRank)
 
     const auto& handle = get_handle();
     const ExecutionContext ctx{&handle};
-    const auto good = Shape(2);
+    const auto good  = Shape(2);
+    const auto other = Shape(4);
     const TensorDescriptor bad{miopenHalf, std::vector<size_t>{2, 1, 1}};
     RejectRank<PoolingForward2d>(ctx, {average, bad, good, false});
     RejectRank<PoolingForward2d>(ctx, {average, good, bad, false});
@@ -438,6 +437,17 @@ TEST_P(GPU_Pooling2dGeometry_FP16, WrongRank)
     RejectRank<PoolingBackward2d>(ctx, {average, good, bad, good, good});
     RejectRank<PoolingBackward2d>(ctx, {average, good, good, bad, good});
     RejectRank<PoolingBackward2d>(ctx, {average, good, good, good, bad});
+    // 4D dx/dy logical length mismatch, 3D PoolingDescriptor, and non-positive stride.
+    RejectRank<PoolingBackward2d>(ctx, {average, good, good, other, good});
+    RejectRank<PoolingBackward2d>(ctx, {average, good, good, good, other});
+    const PoolingDescriptor pool3d{
+        miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
+    RejectRank<PoolingForward2d>(ctx, {pool3d, good, good, false});
+    RejectRank<PoolingBackward2d>(ctx, {pool3d, good, good, good, good});
+    const PoolingDescriptor bad_stride{
+        miopenPoolingAverage, miopenPaddingDefault, {1, 1}, {0, 1}, {0, 0}};
+    RejectRank<PoolingForward2d>(ctx, {bad_stride, good, good, false});
+    RejectRank<PoolingBackward2d>(ctx, {bad_stride, good, good, good, good});
 }
 
 TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
@@ -446,7 +456,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
     using namespace miopen::solver::pooling;
 
     const auto& handle = get_handle();
-    if(FoldThreshold(handle) >= exact_nc)
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
     const PoolingForward2d solver;
@@ -465,6 +475,208 @@ TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
     EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
 }
 
+TEST_P(GPU_Pooling2dGeometry_FP16, BackwardDefaultFallback)
+{
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
+        GTEST_SKIP() << "Requires folded grids";
+    const ExecutionContext ctx{&handle};
+    const PoolingBackward2d solver;
+    // N*C = 2^29, W = 5: default {1,1,4,4} gives tiles_x = 2 and global_x = 2^32 (invalid),
+    // while {2,1,4,4} widens tile_w to 8 so tiles_x = 1 and global_x = 2^31 (legal).
+    const auto problem = Identity<PoolingBackward2d>(Shape(32768, 16384, 1, 5));
+    ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, {1, 1, 4, 4}));
+    CheckGrid<PoolingBackward2d>(
+        solver.GetSolution(ctx, problem, {2, 1, 4, 4}), {4, 4, 1}, {size_t{1} << 31, 4, 1}, true);
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    const auto config = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, config));
+    const auto solution = solver.GetSolution(ctx, problem, config);
+    ASSERT_TRUE(solution.Succeeded());
+    ASSERT_EQ(solution.construction_params.size(), 1);
+    EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, TransposedNhwc)
+{
+    using namespace miopen;
+    using namespace miopen::solver;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    const ExecutionContext ctx{&handle};
+    const TransposedPoolingFwd2d fwd_solver;
+    const TransposedPoolingBwd2d bwd_solver;
+
+    // Unconditionally invalid on every architecture (N*C = 2^32): verifies TransposingSolver
+    // propagates !sln.Succeeded() without dereferencing an empty invoker_factory.
+    const auto huge_nhwc = NhwcShape(65536, 65536, 2, 1);
+    const auto huge_fwd  = Identity<TransposedPoolingFwd2d>(huge_nhwc);
+    const auto huge_bwd  = Identity<TransposedPoolingBwd2d>(huge_nhwc);
+    EXPECT_FALSE(fwd_solver.IsApplicable(ctx, huge_fwd));
+    EXPECT_FALSE(bwd_solver.IsApplicable(ctx, huge_bwd));
+    EXPECT_FALSE(fwd_solver.GetSolution(ctx, huge_fwd, {1, 1, 8, 8}).Succeeded());
+    EXPECT_FALSE(bwd_solver.GetSolution(ctx, huge_bwd, {1, 1, 4, 4}).Succeeded());
+
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) < exact_nc)
+    {
+        const auto exact_nhwc = NhwcShape(32768, 4096, 2, 1);
+        const auto exact_fwd  = Identity<TransposedPoolingFwd2d>(exact_nhwc);
+        const auto exact_bwd  = Identity<TransposedPoolingBwd2d>(exact_nhwc);
+        EXPECT_FALSE(fwd_solver.IsValidPerformanceConfig(ctx, exact_fwd, {1, 1, 32, 8}));
+        EXPECT_FALSE(fwd_solver.GetSolution(ctx, exact_fwd, {1, 1, 32, 8}).Succeeded());
+        EXPECT_FALSE(bwd_solver.IsValidPerformanceConfig(ctx, exact_bwd, {1, 1, 32, 8}));
+        EXPECT_FALSE(bwd_solver.GetSolution(ctx, exact_bwd, {1, 1, 32, 8}).Succeeded());
+        EXPECT_TRUE(fwd_solver.IsApplicable(ctx, exact_fwd));
+        EXPECT_TRUE(bwd_solver.IsApplicable(ctx, exact_bwd));
+
+        const auto fb_fwd = Identity<TransposedPoolingFwd2d>(NhwcShape(32768, 16384, 2, 1));
+        EXPECT_TRUE(fwd_solver.IsApplicable(ctx, fb_fwd));
+        const auto fb_cfg = fwd_solver.GetDefaultPerformanceConfig(ctx, fb_fwd);
+        EXPECT_TRUE(fwd_solver.IsValidPerformanceConfig(ctx, fb_fwd, fb_cfg));
+
+        const PoolingDescriptor max_mask{
+            miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
+        const auto unlaunchable_bwd =
+            Identity<TransposedPoolingBwd2d>(NhwcShape(32768, 32768, 2, 1), max_mask);
+        EXPECT_FALSE(bwd_solver.IsApplicable(ctx, unlaunchable_bwd));
+        CheckNoSolution<SolverContainer<PoolingBackward2d,
+                                        PoolingBackwardNd,
+                                        TransposedPoolingBwd2d,
+                                        TransposedPoolingBwdNd>>(ctx, unlaunchable_bwd);
+    }
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, UnfoldedAndOverflowLimits)
+{
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    const ExecutionContext ctx{&handle};
+    const PoolingForward2d forward;
+    const PoolingBackward2d backward;
+    const auto threshold = GetMaxWorkgroupsYZ(handle.GetDeviceName());
+
+    // N*C = 2^32 fails nc overflow on every architecture (folded or unfolded).
+    const auto huge_nc = Shape(65536, 65536);
+    EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(huge_nc)));
+    EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(huge_nc)));
+
+    // Wide W = 2^32 hits global_x * tiles_x >= 2^32 for backward default {1,1,4,4}, while
+    // {2,1,4,4} halves tiles_x and succeeds on every architecture (tests unfolded fallback).
+    const auto wide_x = Shape(1, 1, 1, size_t{1} << 32);
+    const auto bwd_x  = Identity<PoolingBackward2d>(wide_x);
+    EXPECT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd_x, {1, 1, 4, 4}));
+    EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_x, {2, 1, 4, 4}));
+    EXPECT_TRUE(backward.IsApplicable(ctx, bwd_x));
+    const auto bwd_x_def = backward.GetDefaultPerformanceConfig(ctx, bwd_x);
+    EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_x, bwd_x_def));
+
+    // Forward always uses pix_x = 1, so W = 2^32 overflows global_x for every forward config.
+    EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(wide_x)));
+
+    // tiles_x > INT_MAX rejected explicitly before narrowing to int kernel argument.
+    const auto over_int_tiles =
+        Shape(1, 1, 1, (static_cast<size_t>(std::numeric_limits<int>::max()) + 1) * 4);
+    EXPECT_FALSE(backward.IsValidPerformanceConfig(
+        ctx, Identity<PoolingBackward2d>(over_int_tiles), {1, 1, 4, 4}));
+
+    // Unfolded global_y * tiles_y >= 2^32 on non-gfx12 architectures, plus fallback via
+    // out_pix_tile1 > 1.
+    const auto tall_y = Shape(1, 1, size_t{1} << 32, 1);
+    const auto fwd_y  = Identity<PoolingForward2d>(tall_y);
+    const auto bwd_y  = Identity<PoolingBackward2d>(tall_y);
+    EXPECT_FALSE(forward.IsValidPerformanceConfig(ctx, fwd_y, {1, 1, 8, 8}));
+    EXPECT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd_y, {1, 1, 4, 4}));
+    if(threshold == std::numeric_limits<size_t>::max())
+    {
+        EXPECT_TRUE(forward.IsValidPerformanceConfig(ctx, fwd_y, {1, 2, 8, 8}));
+        EXPECT_TRUE(forward.IsApplicable(ctx, fwd_y));
+        EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_y, {1, 2, 4, 4}));
+        EXPECT_TRUE(backward.IsApplicable(ctx, bwd_y));
+    }
+    else
+    {
+        // Multi-tile folded global_x * tiles_y * nc >= 2^32 (tiles_y = 2, N*C = 2^26).
+        const auto multi_tile = Shape(32768, 2048, 9, 1);
+        EXPECT_FALSE(forward.IsValidPerformanceConfig(
+            ctx, Identity<PoolingForward2d>(multi_tile), {1, 1, 32, 8}));
+        EXPECT_TRUE(forward.IsValidPerformanceConfig(
+            ctx, Identity<PoolingForward2d>(multi_tile), {1, 1, 8, 8}));
+    }
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
+{
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    // Exercise the gfx125X (65535) threshold directly through GetPooling2dLaunch on every runner.
+    for(const char* arch : {"gfx1250", "gfx1250-strict"})
+    {
+        SCOPED_TRACE(arch);
+        MockHandle mock(DevDescription{arch, 32, 32}, false);
+        const ExecutionContext ctx{&mock};
+        ASSERT_EQ(GetMaxWorkgroupsYZ(mock.GetDeviceName()), 65535u);
+        CheckBoundaries<PoolingForward2d>(ctx, 65535u);
+        CheckBoundaries<PoolingBackward2d>(ctx, 65535u);
+    }
+
+    // Verify PoolingForwardNaive enforces GetMaxWorkgroupsYZ on Y/Z and < 2^32 global sizes.
+    const PoolingForwardNaive naive;
+    {
+        MockHandle mock1201(DevDescription{"gfx1201", 32, 32}, false);
+        const ExecutionContext ctx1201{&mock1201};
+        const auto c_65536 = Identity<PoolingForward2d>(Shape(1, 65536));
+        EXPECT_TRUE(naive.IsApplicable(ctx1201, c_65536));
+        EXPECT_EQ(naive.GetDefaultPerformanceConfig(ctx1201, c_65536),
+                  (PerformanceConfigPoolingForwardNaive{1, 1, 1}));
+
+        const auto c_65537 = Identity<PoolingForward2d>(Shape(32768, 65537));
+        EXPECT_TRUE(naive.IsApplicable(ctx1201, c_65537));
+        EXPECT_FALSE(naive.GetSolution(ctx1201, c_65537, {1, 1, 1}).Succeeded());
+        const auto fallback = naive.GetDefaultPerformanceConfig(ctx1201, c_65537);
+        EXPECT_GT(fallback.local_size1, 1);
+        EXPECT_TRUE(naive.GetSolution(ctx1201, c_65537, fallback).Succeeded());
+
+        const auto c_overflow = Identity<PoolingForward2d>(Shape(1, 64 * 65536 + 1));
+        EXPECT_FALSE(naive.IsApplicable(ctx1201, c_overflow));
+        EXPECT_FALSE(naive.GetSolution(ctx1201, c_overflow, {1, 64, 1}).Succeeded());
+    }
+    {
+        MockHandle mock1250(DevDescription{"gfx1250", 32, 32}, false);
+        const ExecutionContext ctx1250{&mock1250};
+        // 65536 exceeds gfx1250's 65535 limit for unit local_size1 = 1.
+        const auto c_65536 = Identity<PoolingForward2d>(Shape(1, 65536));
+        EXPECT_FALSE(naive.GetSolution(ctx1250, c_65536, {1, 1, 1}).Succeeded());
+        EXPECT_TRUE(naive.IsApplicable(ctx1250, c_65536));
+        EXPECT_GT(naive.GetDefaultPerformanceConfig(ctx1250, c_65536).local_size1, 1);
+    }
+
+    // Verify PoolingBackwardNd rejects total_work > UINT32_MAX - 65536 without signed int UB.
+    const PoolingBackwardNd bwd_nd;
+    const auto& handle = get_handle();
+    const ExecutionContext ctx{&handle};
+    const auto ok_2p31 = Identity<PoolingBackward2d>(Shape(65536, 32768));
+    EXPECT_TRUE(bwd_nd.IsApplicable(ctx, ok_2p31));
+    const auto ok_sol =
+        bwd_nd.GetSolution(ctx, ok_2p31, bwd_nd.GetDefaultPerformanceConfig(ctx, ok_2p31));
+    ASSERT_TRUE(ok_sol.Succeeded());
+    EXPECT_EQ(ok_sol.construction_params.front().g_wk, (std::vector<size_t>{65536, 1, 1}));
+
+    const auto bad_near_u32 = Identity<PoolingBackward2d>(Shape(65536, 65535));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bad_near_u32));
+    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_near_u32, {1, 1, 1, 1}).Succeeded());
+
+    const auto bad_2p32 = Identity<PoolingBackward2d>(Shape(65536, 65536));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bad_2p32));
+    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_2p32, {1, 1, 1, 1}).Succeeded());
+}
+
 TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
 {
     using namespace miopen;
@@ -472,7 +684,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
     using namespace miopen::solver::pooling;
 
     Handle handle;
-    if(FoldThreshold(handle) >= exact_nc)
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
     const PoolingForward2d forward;
@@ -506,7 +718,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
     if(IsUserDbDisabled())
         GTEST_SKIP() << "User PerfDb is disabled";
     Handle handle;
-    if(FoldThreshold(handle) >= exact_nc)
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
     const auto tensor = Shape(32768, 4096);
@@ -514,7 +726,6 @@ TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
     RecoverWideRecord<PoolingForward2d>(ctx, tensor, fwd);
     RecoverWideRecord<PoolingBackward2d>(ctx, tensor, bwd);
 }
-
 INSTANTIATE_TEST_SUITE_P(Quick, GPU_Pooling2dGeometry_FP16, ::testing::Values(0));
 
 using GPU_Pooling2dIdentity_FP16 = ::testing::TestWithParam<int>;
@@ -536,8 +747,7 @@ TEST_P(GPU_Pooling2dIdentity_FP16, Small)
         RunBoth(handle, tensor, fwd, bwd);
 }
 
-// Disabled by default: explicitly select this test and pass --gtest_also_run_disabled_tests.
-TEST_P(GPU_Pooling2dIdentity_FP16, DISABLED_ExactPerfDbRecovery)
+TEST_P(GPU_Pooling2dIdentity_FP16, ExactPerfDbRecovery)
 {
     using namespace miopen;
     using namespace miopen::solver;
@@ -546,7 +756,7 @@ TEST_P(GPU_Pooling2dIdentity_FP16, DISABLED_ExactPerfDbRecovery)
     if(IsUserDbDisabled())
         GTEST_SKIP() << "Exact FP16 recovery not run: user PerfDb is disabled";
     Handle handle;
-    if(FoldThreshold(handle) >= exact_nc)
+    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
     const auto tensor = Shape(32768, 4096);

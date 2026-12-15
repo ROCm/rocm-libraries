@@ -24,7 +24,8 @@ bool IsPooling2dProblem(const miopen::pooling::ProblemDescription& problem)
     const auto& x  = problem.GetXDesc().GetLengths();
     const auto& y  = problem.GetYDesc().GetLengths();
     if(problem.GetDirection() != direction || x.size() != 4 || y.size() != 4 ||
-       pd.lens.size() != 2 || pd.strides.size() != 2 || pd.pads.size() != 2)
+       pd.lens.size() != 2 || pd.strides.size() != 2 || pd.pads.size() != 2 || pd.strides[0] <= 0 ||
+       pd.strides[1] <= 0)
         return false;
 
     if constexpr(OpType == OperationType::Backward)
