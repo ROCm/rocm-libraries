@@ -92,6 +92,9 @@ static void test_accepted(void)
     s.problem.KH = s.problem.KW = 7;
     s.problem.PAD = 3;
     expect_ok("7x7 block_k 64", &s);
+    s = base_spec();
+    s.problem.PAD = 0;
+    expect_ok("valid padding", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)

@@ -322,7 +322,10 @@ def test_instance_id_is_the_identity_stable_hash(seed_identities):
     from kernels.conv.kernel_identity import KernelIdentity
 
     for identity in seed_identities:
-        spec, _ = tool.instance_spec(identity)
+        spec, why = tool.instance_spec(identity)
+        if spec is None:
+            assert why.startswith("knobs ["), why
+            continue
         assert spec.instance_id == KernelIdentity.from_dict(identity).stable_hash()
 
 
@@ -437,17 +440,17 @@ _DIRECT_GRID = {
     # 3058 unsplit and 1816 split-C kernels.
     "direct_nongrouped": 4874,
     "direct_grouped_halo": 2850,
-    "direct_depthwise_win": 1720,
+    "direct_depthwise_win": 818,
 }
 #: Where bf16's grid differs from fp16's (None: no such identity).
-_BF16_DIRECT_GRID = {"direct_depthwise_win": 1719}
+_BF16_DIRECT_GRID: dict = {}
 #: Knobs of the gfx950 WIP direct cells the packaged launch does not carry yet
-#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders);
-#: the adapter refuses an identity that sets one (rocKE's
+#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders /
+#: LDS-DMA copies); the adapter refuses an identity that sets one (rocKE's
 #: ``_UNPACKAGED_DIRECT_KNOBS``, ``test_convolution_forward_aot_packaging.py``).
 _UNPACKAGED_DIRECT_KNOBS = {
     "direct_depthwise_spatial": frozenset({"block_h"}),
-    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles"}),
+    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles", "dma", "wdma"}),
 }
 #: Forward identities per dtype and algorithm of the direct sweep the packaged launch
 #: does not run, fp16: the split-C fold (the second launch of each split-C
@@ -479,8 +482,8 @@ _DIRECT_REFUSED = {
         12053,
         "direct algorithm 'direct_fwd_flex_mfma' has no packaged launch",
     ),
-    "direct_depthwise_spatial": (72, "knobs "),
-    "direct_depthwise_win": (155, "knobs "),
+    "direct_depthwise_spatial": (12, "knobs "),
+    "direct_depthwise_win": (42, "knobs "),
     "direct_fwd_rr_mfma": (
         63,
         "direct algorithm 'direct_fwd_rr_mfma' has no packaged launch",
@@ -498,7 +501,7 @@ _DIRECT_REFUSED = {
 #: Where bf16's refused counts differ from fp16's (None: no such identity).
 _BF16_DIRECT_REFUSED = {
     "direct_fwd_flex_mfma": 12017,
-    "direct_depthwise_win": 142,
+    "direct_depthwise_win": 29,
     "direct_fwd_rr_mfma": 54,
 }
 
