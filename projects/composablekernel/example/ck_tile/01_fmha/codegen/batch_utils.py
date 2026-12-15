@@ -55,8 +55,8 @@ def _wrap_sibling(idx: int, filename: str, body_lines: List[str]) -> str:
 
     decls = code[: m.start()]
     func = code[m.start() :]
-    # Qualify `<trait,` / `<trait_0,` / `<trait>` in specialization signatures with `sib_{idx}::`
-    func = re.sub(r"<\s*(trait(?:_[0-9]+)?)\s*([,>])", rf"<sib_{idx}::\1\2", func)
+    # Qualify `<*trait*` in specialization signatures with `sib_{idx}::`
+    func = re.sub(r"<\s*([a-z0-9_]*trait(?:_[0-9]+)?)\s*([,>])", rf"<sib_{idx}::\1\2", func)
     # Inject `using namespace sib_{idx};` right after each specialization's opening `{`
     func = re.sub(r"(\)\s*\n?\s*\{)", rf"\1\n    using namespace sib_{idx};", func)
     return (
