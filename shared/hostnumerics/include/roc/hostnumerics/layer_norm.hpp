@@ -33,6 +33,9 @@ struct LayerNormOutputTypes {
 // Tensors produced by LayerNorm. The statistic tensors have the input shape
 // with the normalized axis removed. For shape [2, 3, 4] and axis 1 this is
 // [2, 4]. inverseVariance stores 1 / sqrt(variance + epsilon).
+// Normalization uses centered differences, not the rounded mean stored here.
+// A constant slice with zero epsilon gives an infinite reciprocal standard
+// deviation and NaN normalized values before output conversion.
 struct LayerNormOutputs {
     Tensor output;
     std::optional<Tensor> mean;
@@ -44,7 +47,7 @@ LayerNormOutputs referenceLayerNorm(Tensor input, const LayerNormOutputTypes& ou
 
 // Writes caller-owned output tensors. output may exactly alias input with the
 // same mapping; every other overlapping input/output or output/output range is
-// rejected.
+// rejected. Each destination must have provably distinct element offsets.
 void referenceLayerNormInto(Tensor input, LayerNormOutputs outputs,
                             const LayerNormOptions& options);
 }  // namespace roc::hostnumerics

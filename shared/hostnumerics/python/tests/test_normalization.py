@@ -27,6 +27,26 @@ class SoftmaxTests(unittest.TestCase):
         hv.reference_softmax_into(x, x, axis=0, accumulator_type=FP64)
         np.testing.assert_array_equal(hv.decode_to_numpy(x), [[0, 0], [1, 1]])
 
+    def test_small_probabilities_contribute_to_the_denominator(self):
+        # exp(-17) alone rounds away when added to 1 in FP32.
+        values = np.full((2, 4096), -17, np.float32)
+        values[0, 0] = values[1, -1] = 0
+        x = hv.copy_from_numpy(values, layout="compact")
+        result = hv.reference_softmax(x, FP32, FP32, axis=1)
+        exp = np.exp(values.astype(np.float64))
+        np.testing.assert_allclose(
+            hv.decode_to_numpy(result), exp / exp.sum(axis=1, keepdims=True), rtol=2e-7
+        )
+
+    def test_nonfinite_softmax_slices(self):
+        values = np.array(
+            [[-np.inf, 0], [np.inf, 0], [-np.inf, -np.inf], [0, np.nan]], np.float32
+        )
+        x = hv.copy_from_numpy(values, layout="compact")
+        result = hv.decode_to_numpy(hv.reference_softmax(x, FP32, FP32, axis=1))
+        np.testing.assert_array_equal(result[0], [0, 1])
+        self.assertTrue(np.isnan(result[1:]).all())
+
     def test_strided_softmax_matches_numpy(self):
         source = np.array(
             [[[1, -2], [3.25, 4], [-1.5, 0.5]], [[100, 2], [99, -3], [98, 1]]],
@@ -79,6 +99,42 @@ class LayerNormTests(unittest.TestCase):
         np.testing.assert_array_equal(
             hv.decode_to_numpy(result.output), [-0.5, -0.5, -0.5, 1.5]
         )
+
+    def test_normalize_adjacent_values_with_a_large_offset(self):
+        # The exact mean falls halfway between two representable FP32 values.
+        values = np.array([[10000001, 10000000], [10000000, 10000001]], np.float32)
+        x = hv.copy_from_numpy(values, layout="compact")
+        result = hv.reference_layer_norm(x, FP32, FP32, FP32, axis=1, epsilon=1e-5)
+        wide = values.astype(np.float64)
+        mean = wide.mean(axis=1)
+        inverse = 1 / np.sqrt(wide.var(axis=1) + 1e-5)
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(result.mean), mean.astype(np.float32)
+        )
+        np.testing.assert_allclose(
+            hv.decode_to_numpy(result.inverse_variance), inverse, rtol=2e-7
+        )
+        np.testing.assert_allclose(
+            hv.decode_to_numpy(result.output),
+            (wide - mean[:, None]) * inverse[:, None],
+            rtol=2e-7,
+        )
+
+    def test_layer_norm_when_squaring_would_overflow_or_underflow(self):
+        values = np.array([[1e20, -1e20], [1e-30, -1e-30]], np.float32)
+        x = hv.copy_from_numpy(values, layout="compact")
+        result = hv.reference_layer_norm(x, FP32, FP32, FP32, axis=1, epsilon=0)
+        np.testing.assert_allclose(
+            hv.decode_to_numpy(result.inverse_variance), 1 / values[:, 0], rtol=2e-7
+        )
+        np.testing.assert_allclose(
+            hv.decode_to_numpy(result.output), [[1, -1], [1, -1]]
+        )
+
+    def test_mean_retains_small_terms_when_large_terms_cancel(self):
+        x = hv.Tensor.from_values(FP32, [3], [1e20, 1, -1e20], EXACT)
+        result = hv.reference_layer_norm(x, FP32, FP32, FP32, axis=0, epsilon=0)
+        np.testing.assert_allclose(hv.decode_to_numpy(result.mean), 1 / 3)
 
     def test_normalize_strided_slices_with_optional_affine_inputs(self):
         source = np.array(
