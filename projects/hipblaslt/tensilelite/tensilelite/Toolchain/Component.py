@@ -415,19 +415,11 @@ class Compiler(Component):
             if bin_dir.name.lower() == "bin":
                 tool_root = bin_dir.parent
                 if tool_root.name.lower() == "llvm" and tool_root.parent.name.lower() == "lib":
-                    # TheRock stages HIP headers at the SDK root and device
-                    # bitcode below LLVM. A single --rocm-path cannot name both.
+                    # Pin the staged HIP headers without overriding clang's
+                    # independent search for a complete device library.
                     sdk_root = tool_root.parent.parent
-                    bitcode = tool_root / "amdgcn" / "bitcode"
-                    if (
-                        (sdk_root / "include" / "hip" / "hip_runtime.h").is_file()
-                        and (bitcode / "ocml.bc").is_file()
-                        and (bitcode / "ockl.bc").is_file()
-                    ):
-                        self.default_args.extend(
-                            [f"--hip-path={sdk_root}", f"--hip-device-lib-path={bitcode}"]
-                        )
-                    # With no complete staged layout, leave discovery to clang.
+                    if (sdk_root / "include" / "hip" / "hip_runtime.h").is_file():
+                        self.default_args.append(f"--hip-path={sdk_root}")
                 else:
                     self.default_args.append(f"--rocm-path={tool_root}")
 

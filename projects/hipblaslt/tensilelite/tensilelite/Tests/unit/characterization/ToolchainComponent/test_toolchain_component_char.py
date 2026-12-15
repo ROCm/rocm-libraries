@@ -337,18 +337,21 @@ def test_compiler_asan_and_save_temps(fixed_version):
 
 
 @pytest.mark.parametrize(
-    "relative_bin, has_hip_header, has_bitcode, expected_layout",
+    "relative_bin, has_hip_header, bitcode_files, expected_flag",
     [
-        pytest.param("bin", True, False, "conventional", id="conventional-sdk"),
-        pytest.param("lib/llvm/bin", True, True, "split", id="staged-split-sdk"),
-        pytest.param("lib/llvm/bin", True, False, None, id="headers-only"),
-        pytest.param("lib/llvm/bin", False, True, None, id="bitcode-only"),
-        pytest.param("Scripts", True, False, None, id="pip-launcher"),
+        pytest.param("bin", True, (), "--rocm-path", id="conventional-sdk"),
+        pytest.param(
+            "lib/llvm/bin", True, ("ocml.bc", "ockl.bc"), "--hip-path",
+            id="staged-partial-bitcode",
+        ),
+        pytest.param("lib/llvm/bin", True, (), "--hip-path", id="headers-only"),
+        pytest.param("lib/llvm/bin", False, ("ocml.bc", "ockl.bc"), None, id="bitcode-only"),
+        pytest.param("Scripts", True, (), None, id="pip-launcher"),
     ],
 )
 def test_compiler_windows_sdk_paths(
-    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, has_bitcode,
-    expected_layout,
+    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, bitcode_files,
+    expected_flag,
 ):
     monkeypatch.setattr(C, "os_name", "nt")
     monkeypatch.setenv("ROCM_PATH", "C:/ambient")
@@ -358,10 +361,10 @@ def test_compiler_windows_sdk_paths(
         header.parent.mkdir(parents=True)
         header.touch()
     bitcode = root / "lib/llvm/amdgcn/bitcode"
-    if has_bitcode:
+    if bitcode_files:
         bitcode.mkdir(parents=True)
-        (bitcode / "ocml.bc").touch()
-        (bitcode / "ockl.bc").touch()
+        for name in bitcode_files:
+            (bitcode / name).touch()
 
     comp = C.Compiler(str(root / relative_bin / "clang++.exe"), build_id_kind="sha1")
     assert "-fms-extensions" in comp.default_args
@@ -372,14 +375,7 @@ def test_compiler_windows_sdk_paths(
         for flag, _, value in (str(arg).partition("=") for arg in comp.default_args)
         if flag in sdk_flags
     ]
-    expected = []
-    if expected_layout == "conventional":
-        expected = [("--rocm-path", PureWindowsPath(root))]
-    elif expected_layout == "split":
-        expected = [
-            ("--hip-path", PureWindowsPath(root)),
-            ("--hip-device-lib-path", PureWindowsPath(bitcode)),
-        ]
+    expected = [(expected_flag, PureWindowsPath(root))] if expected_flag else []
     assert paths == expected
 
 
