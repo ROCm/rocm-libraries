@@ -26,12 +26,7 @@ endif()
 if(NOT ROCmCMakeBuildTools_FOUND)
   message(STATUS "ROCm CMake not found. Fetching...")
   # We don't really want to consume the build and test targets of ROCm CMake.
-  # CMake 3.18 allows omitting them, even though there's a CMakeLists.txt in source root.
-  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
-    set(SOURCE_SUBDIR_ARG SOURCE_SUBDIR "DISABLE ADDING TO BUILD")
-  else()
-    set(SOURCE_SUBDIR_ARG)
-  endif()
+  set(SOURCE_SUBDIR_ARG SOURCE_SUBDIR "DISABLE ADDING TO BUILD")
   include(FetchContent)
   FetchContent_Declare(
     rocm-cmake
