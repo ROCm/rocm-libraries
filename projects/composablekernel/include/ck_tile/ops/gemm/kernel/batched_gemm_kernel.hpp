@@ -175,21 +175,22 @@ struct BatchedGemmKernel
             }
             return false;
         }
-        if(kargs.batch_stride_A < 0 || kargs.batch_stride_A < kargs.M * kargs.K)
+        // A and B are read-only, so a batch stride of 0 shares one matrix across the batch.
+        if(kargs.batch_stride_A != 0 && kargs.batch_stride_A < kargs.M * kargs.K)
         {
             if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
             {
                 CK_TILE_ERROR(
-                    "Conditions not met: batch_stride_A must be non-negative and at least K * M!");
+                    "Conditions not met: batch_stride_A must be 0 (shared) or at least K * M!");
             }
             return false;
         }
-        if(kargs.batch_stride_B < 0 || kargs.batch_stride_B < kargs.K * kargs.N)
+        if(kargs.batch_stride_B != 0 && kargs.batch_stride_B < kargs.K * kargs.N)
         {
             if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
             {
                 CK_TILE_ERROR(
-                    "Conditions not met: batch_stride_B must be non-negative and at least K * N!");
+                    "Conditions not met: batch_stride_B must be 0 (shared) or at least K * N!");
             }
             return false;
         }
