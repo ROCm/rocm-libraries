@@ -695,6 +695,16 @@ bool check_lds_capacity(const hardware_t& hardware,
   return LDS_usage <= hardware.lds_capacity;
 }
 
+bool check_kernel_lds_capacity(const hardware_t& hardware,
+                        const config_t& config,
+                        const data_type_t& a_dtype,
+                        const data_type_t& b_dtype) {
+  // A subtile kernel lays out its own LDS (K-step rings, cacheline images) and its generator
+  // refuses one that does not fit, so the whole-tile estimate does not describe it.
+  if (config.subtile) return true;
+  return check_lds_capacity(hardware, config.mt, a_dtype, b_dtype);
+}
+
 bool is_config_feasible(const problem_t& problem,
                         const hardware_t& hardware,
                         const config_t& config) {
