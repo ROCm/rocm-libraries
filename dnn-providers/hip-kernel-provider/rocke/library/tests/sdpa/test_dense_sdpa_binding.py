@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, sdpa_reference
-from rocke.runtime.device_array import DeviceArray
+from rocke.runtime.device_array import DeviceArray, array_info
 from rocke.tests.gpu import current_device_arch
 
 from dispatch.sdpa.bind_dense import _DensePlan, sdpa_dense_admits, sdpa_dense_bind
@@ -311,7 +311,11 @@ def test_a_bias_that_disagrees_with_the_request_is_refused(case):
 
 
 def test_a_bias_that_shares_memory_with_o_is_refused():
-    """The kernels write O while other workgroups still read the bias."""
+    """The kernels write O while other workgroups still read the bias.
+
+    Defence in depth: the dense gate admits only fp16 and bf16 operands, so this
+    is reachable only by building ``_DensePlan`` directly, with O and the bias
+    carved from one allocation (an fp32 request, to share its element type)."""
     req = make_request(d=64, dtype="fp32")
     shared = DeviceArray.zeros((req.o.strides[0] * 2,), "fp32")
     tensors = {n: strided_array_fp32(getattr(req, n)) for n in ("q", "k", "v")}
@@ -319,6 +323,18 @@ def test_a_bias_that_shares_memory_with_o_is_refused():
     req = replace(req, bias=SdpaBias(packed((2, 4, 8, 8))))
     tensors["bias"] = shared.view((2, 4, 8, 8))
     with pytest.raises(ValueError, match="shares memory with o"):
+        _DensePlan(req, tensors)
+
+
+def test_a_bias_on_another_device_is_refused():
+    """``require_one_device`` covers the bias: a stand-in array that claims the
+    next device must be refused before anything is read."""
+    from rocke.tests.host_arrays import HostArray
+
+    req, tensors = _biased()
+    other = array_info(tensors["q"]).device + 1
+    tensors["bias"] = HostArray((2, 4, 8, 8), "fp32", device=other)
+    with pytest.raises(ValueError, match="expected an array on device"):
         _DensePlan(req, tensors)
 
 

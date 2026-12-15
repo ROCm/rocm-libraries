@@ -190,15 +190,36 @@ def test_a_bias_past_the_i32_addressing_is_declined():
     assert "bias" in _declined(req)
 
 
-def test_the_i32_bias_bound_is_the_largest_index_not_the_element_count():
-    """A workspace of 2**31 elements ends at index 2**31 - 1, which i32 holds."""
+class _PastTheI32Checks(Exception):
+    """Raised by the stand-in arch lookup, which the converter reaches only
+    after its i32 checks."""
+
+
+@pytest.mark.parametrize("numel", [2**31 - 1, 2**31, 2**31 + 1])
+def test_the_gate_bounds_the_workspace_as_the_converter_does(monkeypatch, numel):
+    """The converter takes the workspace's element count as an i32 kernarg and
+    refuses ``numel >= 2**31``; the gate must decline exactly those, or a request
+    is admitted, allocates its workspace and fails at launch."""
+    from kernels.common._attention_bias_convert import convert_bias_to_f32
+    from rocke.runtime import hip_module
+    from rocke.tests.host_arrays import HostArray
+
     from dispatch.sdpa.bind_unified import _bias_reject
 
-    def reject(n):
-        return _bias_reject(_biased((1, 1, 1, n), s_kv=n))
+    def stop(device):
+        raise _PastTheI32Checks
 
-    assert reject(2**31) is None
-    assert reject(2**31 + 1) is not None
+    monkeypatch.setattr(hip_module, "get_device_arch", stop)
+    try:
+        convert_bias_to_f32(
+            HostArray((1, 1, 1, 1), "fp16"), HostArray((1, 1, 1, numel), "fp32")
+        )
+    except _PastTheI32Checks:
+        converter_refuses = False
+    except NotImplementedError:
+        converter_refuses = True
+    gate_declines = _bias_reject(_biased((1, 1, 1, numel), "fp16", s_kv=numel))
+    assert (gate_declines is not None) is converter_refuses is (numel >= 2**31)
 
 
 def test_the_translated_request_carries_the_bias():

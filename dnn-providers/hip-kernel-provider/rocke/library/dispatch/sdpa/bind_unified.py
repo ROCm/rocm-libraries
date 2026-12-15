@@ -225,10 +225,18 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
             f"converted (supported: {', '.join(_BIAS_DTYPES)})"
         )
     b, h, sq, _ = bias.dims
+    numel = b * h * sq * req.s_kv
+    # The bound is on the workspace's element count, not its largest index:
+    # ``convert_bias_to_f32`` passes the count as the i32 ``total`` kernarg and
+    # refuses ``numel >= 2**31``. The i32 limit is the helper's, shared with the
+    # dense gate (which bounds a largest index, ``numel - 1``).
     try:
-        check_additive_bias_index(b * h * sq * req.s_kv - 1)
-    except NotImplementedError as exc:
-        return False, f"bias: dims {bias.dims} expand to a workspace; {exc}"
+        check_additive_bias_index(numel)
+    except NotImplementedError:
+        return False, (
+            f"bias: dims {bias.dims} expand to {numel} f32 elements, past the "
+            "kernels' i32 bias addressing (2**31)"
+        )
     return None
 
 
