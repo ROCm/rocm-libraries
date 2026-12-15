@@ -359,10 +359,11 @@ the full sweep, which crosses every axis, does. Routing either the Step-0
 best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
 into a shipped default or candidate is tracked in
 [ROCm/rocm-libraries#17865](https://github.com/ROCm/rocm-libraries/issues/17865).
-`xcd_local` was timed only inside the seven-knob bundle above and has not yet
-been timed alone on the default body. The defaulted `qk_lookahead` field does
-not rekey existing `gfx942_dense` `tuning_id`s while it is off; see
-`library/dispatch/AGENTS.md`.
+On this head, `xcd_local` alone on the default body averaged 1.036× over
+production (0.997×–1.101× across the 12 shapes; see
+[Ablation chain: decode, six knobs, flag](#ablation-chain-decode-six-knobs-flag)).
+The defaulted `qk_lookahead` field does not rekey existing `gfx942_dense`
+`tuning_id`s while it is off; see `library/dispatch/AGENTS.md`.
 
 ## Static resources
 
@@ -390,23 +391,32 @@ All workloads are BF16, Hq=32, D=128, causal, Sq = Skv = S, on gfx942 (304 CUs).
 
 | Arm | How it is built | Persistent | exp2_fast | `persist_decode` |
 |---|---|---|---|---|
-| gfx942_dense default | `attention_tuning_spec(req, "gfx942_dense", knobs={})`: the candidate's tuned default spec (spec_id pinned, no knobs) | True | `None` → policy, resolves on (persistent grid) | `auto` |
+| `production` (`gfx942_dense` default) | `attention_tuning_spec(req, "gfx942_dense", knobs={})`: the candidate's tuned default spec (spec_id pinned, no knobs) | True | `None` → policy, resolves on (persistent grid) | `auto` |
+| `xcd_local` | `attention_tuning_spec(req, "gfx942_dense", knobs={"persist_decode": "xcd_local"})`: default body with `xcd_local` decode only | True | `None` → policy, resolves on (persistent grid) | `xcd_local` |
+| `qkla_off` | `attention_tuning_spec(req, "gfx942_dense", knobs={**QKLA_KNOBS, "qk_lookahead": False})`: the same six knobs (`block_m=256`, `lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True`, `lds_row_pad=0`, `persist_decode="xcd_local"`) with `qk_lookahead` off | True | `None` → policy, resolves on | `xcd_local` |
 | `qk_lookahead` | `attention_tuning_spec(req, "gfx942_dense", knobs=QKLA_KNOBS)` | True | `None` → policy, resolves on | `xcd_local` |
 | Step-0 winner | `dispatch_attention` with `spec_id="gfx942_dense_persist_aot"`, `tuning_id="auto"` and the shape's Step-0 winner knobs as `tuning_knobs`; the resolved kernel name must equal the shape's winning kernel in the Step-0 table, or the run aborts | True | `None` → policy, resolves on (persistent grid) | the candidate's `bt_hkv_minor`, except where the winner pins it: `hq_minor_swz` at B=1 S=2048 Hkv=16 and B=1 S=16384 Hkv=8, `hkv_major` at B=16 S=4096 Hkv=16 |
-| AITER RTNA | `flash_attn_func(q, k, v, causal=True)`: AITER's default kernel selection with its default bf16 output rounding, RTNA (`how_v3_bf16_cvt` left at its default) | — | — | — |
-| AITER RTNE | the same with `how_v3_bf16_cvt=0`: RTNE output rounding, the rounding the rocKE kernels use | — | — | — |
+| AITER RTNA | `flash_attn_func(q, k, v, causal=True)`: AITER's default kernel selection with its default bf16 output rounding, RTNA (`how_v3_bf16_cvt` left at its default); earlier measurement only | — | — | — |
+| AITER RTNE | the same with `how_v3_bf16_cvt=0`: RTNE output rounding, the rounding the rocKE kernels use; earlier measurement only | — | — | — |
 
-AITER is pinned at commit `97452bc933e571facd206ea01348852ef0c96e97`.
+AITER is pinned at commit `97452bc933e571facd206ea01348852ef0c96e97` (earlier measurement only; the AITER arms were not re-run at this head).
 
 AITER RTNE is the equivalent-work comparison: it rounds the bf16 output the same
-way as both rocKE arms (round to nearest, ties to even). AITER RTNA is AITER's
+way as the rocKE arms (round to nearest, ties to even). AITER RTNA is AITER's
 default selection, what a caller gets without setting `how_v3_bf16_cvt`; its
 output rounding differs from the rocKE arms'.
 
-### Speedup of the `qk_lookahead` configuration
+### Speedup of the `qk_lookahead` configuration (earlier measurement, with AITER)
 
 In this section, `qk_lookahead` names the seven-knob configuration under
-[How to reach it](#how-to-reach-it), not the `qk_lookahead` knob alone.
+[How to reach it](#how-to-reach-it), not the `qk_lookahead` knob alone. The
+table below is the earlier three-seed measurement (recorded on pre-squash kernel
+source `6b6c91ee…`, including the AITER RTNA and RTNE arms, which were not
+re-run at this head). That earlier run gave a 1.390× (+39.0%) geomean over the
+`gfx942_dense` default; the three-seed ablation run at this head
+(`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, next subsection) gave 1.360× (+36.0%)
+and splits the headline into separate deltas for `xcd_local` alone, the six
+knobs without the flag, and `qk_lookahead` on top.
 
 Each cell is the median over three runs of the per-run ratio
 `median(baseline time) / median(candidate time)`, with the min–max of the three
@@ -442,6 +452,81 @@ At these measured configurations only:
 - Larger `B × S` shapes beyond `B=16, S=8192` (for example `B=16, S=16384` or
   higher batch counts) were not measured, so advantage over AITER RTNA outside
   the measured range is not established.
+
+### Ablation chain: decode, six knobs, flag
+
+To separate the effect of `persist_decode="xcd_local"`, the six accompanying
+knobs, and `qk_lookahead=True` itself, four rocKE arms were timed together at
+this head on all 12 shapes across three seeds (`942`, `943`, `944`):
+`production` (`gfx942_dense` default), `xcd_local` (default body with
+`persist_decode="xcd_local"`), `qkla_off` (`QKLA_KNOBS` with
+`qk_lookahead=False`: `block_m=256`, `lds_num_buffers=2`, `v_reg_prefetch=True`,
+`causal_diag_split=True`, `lds_row_pad=0`, `persist_decode="xcd_local"`), and
+`qk_lookahead` (the seven-knob bundle). Each cell below is the per-seed ratio
+median with min–max across the three seeds (above 1.000× means the candidate is
+faster). The three chain factors — decode alone (`xcd_local` vs `production`,
+1.036× geomean), the remaining knobs on top (`qkla_off` vs `xcd_local`, 0.508×
+geomean), and the flag on top (`qk_lookahead` vs `qkla_off`, 2.586× geomean) —
+multiply to the headline (`qk_lookahead` vs `production`, 1.360× geomean,
++36.0%); the subtotal column (`qkla_off` vs `production`, 0.526× geomean) is the
+product of the first two factors, not a fourth factor. Because the six knobs
+without `qk_lookahead` are slower than `production` (0.526× geomean), the +36.0%
+(1.360×) headline is `qk_lookahead=True` turning a slower pipeline into a faster
+one, and the flag's 2.586× factor is measured against that slower six-knob
+bundle rather than against `production`. On its own, `xcd_local` on the default
+body is a small gain (1.036× geomean, 0.997× to 1.101× across the 12 shapes).
+
+| B | S | Hkv | decode alone: `xcd_local` vs `production` | six knobs on top: `qkla_off` vs `xcd_local` | flag on top: `qk_lookahead` vs `qkla_off` | subtotal: `qkla_off` vs `production` | headline: `qk_lookahead` vs `production` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1024 | 8 | 0.997× (0.989–0.997) | 0.363× (0.360–0.364) | 3.520× (3.502–3.556) | 0.359× (0.359–0.362) | 1.269× (1.262–1.276) |
+| 1 | 1024 | 16 | 1.006× (1.000–1.012) | 0.364× (0.363–0.365) | 3.459× (3.445–3.525) | 0.367× (0.363–0.369) | 1.270× (1.256–1.295) |
+| 1 | 2048 | 8 | 1.032× (1.023–1.034) | 0.414× (0.412–0.415) | 2.915× (2.911–2.938) | 0.427× (0.422–0.430) | 1.244× (1.229–1.262) |
+| 1 | 2048 | 16 | 1.074× (1.070–1.074) | 0.414× (0.412–0.415) | 2.897× (2.889–2.902) | 0.444× (0.440–0.446) | 1.289× (1.273–1.291) |
+| 1 | 4096 | 8 | 1.024× (1.023–1.025) | 0.577× (0.576–0.583) | 2.383× (2.337–2.394) | 0.590× (0.590–0.596) | 1.405× (1.394–1.412) |
+| 1 | 4096 | 16 | 1.041× (1.029–1.046) | 0.579× (0.574–0.580) | 2.338× (2.325–2.382) | 0.604× (0.591–0.606) | 1.408× (1.407–1.412) |
+| 1 | 8192 | 8 | 1.025× (1.022–1.026) | 0.577× (0.575–0.578) | 2.401× (2.399–2.401) | 0.590× (0.589–0.591) | 1.417× (1.413–1.420) |
+| 1 | 8192 | 16 | 1.038× (1.036–1.039) | 0.576× (0.572–0.577) | 2.374× (2.368–2.391) | 0.598× (0.592–0.599) | 1.420× (1.416–1.421) |
+| 1 | 16384 | 8 | 1.101× (1.101–1.102) | 0.580× (0.578–0.581) | 2.351× (2.348–2.361) | 0.639× (0.637–0.639) | 1.503× (1.500–1.505) |
+| 16 | 4096 | 8 | 1.009× (1.008–1.009) | 0.588× (0.587–0.588) | 2.267× (2.263–2.269) | 0.593× (0.593–0.593) | 1.344× (1.341–1.345) |
+| 16 | 4096 | 16 | 1.085× (1.085–1.087) | 0.591× (0.591–0.592) | 2.255× (2.249–2.255) | 0.642× (0.641–0.643) | 1.448× (1.443–1.449) |
+| 16 | 8192 | 8 | 1.011× (1.010–1.011) | 0.577× (0.576–0.577) | 2.281× (2.281–2.285) | 0.583× (0.582–0.583) | 1.331× (1.328–1.331) |
+| **geomean** | | | **1.036×** | **0.508×** | **2.586×** | **0.526×** | **1.360×** |
+
+Provenance for this run: measured on one MI300X node (`ctr-cx66-mi300x-02`) via
+`rocke-gpu` with LLVM flavor `llvm23`. All three seed runs recorded commit
+`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and their recorded source file
+hashes were checked against that commit. All 288 correctness checks per seed
+passed. The AITER arms were not re-run (the earlier table above stays as
+measured earlier). The gate/dispatch change after
+`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` does not alter emitted IR (goldens
+unchanged).
+
+### Step-0 re-timing at this head
+
+The nine historical Step-0 winners from the Step-0 table above were
+reconstructed from their published kernel names (every kernel name reproduced
+exactly on this tree) and re-timed alongside the `gfx942_dense` default and
+`qk_lookahead` in the same run on `ctr-cx66-mi300x-02` at commit
+`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (3 runs each, LLVM flavor `llvm23`;
+emitted IR is unchanged by the subsequent gate/dispatch change). This is a
+re-timing of those nine reconstructed historical configurations, not a re-search
+of the best existing configurations on the current tree, so the result does not
+rule out better existing settings. Across these nine shapes, `qk_lookahead`
+averaged 19.7% faster than those nine re-timed configurations (14.2% to 26.1%
+per shape).
+
+| B | S | Hkv | Step-0 winner vs default | `qk_lookahead` vs default | `qk_lookahead` vs Step-0 winner |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1024 | 8 | 1.087× (1.087–1.087) | 1.286× (1.286–1.286) | 1.183× (1.183–1.184) |
+| 1 | 1024 | 16 | 1.092× (1.092–1.092) | 1.284× (1.283–1.285) | 1.176× (1.175–1.177) |
+| 1 | 2048 | 8 | 1.041× (1.039–1.044) | 1.225× (1.223–1.226) | 1.177× (1.173–1.178) |
+| 1 | 2048 | 16 | 1.110× (1.110–1.116) | 1.268× (1.267–1.272) | 1.142× (1.140–1.143) |
+| 1 | 4096 | 8 | 1.165× (1.160–1.167) | 1.465× (1.457–1.465) | 1.255× (1.251–1.263) |
+| 1 | 4096 | 16 | 1.161× (1.160–1.162) | 1.464× (1.458–1.471) | 1.261× (1.255–1.269) |
+| 1 | 8192 | 16 | 1.175× (1.173–1.175) | 1.415× (1.411–1.416) | 1.204× (1.203–1.205) |
+| 1 | 16384 | 8 | 1.252× (1.251–1.252) | 1.493× (1.491–1.494) | 1.193× (1.192–1.193) |
+| 16 | 4096 | 16 | 1.199× (1.196–1.200) | 1.427× (1.427–1.427) | 1.190× (1.189–1.193) |
+| **geomean** | | | **1.141×** | **1.366×** | **1.197×** |
 
 ### Correctness
 
@@ -523,8 +608,10 @@ In dispatch, `qk_lookahead` is the last axis of the `gfx942_dense` tuning space
 (`library/dispatch/attention/axes.py`), and `xcd_local` is on the
 `persist_decode` axis. The hipDNN kernel ingestor launches `xcd_local` like the
 other runtime decodes (`AttentionDensePersistent.hpp`). Its full catalog
-enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels,
-untimed alone on the default body), and the native score's persistent-decode
+enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels;
+decode-alone timing is in
+[Ablation chain: decode, six knobs, flag](#ablation-chain-decode-six-knobs-flag)),
+and the native score's persistent-decode
 ranks grow from five to six; the shipped selection is unchanged. No catalog
 kernel sets `qk_lookahead`: the production
 sweep the catalog is drawn from does not reach it. There is no candidate for
@@ -544,9 +631,10 @@ Harness:
    HSACO per arm and records its static resources.
 2. All arms share one input set: N(0, 1) rounded to bf16, scaled by 0.2, and
    rounded again.
-3. All four arms run in one process on one dedicated HIP stream. Each arm gets
-   10 round-robin warmup launches. Then come 5 rounds, with the arm order
-   shuffled per round.
+3. All arms in a run execute in one process on one dedicated HIP stream (four
+   arms in both the earlier AITER run and the current-head rocKE ablation run).
+   Each arm gets 10 round-robin warmup launches. Then come 5 rounds, with the
+   arm order shuffled per round.
 4. Each arm's block in a round is one HIP start event, 50 back-to-back launches
    with no host synchronization, and one HIP stop event. rocKE launchers run
    under `no_fence`, as `rocke.runtime.time_launches` times them. Per-launch time
@@ -557,10 +645,14 @@ Harness:
 
 Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
-sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
-The recorded hashes are of an earlier pre-squash branch revision of the kernel
-and spec sources (not preserved as a standalone commit after a squash merge;
-identified by the file SHA-256 values below). In that text the `xcd_local` layout
+sources, and all three runs record the same hashes. LLVM flavor `llvm23`. The
+current-head ablation chain and Step-0 re-timing tables above were measured on
+`ctr-cx66-mi300x-02` at commit `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (with
+emitted IR unchanged by the subsequent gate/dispatch change). For the earlier
+AITER comparison table, the recorded hashes below are of an earlier pre-squash
+branch revision of the kernel and spec sources (not preserved as a standalone
+commit after a squash merge; identified by the file SHA-256 values below). In
+that text the `xcd_local` layout
 was fixed at 8 XCDs, 304 CTAs and Hq 32, and the kv head came from a select on
 Hkv. The current text derives the layout from the spec and divides by NQB,
 Hq / X and the GQA ratio through fast-division kernel params; the kernel name is
@@ -574,7 +666,7 @@ inputs and had the same maximum absolute error at every shape (8.06e-3 to
 1.02e-2). The current text also passes the gfx942 dense numeric suite
 (`library/tests/test_attention_dense_gfx942_numeric.py`, 353 passed on gfx942).
 
-### Benchmark environment and provenance
+### Benchmark environment and provenance (earlier AITER measurement)
 
 | Component | Configuration |
 | :--- | :--- |
