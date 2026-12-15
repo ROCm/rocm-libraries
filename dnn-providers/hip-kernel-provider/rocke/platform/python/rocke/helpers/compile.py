@@ -585,7 +585,10 @@ def _lower_llvm_via_backend(
         or rejection;
       - ``"both"`` lowers with both and asserts byte-equality.
 
-    ``backend`` overrides the env/default precedence when given. ``spec`` is
+    ``backend`` (``"python"`` / ``"cpp"`` / ``"both"``) overrides the
+    ``ROCKE_BACKEND`` env, then default, precedence when given; an unknown name
+    raises ``BackendError``. It is forwarded as an argument, never written to
+    ``ROCKE_BACKEND``, so concurrent callers are thread-safe. ``spec`` is
     accepted for backward compatibility but is no longer consulted (the
     serialized-IR hand-off makes it unnecessary).
     """

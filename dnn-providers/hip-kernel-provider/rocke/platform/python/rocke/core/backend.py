@@ -366,6 +366,11 @@ def lower_kernel_via_backend(
     ``python_lower(kernel, llvm_flavor=, arch=)`` is the native lowerer
     (passed in to avoid an import cycle with ``lower_llvm``).
 
+    ``backend`` is ``"python"``, ``"cpp"`` or ``"both"``; precedence is the
+    explicit argument, then ``ROCKE_BACKEND``, then the package default
+    (``"cpp"``), validated alike by :func:`resolve_backend` (unknown -> BackendError).
+    It is used as given, with no ``ROCKE_BACKEND`` mutation, so it is thread-safe.
+
     Dispatch:
 
       - ``"python"`` -> native lowerer, byte-identical to historical behaviour.
