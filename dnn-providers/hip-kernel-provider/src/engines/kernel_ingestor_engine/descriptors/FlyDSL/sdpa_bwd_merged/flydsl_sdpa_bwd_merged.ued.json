@@ -19,6 +19,9 @@
     "default": "f69fd6f2-28c3-57c8-bc1b-74d24ef0fb23",
     "gfx950": [
       "488db9de-1cc0-40c1-b451-b460ceb0dd67"
+    ],
+    "gfx942": [
+      "21eb4a44-6d0e-4de0-81e0-312e5e7f4b71"
     ]
   },
   "metadata": "331def97-6b65-540e-abda-13651841e429",
