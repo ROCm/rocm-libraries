@@ -304,7 +304,15 @@ def _reference_forward(q, k, v, bias, scale, mask, keep, p, o, stats, varlen):
             qs = (slice(None), slice(None), slice(pos_q[z], pos_q[z] + sq))
             ks = (slice(None), slice(None), slice(pos_k[z], pos_k[z] + sk))
         kz = None if keep is None else keep[z : z + 1, :, :sq, :sk]
-        out, lse = reference_attention(q[qs], k[ks], v[ks], scale, mask, None, kz, p)
+        if bias is None:
+            bz = None
+        else:
+            b0 = slice(None) if bias.shape[0] == 1 else slice(z, z + 1)
+            b1 = slice(None)
+            b2 = slice(None) if bias.shape[2] == 1 else slice(0, sq)
+            b3 = slice(None) if bias.shape[3] == 1 else slice(0, sk)
+            bz = bias[b0, b1, b2, b3]
+        out, lse = reference_attention(q[qs], k[ks], v[ks], scale, mask, bz, kz, p)
         o[qs] = out
         stats[qs] = lse[..., None]
 

@@ -176,7 +176,9 @@ def _add_common(
         if varlen is not None and (
             varlen.pos_q is not None or varlen.pos_kv is not None
         ):
-            raise ValueError("bias is not expressible with packed varlen")
+            raise EngineDeclined(
+                prob.direction, "adapter: bias is not expressible with packed varlen"
+            )
         prob.add_dense("bias", bias)
     if varlen is not None:
         prob.padding = True

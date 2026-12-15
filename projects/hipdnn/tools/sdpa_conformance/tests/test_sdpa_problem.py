@@ -44,8 +44,8 @@ def bwd(case, views=None, **kw):
         v.dk,
         v.dv,
         case.scale,
-        None,
-        None,
+        kw.get("dbias"),
+        kw.get("bias"),
         kw.get("mask"),
         kw.get("dropout"),
         case.varlen,
@@ -205,10 +205,13 @@ def test_outputs_and_roles():
         )
 
 
-def test_bias_with_packed_varlen_is_a_contract_violation():
+@pytest.mark.parametrize("build,direction", [(fwd, "fwd"), (bwd, "bwd")])
+def test_bias_with_packed_varlen_declines_with_adapter_reason(build, direction):
     case = make_packed("compact")
-    with pytest.raises(ValueError):
-        fwd(case, bias=torch.zeros(1, 1, 4, 4))
+    with pytest.raises(EngineDeclined) as exc:
+        build(case, bias=torch.zeros(1, 1, 4, 4))
+    assert exc.value.direction == direction
+    assert exc.value.reason == "adapter: bias is not expressible with packed varlen"
 
 
 def _dense(k=None, scale=0.25, bias=None, mask=None, dropout=None):
