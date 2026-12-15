@@ -132,7 +132,7 @@ run_detached() {  # run_detached <log> <command...>: detached unless --fg; print
   sleep 1
   echo "== running detached (pid $(cat "$out/pid")); results in $out"
   echo "   follow: tail --pid=$(cat "$out/pid") -f $logf"
-  echo "   stop:   kill $(cat "$out/pid")"
+  echo "   stop:   kill -- -$(cat "$out/pid")   (the whole process group)"
 }
 
 case "$job" in

@@ -46,12 +46,13 @@ def load(path):
 PARTIAL = []
 
 
-def make_rule(grid, split=128, wave=8, e_ap=8, pairs_sp=2048, e_sp=8, i_sp=4096):
-    """The helper's rule with its thresholds as parameters; the defaults are PR #17058's."""
+def make_rule(grid, split=294912, wave=8, e_ap=8, pairs_sp=2048, e_sp=8, i_sp=4096):
+    """The helper's rule with its thresholds as parameters; the defaults are the current helper's
+    (choose_mx_moe_layer_plan). split: the atomic combine up to split / grid pairs."""
     def rule(s, t):
         e, k, h, i = SHAPES[s]
         pairs = t * k
-        if pairs <= split:
+        if pairs * grid <= split:
             tasks = (min(e, pairs) + pairs // 32) * (2 * i // 256 + h // 256)
             return "AP" if (e <= e_ap or wave * tasks <= grid) else "A2"
         return "SP" if (pairs >= pairs_sp and (e <= e_sp or i >= i_sp)) else "S2"
@@ -98,7 +99,7 @@ def main():
     rule = make_rule(a.grid)
     rf, rh = regrets(fit, rule), regrets(ho, rule)
     w, m = summary(rf)
-    print(f"\nPR #17058 thresholds, grid {a.grid}: fit worst {w * 100:.1f}%, mean {m * 100:.2f}% "
+    print(f"\nCurrent thresholds, grid {a.grid}: fit worst {w * 100:.1f}%, mean {m * 100:.2f}% "
           f"({len(rf)} points)", end="")
     if rh:
         hw, hm = summary(rh)
@@ -110,20 +111,22 @@ def main():
         tv = alld[(s, t)]
         print(f"  {s} {t:>4} tokens: picks {NAME[rule(s, t)]}, {v * 100:.1f}% slower than "
               f"{NAME[PLANS[tv.index(min(tv))]]}")
-    print("(On the reference machine: fit worst 4.5%, mean 0.35%; hold-out worst 1.4%.)")
+    print("(Fitted: 96 CUs worst 14.0%, mean 0.88%, hold-out 10.5%; 256 CUs 6.2%, 0.54%, 1.4%.)")
 
     # Refit: same rule family, thresholds free; rank by worst then mean regret on the fit shapes.
     res = []
-    for p in itertools.product([64, 96, 128, 192, 256], [1, 2, 4, 8, 16], [0, 8, 16],
+    splits = [x * 1024 for x in (32, 64, 96, 128, 192, 256, 288, 384, 512)]
+    for p in itertools.product(splits, [1, 2, 4, 8, 16], [0, 8, 16],
                                [512, 1024, 2048, 4096, 10 ** 9], [0, 8, 16, 32, 64], [2048, 4096, 7168, 10 ** 9]):
         w2, m2 = summary(regrets(fit, make_rule(a.grid, *p)))
         res.append((round(w2, 4), round(m2, 5), p))
     res.sort()
-    print("\nBest refits (split pairs, 1/x of the grid, AP experts, SP pairs, SP experts, SP intermediate):")
+    print("\nBest refits (split pairs x grid, 1/x of the grid, AP experts, SP pairs, SP experts, "
+          "SP intermediate):")
     for w2, m2, p in res[:8]:
         hw, _ = summary(regrets(ho, make_rule(a.grid, *p)))
         print(f"  {p}: fit worst {w2 * 100:.1f}%, mean {m2 * 100:.2f}%; hold-out worst {hw * 100:.1f}%")
-    print("  current: (128, 8, 8, 2048, 8, 4096)")
+    print("  current: (294912, 8, 8, 2048, 8, 4096)")
 
     if a.ref:
         ref = {**load(os.path.join(a.ref, "plan_sweep_fp4xfp4.log")),
