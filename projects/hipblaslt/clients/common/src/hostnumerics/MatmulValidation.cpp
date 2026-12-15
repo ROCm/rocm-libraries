@@ -23,9 +23,7 @@ namespace hipblaslt::hostnumerics
     using roc::hostnumerics::ComparisonTolerance;
     using roc::hostnumerics::findAllCloseTolerance;
 
-    using roc::hostnumerics::Layout;
     using roc::hostnumerics::ScalarType;
-    using roc::hostnumerics::Shape;
     using roc::hostnumerics::Tensor;
 
     ReferenceProduct referenceProduct(size_t               k,
@@ -161,16 +159,7 @@ namespace hipblaslt::hostnumerics
 
         Tensor batchView(const Tensor& tensor, size_t batch)
         {
-            if(tensor.shape().rank() != 3)
-                return tensor;
-            const std::array<size_t, 3> origin{0, 0, batch};
-            const auto                  offset = tensor.layout().elementOffset(origin);
-            if(!offset)
-                throw std::runtime_error(offset.error().message());
-            return tensor.shareStorageWithLayout(
-                Layout(Shape{tensor.shape()[0], tensor.shape()[1]},
-                       {tensor.layout().stride(0), tensor.layout().stride(1)},
-                       *offset));
+            return tensor.shape().rank() == 3 ? tensor.select(2, batch) : tensor;
         }
 
         ComparisonEvidence compareMatmulOutput(const MatmulValidationCase::TensorPair&   tensors,
