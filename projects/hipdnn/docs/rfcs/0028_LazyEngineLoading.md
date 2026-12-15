@@ -286,12 +286,12 @@ Reusing the [RFC 0020 § 16](./0020_UniversalEngineDescriptor.md#16-testing) tie
 ## 8. Non-goals and future work
 
 **Non-goals:**
-- Per-architecture KDP filtering (future work consuming the Tier 1 index seam).
 - Declarative `graph_match.nodes` parser, op-schema registry, and root-opcode index.
 - Phase 1 operation tags for non-descriptor providers (MIOpen, hipBLASLt); addressed by Phase 2.
 - Ahead-of-time/deviceless operation or an env var toggling lazy/eager loading.
 
 **Future work:**
+- Per-architecture KDP filtering: restrict Tier 2 completion to the active device's architecture using the Tier 1 `(engine id, arch)` lookup seam (follow-up work inside hip-kernel-provider, independent of Phase 2).
 - Replace the SDK opcode table with the generated op-schema registry and enforce the [tag/pattern consistency rule](#24-tagpattern-consistency-rule).
 - Derive `operations` automatically from declarative pattern root opcodes.
 - Convert `ASM_SDPA_ENGINE` to a UED-backed ingestor engine, removing the hand-written transition exception.
