@@ -1,15 +1,159 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-from _hostnumerics_test_support import *  # noqa: F403
+import unittest
+
+import numpy as np
+
+import hostnumerics as hv
+from _hostnumerics_test_support import CAST
 
 
-class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
+def _identity_policy(size):
+    return dict(
+        activation=hv.Activation.None_,
+        activation_application=hv.ActivationApplication.Forward,
+        activation_parameter0=0.0,
+        activation_parameter1=0.0,
+        output_scale=1 + 0j,
+        auxiliary_scale=1 + 0j,
+        output_conversion=hv.OutputConversion.Default,
+        indices=hv.IndexRange.all(size),
+        index_order=hv.LastDimensionFastest(),
+    )
+
+
+def _epilogue_from_numpy(values, output_type, compute_type, **overrides):
+    options = dict(
+        _identity_policy(values.size), include_raw_output=False, include_amax=False
+    )
+    return hv.reference_epilogue(
+        hv.copy_from_numpy(values, layout="compact"),
+        output_type,
+        compute_type,
+        **(options | overrides),
+    )
+
+
+class ReferenceEpilogueTests(unittest.TestCase):
+    def setUp(self):
+        self.f32 = hv.ScalarType.Float32
+        self.input = hv.Tensor.from_values(self.f32, [2, 3], [1, 2, 3, 4, 5, 6], CAST)
+        self.policy = _identity_policy(self.input.size)
+
+    def test_tutorial_scaled_addend(self):
+        """Combine row and column scales, then add an FP16 matrix in FP32."""
+        rows = hv.Tensor.from_values(self.f32, [2, 1], [2, 4], CAST)
+        columns = hv.Tensor.from_values(self.f32, [3], [1, 0.5, 0.25], CAST)
+        addend = hv.Tensor.from_values(hv.ScalarType.Float16, [2, 3], [-1] * 6, CAST)
+        # Rounding the coefficient or scaled addend to FP16 would lose delta.
+        delta = 2**-12
+        options = dict(
+            **self.policy,
+            input_scale_factors=[rows, columns],
+            input_scale=0.5,
+            addend=addend,
+            addend_scale=hv.Tensor.from_values(self.f32, [], [1 + delta], CAST),
+        )
+        result = hv.reference_epilogue(
+            self.input,
+            self.f32,
+            self.f32,
+            include_raw_output=False,
+            include_amax=False,
+            **options,
+        )
+        expected = np.array([[0, 0, -0.25], [7, 4, 2]]) - delta
+        np.testing.assert_array_equal(hv.decode_to_numpy(result.output), expected)
+
+        # The primary output can reuse the input storage.
+        hv.reference_epilogue_into(
+            self.input, self.input, self.f32, accumulate_amax=False, **options
+        )
+        np.testing.assert_array_equal(hv.decode_to_numpy(self.input), expected)
+
+    def test_index_order_and_selection_apply_to_owned_and_supplied_outputs(self):
+        for order, selected in (
+            (hv.LastDimensionFastest(), [1, 4]),
+            (hv.Permutation([1, 0]), [2, 3]),
+        ):
+            for indices in (hv.IndexRange(1, 6, 3), {1, 4}):
+                with self.subTest(order=order, indices=indices):
+                    options = dict(self.policy, indices=indices, index_order=order)
+                    result = hv.reference_epilogue(
+                        self.input,
+                        self.f32,
+                        self.f32,
+                        include_raw_output=True,
+                        include_amax=True,
+                        **options,
+                    )
+                    expected = np.zeros(6)
+                    expected[selected] = np.array(self.input.values)[selected]
+                    np.testing.assert_array_equal(result.output.values, expected)
+                    np.testing.assert_array_equal(result.raw_output.values, expected)
+                    self.assertEqual(result.amax.values, [max(expected)])
+
+                    output = hv.Tensor.from_values(self.f32, [2, 3], [-1] * 6, CAST)
+                    amax = hv.Tensor.from_values(self.f32, [1], [4.5], CAST)
+                    hv.reference_epilogue_into(
+                        self.input,
+                        output,
+                        self.f32,
+                        amax=amax,
+                        accumulate_amax=True,
+                        **options,
+                    )
+                    expected[expected == 0] = -1
+                    np.testing.assert_array_equal(output.values, expected)
+                    self.assertEqual(amax.values, [max(4.5, max(expected))])
+
+    def test_indices_are_consumed_once(self):
+        def run(indices):
+            hv.reference_epilogue_into(
+                self.input,
+                output,
+                self.f32,
+                accumulate_amax=False,
+                **dict(self.policy, indices=indices),
+            )
+
+        output = hv.Tensor(self.f32, hv.Shape([2, 3]))
+        run(iter(np.array([1, 4])))
+        self.assertEqual(output.values, [0, 2, 0, 0, 5, 0])
+        with self.assertRaisesRegex(TypeError, "nonnegative integers"):
+            run(iter([1, -1, 3]))
+        self.assertEqual(output.values, [0, 2, 0, 0, 5, 0])
+
+    def test_invalid_selection_and_scales(self):
+        for overrides, message in (
+            (dict(index_order=hv.Permutation([])), "order rank"),
+            # The only selected index is valid, but the range itself is not.
+            (dict(indices=hv.IndexRange(0, 7, 8)), "range stop"),
+            (dict(indices={6}), "Explicit index"),
+            (dict(input_scale=self.input), "rank-zero"),
+            (dict(addend=self.input[:, :1]), "addend shape"),
+            (dict(input_scale_factors=[self.input[:, :2]]), "broadcast-compatible"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                RuntimeError, message
+            ):
+                hv.reference_epilogue(
+                    self.input,
+                    self.f32,
+                    self.f32,
+                    include_raw_output=False,
+                    include_amax=False,
+                    **dict(self.policy, **overrides),
+                )
+
+
+class ReferenceOperationsTests(unittest.TestCase):
     def test_reference_epilogue_matches_numpy(self):
         values = np.asarray([[-2.0, 1.0], [3.0, -4.0]], dtype=np.float32)
         bias = np.asarray([1.0, 2.0], dtype=np.float32)
-        result = hv.reference_epilogue(
-            hv.copy_from_numpy(values, layout="compact"),
+        result = _epilogue_from_numpy(
+            values,
             hv.ScalarType.Float16,
             hv.ScalarType.Float32,
             bias=hv.copy_from_numpy(bias[:, None], layout="compact"),
@@ -19,12 +163,6 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
             auxiliary_scale=3.0,
             include_raw_output=True,
             include_amax=True,
-            activation_application=hv.ActivationApplication.Forward,
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            indices=hv.IndexRange.all(values.size),
-            index_order=hv.LastDimensionFastest(),
         )
         pre_activation = values + bias[:, None]
         activated = np.maximum(pre_activation, 0.0)
@@ -42,22 +180,13 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
         )
 
         gate = np.asarray([[0.5, 2.0], [-1.0, 0.25]], dtype=np.float32)
-        gated = hv.reference_epilogue(
-            hv.copy_from_numpy(values, layout="compact"),
+        gated = _epilogue_from_numpy(
+            values,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             gate_residual=hv.copy_from_numpy(gate, layout="compact"),
             output_scale=2.0,
             include_raw_output=True,
-            activation=hv.Activation.None_,
-            activation_application=hv.ActivationApplication.Forward,
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            include_amax=False,
-            indices=hv.IndexRange.all(values.size),
-            index_order=hv.LastDimensionFastest(),
         )
         raw = values * 2.0
         np.testing.assert_array_equal(hv.decode_to_numpy(gated.raw_output), raw)
@@ -65,21 +194,13 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
             hv.decode_to_numpy(gated.output), gate * raw + gate
         )
 
-        selected = hv.reference_epilogue(
-            hv.copy_from_numpy(values, layout="compact"),
+        selected = _epilogue_from_numpy(
+            values,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             activation=hv.Activation.Relu,
             include_raw_output=True,
-            indices=set([1, 2]),
-            index_order=hv.LastDimensionFastest(),
-            activation_application=hv.ActivationApplication.Forward,
-            output_scale=complex(1.0, 0.0),
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            include_amax=False,
+            indices={1, 2},
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(selected.output),
@@ -90,21 +211,11 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
             np.asarray([[0.0, 1.0], [3.0, 0.0]], dtype=np.float32),
         )
         int8_values = np.asarray([[-200.0, -128.5], [126.5, 300.0]], dtype=np.float32)
-        saturated = hv.reference_epilogue(
-            hv.copy_from_numpy(int8_values, layout="compact"),
+        saturated = _epilogue_from_numpy(
+            int8_values,
             hv.ScalarType.Int8,
             hv.ScalarType.Float32,
             output_conversion=hv.OutputConversion.SaturatingInt8,
-            activation=hv.Activation.None_,
-            activation_application=hv.ActivationApplication.Forward,
-            output_scale=complex(1.0, 0.0),
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            include_raw_output=False,
-            include_amax=False,
-            indices=hv.IndexRange.all(int8_values.size),
-            index_order=hv.LastDimensionFastest(),
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(saturated.output),
@@ -114,42 +225,24 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
     def test_reference_gradient_epilogue_matches_numpy(self):
         gradient = np.asarray([[10.0, 20.0], [30.0, 40.0]], dtype=np.float32)
         activation_input = np.asarray([[-1.0, 1.0], [2.0, -2.0]], dtype=np.float32)
-        result = hv.reference_epilogue(
-            hv.copy_from_numpy(gradient, layout="compact"),
+        result = _epilogue_from_numpy(
+            gradient,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             activation=hv.Activation.Relu,
             activation_application=hv.ActivationApplication.Gradient,
             auxiliary_input=hv.copy_from_numpy(activation_input, layout="compact"),
-            output_scale=complex(1.0, 0.0),
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            include_raw_output=False,
-            include_amax=False,
-            indices=hv.IndexRange.all(gradient.size),
-            index_order=hv.LastDimensionFastest(),
         )
         expected = gradient * (activation_input > 0)
         np.testing.assert_array_equal(hv.decode_to_numpy(result.output), expected)
 
-        gelu = hv.reference_epilogue(
-            hv.copy_from_numpy(gradient, layout="compact"),
+        gelu = _epilogue_from_numpy(
+            gradient,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             activation=hv.Activation.Gelu,
             activation_application=hv.ActivationApplication.Gradient,
             auxiliary_input=hv.copy_from_numpy(activation_input, layout="compact"),
-            output_scale=complex(1.0, 0.0),
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            include_raw_output=False,
-            include_amax=False,
-            indices=hv.IndexRange.all(gradient.size),
-            index_order=hv.LastDimensionFastest(),
         )
         coefficient0 = np.float32(0.7978845608028654)
         coefficient1 = np.float32(0.044715)
@@ -234,21 +327,13 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
 
         for activation, expected in cases.items():
             with self.subTest(activation=activation):
-                result = hv.reference_epilogue(
-                    hv.copy_from_numpy(values, layout="compact"),
+                result = _epilogue_from_numpy(
+                    values,
                     hv.ScalarType.Float32,
                     hv.ScalarType.Float32,
                     activation=activation,
                     activation_parameter0=float(parameter0),
                     activation_parameter1=float(parameter1),
-                    activation_application=hv.ActivationApplication.Forward,
-                    output_scale=complex(1.0, 0.0),
-                    auxiliary_scale=complex(1.0, 0.0),
-                    output_conversion=hv.OutputConversion.Default,
-                    include_raw_output=False,
-                    include_amax=False,
-                    indices=hv.IndexRange.all(values.size),
-                    index_order=hv.LastDimensionFastest(),
                 )
                 np.testing.assert_allclose(
                     hv.decode_to_numpy(result.output),
@@ -282,8 +367,8 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
         }
         for activation, factor in gradient_factors.items():
             with self.subTest(gradient_activation=activation):
-                result = hv.reference_epilogue(
-                    hv.copy_from_numpy(gradient, layout="compact"),
+                result = _epilogue_from_numpy(
+                    gradient,
                     hv.ScalarType.Float32,
                     hv.ScalarType.Float32,
                     activation=activation,
@@ -291,13 +376,6 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
                     auxiliary_input=hv.copy_from_numpy(values, layout="compact"),
                     activation_parameter0=float(parameter0),
                     activation_parameter1=float(parameter1),
-                    output_scale=complex(1.0, 0.0),
-                    auxiliary_scale=complex(1.0, 0.0),
-                    output_conversion=hv.OutputConversion.Default,
-                    include_raw_output=False,
-                    include_amax=False,
-                    indices=hv.IndexRange.all(gradient.size),
-                    index_order=hv.LastDimensionFastest(),
                 )
                 np.testing.assert_allclose(
                     hv.decode_to_numpy(result.output),
@@ -308,21 +386,11 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
 
     def test_float64_activation_retains_float64_precision(self):
         values = np.asarray([[1.0000000001]], dtype=np.float64)
-        result = hv.reference_epilogue(
-            hv.copy_from_numpy(values, layout="compact"),
+        result = _epilogue_from_numpy(
+            values,
             hv.ScalarType.Float64,
             hv.ScalarType.Float64,
             activation=hv.Activation.Sigmoid,
-            activation_application=hv.ActivationApplication.Forward,
-            output_scale=complex(1.0, 0.0),
-            auxiliary_scale=complex(1.0, 0.0),
-            activation_parameter0=0.0,
-            activation_parameter1=0.0,
-            output_conversion=hv.OutputConversion.Default,
-            include_raw_output=False,
-            include_amax=False,
-            indices=hv.IndexRange.all(values.size),
-            index_order=hv.LastDimensionFastest(),
         )
         expected = 1.0 / (1.0 + np.exp(-values))
         np.testing.assert_allclose(
