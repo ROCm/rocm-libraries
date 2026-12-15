@@ -9,8 +9,11 @@ endif()
 if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx12")
     add_gtest_executable(test_gemm_multi_d_cshuffle test_gemm_multi_d_cshuffle.cpp)
     add_gtest_executable(test_gemm_multi_d_default2d test_gemm_multi_d_default2d.cpp)
+    add_gtest_executable(test_gemm_multi_d_batched_cshuffle test_gemm_multi_d_batched_cshuffle.cpp)
     target_compile_definitions(test_gemm_multi_d_cshuffle PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
     target_compile_definitions(test_gemm_multi_d_default2d PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
+    target_compile_definitions(test_gemm_multi_d_batched_cshuffle
+        PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
 endif()
 
 # Multi-D GEMM with the TDM pipelines and TdmMultiDEpilogue (gfx1250 only).
@@ -28,6 +31,13 @@ if(GPU_TARGETS MATCHES "gfx125")
     if(TARGET test_gemm_multi_d_tdm_run_ahead)
         ck_tile_restrict_archs(test_gemm_multi_d_tdm_run_ahead "^gfx125")
         target_compile_definitions(test_gemm_multi_d_tdm_run_ahead
+            PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
+    endif()
+    # Batched GEMM with D tensors on the TDM pipelines.
+    add_gtest_executable(test_gemm_multi_d_batched_tdm test_gemm_multi_d_batched_tdm_wmma.cpp)
+    if(TARGET test_gemm_multi_d_batched_tdm)
+        ck_tile_restrict_archs(test_gemm_multi_d_batched_tdm "^gfx125")
+        target_compile_definitions(test_gemm_multi_d_batched_tdm
             PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
     endif()
 endif()
