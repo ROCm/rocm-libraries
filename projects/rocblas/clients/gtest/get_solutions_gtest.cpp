@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstring>
 #include <type_traits>
+#include <vector>
 
 namespace
 {
@@ -78,7 +79,7 @@ namespace
         {
             switch(GEMM_TYPE)
             {
-#if(BUILD_WITH_TENSILE)
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
             case GEMM_EX:
                 return !strcmp(arg.function, "gemm_ex_get_solutions");
             case GEMM_BATCHED_EX:
@@ -141,7 +142,7 @@ namespace
         }
     };
 
-#if(BUILD_WITH_TENSILE)
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
     // ----------------------------------------------------------------------------
     // gemm_ex
     // gemm_batched_ex
@@ -239,6 +240,115 @@ namespace
             rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(gemm_strided_batched_ex_get_solutions_by_type);
-#endif //  BUILD_WITH_TENSILE
+
+    // Directly calls rocblas_gemm_strided_batched_ex_get_solutions (count query with
+    // list_array == nullptr, then list query) and checks every index is runnable.
+    TEST(gemm_strided_batched_ex_get_solutions_direct, count_and_list_are_valid)
+    {
+        const rocblas_int    M = 250, N = 250, K = 250, batch = 3;
+        const rocblas_int    ld     = 250;
+        const rocblas_stride stride = rocblas_stride(ld) * 250;
+        const size_t         elems  = size_t(stride) * batch;
+        const float          alpha = 1.0f, beta = 0.0f;
+
+        rocblas_handle handle;
+        ASSERT_EQ(rocblas_create_handle(&handle), rocblas_status_success);
+
+        float *dA = nullptr, *dB = nullptr, *dC = nullptr, *dD = nullptr;
+        ASSERT_EQ(hipMalloc(&dA, elems * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB, elems * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC, elems * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dD, elems * sizeof(float)), hipSuccess);
+        EXPECT_EQ(hipMemset(dA, 0, elems * sizeof(float)), hipSuccess);
+        EXPECT_EQ(hipMemset(dB, 0, elems * sizeof(float)), hipSuccess);
+        EXPECT_EQ(hipMemset(dC, 0, elems * sizeof(float)), hipSuccess);
+        EXPECT_EQ(hipMemset(dD, 0, elems * sizeof(float)), hipSuccess);
+
+        auto query = [&](rocblas_int* list, rocblas_int* size) {
+            return rocblas_gemm_strided_batched_ex_get_solutions(handle,
+                                                                 rocblas_operation_none,
+                                                                 rocblas_operation_none,
+                                                                 M,
+                                                                 N,
+                                                                 K,
+                                                                 &alpha,
+                                                                 dA,
+                                                                 rocblas_datatype_f32_r,
+                                                                 ld,
+                                                                 stride,
+                                                                 dB,
+                                                                 rocblas_datatype_f32_r,
+                                                                 ld,
+                                                                 stride,
+                                                                 &beta,
+                                                                 dC,
+                                                                 rocblas_datatype_f32_r,
+                                                                 ld,
+                                                                 stride,
+                                                                 dD,
+                                                                 rocblas_datatype_f32_r,
+                                                                 ld,
+                                                                 stride,
+                                                                 batch,
+                                                                 rocblas_datatype_f32_r,
+                                                                 rocblas_gemm_algo_solution_index,
+                                                                 0,
+                                                                 list,
+                                                                 size);
+        };
+
+        rocblas_int size = -1;
+        EXPECT_EQ(query(nullptr, &size), rocblas_status_success);
+        EXPECT_GT(size, 0);
+
+        if(size > 0)
+        {
+            std::vector<rocblas_int> list(size, -1);
+            rocblas_int              size2 = size;
+            EXPECT_EQ(query(list.data(), &size2), rocblas_status_success);
+            EXPECT_EQ(size2, size);
+            for(rocblas_int idx : list)
+            {
+                EXPECT_EQ(rocblas_gemm_strided_batched_ex(handle,
+                                                          rocblas_operation_none,
+                                                          rocblas_operation_none,
+                                                          M,
+                                                          N,
+                                                          K,
+                                                          &alpha,
+                                                          dA,
+                                                          rocblas_datatype_f32_r,
+                                                          ld,
+                                                          stride,
+                                                          dB,
+                                                          rocblas_datatype_f32_r,
+                                                          ld,
+                                                          stride,
+                                                          &beta,
+                                                          dC,
+                                                          rocblas_datatype_f32_r,
+                                                          ld,
+                                                          stride,
+                                                          dD,
+                                                          rocblas_datatype_f32_r,
+                                                          ld,
+                                                          stride,
+                                                          batch,
+                                                          rocblas_datatype_f32_r,
+                                                          rocblas_gemm_algo_solution_index,
+                                                          idx,
+                                                          rocblas_gemm_flags_check_solution_index),
+                          rocblas_status_success)
+                    << "solution index " << idx;
+            }
+        }
+
+        hipFree(dA);
+        hipFree(dB);
+        hipFree(dC);
+        hipFree(dD);
+        rocblas_destroy_handle(handle);
+    }
+#endif //  BUILD_WITH_TENSILE || BUILD_WITH_HIPBLASLT
 
 } // namespace

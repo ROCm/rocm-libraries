@@ -24,7 +24,7 @@
 
 INST_GEMM_STRIDED_BATCHED_EX_C_API(rocblas_int)
 
-#ifdef BUILD_WITH_TENSILE
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
 #include "rocblas_gemm_ex_get_solutions.hpp"
 #endif
 
@@ -62,7 +62,7 @@ rocblas_status rocblas_gemm_strided_batched_ex_get_solutions(rocblas_handle    h
 {
     try
     {
-#ifdef BUILD_WITH_TENSILE
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
         if(!handle)
             return rocblas_status_invalid_handle;
 
