@@ -845,6 +845,27 @@ def make_do_test_op_bwd(inner, mode):
     return _do_test_op_bwd
 
 
+def make_assert_layout(inner):
+    """``assert_layout`` that skips stride-0 ``.expand()`` broadcast biases.
+
+    Broadcast biases have no dense permutation or positive row pitch across their
+    broadcast axes, while dense biases and all other tensors keep ``inner``'s checks.
+    """
+
+    def assert_layout(t, perm, min_pitch, tname):
+        if (
+            t is not None
+            and tname == "b"
+            and t.ndim >= 4
+            and any(t.stride(a) == 0 for a in range(3))
+        ):
+            return
+        return inner(t, perm, min_pitch, tname)
+
+    setattr(assert_layout, _WRAPPED, inner)
+    return assert_layout
+
+
 def _rebind(name, current, new):
     """Point every loaded module's ``name`` that holds ``current`` (or a wrapper of it) at ``new``."""
     for module in list(sys.modules.values()):
@@ -858,15 +879,21 @@ def _rebind(name, current, new):
 def _install_layout_wrappers(mode):
     """Allocate every tensor of the vendored backward/forward tests in ``mode``'s layouts.
 
-    Wraps ``attn_torch_function.attention`` and ``_core_test_backward._do_test_op_bwd`` and
-    rebinds the names every loaded module imported them under, so it must run before the test
-    modules import them (``pytest_pycollect_makemodule`` does). Re-installing starts from the
-    unwrapped originals; ``aotriton`` mode installs nothing and removes earlier wrappers.
+    Wraps ``attn_torch_function.attention``, ``_core_test_backward._do_test_op_bwd``, and
+    ``_common_test.assert_layout`` and rebinds the names every loaded module imported them under,
+    so it must run before the test modules import them (``pytest_pycollect_makemodule`` does).
+    Re-installing starts from the unwrapped originals; ``aotriton`` mode installs nothing and
+    removes earlier wrappers.
     """
-    if mode == "aotriton" and "attn_torch_function" not in sys.modules:
+    if (
+        mode == "aotriton"
+        and "attn_torch_function" not in sys.modules
+        and "_common_test" not in sys.modules
+    ):
         return
     if str(layout.FLASH_TESTS) not in sys.path:
         sys.path.append(str(layout.FLASH_TESTS))
+    import _common_test as common
     import _core_test_backward as core
     import attn_torch_function as atf
 
@@ -877,6 +904,7 @@ def _install_layout_wrappers(mode):
             lambda inner: make_attention(inner, mode, atf.AttentionExtraArgs),
         ),
         (core, "_do_test_op_bwd", lambda inner: make_do_test_op_bwd(inner, mode)),
+        (common, "assert_layout", make_assert_layout),
     ):
         current = getattr(module, name)
         original = getattr(current, _WRAPPED, current)
