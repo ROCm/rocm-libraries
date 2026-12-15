@@ -41,6 +41,7 @@ Documentation for rocFFT is available at
   batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
 * Fixed `rocfft_plan_create` failures when the same SPIR-V module was given as both the load and the
   store JIT callback, for transforms that run the load and store callbacks in the same kernel.
+* Fixed `rocfft_plan_create` hanging for extremely large transform lengths that require the Bluestein algorithm.
 
 ### Known issues
 

@@ -59,6 +59,9 @@ public:
     static bool
         NonPow2LengthSupported(const function_pool& pool, rocfft_precision precision, size_t len);
 
+    // Largest length that NonPow2LengthSupported can report as supported
+    static size_t MaxNonPow2LengthSupported(const function_pool& pool, rocfft_precision precision);
+
     // Gets a (potentially non-pow2) length to run Bluestein
     static size_t
         GetBluesteinLength(const function_pool& pool, rocfft_precision precision, size_t len);

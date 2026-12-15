@@ -23,6 +23,8 @@
 #include "function_pool.h"
 #include "kernel_launch.h"
 #include "node_factory.h"
+#include <algorithm>
+#include <limits>
 #include <numeric>
 
 size_t BluesteinNode::FindBlue(const function_pool& pool,
@@ -30,6 +32,10 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
                                rocfft_precision     precision,
                                bool                 forcePow2)
 {
+    // the padded length may be as large as twice the next power of two
+    if(len > std::numeric_limits<size_t>::max() / 4)
+        throw std::runtime_error("Transform length is too large for Bluestein");
+
     if(forcePow2)
     {
         size_t p = 1;
@@ -43,7 +49,6 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
         lenPow2 <<= 1;
 
     size_t minLenBlue  = 2 * len - 1;
-    size_t length      = minLenBlue;
     size_t lenPow2Blue = 2 * lenPow2;
 
     // We don't want to choose a non-pow2 length that is too close to lenPow2Blue,
@@ -52,16 +57,20 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
     // least as fast as its corresponding pow2 length.
     double lenCutOffRatio = .9;
 
-    for(length = minLenBlue; length < lenPow2Blue; ++length)
+    // only search up to the largest supported length, for the search to remain short
+    const size_t searchEnd
+        = std::min(lenPow2Blue, NodeFactory::MaxNonPow2LengthSupported(pool, precision) + 1);
+
+    for(size_t length = minLenBlue; length < searchEnd; ++length)
     {
         auto lenSupported = NodeFactory::NonPow2LengthSupported(pool, precision, length);
         auto lenRatio     = static_cast<double>(length) / static_cast<double>(lenPow2Blue);
 
         if(lenSupported && lenRatio < lenCutOffRatio)
-            break;
+            return length;
     }
 
-    return length;
+    return lenPow2Blue;
 }
 
 void BluesteinNode::ConstructBlueParams()
