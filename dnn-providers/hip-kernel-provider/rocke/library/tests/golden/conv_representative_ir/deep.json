@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "04c4b15ba00d73406699ab3c40417d883118f004d32dbe91bf6ff7ab3082445d",
+  "fingerprint": "cfeec2447530011b962e172c1c18bc7e374721812eb110dcf631fa2e8fd96b59",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -261,82 +261,82 @@
       "cases": {
         "deep/common_gfx950_wt16/h16w16_k32": {
           "arch": "gfx950",
-          "bytes": 56671,
+          "bytes": 56661,
           "family": "deep_fused_conv",
           "kernel_name": "irhash_deep_gfx950_wt16_N1H16W16C16_K32Y3X3_t64x32x16_w2x1_a16x16x16_mem_cshuffle_epi_relu",
-          "sha256": "55a92eea836cfa26a0f90b27b93f4bdf6acacff04862fd626d9de7ee1d62fdc0",
+          "sha256": "254b70bdb22157c9b6c6b28dc3d4a46a08e8fb55a476edc709082d70c65a23cd",
           "status": "ok"
         },
         "deep/common_gfx950_wt16/h24w24_k32": {
           "arch": "gfx950",
-          "bytes": 56720,
+          "bytes": 56710,
           "family": "deep_fused_conv",
           "kernel_name": "irhash_deep_gfx950_wt16b_N1H24W24C16_K32Y3X3_t64x32x16_w2x1_a16x16x16_mem_cshuffle_epi_relu",
-          "sha256": "cb8a923db83b579da81f55f3bad264be4c1c3e6631282d825237df38e6c10289",
+          "sha256": "4ca5bdbbfcfb4089276c722be27c87a00eeeed16c6cbe9e4da88c0b7392c4b89",
           "status": "ok"
         },
         "deep/gfx1151/native_h16w16": {
           "arch": "gfx1151",
-          "bytes": 117220,
+          "bytes": 117210,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1151_deep_fused_conv_pool_N1H16W16C16_K32Y3X3_K132_pool2x2_s2x2_t64x32_pt4x4_w4x2_wmma16x16x16_directa_nativeiu8_i8i4_realquant",
-          "sha256": "ce4b939fb2a90a6aa9de8530692b422fb9e8157b89cfc6d3033b8eb5df036a86",
+          "sha256": "3eba94624bde5d9c3dea2ebec71c05b9be542656049fd450cd14a4cd951233ce",
           "status": "ok"
         },
         "deep/gfx1151/native_h24w24": {
           "arch": "gfx1151",
-          "bytes": 117221,
+          "bytes": 117211,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1151_deep_fused_conv_pool_N1H24W24C16_K32Y3X3_K132_pool2x2_s2x2_t64x32_pt4x4_w4x2_wmma16x16x16_directa_nativeiu8_i8i4_realquant",
-          "sha256": "e1f56108f10e5e523529a7f907d3631344ef8d74476576a8cbf226ddfdd48e3b",
+          "sha256": "366d67ca9017d223095c23a3cb337fbfc9a5812315fb7d528a9eef9ee506881f",
           "status": "ok"
         },
         "deep/gfx11_generic/native_h16w16": {
           "arch": "gfx11-generic",
-          "bytes": 117220,
+          "bytes": 117210,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1151_deep_fused_conv_pool_N1H16W16C16_K32Y3X3_K132_pool2x2_s2x2_t64x32_pt4x4_w4x2_wmma16x16x16_directa_nativeiu8_i8i4_realquant",
-          "sha256": "ce4b939fb2a90a6aa9de8530692b422fb9e8157b89cfc6d3033b8eb5df036a86",
+          "sha256": "3eba94624bde5d9c3dea2ebec71c05b9be542656049fd450cd14a4cd951233ce",
           "status": "ok"
         },
         "deep/gfx1201/h16w16_k32": {
           "arch": "gfx1201",
-          "bytes": 76601,
+          "bytes": 76591,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1201_deep_fused_conv_pool_N1H16W16C16_K32Y3X3_t64x32x16_w2x1_a16x16x16_mem_cshuffle_epi_relu",
-          "sha256": "d263a1b3b3035af7d5b9bb7b04d974b33e5c1656230f4cc26b57e25fb15b31cd",
+          "sha256": "dfd3125a0ab76b89e29398d0cdcf0b1b54d779b7f4b6061e939aeead8ecd8b6f",
           "status": "ok"
         },
         "deep/gfx1201/h24w24_k32": {
           "arch": "gfx1201",
-          "bytes": 76602,
+          "bytes": 76592,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1201_deep_fused_conv_pool_N1H24W24C16_K32Y3X3_t64x32x16_w2x1_a16x16x16_mem_cshuffle_epi_relu",
-          "sha256": "b2d8ac7ff333eafbdad738b3a73d05cd127863867386e781e81479a937ba91e4",
+          "sha256": "32868c577a624e813420cb43f401e922cb80b8d3c883b97af16209f36e48c4e5",
           "status": "ok"
         },
         "deep/gfx12_generic/h16w16_k32": {
           "arch": "gfx12-generic",
-          "bytes": 76601,
+          "bytes": 76591,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx1201_deep_fused_conv_pool_N1H16W16C16_K32Y3X3_t64x32x16_w2x1_a16x16x16_mem_cshuffle_epi_relu",
-          "sha256": "d263a1b3b3035af7d5b9bb7b04d974b33e5c1656230f4cc26b57e25fb15b31cd",
+          "sha256": "dfd3125a0ab76b89e29398d0cdcf0b1b54d779b7f4b6061e939aeead8ecd8b6f",
           "status": "ok"
         },
         "deep/gfx950/h16w16_k32": {
           "arch": "gfx950",
-          "bytes": 34930,
+          "bytes": 34920,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx950_deep_fused_conv_pool_N1H16W16C16_K32Y3X3_t64x32x16_w2x1_a32x32x16_mem_cshuffle_epi_relu",
-          "sha256": "afccaf3b27b20540e10b6c14772d42979c7916f5aefcfd08fcc70b2d912fa033",
+          "sha256": "46a854ef82d50e47ff68b714cf2f4e221e019fbb37b52679778191cbac7f3037",
           "status": "ok"
         },
         "deep/gfx950/h24w24_k32": {
           "arch": "gfx950",
-          "bytes": 34934,
+          "bytes": 34924,
           "family": "deep_fused_conv",
           "kernel_name": "rocke_gfx950_deep_fused_conv_pool_N1H24W24C16_K32Y3X3_t64x32x16_w2x1_a32x32x16_mem_cshuffle_epi_relu",
-          "sha256": "c03ce8c1b0f95ee1b336b4df1e1ead63334f8246412a6af1441bae51a8049355",
+          "sha256": "8e7f4a3ea6d81dd566bb81c537e20ce8cbce9ba6c762dd65591c4c8908ec3e0a",
           "status": "ok"
         }
       },

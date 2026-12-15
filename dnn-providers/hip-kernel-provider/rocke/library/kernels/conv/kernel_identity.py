@@ -156,6 +156,9 @@ class KernelIdentity:
     # identity_supports_problem). fwd (ImplicitGemmConvSpec.patch): the
     # width-folded patch GEMM's loads. Left out of the hash while False.
     patch: bool = False
+    # fwd and dgrad (ImplicitGemmConvSpec.dtl / DgradConvSpec.dtl): the patch
+    # GEMM's DMA-staged two-stage K loop. Left out of the hash while False.
+    dtl: bool = False
     # dgrad only (DgradConvSpec.tap_outer_k): the stride-1 tap-outer K loop.
     # Serves only problems whose kpg is a multiple of tile_k (see
     # identity_supports_problem). Left out of the hash while False.
@@ -268,6 +271,8 @@ class KernelIdentity:
             del fields["uniform_k_decode"]
         if not fields["patch"]:
             del fields["patch"]
+        if not fields["dtl"]:
+            del fields["dtl"]
         if not fields["tap_outer_k"]:
             del fields["tap_outer_k"]
         for name in ("dy_halo", "dy_halo_setprio", "dy_halo_kouter_pad", "halo_max_wo"):
@@ -350,7 +355,11 @@ def dgrad_sub_gemms(identity: KernelIdentity, problem: object) -> list:
 
     if identity.patch:
         return patch_sub_gemms(
-            problem, identity.tile_m, identity.tile_n, tile_k=identity.tile_k
+            problem,
+            identity.tile_m,
+            identity.tile_n,
+            tile_k=identity.tile_k,
+            split_k=max(1, identity.split_k),
         )
     return enumerate_sub_gemms(
         problem,
@@ -519,6 +528,25 @@ def identity_supports_problem(
         C, X, Y = int(problem.C), int(problem.X), int(problem.Y)
         run = math.gcd(X * C, int(problem.sW) * C, int(problem.Wi) * C)
         extents = ((kpg, "kpg"), (Y * X * C, "Y*X*C"), (run, "dX run"))
+    if identity.dtl:
+        # The DMA-staged K loops move whole 16-byte chunks that the buffer
+        # bound cannot clip inside the tensor, so the contiguous runs they
+        # copy must be whole chunks: fwd C (one filter row's channels), dgrad
+        # K (dY) and Y*X*C (one W row). Mirrors _fwd_dtl_conflict / _dtl_conflict.
+        if identity.direction == "fwd":
+            if int(problem.C) % 8:
+                return False, (
+                    f"dtl kernel needs C % 8 == 0 (a 16-byte chunk may not cross "
+                    f"a filter row), got C={int(problem.C)}"
+                )
+        elif identity.direction == "dgrad":
+            yxc = int(problem.Y) * int(problem.X) * int(problem.C)
+            if int(problem.K) % 8 or yxc % 8:
+                return False, (
+                    f"dtl kernel needs K % 8 == 0 and Y*X*C % 8 == 0 (a 16-byte "
+                    f"chunk may not cross a row), got K={int(problem.K)}, "
+                    f"Y*X*C={yxc}"
+                )
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)
