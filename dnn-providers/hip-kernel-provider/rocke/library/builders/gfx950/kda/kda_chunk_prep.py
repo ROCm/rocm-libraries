@@ -99,6 +99,8 @@ def run_prep(
     # head_v=0: the prep kernel reads no DV-sized buffer (no v pointer; it
     # writes only C*C and C*DK tiles).
     if spec.raw_inputs:
+        from kernels.gfx950.kda_chunkwise import g_elem_dtype
+
         check_i32_index_span(
             batch=batch,
             heads=heads,
@@ -108,6 +110,18 @@ def run_prep(
             head_k=spec.head_k,
             head_v=0,
             kv_group=spec.kv_group,
+        )
+        hk = heads // spec.kv_group
+        bt = batch * tseq
+        g_elems = bt * heads if spec.gate_kind == "gdn" else bt * heads * spec.head_k
+        dt_elems = heads if spec.gate_kind == "gdn" else heads * spec.head_k
+        check_device_numel(
+            q=(q, bt * hk * spec.head_k, spec.dtype),
+            k=(k, bt * hk * spec.head_k, spec.dtype),
+            g=(g, g_elems, g_elem_dtype(spec)),
+            beta=(beta, bt * heads, "fp32"),
+            a_log=(a_log, heads, "fp32"),
+            dt_bias=(dt_bias, dt_elems, "fp32"),
         )
     else:
         check_i32_index_span(

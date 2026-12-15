@@ -256,3 +256,75 @@ def test_direct_device_launches_refuse_wrong_dtype():
             bh=1,
             nc=1,
         )
+
+
+def test_direct_raw_run_prep_refuses_wrong_dtype_and_short_buffers():
+    """Direct raw run_prep validates q/k (with kv_group), g, beta, a_log, dt_bias."""
+    raw = KdaChunkPrepSpec(raw_inputs=True, kv_group=2)
+    B, H, T, DK = 1, 4, raw.tile.chunk, raw.head_k
+    NC = T // raw.tile.chunk
+    HK = H // raw.kv_group
+    ok_q = _dev_stub((B, T, HK, DK), "bf16", 2)
+    ok_k = _dev_stub((B, T, HK, DK), "bf16", 2)
+    # short q (too few elements for HK heads)
+    with pytest.raises(ValueError, match="q holds"):
+        kda_chunk_prep.run_prep(
+            raw,
+            _dev_stub((B, T, HK, DK // 2), "bf16", 2),
+            ok_k,
+            None,
+            None,
+            None,
+            1.0,
+            batch=B,
+            heads=H,
+            tseq=T,
+            nc=NC,
+        )
+    # wrong-dtype beta (bf16 instead of fp32)
+    with pytest.raises(ValueError, match="beta dtype"):
+        kda_chunk_prep.run_prep(
+            raw,
+            ok_q,
+            ok_k,
+            None,
+            _dev_stub((B, T, H), "bf16", 2),
+            None,
+            1.0,
+            batch=B,
+            heads=H,
+            tseq=T,
+            nc=NC,
+        )
+    # wrong-dtype a_log (bf16 instead of fp32)
+    with pytest.raises(ValueError, match="a_log dtype"):
+        kda_chunk_prep.run_prep(
+            raw,
+            ok_q,
+            ok_k,
+            None,
+            None,
+            None,
+            1.0,
+            batch=B,
+            heads=H,
+            tseq=T,
+            nc=NC,
+            a_log=_dev_stub((H,), "bf16", 2),
+        )
+    # short dt_bias
+    with pytest.raises(ValueError, match="dt_bias holds"):
+        kda_chunk_prep.run_prep(
+            raw,
+            ok_q,
+            ok_k,
+            None,
+            None,
+            None,
+            1.0,
+            batch=B,
+            heads=H,
+            tseq=T,
+            nc=NC,
+            dt_bias=_dev_stub((H,), "fp32", 4),
+        )
