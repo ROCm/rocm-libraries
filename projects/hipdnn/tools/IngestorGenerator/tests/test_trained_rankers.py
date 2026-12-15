@@ -636,8 +636,6 @@ class TestShippedRankers:
         "shipped KDP pulled (dvc pull)"
     )
     def test_trained_on_the_shipped_codegen(self, config, bundle):
-        if not config.engine.trained_codegen:
-            pytest.skip(f"{config.engine.name} records no engine.trained_codegen")
         pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
         for pack in config.packs:
             kdp = bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
@@ -774,11 +772,8 @@ class TestShippedSlotRankers:
         "slot's KDPs pulled (dvc pull)"
     )
     def test_trained_on_the_shipped_slot_codegen(self, config, bundle):
-        recorded = [s for s in _bound_slots(config) if s.trained_codegen]
-        if not recorded:
-            pytest.skip(f"{config.engine.name} records no slot trained_codegen")
         pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
-        for slot in recorded:
+        for slot in _bound_slots(config):
             for arch, trained in slot.trained_codegen.items():
                 kdps = _slot_kdps(config, bundle, slot, arch)
                 absent = [k for k in kdps if not k.is_file()]
@@ -827,3 +822,36 @@ class TestShippedSlotRankers:
                     f"slot {slot.name!r} {arch}: {missing} bound but not under "
                     f"{heuristics}/<ued>/{slot.name}"
                 )
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        ("trained_codegen",),
+        ("trained_catalog_sha256",),
+        ("trained_catalog_sha256", "trained_codegen"),
+    ],
+    ids=["codegen", "catalog", "both"],
+)
+@pytest.mark.parametrize(
+    "selection_path", _SELECTIONS + _SLOT_SELECTIONS, ids=lambda p: p.name
+)
+def test_a_shipped_rocke_binding_without_its_training_records_does_not_load(
+    selection_path, tmp_path, dropped
+):
+    """Every shipped ranker ranks a rocke catalog, so the loader refuses its binding
+    once either record is gone: a ranker cannot ship ungated."""
+    raw = yaml.safe_load(selection_path.read_text())
+    owners = [raw["engine"], *raw.get("slots", [])]
+    bound = [
+        o for o in owners if (o.get("heuristics") or {}).get("sort_kernel_catalog")
+    ]
+    assert bound
+    for owner in bound:
+        for key in dropped:
+            owner.pop(key)
+    path = tmp_path / selection_path.name
+    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with pytest.raises(ConfigError, match="over a rocke catalog without") as refused:
+        load_config(path)
+    assert all(key in str(refused.value) for key in dropped)

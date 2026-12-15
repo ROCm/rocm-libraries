@@ -2281,6 +2281,16 @@ def test_manifest_heuristics_reach_the_generated_engine_and_its_ued(probe):
     model = "8b3c960a-a47c-4ce3-96f8-343befdbc543"
     manifest = copy.deepcopy(probe.manifest)
     manifest["engine"]["heuristics"] = {"sort_kernel_catalog": {"gfx942": [model]}}
+    # A binding over a rocke catalog must record what it was trained on.
+    manifest["engine"]["trained_catalog_sha256"] = {"gfx942": "0" * 64}
+    manifest["engine"]["trained_codegen"] = {
+        "gfx942": {
+            "llvm_flavor": "llvm24",
+            "sha256": "1" * 64,
+            "trained_at": "2" * 12,
+            "basis": "retrained",
+        }
+    }
     assert _run_probe(probe, manifest) == 0
     config = load_config(probe.out)
     assert config.engine.heuristics == {"sort_kernel_catalog": {"gfx942": [model]}}

@@ -1017,10 +1017,11 @@ engine:
     sort_kernel_catalog:          # role -> arch -> [UHD id]. See "Shipping a trained
       gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`
                                   # (a slotted engine uses `slots[].heuristics`).
-  trained_catalog_sha256:         # optional; per arch bound under sort_kernel_catalog (all
+  trained_catalog_sha256:         # per arch bound under sort_kernel_catalog (all
     gfx942: <64 hex>              # of them), the catalog its models were trained on. See
-                                  # "Trained rankers and catalog changes".
-  trained_codegen:                # optional; per arch bound (all of them), the code the
+                                  # "Trained rankers and catalog changes"; required
+                                  # with trained_codegen for a rocke catalog.
+  trained_codegen:                # per arch bound (all of them), the code the
     gfx942:                       # catalog's kernels compiled from when its models were
       llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py),
       sha256: <64 hex>            # the commit the models were trained at and how the value
@@ -1084,9 +1085,10 @@ that keeps those ids (a kernel added, removed or renamed) would leave a model bo
 `engine.heuristics.sort_kernel_catalog` ranking a catalog it never saw, silently.
 `engine.trained_catalog_sha256` records, per bound arch, the catalog the models were trained
 on (`tools/catalog_fingerprint.py`, which hashes each kernel's `catalog_diff.entry_key`, the
-identity the regeneration gate g3 compares, independent of ids and order). It is optional, but when set its keys must equal the arch keys under
-`heuristics.sort_kernel_catalog`, and like `heuristics` it goes in both the manifest and the
-selection. Set it whenever you bind a trained ranker.
+identity the regeneration gate g3 compares, independent of ids and order). When set, its keys
+must equal the arch keys under `heuristics.sort_kernel_catalog`, and like `heuristics` it goes
+in both the manifest and the selection. Set it whenever you bind a trained ranker; the loader
+refuses a binding over a rocke catalog without it.
 `tests/test_trained_rankers.py` fails when the shipped KDP no longer matches. After a
 catalog change, retrain on the new catalog and record the new fingerprint:
 
@@ -1102,9 +1104,10 @@ each launch built from its `kernel_source` as the packer builds it, lowered at o
 and hashed as the packer's `code_object_identity` of its IR, COMGR ISA name and COMGR options;
 no COMGR or device needed). Each launch's value is the `identity` a pack at that flavor stamps
 on it, and the same test fails when the shipped kernels compile from other code. A compiler
-update within the flavor only rebuilds the code objects and moves neither fingerprint. It is
-optional; when set its keys must equal the bound arch keys, and it goes in both the manifest
-and the selection. Record it with the flavor the timings were taken at:
+update within the flavor only rebuilds the code objects and moves neither fingerprint. The
+loader refuses a binding over a rocke catalog without it; its keys must equal the bound arch
+keys, and it goes in both the manifest and the selection. Record it with the flavor the
+timings were taken at:
 
 ```bash
 python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
@@ -1403,7 +1406,8 @@ kind. See the
 A config with a `slots` list describes a slotted engine (RFC 0021): `engine.shared_workspace`
 names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`,
 `specialization` and, for a slot with `ranker: true`, optionally `heuristics`,
-`trained_catalog_sha256` and `trained_codegen`, and every pack names its `slot`. The loader refuses `kmd_fields`,
+`trained_catalog_sha256` and `trained_codegen` (both required when it binds a ranker over
+rocke packs), and every pack names its `slot`. The loader refuses `kmd_fields`,
 `specialization`, `engine.knobs` and a non-`none` `engine.heuristic` beside `slots`, so a
 slotted config declares them per slot. `tests/fixtures/slotted_three_slot.yaml` is the
 reference. A slotted config generates descriptors only: no native stub, census, matcher test or fragments,

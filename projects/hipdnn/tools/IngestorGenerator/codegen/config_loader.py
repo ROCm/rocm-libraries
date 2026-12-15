@@ -3155,6 +3155,41 @@ def _check_emitted_identifiers(config: IngestorConfig) -> None:
             )
 
 
+def _check_rocke_rankers_record_their_training(config: IngestorConfig) -> None:
+    """A ``sort_kernel_catalog`` binding over a rocke catalog needs both training records.
+
+    For the engine and each slot that binds a ranker under some arch, when every kernel
+    it ranks (the engine's packs, or the packs with that ``slot``) is ``kind: rocke``,
+    ``trained_catalog_sha256`` and ``trained_codegen`` must be set. Their loaders already
+    require the keys to equal the bound arches, so set means every bound arch is gated
+    (tests/test_trained_rankers.py compares both with the shipped KDPs). Other kinds have
+    no codegen fingerprint and keep the catalog record optional here.
+    """
+    owners = [("engine", config.engine, config.packs)] + [
+        (f"slots[{slot.name}]", slot, [p for p in config.packs if p.slot == slot.name])
+        for slot in config.slots
+    ]
+    for where, owner, packs in owners:
+        bound = sorted((owner.heuristics or {}).get("sort_kernel_catalog", {}))
+        kinds = {kernel.kernel_source.kind for pack in packs for kernel in pack.kernels}
+        if not bound or kinds != {KERNEL_SOURCE_KIND_ROCKE}:
+            continue
+        missing = [
+            key
+            for key in ("trained_catalog_sha256", "trained_codegen")
+            if not getattr(owner, key)
+        ]
+        if missing:
+            raise ConfigError(
+                f"{where} binds sort_kernel_catalog models for {bound} over a rocke "
+                f"catalog without {' or '.join(f'{where}.{k}' for k in missing)}: "
+                f"record the catalog (tools/catalog_fingerprint.py) and the code "
+                f"(tools/codegen_fingerprint.py, with trained_at and basis) the models "
+                f'were trained on, so a change to either is caught. See "Trained '
+                f'rankers and catalog changes" in the README.'
+            )
+
+
 def _validate_config(config: IngestorConfig) -> list[str]:
     """Run every pre-mint check, in order.
 
@@ -3190,6 +3225,7 @@ def _validate_config(config: IngestorConfig) -> list[str]:
     # not among the five loader-mirroring checks, but still pre-mint.
     _check_kernel_source_kind_implemented(config)
     _check_kernel_source_fields(config)
+    _check_rocke_rankers_record_their_training(config)
     _check_launch_names_agree(config)
     # After the kind checks: the declaration's obligations depend on which
     # kinds this config builds, so an unrecognized kind is named as a kind
