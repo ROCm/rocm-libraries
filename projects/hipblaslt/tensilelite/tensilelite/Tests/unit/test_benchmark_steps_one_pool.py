@@ -1677,6 +1677,7 @@ def test_real_loky_serializes_derive_link_and_write_workers(tmp_path):
         solutions=[],
         problemSizes=None,
         biasTypeArgs=None,
+        scaleAlphaVecTypeArgs=None,
         factorDimArgs=None,
         activationArgs=None,
         icacheFlushArgs=[],
