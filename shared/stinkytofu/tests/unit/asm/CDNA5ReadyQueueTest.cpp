@@ -163,6 +163,9 @@ struct CDNA5ReadyQueueTestPeer {
     static int dsReadCreditLifetime(const CDNA5ReadyQueue& q, const StinkyInstruction& inst) {
         return q.dsReadCreditLifetime(inst);
     }
+    static int& regionCreditLifetime(CDNA5ReadyQueue& q) {
+        return q.dsCreditLifetimeThisRegion_;
+    }
     static constexpr uint8_t kBlocked = CDNA5ReadyQueue::kBlockedSlot;
 };
 
@@ -195,6 +198,29 @@ TEST_F(CDNA5ReadyQueueTest, DsReadCreditLifetimeHalvesForB32AndB64Destinations) 
     EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b64)), 36);
     EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b96)), 72);
     EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b128)), 72);
+}
+
+TEST_F(CDNA5ReadyQueueTest, AutoPlannedRateCreditsDoNotHalveForNarrowDestinations) {
+    PassContext ctx = makeQueueCtx(/*cover=*/0);
+    PassFeatureConfig pfc = ctx.getPassFeatureConfig();
+    pfc.dagFeatures.dsCatchUpMode = PassFeatureConfig::DsCatchUpMode::Auto;
+    ctx.setPassFeatureConfig(pfc);
+    CDNA5ReadyQueue queue(ctx);
+    AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+    auto lifetime = [&](GFX op) {
+        return CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(
+            queue, *builder.create(getMCIDByUOp(op, GfxArchID::Gfx1250)));
+    };
+
+    // A region planned at Auto's rate: every credit lives 3 x 16 = 48 cycles, whatever the width.
+    EXPECT_EQ(lifetime(GFX::ds_load_b64), 48);
+    EXPECT_EQ(lifetime(GFX::ds_load_b128), 48);
+
+    // A region planned at another rate keeps the hardware lifetime, which b32 and b64 halve.
+    CDNA5ReadyQueueTestPeer::regionCreditLifetime(queue) = 72;
+    EXPECT_EQ(lifetime(GFX::ds_load_b32), 36);
+    EXPECT_EQ(lifetime(GFX::ds_load_b64), 36);
+    EXPECT_EQ(lifetime(GFX::ds_load_b128), 72);
 }
 
 TEST_F(CDNA5ReadyQueueTest, OpenSccChainWithOnlyBarriersReadyAborts) {

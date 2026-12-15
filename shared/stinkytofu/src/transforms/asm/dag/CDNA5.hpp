@@ -497,14 +497,21 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // Lifetime of one in-flight ds_read credit. In Auto, onInitRegion keeps the hardware lifetime
     // for the credits of every region planned at another rate.
     int dsReadCreditLifetime() const {
-        if (autoCatchUp() && dsReadQueueDepth() > 0)
-            return kAutoDsReadCyclesPerCredit * dsReadQueueDepth();
+        if (autoDsReadCredits()) return kAutoDsReadCyclesPerCredit * dsReadQueueDepth();
         return hwDsReadCreditLifetime();
+    }
+    // Whether dsReadCreditLifetime() is Auto's planned rate rather than the hardware lifetime.
+    bool autoDsReadCredits() const {
+        return autoCatchUp() && dsReadQueueDepth() > 0;
     }
     // Lifetime of the credits this region's ds_loads take.
     int regionDsReadCreditLifetime() const {
         return dsCreditLifetimeThisRegion_ > 0 ? dsCreditLifetimeThisRegion_
                                                : dsReadCreditLifetime();
+    }
+    // Whether this region's credits live the hardware lifetime.
+    bool regionHwDsReadCredits() const {
+        return dsCreditLifetimeThisRegion_ > 0 || !autoDsReadCredits();
     }
     // Destination payload width from the instruction descriptor. Pseudo LDS
     // token operands are not part of operandFields and therefore cannot make a
@@ -517,17 +524,20 @@ class CDNA5ReadyQueue : public ReadyQueue {
             if (field.isDest) width = std::max(width, static_cast<int>(field.fieldSizeBits));
         return width;
     }
-    // Credit lifetime of `inst` when a credit lives `shared` cycles. A ds_read whose destination
-    // payload is 32 or 64 bits (ds_load_b32, including the MX scale loads, and ds_load_b64) holds
-    // its credit for half of it; every other width keeps all of it.
-    static int dsReadCreditLifetime(const StinkyInstruction& inst, int shared) {
+    // Credit lifetime of `inst` when a credit lives `shared` cycles. Of the hardware lifetime
+    // (`hardware`), a ds_read whose destination payload is 32 or 64 bits (ds_load_b32, including
+    // the MX scale loads, and ds_load_b64) holds its credit for half; every other width keeps all
+    // of it. Auto's planned-rate lifetime matches the plan, not the hardware, so every width keeps
+    // all of it.
+    static int dsReadCreditLifetime(const StinkyInstruction& inst, int shared, bool hardware) {
+        if (!hardware) return shared;
         const int widthBits = dsReadDestWidthBits(inst);
         if (widthBits == 32 || widthBits == 64) return (shared + 1) / 2;
         return shared;
     }
     // Credit lifetime of `inst` in this region.
     int dsReadCreditLifetime(const StinkyInstruction& inst) const {
-        return dsReadCreditLifetime(inst, regionDsReadCreditLifetime());
+        return dsReadCreditLifetime(inst, regionDsReadCreditLifetime(), regionHwDsReadCredits());
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the
     // ds issue pipe is shared, so resident waves round-robin it and one wave's
@@ -2463,7 +2473,8 @@ CDNA5ReadyQueue::computeBarrierAfterThresholds(IRList::iterator regionStart,
                 computeDynamicDrainLatencyForLoads(hw_, matchingDsLoads, numWaves);
             long long totalCreditLifetime = 0;
             for (const StinkyInstruction* load : matchingDsLoadInsts)
-                totalCreditLifetime += dsReadCreditLifetime(*load, dsReadCreditLifetime());
+                totalCreditLifetime +=
+                    dsReadCreditLifetime(*load, dsReadCreditLifetime(), !autoDsReadCredits());
             const int averageCreditLifetime =
                 matchingDsLoadCount > 0
                     ? static_cast<int>((totalCreditLifetime + matchingDsLoadCount - 1) /
