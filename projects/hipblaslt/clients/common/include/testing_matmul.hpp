@@ -70,6 +70,7 @@
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
+#include <hipblaslt/hostnumerics/MatmulReference.hpp>
 #include <hipblaslt/hostnumerics/MatmulValidation.hpp>
 #include <hipblaslt/hostnumerics/Types.hpp>
 #include <hipblaslt/hostnumerics/near.hpp>
@@ -81,10 +82,8 @@
 #include <omp.h>
 #include <optional>
 #include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
-#include <roc/hostnumerics/backends/blas.hpp>
 #include <roc/hostnumerics/epilogue.hpp>
 #include <roc/hostnumerics/mx.hpp>
-#include <roc/hostnumerics/reduction.hpp>
 #include <roc/hostnumerics/tensor_operations.hpp>
 #include <set>
 #include <span>
@@ -1743,7 +1742,7 @@ void testing_matmul_with_bias(const Arguments&                                  
         freivaldsB(problem_count), freivaldsC(problem_count);
     std::vector<std::vector<roc::hostnumerics::FreivaldsPlan>> freivaldsPlans(problem_count);
     std::vector<HipHostBuffer> hScaleAlphaVec, hScaleA, hScaleB, hScaleC, hScaleD, hScaleE,
-        hAmaxD_gold, hAmaxD, hD_gold_epl, hBias_gold_epl;
+        hAmaxD_gold, hAmaxD;
 
     // Keep the decoded MX values as Tensors, one per problem and batch. This
     // preserves their compact logical layout without reconstructing it from
@@ -2160,12 +2159,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             pin(bytesD, hD_1_reuses_hC ? 1 : 2 * copies);
             pin(prepared.biasElements * realDataTypeSize(Tbias), 2 * copies);
             if(batchMode == HIPBLASLT_BATCH_MODE_STRIDED)
-            {
-                // hD_gold_epl and hBias_gold_epl, which only the epilogue reference reads.
-                if(prepared.epilogueEnabled)
-                    pin(prepared.outputCopyElements * sizeAlpha, 2);
                 pin(auxiliary * realDataTypeSize(Taux), arg.use_e && !arg.gradient ? 2 : 1);
-            }
             pin(prepared.scaleAlphaElements * sizeAlpha, 1);
             pin(prepared.a.scaleElements * batches * sizeAlpha, 1);
             pin(prepared.b.scaleElements * batches * sizeAlpha, 1);
@@ -2183,20 +2177,20 @@ void testing_matmul_with_bias(const Arguments&                                  
             if(hostReference && batches != 0)
             {
                 using namespace hipblaslt::hostnumerics;
-                const auto coefficient = [&](const computeTypeInterface& value) {
-                    return scalarValue(value, Talpha).item<std::complex<double>>(castConversion);
-                };
-                // A separate output scale is generated after preflight. Allow for a non-unit
-                // value unless the product's scale is applied in a later epilogue.
-                const auto product
-                    = referenceProduct(k,
-                                       coefficient(prepared.alpha),
-                                       coefficient(prepared.beta),
-                                       !arg.scaleD || prepared.epilogueEnabled,
-                                       scalarType(prepared.epilogueEnabled ? Talpha : To));
-                transientBytes = std::max(
-                    transientBytes,
-                    referenceWorkspaceBytes(product, m, n, k, referenceAccumulatorType(Talpha)));
+                transientBytes
+                    = std::max(transientBytes,
+                               referenceWorkspaceBytes(
+                                   m,
+                                   n,
+                                   k,
+                                   scalarValue(prepared.alpha, Talpha),
+                                   scalarValue(prepared.beta, Talpha),
+                                   {.accumulatorType = referenceAccumulatorType(Talpha),
+                                    .outputType      = scalarType(To),
+                                    .scaleD          = arg.scaleD,
+                                    .epilogue        = prepared.epilogueEnabled,
+                                    .reduceD         = arg.gradient && arg.bias_vector
+                                               && arg.bias_source == hipblaslt_bias_source::d}));
             }
         }
         const size_t sideScalars
@@ -2523,13 +2517,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                 hBias_gold.emplace_back(Tbias, preparedProblem.biasElements);
             }
 
-            // Only the epilogue reference reads these. Without an epilogue they are empty, so
-            // that index i still means gemm i.
-            const size_t epilogueElements
-                = preparedProblem.epilogueEnabled ? preparedProblem.outputCopyElements : 0;
-            hD_gold_epl.emplace_back(Talpha, epilogueElements);
-            hBias_gold_epl.emplace_back(Talpha, epilogueElements); // Reduction for matrix D
-
             if(useDeviceAlpha)
                 hScaleAlphaVec.emplace_back(Talpha, preparedProblem.scaleAlphaElements);
 
@@ -2732,9 +2719,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                        &hScaleD,
                                                        &hScaleE,
                                                        &hAmaxD_gold,
-                                                       &hAmaxD,
-                                                       &hD_gold_epl,
-                                                       &hBias_gold_epl}));
+                                                       &hAmaxD}));
 
         const bool positiveOnlyInitialization
             = arg.ulp_check
@@ -5203,6 +5188,15 @@ void testing_matmul_with_bias(const Arguments&                                  
             return matmulOptions;
         };
 
+    const auto biasVector = [&](HipHostBuffer& buffer, size_t length, size_t batch) {
+        using namespace roc::hostnumerics;
+        const ptrdiff_t offset = ptrdiff_t(batch) * std::max<int64_t>(0, arg.bias_stride);
+        return buffer.tensor(hipblaslt::hostnumerics::scalarType(Tbias),
+                             Layout(Shape{length}, {1}, offset));
+    };
+    const auto activation = hipblaslt::hostnumerics::referenceActivation(
+        arg.activation_type, arg.activation_arg1, arg.activation_arg2);
+
     // get CPU result
     if(arg.unit_check || arg.norm_check || arg.allclose_check)
     {
@@ -5216,12 +5210,32 @@ void testing_matmul_with_bias(const Arguments&                                  
             const auto& problem         = matmulProblems[gemmIdx];
             const auto& preparedProblem = preparedProblems[gemmIdx];
 
-            computeTypeInterface scale{};
-            set_compute_type_value_from_double(scale, 1, Talpha, TiA);
-            void* scaleCValue = arg.scaleC ? hScaleC[gemmIdx].buf() : (void*)(&scale);
-            void* scaleDValue = arg.scaleD ? hScaleD[gemmIdx].buf() : (void*)(&scale);
-            void* scaleEValue = arg.scaleE ? hScaleE[gemmIdx].buf() : (void*)(&scale);
+            using namespace roc::hostnumerics;
+            using hipblaslt::hostnumerics::scalarType;
+            using hipblaslt::hostnumerics::scalarValue;
 
+            hipblaslt::hostnumerics::MatmulScalars scalars{
+                .alpha = scalarValue(preparedProblem.alpha, Talpha),
+                .beta  = scalarValue(preparedProblem.beta, Talpha)};
+            if(arg.scaleC)
+                scalars.scaleC
+                    = hipblaslt::hostnumerics::realOnlyScalarValue(hScaleC[gemmIdx].buf(), Talpha);
+            if(arg.scaleD)
+                scalars.scaleD = scalarValue(hScaleD[gemmIdx].buf(), Talpha);
+
+            std::optional<hipblaslt::hostnumerics::MatmulEpilogue> epilogue;
+            if(preparedProblem.epilogueEnabled)
+            {
+                epilogue.emplace();
+                epilogue->activation = activation;
+                epilogue->activationGradient
+                    = arg.gradient && arg.activation_type != hipblaslt_activation_type::none;
+                if(arg.scaleE)
+                    epilogue->auxiliaryScale = scalarValue(hScaleE[gemmIdx].buf(), Talpha);
+                if(arg.amaxD)
+                    epilogue->amax = hAmaxD_gold[gemmIdx].tensor(
+                        scalarType(Talpha), Layout::contiguousLastDimensionFastest(Shape{1}));
+            }
             // Reference A is already dequantized; do not apply its scale again.
             bool const isScaleAMXFormat = isBlockScaling(arg.scaleA) || isW4A16Scaling(arg.scaleA);
             bool const isScaleBMXFormat = isBlockScaling(arg.scaleB);
@@ -5252,9 +5266,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                 const auto cLayout = problem.c.logicalBatchLayout(
                     HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
                 const auto dLayout = problem.d.logicalBatchLayout(
-                    HIPBLAS_OP_N,
-                    static_cast<size_t>(batchIdx),
-                    pointerArrayMode && !preparedProblem.epilogueEnabled);
+                    HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
 
                 roc::hostnumerics::Tensor referenceA
                     = isScaleAMXFormat
@@ -5264,219 +5276,39 @@ void testing_matmul_with_bias(const Arguments&                                  
                     = isScaleBMXFormat
                           ? decodedMxTensor(refB.at(gemmIdx).at(batchIdx), problem.operationB)
                           : hostBufferTensor(hB, TiB, bLayout, pointerArrayMode);
-                roc::hostnumerics::Tensor referenceC
-                    = hostBufferTensor(hC, TiC, cLayout, pointerArrayMode);
-                roc::hostnumerics::Tensor referenceD
-                    = preparedProblem.epilogueEnabled
-                          ? hostBufferTensor(hD_gold_epl, Talpha, dLayout, false)
-                          : hostBufferTensor(hD_gold, To, dLayout, pointerArrayMode);
-
-                using roc::hostnumerics::ActivationApplication;
-                using roc::hostnumerics::ClampActivation;
-                using roc::hostnumerics::EpilogueOptions;
-                using roc::hostnumerics::EpilogueOutputs;
-                using roc::hostnumerics::GeluActivation;
-                using roc::hostnumerics::IdentityActivation;
-                using roc::hostnumerics::Layout;
-                using roc::hostnumerics::matmulIntoWithBlasBackend;
-                using roc::hostnumerics::MatmulOptions;
-                using roc::hostnumerics::multiply;
-                using roc::hostnumerics::OutputConversion;
-                using roc::hostnumerics::referenceEpilogueInto;
-                using roc::hostnumerics::referenceSumInto;
-                using roc::hostnumerics::ReluActivation;
-                using roc::hostnumerics::ScalarType;
-                using roc::hostnumerics::Shape;
-                using roc::hostnumerics::SiluActivation;
-                using roc::hostnumerics::Tensor;
-
-                const ScalarType accumulatorType
-                    = hipblaslt::hostnumerics::referenceAccumulatorType(dataTypes.coefficient);
-                auto matmulOptions
-                    = makeMatmulOptions(gemmIdx, referenceA.type(), referenceB.type());
-
-                const Tensor alpha = hipblaslt::hostnumerics::scalarValue(preparedProblem.alpha,
-                                                                          dataTypes.coefficient);
-                const Tensor beta  = hipblaslt::hostnumerics::scalarValue(preparedProblem.beta,
-                                                                         dataTypes.coefficient);
-                const Tensor scaleC
-                    = arg.scaleC ? hipblaslt::hostnumerics::realOnlyScalarValue(scaleCValue, Talpha)
-                                 : Tensor::scalar(
-                                     accumulatorType, 1, hipblaslt::hostnumerics::castConversion);
-                const Tensor outputScale
-                    = arg.scaleD && !preparedProblem.epilogueEnabled
-                          ? hipblaslt::hostnumerics::scalarValue(scaleDValue, Talpha)
-                          : Tensor::scalar(
-                              accumulatorType, 1, hipblaslt::hostnumerics::castConversion);
-
-                const std::complex<double> alphaValue
-                    = alpha.item<std::complex<double>>(hipblaslt::hostnumerics::castConversion);
-                const std::complex<double> betaValue
-                    = beta.item<std::complex<double>>(hipblaslt::hostnumerics::castConversion);
-                const std::complex<double> outputScaleValue
-                    = outputScale.item<std::complex<double>>(
-                        hipblaslt::hostnumerics::castConversion);
-                using hipblaslt::hostnumerics::ReferenceProduct;
-                const auto product
-                    = hipblaslt::hostnumerics::referenceProduct(referenceA.shape()[1],
-                                                                alphaValue,
-                                                                betaValue,
-                                                                outputScaleValue == 1.0,
-                                                                referenceD.type());
-                if(product == ReferenceProduct::Final)
+                const Tensor referenceC = hostBufferTensor(hC, TiC, cLayout, pointerArrayMode);
+                const Tensor referenceD = hostBufferTensor(hD_gold, To, dLayout, pointerArrayMode);
+                if(epilogue)
                 {
-                    matmulIntoWithBlasBackend(
-                        referenceA,
-                        referenceB,
-                        referenceD,
-                        matmulOptions,
-                        roc::hostnumerics::IndexRange::all(referenceD.elementCount()),
-                        roc::hostnumerics::LastDimensionFastest{});
-                }
-                else
-                {
-                    const Shape  referenceShape{referenceA.shape()[0], referenceB.shape()[1]};
-                    const Layout referenceLayout
-                        = referenceD.layout().stride(0) <= referenceD.layout().stride(1)
-                              ? Layout::contiguousFirstDimensionFastest(referenceShape)
-                              : Layout::contiguousLastDimensionFastest(referenceShape);
-                    Tensor referenceAccumulator
-                        = product != ReferenceProduct::Zero
-                              ? Tensor::allocateUninitialized(accumulatorType, referenceLayout)
-                              : Tensor(accumulatorType, referenceLayout);
-                    EpilogueOptions conversion(accumulatorType);
-                    if(product != ReferenceProduct::Zero)
-                    {
-                        matmulIntoWithBlasBackend(
-                            referenceA,
-                            referenceB,
-                            referenceAccumulator,
-                            matmulOptions,
-                            roc::hostnumerics::IndexRange::all(referenceAccumulator.elementCount()),
-                            roc::hostnumerics::LastDimensionFastest{});
-                        conversion.inputScale = alpha;
-                    }
-                    if(betaValue != std::complex<double>(0.0, 0.0))
-                    {
-                        conversion.addend      = referenceC;
-                        conversion.addendScale = multiply(
-                            beta, scaleC, accumulatorType, accumulatorType, std::nullopt);
-                    }
-
-                    conversion.outputScale = outputScale;
-                    if(referenceD.type() == ScalarType::Int8)
-                        conversion.outputConversion = OutputConversion::SaturatingInt8;
-                    referenceEpilogueInto(referenceAccumulator, {.output = referenceD}, conversion);
-                }
-
-                if(preparedProblem.epilogueEnabled)
-                {
-                    EpilogueOutputs epilogueOutputs{
-                        .output = hostBufferTensor(hD_gold, To, dLayout, pointerArrayMode),
-                        .rawOutput
-                        = hostBufferTensor(hBias_gold_epl, Talpha, dLayout, pointerArrayMode),
-                    };
-                    EpilogueOptions epilogueOptions(hipblaslt::hostnumerics::scalarType(Talpha));
-                    epilogueOptions.outputScale
-                        = hipblaslt::hostnumerics::scalarValue(scaleDValue, Talpha);
-                    epilogueOptions.auxiliaryScale
-                        = hipblaslt::hostnumerics::scalarValue(scaleEValue, Talpha);
-
-                    if(arg.amaxD)
-                    {
-                        epilogueOutputs.amax = hAmaxD_gold[gemmIdx].tensor(
-                            hipblaslt::hostnumerics::scalarType(Talpha),
-                            Layout::contiguousLastDimensionFastest(Shape{1}));
-                        epilogueOptions.accumulateAmax = true;
-                    }
-
-                    std::vector<HipHostBuffer>& auxiliaryBuffers = arg.gradient ? hE : hE_gold;
-                    if(auxiliaryBuffers.size() > static_cast<size_t>(gemmIdx))
+                    auto& auxiliaryBuffers = arg.gradient ? hE : hE_gold;
+                    if((!arg.gradient || epilogue->activationGradient)
+                       && auxiliaryBuffers.size() > static_cast<size_t>(gemmIdx))
                     {
                         const auto auxiliaryLayout = problem.auxiliary->logicalBatchLayout(
                             HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
-                        Tensor auxiliary = hostBufferTensor(
+                        epilogue->auxiliary = hostBufferTensor(
                             auxiliaryBuffers, Taux, auxiliaryLayout, pointerArrayMode);
-                        if(arg.gradient)
-                            epilogueOptions.auxiliaryInput = auxiliary;
-                        else
-                            epilogueOutputs.auxiliaryOutput = auxiliary;
                     }
-
-                    const bool applyBias = !arg.gradient && arg.bias_vector;
-                    if(applyBias)
+                    if(arg.bias_vector && arg.gradient)
                     {
-                        const ptrdiff_t biasOffset
-                            = arg.bias_stride > 0 ? arg.bias_stride * batchIdx : 0;
-                        epilogueOptions.bias
-                            = hBias[gemmIdx]
-                                  .tensor(hipblaslt::hostnumerics::scalarType(Tbias),
-                                          Layout(Shape{static_cast<size_t>(problem.m)},
-                                                 {1},
-                                                 biasOffset))
-                                  .expandDims(1);
+                        const size_t length
+                            = bias_vector_length(arg.bias_source, problem.m, problem.n);
+                        epilogue->biasGradient = hipblaslt::hostnumerics::BiasGradient{
+                            arg.bias_source, biasVector(hBias_gold[gemmIdx], length, batchIdx)};
                     }
-
-                    switch(arg.activation_type)
-                    {
-                    case hipblaslt_activation_type::gelu:
-                        epilogueOptions.activation = GeluActivation{};
-                        break;
-                    case hipblaslt_activation_type::relu:
-                        epilogueOptions.activation = ReluActivation{};
-                        break;
-                    case hipblaslt_activation_type::swish:
-                        // hipBLASLt's historical SWISH_EXT path implements
-                        // SiLU and ignores the activation parameter.
-                        epilogueOptions.activation = SiluActivation{};
-                        break;
-                    case hipblaslt_activation_type::clamp:
-                        epilogueOptions.activation
-                            = ClampActivation{arg.activation_arg1, arg.activation_arg2};
-                        break;
-                    case hipblaslt_activation_type::none:
-                    case hipblaslt_activation_type::sigmoid:
-                        epilogueOptions.activation = IdentityActivation{};
-                        break;
-                    default:
-                        throw std::invalid_argument("Invalid hipBLASLt activation type.");
-                    }
-                    epilogueOptions.activationApplication
-                        = arg.gradient && arg.activation_type != hipblaslt_activation_type::none
-                              ? ActivationApplication::Gradient
-                              : ActivationApplication::Forward;
-                    if(hipblaslt::hostnumerics::scalarType(To) == ScalarType::Int8)
-                        epilogueOptions.outputConversion = OutputConversion::SaturatingInt8;
-                    referenceEpilogueInto(referenceD, epilogueOutputs, epilogueOptions);
-
-                    if(arg.gradient && arg.bias_vector && batchIdx == problem.batchCount - 1)
-                    {
-                        const ptrdiff_t biasOffset
-                            = arg.bias_stride > 0 ? arg.bias_stride * batchIdx : 0;
-                        const size_t biasElements = static_cast<size_t>(
-                            bias_vector_length(arg.bias_source, problem.m, problem.n));
-                        Tensor biasOutput = hBias_gold[gemmIdx].tensor(
-                            hipblaslt::hostnumerics::scalarType(Tbias),
-                            Layout(Shape{biasElements}, {1}, biasOffset));
-                        const auto reduceBias = [&](const Tensor& input) {
-                            referenceSumInto(input, biasOutput, {1}, ScalarType::Float32);
-                        };
-
-                        if(arg.bias_source == hipblaslt_bias_source::d)
-                            reduceBias(*epilogueOutputs.rawOutput);
-                        else if(arg.bias_source == hipblaslt_bias_source::a)
-                            reduceBias(referenceA);
-                        else if(arg.bias_source == hipblaslt_bias_source::b)
-                        {
-                            const Layout transposedB(
-                                Shape{static_cast<size_t>(preparedProblem.biasElements),
-                                      static_cast<size_t>(problem.k)},
-                                {referenceB.layout().stride(1), referenceB.layout().stride(0)},
-                                referenceB.layout().offset());
-                            reduceBias(referenceB.shareStorageWithLayout(transposedB));
-                        }
-                    }
+                    else if(arg.bias_vector)
+                        epilogue->bias
+                            = biasVector(hBias[gemmIdx], problem.m, batchIdx).expandDims(1);
                 }
+
+                hipblaslt::hostnumerics::referenceMatmulInto(
+                    referenceA,
+                    referenceB,
+                    referenceC,
+                    makeMatmulOptions(gemmIdx, referenceA.type(), referenceB.type()),
+                    scalars,
+                    referenceD,
+                    epilogue);
             }
         }
 
@@ -5966,12 +5798,6 @@ void testing_matmul_with_bias(const Arguments&                                  
         const bool freivaldsCheckE = arg.freivalds && arg.use_e && !arg.gradient;
         const bool checkActivation
             = arg.freivalds && arg.activation_type != hipblaslt_activation_type::none;
-        roc::hostnumerics::ActivationFunction activation = roc::hostnumerics::IdentityActivation{};
-        if(arg.activation_type == hipblaslt_activation_type::relu)
-            activation = roc::hostnumerics::ReluActivation{};
-        else if(arg.activation_type == hipblaslt_activation_type::clamp)
-            activation
-                = roc::hostnumerics::ClampActivation{arg.activation_arg1, arg.activation_arg2};
         auto outputE = [&](int i) {
             const auto& problem = matmulProblems[i];
             return DeviceMatrix{dE[i].buf(),
@@ -6023,11 +5849,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                             = Tensor(auxiliary ? scalarScale(hScaleE, i, arg.scaleE)
                                                : scalarScale(hScaleD, i, arg.scaleD));
                         if(arg.bias_vector && !arg.gradient)
-                            epilogue.bias = hBias[i].tensor(
-                                hipblaslt::hostnumerics::scalarType(Tbias),
-                                Layout(Shape{size_t(problem.m), 1},
-                                       {1, 1},
-                                       ptrdiff_t(batch) * std::max<int64_t>(0, arg.bias_stride)));
+                            epilogue.bias = biasVector(hBias[i], problem.m, batch).expandDims(1);
                         auto result = prepareFreivalds(
                             a,
                             b,
