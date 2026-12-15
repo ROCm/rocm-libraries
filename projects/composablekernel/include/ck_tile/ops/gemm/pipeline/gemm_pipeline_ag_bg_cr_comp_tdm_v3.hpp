@@ -1462,15 +1462,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 ? reinterpret_cast<const char*>(b_view.get_buffer_view().p_data_)
                                 : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
                         const index_t n_op = is_b ? kRowsB : kRowsA;
-                        // (the last M or N tile may be partial: keep the rows inside the tensor,
-                        // a prefetch past its end can fault)
+                        // (MX: the last M or N tile may be partial, keep the rows inside the
+                        // tensor, a prefetch past its end can fault. The non-MX kernels keep
+                        // develop's unclamped rows: the clamp costs them VGPRs)
                         const index_t row_end =
-                            (is_b ? b_view.get_tensor_descriptor().get_lengths()[I0{}]
-                                  : a_view.get_tensor_descriptor().get_lengths()[I0{}]) -
-                            1;
+                            kMx ? (is_b ? b_view.get_tensor_descriptor().get_lengths()[I0{}]
+                                        : a_view.get_tensor_descriptor().get_lengths()[I0{}]) -
+                                      1
+                                : 0;
                         static_for<0, (kNLines + kLanes - 1) / kLanes, 1>{}([&](auto r) {
-                            const index_t li  = (li0 + r.value * kLanes) % n_op;
-                            const index_t row = min(row0 + li / kLpr, row_end);
+                            const index_t li = (li0 + r.value * kLanes) % n_op;
+                            const index_t row =
+                                kMx ? min(row0 + li / kLpr, row_end) : row0 + li / kLpr;
                             if constexpr(Policy::kReadAheadAnyK)
                             {
                                 // a partial last K tile: stay inside the row (A and B rows are
