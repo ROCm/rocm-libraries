@@ -314,9 +314,10 @@ def test_plan_single_split_and_chunks():
 
 
 def test_aot_rows_and_count():
-    """145 knobs per dtype, each validating on its probe, all forward knobs
+    """160 knobs per dtype, each validating on its probe, all forward knobs
     (the 3x3 ones: rows of the forward's own grid, no new geometry, except the
-    searched w_tail rows of _DGRAD_FPROP_S12_P1 / _P0: 20 + 3)."""
+    searched w_tail rows of _DGRAD_FPROP_S12_P1 / _P0: 20 + 3, and the
+    RG rows of _RG_DGRAD_FPROP: 3)."""
     caps = daj.DIRECT_CAPABILITIES[_V]
     assert caps[0] == "dgrad"
     n = 0
@@ -334,15 +335,19 @@ def test_aot_rows_and_count():
             daj.DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0),
         )
     ]
+    rg = [dict(k) for rows in daj._RG_DGRAD_FPROP.values() for k in rows] + [
+        dict(k)
+        for k in nchw_fwd_knobs(1, rows=daj._DGRAD_FPROP_TAIL_PERSIST_GEOMS)
+    ]
     for c in caps[1]:
         _, jobs = daj._caps_jobs(_ARCH, 64, _V, "dgrad", c, "fp16")
         built = [j.spec_kwargs for _, j in jobs if j.identity.algorithm == _V]
         grid = [dict(k) for k in daj._knob_grid(_V, _ARCH, "fp16", c)]
         assert built == grid, c
         if (c.KH, c.KW, c.PAD, c.PAD_W) == (3, 3, 1, 1):
-            assert all(k in fwd33 or k in s12 for k in grid)
+            assert all(k in fwd33 or k in s12 or k in rg for k in grid)
         n += len(built)
-    assert n == 145
+    assert n == 160
 
 
 def test_ir_flip_and_shape_invariance():

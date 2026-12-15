@@ -2084,12 +2084,14 @@ def _nchw_dgrad_fprop_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
                 == (8, 64, 128)
             ):
                 yield knobs
+        yield from _RG_DGRAD_FPROP[key]
         return
     yield from _NCHW_DGRAD_FPROP_KNOBS.get(key, ())
     if key == (3, 3, 0, 0):
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
         yield from nchw_fwd_knobs(1, rows=_DGRAD_FPROP_S12_P0)
+        yield from _RG_DGRAD_FPROP[key]
 
 
 # Dilated filters of the native-NCHW families (dilation as tap-offset scaling,
@@ -2459,6 +2461,31 @@ def _decode_geom_rows(stride: int, rows: tuple) -> tuple:
     return tuple(out)
 
 
+# RG: aligned (W % 8 == 0) 3x3 s1 rows (small channel counts, 40-wide c512) and the 65 / 149-wide
+# stragglers that the geometry tables above lack: persistent forms of the 32x32x8 narrow-chunk atom
+# (C 24: ck 8, no c_tail), persist 4 on a reduced grid (num_cus 128), pinned prefetch / lds_wpad on
+# the p0 rows. Whole knob dicts, per caps row.
+_RG_FWD_P1 = (
+    dict(atom='16x16x32', chiplet_chunk=16, ck=32, commit_skew=2, lds_pad=0, load_spread=16, num_cus=128, persist=4, stage_group=8, tile_i=3, tile_j=80, tile_k=64, w_tail=True, waves_m=4, waves_n=1, waves_per_eu=1, whole_halo=True),
+    dict(atom='32x32x8', chiplet_chunk=32, chiplet_swizzle=True, ck=8, commit_skew=7, lds_pad=0, load_spread=8, persist=2, persist_ep=1, stage_group=4, tile_i=8, tile_j=128, tile_k=32, waves_m=1, waves_n=4, waves_per_eu=1, whole_halo=True),
+    dict(atom='16x16x32', chiplet_swizzle=True, ck=64, commit_skew=5, lds_pad=16, load_spread=8, stage_group=4, tile_i=12, tile_j=16, tile_k=32, w_tail=True, waves_m=2, waves_n=2, waves_per_eu=0, whole_halo=True),
+    dict(atom='32x32x8', chiplet_chunk=32, chiplet_swizzle=True, ck=8, commit_skew=7, lds_pad=8, load_spread=16, persist=1, stage_group=4, tile_i=16, tile_j=96, tile_k=32, waves_m=1, waves_n=8, waves_per_eu=3, whole_halo=True),
+    dict(atom='16x16x32', chiplet_chunk=16, chiplet_swizzle=True, ck=64, commit_skew=3, lds_pad=8, load_spread=16, pin_prefetch=True, stage_group=4, swizzle_wgm=16, tile_i=6, tile_j=48, tile_k=32, waves_m=2, waves_n=2, waves_per_eu=1, whole_halo=True),
+)
+_RG_FWD_P0 = (
+    dict(atom='32x32x16', chiplet_chunk=16, chiplet_swizzle=True, ck=16, commit_skew=7, lds_pad=0, lds_wpad=1, load_spread=16, persist=4, pin_prefetch=True, stage_group=8, tile_i=4, tile_j=160, tile_k=32, w_tail=True, waves_m=1, waves_n=4, waves_per_eu=3, whole_halo=True),
+)
+_RG_DGRAD_FPROP_P1 = (
+    dict(atom='32x32x8', chiplet_chunk=32, chiplet_swizzle=True, ck=8, commit_skew=7, lds_pad=0, load_spread=8, persist=2, persist_ep=1, stage_group=4, tile_i=12, tile_j=96, tile_k=32, waves_m=1, waves_n=4, waves_per_eu=1, whole_halo=True),
+    dict(atom='16x16x32', ck=32, commit_skew=2, lds_pad=0, load_spread=16, num_cus=128, persist=4, stage_group=8, tile_i=3, tile_j=80, tile_k=64, w_tail=True, waves_m=4, waves_n=1, waves_per_eu=1, whole_halo=True),
+)
+_RG_DGRAD_FPROP_P0 = (
+    dict(atom='32x32x16', chiplet_chunk=32, chiplet_swizzle=True, ck=16, commit_skew=3, lds_pad=8, lds_wpad=1, load_spread=4, persist=4, pin_prefetch=True, stage_group=8, tile_i=4, tile_j=160, tile_k=32, w_tail=True, waves_m=1, waves_n=4, waves_per_eu=1, whole_halo=True),
+)
+_RG_FWD = {(3, 3, 1, 1, 1): _RG_FWD_P1, (3, 3, 0, 0, 1): _RG_FWD_P0}
+_RG_DGRAD_FPROP = {(3, 3, 1, 1): _RG_DGRAD_FPROP_P1, (3, 3, 0, 0): _RG_DGRAD_FPROP_P0}
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
     """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
     knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
@@ -2484,6 +2511,8 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
         yield dict(knobs, c_tail=True)
     yield from _NCHW_SMALL_KNOBS[variant].get(key, ())
     yield from _NCHW_GROUPED_KNOBS[variant].get(key, ())
+    if variant == DIRECT_NCHW_FWD:
+        yield from _RG_FWD.get(key, ())
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
