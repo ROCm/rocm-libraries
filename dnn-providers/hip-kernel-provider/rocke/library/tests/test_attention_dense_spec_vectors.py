@@ -148,6 +148,13 @@ _CASES: tuple[dict, ...] = (
     dict(persistent=True, persist_decode="hq_minor_swz", num_persistent=257),
     dict(persistent=True, persist_decode="xcd_local", num_persistent=257),
     dict(
+        persistent=True,
+        persist_decode="xcd_local",
+        num_persistent=256,
+        num_query_heads=12,
+        num_kv_heads=2,
+    ),
+    dict(
         persistent=True, persist_decode="hq_minor_swz", num_persistent=256, seqlen_q=768
     ),
     dict(persistent=True, persist_decode="gqa_pair", num_persistent=4, causal=False),
