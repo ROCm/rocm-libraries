@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Write the native-NCHW packs of a gfx950 conv AOT engine.
+
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by
+transposing their operands around NHWC kernels. This tool adds rocKE's
+native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
+directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
+existing descriptor: the engine's KMD, UED, UDDs and every existing KDP stay
+byte-identical.
+
+Input: rocKE ``KernelIdentity`` labels (one per line, ``#`` comments), for
+example the winners of a profile. Each label is taken as is and with its other
+16-bit dtype (``--mirror``); a label the rocKE adapter cannot package
+(``nchw_native_label_reason`` in
+``rocke/library/builders/common/convolution_nchw_native.py``) is dropped and
+listed. Output, in ``--bundle``:
+
+* ``<bundle>_nchw_native_<dtype>.kdp.json``: single-launch instances, dispatched
+  by the engine's main UDD;
+* ``<bundle>_nchw_native_split_c_<dtype>.kdp.json``: split-C forward instances, whose
+  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``.
+
+Each kernel's ``instance_id`` is the label; its id is uuid5 of the label (the
+namespace of ``make_conv_aot_config.py``). ``layout`` is ``NCHW`` and
+``kernel_family`` 2 (native NCHW). Every other KMD field is matcher-only: its
+KMD default, the identity's caps and the spec's resolved tiles where the KMD has
+a field of that meaning (ranking features only; the engine reads the label).
+String fields keep values the engine's trained ranker knows, so it can still
+rank a catalog holding these kernels. When two instances would share every UED
+knob (``enumerateCandidates`` refuses that), ``--ordinal-field`` tells them
+apart.
+
+    python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
+        --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot --direction fwd \\
+        --labels fwd_native_labels.txt --labels extra.txt --mirror
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import hashlib
+import json
+import sys
+import uuid
+from pathlib import Path
+
+import conv_aot_common as _common
+
+#: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
+DEFAULT_ROCKE_ROOT = (
+    Path(__file__).resolve().parents[5] / "dnn-providers" / "hip-kernel-provider" / "rocke"
+)
+NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
+NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
+SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
+#: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
+#: fields of the same name; every other KMD field is matcher-only.
+SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
+KERNEL_FAMILY_NATIVE_NCHW = 2
+DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
+
+#: Fixed metadata of every native instance, where the KMD has the field: placeholder
+#: values the engine's other families also use (and its ranker knows).
+FIXED = {
+    "layout": "NCHW",
+    "kernel_family": KERNEL_FAMILY_NATIVE_NCHW,
+    "direct_variant": "none",
+    "pipeline": "direct",
+    "epilogue": "direct",
+    "atom": "none",
+    "wave_size": 64,
+}
+
+
+def _int(value) -> int:
+    return int(value) if not isinstance(value, bool) else int(value)
+
+
+def ranking_fields(identity, spec) -> dict:
+    """KMD values of the identity's caps and of the spec's resolved tiles (by meaning)."""
+    fields = {
+        "filter_h": identity.filter_h,
+        "filter_w": identity.filter_w,
+        "stride_h": identity.stride_h,
+        "stride_w": identity.stride_w,
+        "pad_h": identity.pad_h,
+        "pad_w": identity.pad_w,
+        "dilation_h": identity.dilation_h,
+        "dilation_w": identity.dilation_w,
+        "cpg": identity.cpg,
+        "kpg": identity.kpg,
+    }
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    fields["grouped"] = int(bool(knobs.get("grouped") or knobs.get("grp")))
+    for kmd_name, spec_names in (
+        ("tile_h", ("tile_i", "tile_h")),
+        ("tile_w", ("tile_j", "tile_w")),
+        ("tile_k_out", ("tile_k",)),
+        ("ck", ("ck",)),
+        ("waves_m", ("waves_m",)),
+        ("waves_n", ("waves_n",)),
+        ("split_c", ("split_c",)),
+        ("waves_per_eu", ("waves_per_eu",)),
+    ):
+        for name in spec_names:
+            value = getattr(spec, name, None)
+            if isinstance(value, (int, bool)):
+                fields[kmd_name] = _int(value)
+                break
+    return fields
+
+
+def read_labels(paths) -> list:
+    labels = []
+    for path in paths:
+        for line in Path(path).read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                labels.append(line.split()[0])
+    return labels
+
+
+def load_bundle(bundle: Path) -> dict:
+    name = bundle.name
+    read = lambda suffix: json.loads((bundle / f"{name}{suffix}").read_text())  # noqa: E731
+    out = {"name": name, "kmd": read(".kmd.json"), "ued": read(".ued.json"), "udd": read(".udd.json")}
+    umds = sorted(bundle.glob("*.umd.json"))
+    out["umds"] = [json.loads(p.read_text()) for p in umds]
+    vocab = {}
+    for model in sorted(bundle.glob("heuristics/**/heuristic.uhd.json")):
+        for key, codes in json.loads(model.read_text()).get("categorical_encoding", {}).items():
+            vocab.setdefault(key.removeprefix("$kernel."), []).append(set(codes))
+    out["vocab"] = vocab
+    return out
+
+
+def complete(metadata: dict, kmd: dict) -> dict:
+    """``metadata`` over every KMD field, in KMD order; a missing field takes its default."""
+    out = {}
+    for field in kmd["fields"]:
+        name = field["name"]
+        if name in metadata:
+            out[name] = metadata[name]
+        elif "default_value" in field:
+            out[name] = field["default_value"]
+        else:
+            out[name] = "" if field["type"] == "string" else 0
+    return out
+
+
+def contract(engine_id: str, kmd: dict) -> dict:
+    names = [f["name"] for f in kmd["fields"]]
+    bound = [n for n in names if n in SPEC_FIELDS]
+    return {
+        "specialization_contract": {
+            "schema_version": 1,
+            "consumers": [
+                {
+                    "engine_id": engine_id,
+                    "kmd_id": kmd["id"],
+                    "metadata_fields": bound,
+                    "matcher_only_fields": [n for n in names if n not in SPEC_FIELDS],
+                    "bindings": {n: {"field": n} for n in bound},
+                    "vocabulary": {},
+                }
+            ],
+        }
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--rocke-root", type=Path, default=DEFAULT_ROCKE_ROOT)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--direction", choices=sorted(DIRECTIONS), required=True)
+    parser.add_argument("--labels", action="append", required=True)
+    parser.add_argument("--mirror", action="store_true")
+    parser.add_argument("--split-c-udd", type=Path, default=None)
+    parser.add_argument("--ordinal-field", default="block_q")
+    parser.add_argument("--report", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    _common.bind_rocke(args.rocke_root)
+    from builders.common import convolution_nchw_native as native
+    from kernels.conv.direct_aot_jobs import DirectCaps, direct_job_for_identity, probe_problem
+    from kernels.conv.direct_variants import make_direct_spec
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    bundle = load_bundle(args.bundle)
+    kmd, ued = bundle["kmd"], bundle["ued"]
+    kmd_names = {f["name"] for f in kmd["fields"]}
+    kmd_types = {f["name"]: f["type"] for f in kmd["fields"]}
+    if args.ordinal_field not in ued["knobs"] or kmd_types.get(args.ordinal_field) != "int":
+        parser.error(f"--ordinal-field {args.ordinal_field} is not an int knob of the UED")
+    umd = [u for u in bundle["umds"] if u.get("scope") == "kernel"]
+    if len(umd) != 1:
+        parser.error("the bundle must hold exactly one kernel-scope UMD")
+
+    requested = read_labels(args.labels)
+    wanted = list(dict.fromkeys(requested))
+    if args.mirror:
+        mirrors = [native.mirror_label(label) for label in wanted]
+        wanted = list(dict.fromkeys(wanted + mirrors))
+    dropped, kept = {}, []
+    for label in wanted:
+        why = native.nchw_native_label_reason(label)
+        identity = KernelIdentity.from_label(label) if why is None else None
+        if why is None and identity.direction != DIRECTIONS[args.direction]:
+            why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
+        if why is None:
+            kept.append(identity)
+        else:
+            dropped[label] = why
+    kept.sort(key=lambda i: i.label())
+
+    single, split = [], []
+    tuples = collections.defaultdict(list)
+    for identity in kept:
+        label = identity.label()
+        job = direct_job_for_identity(identity)
+        probe = probe_problem(
+            DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs
+        )
+        spec = make_direct_spec(identity.algorithm, probe, job.spec_kwargs, identity.wave_size)
+        metadata = {**ranking_fields(identity, spec), **FIXED}
+        metadata.update(dtype=identity.dtype_a, instance_id=label)
+        metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
+        for name, allowed in bundle["vocab"].items():
+            value = metadata.get(name)
+            if isinstance(value, str) and any(value not in codes for codes in allowed):
+                raise SystemExit(f"{label}: {name}={value!r} is unknown to the engine's ranker")
+        is_split = getattr(spec, "split_c", 1) > 1 and identity.algorithm in (
+            "direct_nchw_fwd",
+            "direct_nchw_dgrad_fprop",
+        )
+        entry = {"identity": identity, "metadata": metadata, "split": is_split}
+        (split if is_split else single).append(entry)
+        tuples[tuple(metadata[k] for k in ued["knobs"])].append(entry)
+    for group in tuples.values():
+        if len(group) > 1:
+            for ordinal, entry in enumerate(group, start=1):
+                entry["metadata"][args.ordinal_field] = ordinal
+    final = collections.Counter(
+        tuple(e["metadata"][k] for k in ued["knobs"]) for e in single + split
+    )
+    if any(n > 1 for n in final.values()):
+        raise SystemExit("knob tuples still collide after the ordinal")
+
+    engine_id = ued["id"]
+    split_udd = None
+    if split:
+        if args.split_c_udd is None:
+            parser.error("split-C instances need --split-c-udd")
+        split_udd = json.loads(args.split_c_udd.read_text())
+
+    def source(builder, spec_dict):
+        return {"kind": "rocke", "source": NATIVE_SOURCE, "builder": builder, "spec": spec_dict}
+
+    def descriptor(entry):
+        md = entry["metadata"]
+        label = md["instance_id"]
+        spec_dict = {name: md[name] for name in SPEC_FIELDS}
+        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
+        body = {
+            "version": "1.1" if entry["split"] else "1.0",
+            "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
+            "name": f"{bundle['name']}_nchw_native_{md['dtype']}_{digest}",
+        }
+        if entry["split"]:
+            body["sources"] = {
+                "conv": source(NATIVE_BUILDER, spec_dict),
+                "reduce": source(SPLIT_REDUCE_BUILDER, spec_dict),
+            }
+        else:
+            body["kernel_source"] = source(NATIVE_BUILDER, spec_dict)
+        body["metadata"] = md
+        body["priority"] = 0
+        return body
+
+    def write(suffix, entries, dispatch_id):
+        path = args.bundle / f"{bundle['name']}{suffix}.kdp.json"
+        if not entries:
+            if path.exists():
+                path.unlink()
+            return None
+        name = f"hipkernel:{bundle['name']}{suffix}"
+        kdp = {
+            "version": "1.0",
+            "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, name)),
+            "name": name,
+            "matchers": [umd[0]["id"]],
+            "engine": engine_id,
+            "dispatch": dispatch_id,
+            "provenance": contract(engine_id, kmd),
+            "kernelDescriptors": [descriptor(e) for e in entries],
+            "arch": ["gfx950"],
+        }
+        with open(path, "w", newline="\n") as stream:
+            json.dump(kdp, stream, indent=2)
+            stream.write("\n")
+        return path
+
+    for stale in args.bundle.glob(f"{bundle['name']}_nchw_native*.kdp.json"):
+        stale.unlink()
+    # One pack per dtype and launch count keeps each file well below 1 MB.
+    for dtype in ("fp16", "bf16"):
+        of = lambda entries: [e for e in entries if e["metadata"]["dtype"] == dtype]  # noqa: E731
+        write(f"_nchw_native_{dtype}", of(single), bundle["udd"]["id"])
+        write(f"_nchw_native_split_c_{dtype}", of(split), split_udd["id"] if split_udd else None)
+
+    families = collections.Counter(
+        (e["identity"].algorithm, e["identity"].dtype_a, "split_c" if e["split"] else "single")
+        for e in single + split
+    )
+    report = {
+        "requested": len(dict.fromkeys(requested)),
+        "candidates": len(wanted),
+        "kept": len(kept),
+        "single": len(single),
+        "split_c": len(split),
+        "families": {"/".join(k): v for k, v in sorted(families.items())},
+        "dropped": dropped,
+        "ordinals": sum(1 for g in tuples.values() if len(g) > 1),
+    }
+    text = json.dumps(report, indent=2)
+    if args.report:
+        args.report.write_text(text + "\n")
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
