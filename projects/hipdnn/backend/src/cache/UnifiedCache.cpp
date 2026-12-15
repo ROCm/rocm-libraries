@@ -235,6 +235,11 @@ Placement defaultPlacement(const CacheConfig& config)
         networked.storeUrl = config.storeUrl;
         networked.l1Kind = FilesystemKind::SHARED;
         networked.summary = "L1 is the networked store " + redactStoreUrl(config.storeUrl);
+        if(hipdnn_data_sdk::utilities::isSecureExecution())
+        {
+            networked.codeAllowed = false;
+            networked.summary += "; code namespaces memory-only under secure execution";
+        }
         return networked;
     }
     if(config.root.empty())
@@ -332,17 +337,24 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
 std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConfig& config)
 {
     std::string identity;
-    if(!config.persistenceDisabled && !config.storeUrl.empty())
+    if(config.persistenceDisabled)
+    {
+        identity = "disabled";
+    }
+    else if(!config.storeUrl.empty())
     {
         identity = "url|" + config.storeUrl + "|rev="
                    + std::to_string(CacheStorePluginManager::defaultInstance().pathConfigRevision())
                    + "|env=" + hipdnn_data_sdk::utilities::getSecureEnv("HIPDNN_CACHE_PLUGIN_DIR");
     }
-    else if(!config.persistenceDisabled && !config.root.empty())
+    else if(!config.root.empty())
     {
         identity = pathText(config.root) + (config.explicitRoot ? "|explicit" : "|default");
     }
-
+    else
+    {
+        identity = "no-root";
+    }
     std::shared_ptr<StoreState> existing;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
@@ -585,18 +597,51 @@ void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, boo
     }
 }
 
-void UnifiedCache::l0MarkInL1(const std::string& l0Key)
+UnifiedCache::RelocatedState UnifiedCache::inspectStore(StoreState& state)
 {
-    const auto now = _tuning.clock();
-    const std::lock_guard<std::mutex> lock(_mutex);
-    const auto found = _l0.find(l0Key);
-    if(found != _l0.end())
+    if(state.store == nullptr)
     {
-        found->second.inL1 = true;
-        found->second.lastL1Touch = now;
+        return RelocatedState::UNUSABLE;
     }
+    bool needsCheck = false;
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        if(state.unusable)
+        {
+            return RelocatedState::UNUSABLE;
+        }
+        needsCheck = state.placement.relocated && state.placement.l1Root && !state.prepared;
+    }
+    if(!needsCheck || !_tuning.relocatedRootChecker)
+    {
+        return RelocatedState::READY;
+    }
+    const auto directory = _tuning.relocatedRootChecker(*state.placement.l1Root);
+    if(directory == DirectoryState::MISSING)
+    {
+        return RelocatedState::MISSING;
+    }
+    if(directory != DirectoryState::DIRECTORY)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(state.mutex);
+            state.prepared = false;
+            state.unusable = true;
+        }
+        logOnce("relocated-read|" + state.identity + "|" + pathText(*state.placement.l1Root),
+                "unified cache: cannot read relocated directory "
+                    + pathText(*state.placement.l1Root) + " (" + toString(directory) + ")",
+                true);
+        return RelocatedState::UNUSABLE;
+    }
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    if(state.unusable)
+    {
+        return RelocatedState::UNUSABLE;
+    }
+    state.prepared = true;
+    return RelocatedState::READY;
 }
-
 void UnifiedCache::l0Erase(const std::string& l0Key)
 {
     const std::lock_guard<std::mutex> lock(_mutex);
@@ -612,42 +657,10 @@ void UnifiedCache::l0Erase(const std::string& l0Key)
 std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const NamespaceSpec& spec)
 {
     auto& state = *context.store;
-    if(state.placement.relocated && state.placement.l1Root)
+    if(inspectStore(state) != RelocatedState::READY)
     {
-        bool needsCheck = false;
-        {
-            const std::lock_guard<std::mutex> lock(state.mutex);
-            if(state.unusable)
-            {
-                return std::nullopt;
-            }
-            needsCheck = !state.prepared;
-        }
-        if(needsCheck && _tuning.relocatedRootChecker)
-        {
-            const auto directory = _tuning.relocatedRootChecker(*state.placement.l1Root);
-            if(directory == DirectoryState::MISSING)
-            {
-                return std::nullopt;
-            }
-            if(directory != DirectoryState::DIRECTORY)
-            {
-                {
-                    const std::lock_guard<std::mutex> lock(state.mutex);
-                    state.unusable = true;
-                }
-                logOnce("relocated-read|" + state.identity + "|"
-                            + pathText(*state.placement.l1Root),
-                        "unified cache: cannot read relocated directory "
-                            + pathText(*state.placement.l1Root) + " (" + toString(directory) + ")",
-                        true);
-                return std::nullopt;
-            }
-            const std::lock_guard<std::mutex> lock(state.mutex);
-            state.prepared = true;
-        }
+        return std::nullopt;
     }
-
     const auto key = effectiveKey(context.saltedKey, context.key);
     const auto address = addressFor(spec, key);
 
@@ -801,8 +814,10 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     // reserve is a share of the configured caps, not of the lower target, and its bytes have a
     // ceiling (§8.7).
     PruneTarget target;
-    target.maxBytes = percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT);
-    target.maxEntries = percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT);
+    target.maxBytes = std::max(percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT),
+                               std::min(bytes, state.maxBytes));
+    target.maxEntries = std::max<uint64_t>(percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT),
+                                           state.maxEntries > 0 ? 1U : 0U);
     target.pinnedMaxBytes = pinnedByteReserve(state.maxBytes);
     target.pinnedMaxEntries = percentOf(state.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
     lock.unlock();
@@ -877,8 +892,8 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
         if(spec.replaceable)
         {
             // A replaceable plugin record written with IF_ABSENT cannot fall back to replacing
-            // another writer's record (§8.8).
-            return CacheWrite::SKIPPED;
+            // another writer's record (§8.8); memoize in process memory (L0) instead.
+            return CacheWrite::MEMORY_ONLY;
         }
         // A store that cannot keep-if-absent (no hard links) gets a replacing write: every
         // write of a write-once key carries equivalent bytes (§8.8).
@@ -997,7 +1012,7 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
                 }
             }
         }
-        if(!context.config.verify && mode == PutMode::IF_ABSENT && l0Get(context.l0Key).has_value())
+        if(mode == PutMode::IF_ABSENT && l0Get(context.l0Key).has_value())
         {
             return CacheWrite::KEPT_EXISTING;
         }
@@ -1015,16 +1030,13 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         }
         else if(written == CacheWrite::KEPT_EXISTING)
         {
-            if(spec.replaceable)
+            if(auto existing = l1Get(context, spec))
             {
-                if(auto existing = l1Get(context, spec))
-                {
-                    l0Put(context.l0Key, *existing, true);
-                }
+                l0Put(context.l0Key, *existing, true);
             }
-            else
+            else if(spec.replaceable || !context.config.verify)
             {
-                l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
+                l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
             }
         }
         else if(written == CacheWrite::MEMORY_ONLY || written == CacheWrite::FAILED)
@@ -1103,6 +1115,12 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         bool keepUnreadableExisting = false;
         const MergeResolver resolver = [&](const std::optional<std::vector<uint8_t>>& existingFrame)
             -> std::optional<std::vector<uint8_t>> {
+            finalValue.reset();
+            replaced = false;
+            framingFailed = false;
+            oversized = false;
+            framedBytes = 0;
+            keepUnreadableExisting = false;
             std::optional<ConstBytes> existingValue;
             if(existingFrame)
             {
@@ -1192,7 +1210,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         {
             l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
         }
-        if(oversized)
+        if(oversized || framingFailed)
         {
             return CacheWrite::SKIPPED;
         }
@@ -1210,7 +1228,8 @@ void UnifiedCache::remove(const NamespaceSpec& spec, ConstBytes key)
     {
         const auto context = resolve(spec, key);
         l0Erase(context.l0Key);
-        if(context.store->store != nullptr && context.store->store->capabilities().writable)
+        if(l1Usable(context, spec) && inspectStore(*context.store) == RelocatedState::READY
+           && context.store->store->capabilities().writable)
         {
             context.store->store->remove(
                 addressFor(spec, effectiveKey(context.saltedKey, context.key)));
@@ -1355,13 +1374,14 @@ std::shared_ptr<const std::vector<uint8_t>> UnifiedCache::getOrCreate(const Name
     }
 }
 
-CacheInfo UnifiedCache::info()
+CacheInfo UnifiedCache::info(bool includeUsage)
 {
     CacheInfo info;
     try
     {
         const auto config = _configSource();
         const auto state = storeFor(config);
+        const auto relState = inspectStore(*state);
         info.persistenceDisabled = config.persistenceDisabled;
         info.configuredRoot = config.root;
         info.l1Root = state->placement.l1Root;
@@ -1374,18 +1394,26 @@ CacheInfo UnifiedCache::info()
             info.maxBytes = state->maxBytes;
             info.maxEntries = state->maxEntries;
             info.codeAllowed = state->codeAllowed && !state->unusable;
-            info.storeOpened = (state->store != nullptr && !state->unusable);
+            info.storeOpened = (state->store != nullptr && !state->unusable
+                                && relState != RelocatedState::UNUSABLE);
         }
-        if(state->store != nullptr)
+        if(includeUsage)
         {
-            StoreUsage usage;
-            if(state->store->usage(usage) == StoreStatus::OK)
+            if(relState == RelocatedState::READY)
             {
-                info.usage = usage;
+                StoreUsage usage;
+                if(state->store->usage(usage) == StoreStatus::OK)
+                {
+                    info.usage = usage;
+                }
             }
+            else if(relState == RelocatedState::MISSING)
+            {
+                info.usage = StoreUsage{};
+            }
+            const std::lock_guard<std::mutex> lock(_mutex);
+            info.counters = _counters;
         }
-        const std::lock_guard<std::mutex> lock(_mutex);
-        info.counters = _counters;
     }
     catch(...)
     {
@@ -1407,6 +1435,15 @@ bool UnifiedCache::clear()
         }
         const auto state = storeFor(_configSource());
         if(state->store == nullptr)
+        {
+            return true;
+        }
+        const auto relState = inspectStore(*state);
+        if(relState == RelocatedState::UNUSABLE)
+        {
+            return false;
+        }
+        if(relState == RelocatedState::MISSING)
         {
             return true;
         }

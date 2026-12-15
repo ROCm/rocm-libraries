@@ -8,11 +8,15 @@
 #include <hipdnn_frontend.hpp>
 #include <hipdnn_frontend/detail/BackendWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/HipErrorHandler.hpp>
+#include <hipdnn_test_sdk/utilities/ScopedTestCacheDir.hpp>
 #include <test_plugins/TestPluginConstants.hpp>
 
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
+
+    const hipdnn_test_sdk::utilities::ScopedTestCacheDir cacheDir(
+        "hipdnn-frontend-dynamic-integration");
 
     hipdnn_frontend::initializeFrontendLogging();
 

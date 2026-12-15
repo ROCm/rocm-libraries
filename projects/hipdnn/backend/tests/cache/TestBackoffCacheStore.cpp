@@ -195,5 +195,81 @@ TEST(TestBackoffCacheStore, ABusyPrunerDoesNotCountAsAFailure)
     EXPECT_TRUE(harness.logged.empty());
 }
 
+TEST(TestBackoffCacheStore, ReadOnlyAndUnsupportedStatusesDoNotResetFailureCount)
+{
+    class ReadOnlyWriteStore final : public ICacheStore
+    {
+    public:
+        std::string describe() const override
+        {
+            return "ro-plugin";
+        }
+        StoreCapabilities capabilities() const override
+        {
+            return {};
+        }
+        StoreStatus get(const CacheAddress&, std::vector<uint8_t>&) override
+        {
+            ++gets;
+            return StoreStatus::TIMEOUT;
+        }
+        StoreStatus put(const CacheAddress&, ConstBytes, PutMode) override
+        {
+            return StoreStatus::READ_ONLY;
+        }
+        StoreStatus merge(const CacheAddress&, const MergeResolver&) override
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        StoreStatus remove(const CacheAddress&) override
+        {
+            return StoreStatus::READ_ONLY;
+        }
+        void touch(const CacheAddress&) override {}
+        StoreStatus enumerate(std::string_view, std::vector<Sha256Digest>&) override
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        StoreStatus usage(StoreUsage&) override
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        StoreStatus prune(const PruneTarget&, PruneResult&) override
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        StoreStatus clear() override
+        {
+            return StoreStatus::READ_ONLY;
+        }
+
+        int gets = 0;
+    };
+
+    auto inner = std::make_unique<ReadOnlyWriteStore>();
+    auto* raw = inner.get();
+    auto now = std::chrono::steady_clock::time_point{};
+    std::vector<std::string> warnings;
+    BackoffOptions opts;
+    opts.failuresToBackOff = 3;
+    opts.firstBackoff = std::chrono::milliseconds(1000);
+    opts.now = [&now] { return now; };
+    opts.log = [&warnings](const std::string& msg) { warnings.push_back(msg); };
+
+    BackoffCacheStore store(std::move(inner), opts);
+    const CacheAddress addr{"plugins/test/code", Sha256Digest{}, false};
+    std::vector<uint8_t> out;
+    const uint8_t byte = 1;
+    for(int i = 0; i < 5; ++i)
+    {
+        EXPECT_EQ(store.get(addr, out), StoreStatus::TIMEOUT);
+        (void)store.put(addr, {&byte, 1}, PutMode::IF_ABSENT);
+        (void)store.merge(addr, [](const auto&) { return std::nullopt; });
+    }
+    EXPECT_EQ(raw->gets, 3);
+    EXPECT_TRUE(store.backingOff());
+    EXPECT_EQ(warnings.size(), 1U);
+}
+
 } // namespace
 } // namespace hipdnn_backend::cache

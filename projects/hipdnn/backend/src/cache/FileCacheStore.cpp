@@ -192,7 +192,7 @@ template <typename Visit>
 bool walkFiles(const fs::path& directory, int depth, Visit& visit)
 {
     std::error_code ec;
-    fs::directory_iterator it(directory, ec);
+    fs::directory_iterator it(file_ops::filesystemPath(directory), ec);
     bool complete = true;
     while(!ec && it != fs::directory_iterator())
     {
@@ -679,7 +679,8 @@ void FileCacheStore::touch(const CacheAddress& address)
             return;
         }
         std::error_code ec;
-        const auto modified = fs::last_write_time(entry, ec);
+        const auto fsEntry = file_ops::filesystemPath(entry);
+        const auto modified = fs::last_write_time(fsEntry, ec);
         if(ec)
         {
             return;
@@ -687,7 +688,7 @@ void FileCacheStore::touch(const CacheAddress& address)
         const auto now = fs::file_time_type::clock::now();
         if(now - modified > TOUCH_INTERVAL)
         {
-            fs::last_write_time(entry, now, ec);
+            fs::last_write_time(fsEntry, now, ec);
         }
     }
     catch(...)
@@ -730,10 +731,10 @@ StoreStatus FileCacheStore::enumerateImpl(std::string_view nameSpace,
         // Only `<aa>/<bb>/<digest>` below the namespace directory, so a nested namespace's
         // entries are not counted as this one's.
         std::error_code ec;
-        fs::directory_iterator first(namespaceDirectory, ec);
+        fs::directory_iterator first(file_ops::filesystemPath(namespaceDirectory), ec);
         for(; !ec && first != fs::directory_iterator(); first.increment(ec))
         {
-            const auto firstName = first->path().filename().string();
+            const auto firstName = first->path().filename().u8string();
             std::error_code statusError;
             if(!isShardName(firstName) || !fs::is_directory(first->symlink_status(statusError)))
             {
@@ -743,7 +744,7 @@ StoreStatus FileCacheStore::enumerateImpl(std::string_view nameSpace,
             fs::directory_iterator second(first->path(), innerError);
             for(; !innerError && second != fs::directory_iterator(); second.increment(innerError))
             {
-                const auto secondName = second->path().filename().string();
+                const auto secondName = second->path().filename().u8string();
                 if(!isShardName(secondName)
                    || !fs::is_directory(second->symlink_status(statusError)))
                 {
@@ -753,7 +754,7 @@ StoreStatus FileCacheStore::enumerateImpl(std::string_view nameSpace,
                 fs::directory_iterator file(second->path(), fileError);
                 for(; !fileError && file != fs::directory_iterator(); file.increment(fileError))
                 {
-                    const auto name = file->path().filename().string();
+                    const auto name = file->path().filename().u8string();
                     if(isEntryName(name) && name.compare(0, 2, firstName) == 0
                        && name.compare(2, 2, secondName) == 0
                        && fs::is_regular_file(file->symlink_status(statusError)))
@@ -805,7 +806,7 @@ StoreStatus FileCacheStore::usageImpl(StoreUsage& out) const
         auto& bytes = pinned ? out.pinnedBytes : out.rotatingBytes;
         auto& entries = pinned ? out.pinnedEntries : out.rotatingEntries;
         auto visit = [&](const fs::directory_entry& file) {
-            if(!isEntryName(file.path().filename().string()))
+            if(!isEntryName(file.path().filename().u8string()))
             {
                 return;
             }
@@ -846,7 +847,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
         return StoreStatus::FAILED;
     }
     std::error_code ec;
-    if(!fs::is_directory(_options.root, ec))
+    if(!fs::is_directory(file_ops::filesystemPath(_options.root), ec))
     {
         // Nothing has been written yet. The root is not created here.
         if(ec && !isVanished(ec))
@@ -884,7 +885,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     const auto abandonedBefore = fs::file_time_type::clock::now() - ABANDONED_TEMP_AGE;
     auto removeIfAbandoned = [&](const fs::directory_entry& file) {
         ScannedFile scanned;
-        if(isTempName(file.path().filename().string()) && scanFile(file, scanned)
+        if(isTempName(file.path().filename().u8string()) && scanFile(file, scanned)
            && scanned.modified < abandonedBefore)
         {
             file_ops::removeFile(scanned.path);
@@ -900,7 +901,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     {
         auto& entries = pinned ? pinnedEntries : rotatingEntries;
         auto visit = [&](const fs::directory_entry& file) {
-            if(isEntryName(file.path().filename().string()))
+            if(isEntryName(file.path().filename().u8string()))
             {
                 ScannedFile scanned;
                 if(scanFile(file, scanned))
@@ -1005,23 +1006,39 @@ StoreStatus FileCacheStore::clear()
         for(const bool pinned : {false, true})
         {
             const auto directory = classDirectory(pinned);
+            auto unlinkVisit = [&](const fs::directory_entry& file) {
+                const auto err = file_ops::removeFile(file.path());
+                if(err != FileError::OK && err != FileError::NOT_FOUND)
+                {
+                    denied = denied || err == FileError::READ_ONLY;
+                    complete = false;
+                }
+            };
+            complete = walkFiles(directory, MAX_WALK_DEPTH + 1, unlinkVisit) && complete;
+
             std::error_code ec;
-            fs::remove_all(directory, ec);
+            fs::remove_all(file_ops::filesystemPath(directory), ec);
             complete = complete && (!ec || isVanished(ec));
             if(isWriteDenied(ec))
             {
-                // A denied removal can be transient (Windows denies access to names another
-                // process is deleting), so latch read-only only if a create in the directory is
-                // refused too; the file layer tells those cases apart (C6).
-                FileHandle probe;
-                const auto probePath = directory / ("clear-probe" + tempSuffix());
-                const auto created = file_ops::createExclusive(probePath, probe);
-                if(created == FileError::OK)
+#if defined(_WIN32)
+                // On Windows, ERROR_ACCESS_DENIED can come from a file pending deletion by another
+                // process, so probe writability directly unless removeFile already saw READ_ONLY.
+                if(!denied)
                 {
-                    probe.close();
-                    file_ops::removeFile(probePath);
+                    FileHandle probe;
+                    const auto probePath = directory / ("clear-probe" + tempSuffix());
+                    const auto created = file_ops::createExclusive(probePath, probe);
+                    if(created == FileError::OK)
+                    {
+                        probe.close();
+                        file_ops::removeFile(probePath);
+                    }
+                    denied = denied || created == FileError::READ_ONLY;
                 }
-                denied = denied || created == FileError::READ_ONLY;
+#else
+                denied = true;
+#endif
             }
         }
         if(denied)

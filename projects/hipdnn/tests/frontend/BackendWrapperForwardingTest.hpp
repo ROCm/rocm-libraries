@@ -153,6 +153,22 @@ void expectPluginAndHeuristicApiForwardsToBackend(Backend& backend)
     EXPECT_EQ(backend.getLoadedCachePluginPathsExt(nullptr, nullptr, &byteSize),
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
     EXPECT_EQ(backend.getCacheBackendCountExt(nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    EXPECT_EQ(
+        backend.getCacheBackendInfoExt(
+            0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr),
+        HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    size_t schemeLen = 0;
+    EXPECT_EQ(backend.getCacheBackendInfoExt(0,
+                                             nullptr,
+                                             &schemeLen,
+                                             nullptr,
+                                             &pluginNameLen,
+                                             nullptr,
+                                             &pluginVersionLen,
+                                             nullptr,
+                                             &apiVersionLen,
+                                             nullptr),
+              HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(backend.setCacheConfigExt(nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
     EXPECT_EQ(backend.getCacheConfigExt(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr),
               HIPDNN_STATUS_SUCCESS);

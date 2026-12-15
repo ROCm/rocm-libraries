@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <iterator>
 #include <link.h>
 #include <string>
@@ -123,6 +124,87 @@ std::optional<fs::path> findBeside(const fs::path& directory, std::string_view s
     return canonicalOf(*best);
 }
 
+std::string expandOrigin(std::string runpath, const fs::path& originDir)
+{
+    const auto origin = originDir.string();
+    for(const std::string_view token : {"${ORIGIN}", "$ORIGIN"})
+    {
+        size_t pos = 0;
+        while((pos = runpath.find(token, pos)) != std::string::npos)
+        {
+            runpath.replace(pos, token.size(), origin);
+            pos += origin.size();
+        }
+    }
+    return runpath;
+}
+
+std::optional<fs::path> resolveNeededLibrary(const std::string& soname,
+                                             const fs::path& ownerBinary,
+                                             const std::vector<std::string>& runpaths,
+                                             const std::vector<fs::path>& loaded,
+                                             const std::vector<fs::path>& toolchainDirs)
+{
+    for(const auto& object : loaded)
+    {
+        if(object.filename() == soname)
+        {
+            if(auto resolved = canonicalOf(object))
+            {
+                return resolved;
+            }
+        }
+    }
+    const auto ownerDir = ownerBinary.parent_path();
+    for(const auto& rawDir : runpaths)
+    {
+        if(auto resolved = canonicalOf(fs::path(expandOrigin(rawDir, ownerDir)) / soname))
+        {
+            return resolved;
+        }
+    }
+    for(const auto& dir : toolchainDirs)
+    {
+        if(auto resolved = canonicalOf(dir / soname))
+        {
+            return resolved;
+        }
+    }
+    const auto ldLibPath = hipdnn_data_sdk::utilities::getSecureEnv("LD_LIBRARY_PATH");
+    if(!ldLibPath.empty())
+    {
+        size_t pos = 0;
+        while(pos <= ldLibPath.size())
+        {
+            const auto end = std::min(ldLibPath.find(':', pos), ldLibPath.size());
+            const auto dir = ldLibPath.substr(pos, end - pos);
+            if(!dir.empty())
+            {
+                if(auto resolved = canonicalOf(fs::path(dir) / soname))
+                {
+                    return resolved;
+                }
+            }
+            pos = end + 1;
+        }
+    }
+    for(const char* sysDir : {"/usr/lib/x86_64-linux-gnu",
+                              "/usr/lib/aarch64-linux-gnu",
+                              "/usr/lib64",
+                              "/usr/lib",
+                              "/lib/x86_64-linux-gnu",
+                              "/lib/aarch64-linux-gnu",
+                              "/lib64",
+                              "/lib"})
+    {
+        if(auto resolved = canonicalOf(fs::path(sysDir) / soname))
+        {
+            return resolved;
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 std::optional<FileStamp> stampOf(const fs::path& file)
@@ -138,8 +220,8 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     stamp.device = static_cast<uint64_t>(info.st_dev);
     stamp.inode = static_cast<uint64_t>(info.st_ino);
     stamp.size = static_cast<uint64_t>(info.st_size);
-    stamp.modifiedNanoseconds = static_cast<int64_t>(info.st_mtim.tv_sec) * 1000000000
-                                + static_cast<int64_t>(info.st_mtim.tv_nsec);
+    stamp.modifiedNanoseconds = (static_cast<uint64_t>(info.st_mtim.tv_sec) * 1000000000ULL)
+                                + static_cast<uint64_t>(info.st_mtim.tv_nsec);
     return stamp;
 }
 
@@ -153,7 +235,23 @@ std::optional<CompilerInputs> compilerFiles()
         {
             return std::nullopt;
         }
-        const auto directory = hip->parent_path();
+        std::vector<fs::path> candidateDirs;
+        const auto addCandidateDir = [&candidateDirs](const fs::path& dir) {
+            if(!dir.empty()
+               && std::find(candidateDirs.begin(), candidateDirs.end(), dir) == candidateDirs.end())
+            {
+                candidateDirs.push_back(dir);
+            }
+        };
+        if(const auto loadedHiprtc = findLoaded(objects, "libhiprtc"))
+        {
+            addCandidateDir(loadedHiprtc->parent_path());
+        }
+        if(const auto loadedComgr = findLoaded(objects, "libamd_comgr"))
+        {
+            addCandidateDir(loadedComgr->parent_path());
+        }
+        addCandidateDir(hip->parent_path());
 
         CompilerInputs inputs;
         constexpr std::array<std::pair<std::string_view, std::string_view>, 3> LIBRARIES
@@ -163,23 +261,42 @@ std::optional<CompilerInputs> compilerFiles()
         for(const auto& [stem, logicalName] : LIBRARIES)
         {
             auto library = findLoaded(objects, stem);
-            if(!library)
+            for(const auto& dir : candidateDirs)
             {
-                library = findBeside(directory, stem);
+                if(library)
+                {
+                    break;
+                }
+                library = findBeside(dir, stem);
             }
             if(!library)
             {
                 return std::nullopt;
             }
+            addCandidateDir(library->parent_path());
             inputs.libraries.push_back({std::string(logicalName), std::move(*library)});
         }
-        // Include dynamically linked libLLVM / libclang-cpp when loaded (distro builds).
+
+        // Include dynamically linked libLLVM / libclang-cpp only when declared in DT_NEEDED of
+        // the resolved comgr or hiprtc binaries (distro builds), ignoring unrelated host LLVM DSOs.
         std::vector<CompilerLibrary> dynamicLlvm;
-        for(const auto& object : objects)
+        for(size_t idx = 0; idx < 2 && idx < inputs.libraries.size(); ++idx)
         {
-            if(auto logical = dynamicLlvmStem(object.filename().string()))
+            const auto& ownerPath = inputs.libraries[idx].path;
+            const auto dynInfo = elfDynamicInfo(ownerPath);
+            if(!dynInfo)
             {
-                auto resolved = canonicalOf(object);
+                return std::nullopt;
+            }
+            for(const auto& soname : dynInfo->needed)
+            {
+                auto logical = dynamicLlvmStem(soname);
+                if(!logical)
+                {
+                    continue;
+                }
+                auto resolved = resolveNeededLibrary(
+                    soname, ownerPath, dynInfo->runpaths, objects, candidateDirs);
                 if(!resolved)
                 {
                     return std::nullopt;
@@ -204,14 +321,47 @@ std::optional<CompilerInputs> compilerFiles()
                                 std::make_move_iterator(dynamicLlvm.begin()),
                                 std::make_move_iterator(dynamicLlvm.end()));
 
-        // Device-library bitcode, when installed; comgr also embeds its own copy, which its
-        // identity already covers (RFC 0026 §7.1).
-        auto bitcode = findDeviceBitcode(directory);
-        if(!bitcode)
+        // Search resolved toolchain directories (comgr, hiprtc, amdhip64) for device bitcode.
+        std::optional<DeviceBitcode> chosenBitcode;
+        for(const auto& lib : inputs.libraries)
         {
-            return std::nullopt;
+            addCandidateDir(lib.path.parent_path());
         }
-        inputs.bitcode = std::move(*bitcode);
+        std::vector<fs::path> bitcodeSearchOrder;
+        for(size_t idx = 0; idx < 2 && idx < inputs.libraries.size(); ++idx)
+        {
+            const auto dir = inputs.libraries[idx].path.parent_path();
+            if(std::find(bitcodeSearchOrder.begin(), bitcodeSearchOrder.end(), dir)
+               == bitcodeSearchOrder.end())
+            {
+                bitcodeSearchOrder.push_back(dir);
+            }
+        }
+        for(const auto& dir : candidateDirs)
+        {
+            if(std::find(bitcodeSearchOrder.begin(), bitcodeSearchOrder.end(), dir)
+               == bitcodeSearchOrder.end())
+            {
+                bitcodeSearchOrder.push_back(dir);
+            }
+        }
+        for(const auto& dir : bitcodeSearchOrder)
+        {
+            auto bitcode = findDeviceBitcode(dir);
+            if(!bitcode)
+            {
+                return std::nullopt;
+            }
+            if(!chosenBitcode || chosenBitcode->source == "none")
+            {
+                chosenBitcode = std::move(bitcode);
+            }
+            if(chosenBitcode && chosenBitcode->source != "none")
+            {
+                break;
+            }
+        }
+        inputs.bitcode = chosenBitcode ? std::move(*chosenBitcode) : DeviceBitcode{};
         return inputs;
     }
     catch(...)

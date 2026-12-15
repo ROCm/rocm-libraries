@@ -116,6 +116,11 @@ See :ref:`plugin-loading` for API functions that provide additional control over
 
 Selects where hipDNN loads heuristic plugins from. The default is ``./hipdnn_plugins/heuristics/``, relative to the backend shared library location. Path resolution follows the same rules as ``HIPDNN_PLUGIN_DIR``.
 
+``HIPDNN_CACHE_PLUGIN_DIR``
+---------------------------
+
+``;``-separated directory or shared-library paths searched for external cache-store plugins (``HIPDNN_PLUGIN_TYPE_CACHE``). Defaults to ``hipdnn_plugins/cache/`` beside the backend library (or sibling ``../lib/hipdnn_plugins/cache`` on Linux). Ignored in a secure execution environment.
+
 ``HIPDNN_DISABLE_ENGINES``
 --------------------------
 
@@ -153,12 +158,42 @@ Benchmarking is not supported inside HIP stream capture. See :ref:`capture-hipgr
 ``HIPDNN_CACHE_DIR``
 --------------------
 
-Sets the root directory of the hipDNN on-disk cache. The default is ``~/.cache/hipdnn/`` on Linux and ``%USERPROFILE%\.hipdnn\cache\`` on Windows. hipDNN creates the directory if it does not exist.
+Sets the root directory of the hipDNN on-disk cache (unified code-object cache, kernel-ingestor winner cache, and autotune ranking cache). The default is ``~/.cache/hipdnn/`` on Linux and ``%USERPROFILE%\.hipdnn\cache\`` on Windows. A leading ``~`` (and ``%USERPROFILE%`` on Windows) expands to the user's home directory; unexpandable home prefixes disable on-disk caching with a warning rather than creating a literal ``~`` directory. Each cache creates its subdirectories on first write. When the unified cache detects that the root sits on a shared/network filesystem, it relocates its writable ``L1`` store to a private node-local directory unless ``HIPDNN_CACHE_SHARED_L1=1`` is set. Ignored (along with the default ``~`` root) in a secure execution environment.
 
 ``HIPDNN_DISABLE_CACHE``
 ------------------------
 
-Set to ``1``, ``true``, ``on``, ``yes``, ``enable``, or ``enabled`` to disable the on-disk cache. Any other value leaves the cache enabled.
+Set to ``1``, ``true``, ``on``, ``yes``, ``enable``, or ``enabled`` to disable persistent ``L1`` caching across hipDNN (taking precedence over ``HIPDNN_CACHE_DIR``, ``HIPDNN_CACHE_STORE_URL``, and programmatic ``hipdnnSetCacheConfig_ext()``). In-process ``L0`` memoization stays active.
+
+``HIPDNN_CACHE_STORE_URL``
+--------------------------
+
+Selects the unified cache's persistent ``L1`` backing store by URL (``file://<path>`` or ``<scheme>://...`` served by a loaded cache-store plugin), overriding ``HIPDNN_CACHE_DIR`` and ``hipdnnSetCacheConfig_ext()``. Userinfo and secret query parameters are redacted in logs and in ``hipdnnGetCacheConfig_ext()``. Ignored in a secure execution environment.
+
+``HIPDNN_CACHE_SHARED_L1``
+--------------------------
+
+Set to a true value (same values as ``HIPDNN_DISABLE_CACHE``) to keep the unified cache's ``file`` store on ``HIPDNN_CACHE_DIR`` even when filesystem detection classifies that root as shared/network storage, disabling automatic relocation and runtime pruning on that shared tree.
+
+``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``
+----------------------------------------------------------
+
+Override the unified cache's persistent ``L1`` byte cap (default ``2GiB`` on local disk, ``256MiB`` on ``tmpfs``/``ramfs``; accepts ``K``/``KiB``, ``M``/``MiB``, ``G``/``GiB``, ``T``/``TiB`` suffixes) and entry cap (default ``100000``). Zero, negative, or malformed values are ignored.
+
+``HIPDNN_CACHE_NAMESPACES``
+---------------------------
+
+``;``-separated ``pattern=mode`` rules controlling per-namespace unified-cache tier participation (``off``, ``memory``, ``local``, or ``full``; ``*`` matches one ``/`` component and later matching rules win).
+
+``HIPDNN_CACHE_SALT``
+---------------------
+
+Mixes an arbitrary string into every unified-cache key in this process to isolate entries logically without changing cache directories. Ignored in a secure execution environment.
+
+``HIPDNN_CACHE_VERIFY`` and ``HIPDNN_CACHE_TRACE``
+--------------------------------------------------
+
+Diagnostic switches (same true values as ``HIPDNN_DISABLE_CACHE``): ``HIPDNN_CACHE_VERIFY=1`` still runs the producer on a cache hit and logs a warning if freshly produced bytes differ from the cached entry; ``HIPDNN_CACHE_TRACE=1`` logs unified-cache hit/miss/write events at ``INFO`` level.
 
 ``HIPDNN_DISABLE_EXACT_ENGINE_CACHE``
 -------------------------------------
@@ -287,7 +322,7 @@ On Linux, all three variables are ignored in a secure execution environment, bec
 Secure execution
 ================
 
-On Linux, in a secure execution environment -- a set-user-ID or set-group-ID process, or one that gained capabilities across ``execve`` -- hipDNN ignores every environment variable that steers what code it loads: ``HIPDNN_BACKEND_LIBRARY_PATH``, ``HIPDNN_PLUGIN_DIR``, ``HIPDNN_HEURISTIC_PLUGIN_DIR``, and the kernel ingestor descriptor roots ``HIPDNN_DESCRIPTOR_DIR``, ``HIPDNN_DESCRIPTOR_RUNTIME_DIR``, and ``HIPDNN_DESCRIPTOR_PATH`` (a descriptor can name a shared library for the provider to load).
+On Linux, in a secure execution environment -- a set-user-ID or set-group-ID process, or one that gained capabilities across ``execve`` -- hipDNN ignores every environment variable that steers what code or GPU cache state it loads: ``HIPDNN_BACKEND_LIBRARY_PATH``, ``HIPDNN_PLUGIN_DIR``, ``HIPDNN_HEURISTIC_PLUGIN_DIR``, ``HIPDNN_CACHE_PLUGIN_DIR``, ``HIPDNN_CACHE_DIR`` (along with the default ``~``-expanded per-user cache root), ``HIPDNN_CACHE_STORE_URL``, ``HIPDNN_CACHE_SALT``, and the kernel ingestor descriptor roots ``HIPDNN_DESCRIPTOR_DIR``, ``HIPDNN_DESCRIPTOR_RUNTIME_DIR``, and ``HIPDNN_DESCRIPTOR_PATH`` (a descriptor can name a shared library for the provider to load).
 Backend resolution skips module-relative and HIP-runtime locations, but still honors an explicit ``setBackendLibraryPath_ext()`` override before the system loader's hardened search.
 Variables that do not select code, such as the logging variables above, are unaffected.
 Windows has no equivalent execution mode, so these variables are always honored there.

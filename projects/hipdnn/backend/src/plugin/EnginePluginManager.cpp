@@ -4,6 +4,7 @@
 #include "EnginePluginManager.hpp"
 
 #include "EnginePluginResourceManager.hpp"
+#include "PlatformUtils.hpp"
 #include "cache/CodeIdentity.hpp"
 #include "cache/PluginCacheBridge.hpp"
 #include "cache/UnifiedCache.hpp"
@@ -19,7 +20,8 @@ std::shared_ptr<cache::PluginCacheContext>
 {
     return cache::PluginCacheContext::create(
         plugin.cachedName(), std::string(plugin.version()), plugin.libraryPath(), [] {
-            return EnginePluginResourceManager::isShuttingDown();
+            return EnginePluginResourceManager::isShuttingDown()
+                   || platform_utilities::isProcessTerminating();
         });
 }
 

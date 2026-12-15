@@ -1,43 +1,34 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include <hipdnn_plugin_sdk/CachePluginApi.h>
+#include "cache/MemoryCacheStore.hpp"
 
-#include <algorithm>
-#include <array>
+#include <hipdnn_data_sdk/utilities/StringUtil.hpp>
+#include <hipdnn_plugin_sdk/CachePluginApi.h>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
+
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
-
 namespace
 {
 
-using Digest = std::array<uint8_t, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES>;
-
 thread_local std::string tLastError;
-
-struct Entry
-{
-    std::vector<uint8_t> bytes;
-    bool pinned = false;
-    uint64_t lastUse = 0;
-};
 
 struct Bucket
 {
-    std::mutex mutex;
-    uint64_t clock = 0;
-    std::map<std::pair<std::string, Digest>, Entry> entries;
+    hipdnn_backend::cache::MemoryCacheStore store{"fixture"};
     std::atomic<int> calls{0};
+    std::atomic<int> destroyCalls{0};
 };
-
 struct StoreInstance;
 
 class BucketRegistry
@@ -83,23 +74,12 @@ private:
     std::map<StoreInstance*, std::unique_ptr<StoreInstance>> _liveInstances;
 };
 
-std::string lowerAscii(std::string_view in)
-{
-    std::string out(in);
-    for(char& c : out)
-    {
-        if(c >= 'A' && c <= 'Z')
-        {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-    }
-    return out;
-}
-
 std::string parseScheme(std::string_view url)
 {
     const auto sep = url.find("://");
-    return sep == std::string_view::npos ? std::string{} : lowerAscii(url.substr(0, sep));
+    return sep == std::string_view::npos
+               ? std::string{}
+               : hipdnn_data_sdk::utilities::toLower(std::string(url.substr(0, sep)));
 }
 
 /// Normalizes `<scheme>://authority/path?query` to `authority/path` so `testmem://b` and
@@ -130,32 +110,34 @@ bool hasQueryFlag(std::string_view url, std::string_view flag)
     return query.find(flag) != std::string_view::npos;
 }
 
-std::pair<std::string, Digest> makeKey(const hipdnnCacheStoreAddress_t& addr)
+hipdnn_backend::cache::CacheAddress toAddress(const hipdnnCacheStoreAddress_t& addr)
 {
-    Digest d{};
-    std::memcpy(d.data(), addr.digest, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
-    std::string ns(addr.name_space, addr.name_space_size);
-    return {std::move(ns), d};
+    hipdnn_backend::cache::CacheAddress out;
+    out.nameSpace = std::string_view(addr.name_space, addr.name_space_size);
+    std::memcpy(out.digest.data(), addr.digest, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
+    out.pinned = (addr.pinned != 0);
+    return out;
 }
 
-hipdnnCacheStoreUsage_t computeUsageLocked(const Bucket& bucket)
+hipdnnCacheStoreStatus_t toPluginStatus(hipdnn_backend::cache::StoreStatus status)
 {
-    hipdnnCacheStoreUsage_t u{};
-    for(const auto& [key, entry] : bucket.entries)
+    switch(status)
     {
-        (void)key;
-        if(entry.pinned)
-        {
-            u.pinned_entries += 1;
-            u.pinned_bytes += entry.bytes.size();
-        }
-        else
-        {
-            u.rotating_entries += 1;
-            u.rotating_bytes += entry.bytes.size();
-        }
+    case hipdnn_backend::cache::StoreStatus::OK:
+        return HIPDNN_CACHE_STORE_OK;
+    case hipdnn_backend::cache::StoreStatus::MISS:
+        return HIPDNN_CACHE_STORE_MISS;
+    case hipdnn_backend::cache::StoreStatus::EXISTS:
+        return HIPDNN_CACHE_STORE_EXISTS;
+    case hipdnn_backend::cache::StoreStatus::READ_ONLY:
+        return HIPDNN_CACHE_STORE_READ_ONLY;
+    case hipdnn_backend::cache::StoreStatus::UNSUPPORTED:
+        return HIPDNN_CACHE_STORE_UNSUPPORTED;
+    case hipdnn_backend::cache::StoreStatus::TIMEOUT:
+        return HIPDNN_CACHE_STORE_TIMEOUT;
+    default:
+        return HIPDNN_CACHE_STORE_FAILED;
     }
-    return u;
 }
 
 struct StoreInstance
@@ -177,17 +159,13 @@ hipdnnCacheStoreStatus_t
     {
         return HIPDNN_CACHE_STORE_TIMEOUT;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    const auto found = inst.bucket->entries.find(makeKey(*address));
-    if(found == inst.bucket->entries.end())
+    std::vector<uint8_t> bytes;
+    const auto status = inst.bucket->store.get(toAddress(*address), bytes);
+    if(status != hipdnn_backend::cache::StoreStatus::OK)
     {
-        return HIPDNN_CACHE_STORE_MISS;
+        return toPluginStatus(status);
     }
-    if(!inst.readOnly)
-    {
-        found->second.lastUse = ++inst.bucket->clock;
-    }
-    auto* copy = new std::vector<uint8_t>(found->second.bytes);
+    auto* copy = new std::vector<uint8_t>(std::move(bytes));
     out->data = copy->empty() ? nullptr : copy->data();
     out->size = copy->size();
     out->release_context = copy;
@@ -216,21 +194,13 @@ hipdnnCacheStoreStatus_t storePut(void* userData,
         inst.readOnly = true;
         return HIPDNN_CACHE_STORE_READ_ONLY;
     }
-    const auto* raw = static_cast<const uint8_t*>(data);
-    std::vector<uint8_t> bytes = (raw != nullptr && size > 0)
-                                     ? std::vector<uint8_t>(raw, raw + size)
-                                     : std::vector<uint8_t>{};
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    const auto key = makeKey(*address);
-    if(mode == HIPDNN_CACHE_STORE_PUT_IF_ABSENT && inst.bucket->entries.count(key) != 0)
-    {
-        return HIPDNN_CACHE_STORE_EXISTS;
-    }
-    auto& slot = inst.bucket->entries[key];
-    slot.bytes = std::move(bytes);
-    slot.pinned = address->pinned != 0;
-    slot.lastUse = ++inst.bucket->clock;
-    return HIPDNN_CACHE_STORE_OK;
+    const uint8_t emptyByte = 0;
+    const auto* raw
+        = (data != nullptr && size > 0) ? static_cast<const uint8_t*>(data) : &emptyByte;
+    const auto putMode = mode == HIPDNN_CACHE_STORE_PUT_IF_ABSENT
+                             ? hipdnn_backend::cache::PutMode::IF_ABSENT
+                             : hipdnn_backend::cache::PutMode::REPLACE;
+    return toPluginStatus(inst.bucket->store.put(toAddress(*address), {raw, size}, putMode));
 }
 
 hipdnnCacheStoreStatus_t storeRemove(void* userData, const hipdnnCacheStoreAddress_t* address)
@@ -246,9 +216,7 @@ hipdnnCacheStoreStatus_t storeRemove(void* userData, const hipdnnCacheStoreAddre
         inst.readOnly = true;
         return HIPDNN_CACHE_STORE_READ_ONLY;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    return inst.bucket->entries.erase(makeKey(*address)) > 0 ? HIPDNN_CACHE_STORE_OK
-                                                             : HIPDNN_CACHE_STORE_MISS;
+    return toPluginStatus(inst.bucket->store.remove(toAddress(*address)));
 }
 
 void storeDestroy(void* userData)
@@ -257,6 +225,10 @@ void storeDestroy(void* userData)
     if(inst->abortOnDestroy)
     {
         std::abort();
+    }
+    if(inst->bucket)
+    {
+        ++inst->bucket->destroyCalls;
     }
     BucketRegistry::untrack(inst);
 }
@@ -277,33 +249,41 @@ hipdnnCacheStoreStatus_t storeMerge(void* userData,
         inst.readOnly = true;
         return HIPDNN_CACHE_STORE_READ_ONLY;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    const auto key = makeKey(*address);
-    const auto found = inst.bucket->entries.find(key);
-    const bool hasExisting = found != inst.bucket->entries.end();
-    const void* existingData
-        = (hasExisting && !found->second.bytes.empty()) ? found->second.bytes.data() : nullptr;
-    const size_t existingSize = hasExisting ? found->second.bytes.size() : 0U;
-
-    const void* outData = nullptr;
-    size_t outSize = 0;
-    const int action = resolve(
-        resolveContext, hasExisting ? 1 : 0, existingData, existingSize, &outData, &outSize);
-    if(action < 0)
+    bool aborted = false;
+    const auto status = inst.bucket->store.merge(
+        toAddress(*address),
+        [&](const std::optional<std::vector<uint8_t>>& existing)
+            -> std::optional<std::vector<uint8_t>> {
+            const bool hasExisting = existing.has_value();
+            const void* existingData
+                = (hasExisting && !existing->empty()) ? existing->data() : nullptr;
+            const size_t existingSize = hasExisting ? existing->size() : 0U;
+            const void* outData = nullptr;
+            size_t outSize = 0;
+            const int action = resolve(resolveContext,
+                                       hasExisting ? 1 : 0,
+                                       existingData,
+                                       existingSize,
+                                       &outData,
+                                       &outSize);
+            if(action < 0)
+            {
+                aborted = true;
+                return std::nullopt;
+            }
+            if(action == 0)
+            {
+                return std::nullopt;
+            }
+            const auto* raw = static_cast<const uint8_t*>(outData);
+            return (raw != nullptr && outSize > 0) ? std::vector<uint8_t>(raw, raw + outSize)
+                                                   : std::vector<uint8_t>{};
+        });
+    if(aborted)
     {
         return HIPDNN_CACHE_STORE_FAILED;
     }
-    if(action == 0)
-    {
-        return HIPDNN_CACHE_STORE_OK;
-    }
-    const auto* raw = static_cast<const uint8_t*>(outData);
-    auto& slot = inst.bucket->entries[key];
-    slot.bytes = (raw != nullptr && outSize > 0) ? std::vector<uint8_t>(raw, raw + outSize)
-                                                 : std::vector<uint8_t>{};
-    slot.pinned = address->pinned != 0;
-    slot.lastUse = ++inst.bucket->clock;
-    return HIPDNN_CACHE_STORE_OK;
+    return toPluginStatus(status);
 }
 
 void storeTouch(void* userData, const hipdnnCacheStoreAddress_t* address)
@@ -313,12 +293,7 @@ void storeTouch(void* userData, const hipdnnCacheStoreAddress_t* address)
     {
         return;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    const auto found = inst.bucket->entries.find(makeKey(*address));
-    if(found != inst.bucket->entries.end())
-    {
-        found->second.lastUse = ++inst.bucket->clock;
-    }
+    inst.bucket->store.touch(toAddress(*address));
 }
 
 hipdnnCacheStoreStatus_t storeEnumerate(void* userData,
@@ -328,24 +303,18 @@ hipdnnCacheStoreStatus_t storeEnumerate(void* userData,
                                         void* enumerateContext)
 {
     const auto& inst = *static_cast<StoreInstance*>(userData);
-    const std::string target(nameSpace, nameSpaceSize);
-    std::vector<Digest> digests;
+    std::vector<hipdnn_data_sdk::utilities::Sha256Digest> digests;
+    const auto status
+        = inst.bucket->store.enumerate(std::string_view(nameSpace, nameSpaceSize), digests);
+    if(status != hipdnn_backend::cache::StoreStatus::OK)
     {
-        const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-        for(const auto& [key, entry] : inst.bucket->entries)
-        {
-            (void)entry;
-            if(key.first == target)
-            {
-                digests.push_back(key.second);
-            }
-        }
+        return toPluginStatus(status);
     }
     for(const auto& d : digests)
     {
         if(sink(enumerateContext, d.data()) == 0)
         {
-            return HIPDNN_CACHE_STORE_FAILED;
+            return HIPDNN_CACHE_STORE_OK;
         }
     }
     return HIPDNN_CACHE_STORE_OK;
@@ -354,8 +323,20 @@ hipdnnCacheStoreStatus_t storeEnumerate(void* userData,
 hipdnnCacheStoreStatus_t storeUsage(void* userData, hipdnnCacheStoreUsage_t* out)
 {
     const auto& inst = *static_cast<StoreInstance*>(userData);
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    *out = computeUsageLocked(*inst.bucket);
+    if(inst.forceTimeout)
+    {
+        return HIPDNN_CACHE_STORE_TIMEOUT;
+    }
+    hipdnn_backend::cache::StoreUsage usage;
+    const auto status = inst.bucket->store.usage(usage);
+    if(status != hipdnn_backend::cache::StoreStatus::OK)
+    {
+        return toPluginStatus(status);
+    }
+    out->rotating_bytes = usage.rotatingBytes;
+    out->rotating_entries = usage.rotatingEntries;
+    out->pinned_bytes = usage.pinnedBytes;
+    out->pinned_entries = usage.pinnedEntries;
     return HIPDNN_CACHE_STORE_OK;
 }
 
@@ -369,68 +350,24 @@ hipdnnCacheStoreStatus_t storePrune(void* userData,
         inst.readOnly = true;
         return HIPDNN_CACHE_STORE_READ_ONLY;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    auto usage = computeUsageLocked(*inst.bucket);
-
-    struct Candidate
+    hipdnn_backend::cache::PruneTarget coreTarget;
+    coreTarget.maxBytes = target->max_bytes;
+    coreTarget.maxEntries = target->max_entries;
+    coreTarget.pinnedMaxBytes = target->pinned_max_bytes;
+    coreTarget.pinnedMaxEntries = target->pinned_max_entries;
+    hipdnn_backend::cache::PruneResult coreResult;
+    const auto status = inst.bucket->store.prune(coreTarget, coreResult);
+    if(status != hipdnn_backend::cache::StoreStatus::OK)
     {
-        std::pair<std::string, Digest> key;
-        uint64_t lastUse = 0;
-        size_t bytes = 0;
-        bool pinned = false;
-    };
-    std::vector<Candidate> rotating;
-    std::vector<Candidate> pinned;
-    for(const auto& [key, entry] : inst.bucket->entries)
-    {
-        auto& list = entry.pinned ? pinned : rotating;
-        list.push_back({key, entry.lastUse, entry.bytes.size(), entry.pinned});
+        return toPluginStatus(status);
     }
-    const auto byOldest
-        = [](const Candidate& a, const Candidate& b) { return a.lastUse < b.lastUse; };
-    std::sort(rotating.begin(), rotating.end(), byOldest);
-    std::sort(pinned.begin(), pinned.end(), byOldest);
-
-    const auto overTotal = [&] {
-        return (usage.rotating_bytes + usage.pinned_bytes) > target->max_bytes
-               || (usage.rotating_entries + usage.pinned_entries) > target->max_entries;
-    };
-    const auto overPinned = [&] {
-        return usage.pinned_bytes > target->pinned_max_bytes
-               || usage.pinned_entries > target->pinned_max_entries;
-    };
-
-    uint64_t removedEntries = 0;
-    uint64_t removedBytes = 0;
-    for(const auto& c : rotating)
-    {
-        if(!overTotal())
-        {
-            break;
-        }
-        inst.bucket->entries.erase(c.key);
-        usage.rotating_entries -= 1;
-        usage.rotating_bytes -= c.bytes;
-        removedEntries += 1;
-        removedBytes += c.bytes;
-    }
-    for(const auto& c : pinned)
-    {
-        if(!overTotal() || !overPinned())
-        {
-            break;
-        }
-        inst.bucket->entries.erase(c.key);
-        usage.pinned_entries -= 1;
-        usage.pinned_bytes -= c.bytes;
-        removedEntries += 1;
-        removedBytes += c.bytes;
-    }
-
-    result->removed_entries = removedEntries;
-    result->removed_bytes = removedBytes;
-    result->remaining = usage;
-    result->remaining_known = 1U;
+    result->removed_entries = coreResult.removedEntries;
+    result->removed_bytes = coreResult.removedBytes;
+    result->remaining.rotating_bytes = coreResult.remaining.rotatingBytes;
+    result->remaining.rotating_entries = coreResult.remaining.rotatingEntries;
+    result->remaining.pinned_bytes = coreResult.remaining.pinnedBytes;
+    result->remaining.pinned_entries = coreResult.remaining.pinnedEntries;
+    result->remaining_known = coreResult.remainingKnown ? 1U : 0U;
     return HIPDNN_CACHE_STORE_OK;
 }
 
@@ -442,9 +379,7 @@ hipdnnCacheStoreStatus_t storeClear(void* userData)
         inst.readOnly = true;
         return HIPDNN_CACHE_STORE_READ_ONLY;
     }
-    const std::lock_guard<std::mutex> lock(inst.bucket->mutex);
-    inst.bucket->entries.clear();
-    return HIPDNN_CACHE_STORE_OK;
+    return toPluginStatus(inst.bucket->store.clear());
 }
 
 const char* storeDescribe(void* userData)
@@ -458,19 +393,18 @@ hipdnnCacheStoreStatus_t
     roGet(void* userData, const hipdnnCacheStoreAddress_t* address, hipdnnCacheStoreValue_t* out)
 {
     auto& bucket = *static_cast<Bucket*>(userData);
-    const std::lock_guard<std::mutex> lock(bucket.mutex);
-    const auto found = bucket.entries.find(makeKey(*address));
-    if(found == bucket.entries.end())
+    std::vector<uint8_t> bytes;
+    const auto status = bucket.store.get(toAddress(*address), bytes);
+    if(status != hipdnn_backend::cache::StoreStatus::OK)
     {
-        return HIPDNN_CACHE_STORE_MISS;
+        return toPluginStatus(status);
     }
-    auto* copy = new std::vector<uint8_t>(found->second.bytes);
+    auto* copy = new std::vector<uint8_t>(std::move(bytes));
     out->data = copy->empty() ? nullptr : copy->data();
     out->size = copy->size();
     out->release_context = copy;
     return HIPDNN_CACHE_STORE_OK;
 }
-
 } // namespace
 
 extern "C" {
@@ -505,7 +439,7 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginGetApiVersion(const char**
     {
         return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
     }
-    *version = "1.2.0";
+    *version = HIPDNN_CACHE_API_VERSION;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
@@ -527,13 +461,19 @@ HIPDNN_PLUGIN_EXPORT void hipdnnPluginGetLastErrorString(const char** errorStr)
     }
 }
 
-HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginSetLoggingCallback(hipdnnCallback_t /*cb*/)
+HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginSetLoggingCallback(hipdnnCallback_t cb)
 {
+    if(cb == nullptr)
+    {
+        return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
+    }
+    hipdnn_plugin_sdk::logging::initializeCallbackLogging("cacheStoreFixture", cb);
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginSetLogLevel(hipdnnSeverity_t /*level*/)
+HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginSetLogLevel(hipdnnSeverity_t level)
 {
+    hipdnn_plugin_sdk::logging::setLogLevel(level);
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
@@ -544,9 +484,9 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginGetSchemes(const char
         return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
     }
 #if defined(CACHE_STORE_FIXTURE_DUPLICATE)
-    *schemes = "testmem;testunique";
+    *schemes = "file;testmem;testunique";
 #else
-    *schemes = "testmem;testmem-alias;testro;testnodesc";
+    *schemes = "file;testmem;testmem-alias;testro;testnodesc";
 #endif
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
@@ -555,12 +495,13 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
                                                                 int writable,
                                                                 hipdnnCacheStoreTable_t* table)
 {
-    if(url == nullptr || table == nullptr || table->struct_size < sizeof(hipdnnCacheStoreTable_t))
+    if(url == nullptr || table == nullptr || table->struct_size < HIPDNN_CACHE_STORE_TABLE_V1_SIZE)
     {
         tLastError = "invalid url or undersized table";
         return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
     }
     const std::string_view urlView(url);
+    HIPDNN_PLUGIN_LOG_INFO("opening fixture cache store: " << urlView);
     if(hasQueryFlag(urlView, "open_fail=1"))
     {
         tLastError = "simulated open failure";
@@ -571,8 +512,8 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
     const auto bucketKey = parseBucketKey(urlView);
     auto bucket = BucketRegistry::get(bucketKey);
 
-    std::memset(table, 0, sizeof(*table));
-    table->struct_size = sizeof(*table);
+    std::memset(table, 0, HIPDNN_CACHE_STORE_TABLE_V1_SIZE);
+    table->struct_size = HIPDNN_CACHE_STORE_TABLE_V1_SIZE;
     table->version = HIPDNN_CACHE_STORE_TABLE_VERSION;
 
     if(scheme == "testro")
@@ -619,6 +560,25 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
     table->prune = &storePrune;
     table->clear = &storeClear;
     table->describe = (scheme == "testnodesc") ? nullptr : &storeDescribe;
+    if(hasQueryFlag(urlView, "bad_table=version0"))
+    {
+        table->version = 0U;
+        // On version 0, the backend must NOT invoke destroy (CORR-49); untrack here so LSAN is clean.
+        BucketRegistry::untrack(static_cast<StoreInstance*>(table->user_data));
+        table->user_data = nullptr;
+    }
+    else if(hasQueryFlag(urlView, "bad_table=short"))
+    {
+        table->struct_size = HIPDNN_CACHE_STORE_TABLE_V1_SIZE - 1;
+    }
+    else if(hasQueryFlag(urlView, "bad_table=null_get"))
+    {
+        table->get = nullptr;
+    }
+    else if(hasQueryFlag(urlView, "bad_table=null_release"))
+    {
+        table->release = nullptr;
+    }
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 

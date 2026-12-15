@@ -34,7 +34,7 @@ struct FileStamp
     uint64_t device = 0;
     uint64_t inode = 0;
     uint64_t size = 0;
-    int64_t modifiedNanoseconds = 0;
+    uint64_t modifiedNanoseconds = 0;
 
     bool operator==(const FileStamp& other) const
     {
@@ -61,6 +61,18 @@ std::optional<Sha256Digest> fileDigest(UnifiedCache& cache, const std::filesyste
 /// not a little-endian ELF file or carries no build ID.
 std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file);
 
+/// DT_NEEDED sonames and DT_RUNPATH/DT_RPATH entries read from an ELF binary's PT_DYNAMIC table.
+struct ElfDynamicInfo
+{
+    std::vector<std::string> needed;
+    std::vector<std::string> runpaths;
+};
+
+/// Reads DT_NEEDED and DT_RUNPATH/DT_RPATH entries from the little-endian ELF file @p file.
+/// Returns an empty ElfDynamicInfo if @p file has no PT_DYNAMIC segment, or std::nullopt if @p file
+/// is unreadable or not a valid little-endian ELF image.
+std::optional<ElfDynamicInfo> elfDynamicInfo(const std::filesystem::path& file);
+
 /// The CodeView RSDS PDB GUID and age (20 bytes) of the PE/COFF file @p file. Nothing if the
 /// file is not a PE image or carries no RSDS debug entry.
 std::optional<std::vector<uint8_t>> peCodeViewId(const std::filesystem::path& file);
@@ -81,8 +93,8 @@ struct CompilerLibrary
 
 /// The device-library bitcode a JIT compile links (RFC 0026 §7.1). @p source names the
 /// directory logically, never by absolute path: "HIP_DEVICE_LIB_PATH", "llvm/amdgcn/bitcode",
-/// "amdgcn/bitcode" (relative to the library directory), or "none" when no directory exists,
-/// which is not an error because comgr embeds its own device libraries.
+/// "lib/llvm/amdgcn/bitcode", "amdgcn/bitcode" (relative to the library directory), or "none"
+/// when no directory exists, which is not an error because comgr embeds its own device libraries.
 struct DeviceBitcode
 {
     std::string source = "none";
@@ -116,8 +128,7 @@ std::vector<std::string> compilerEnvironment();
 
 /// The compiler fingerprint (RFC 0026 §7.1): SHA-256 over
 ///   - each library's logical name and identity: "build-id:<hex>" when it carries a GNU build
-///     ID, else "sha256:<hex>" of its bytes (always the latter on Windows: PE files are not
-///     parsed);
+///     ID, else "pe-cv:<hex>" on PE images with RSDS debug info, else "sha256:<hex>" of its bytes;
 ///   - the bitcode source name, then each .bc file's basename and SHA-256;
 ///   - @p environment, in order.
 /// Names, never paths, so the same toolchain installed under another prefix gives the same

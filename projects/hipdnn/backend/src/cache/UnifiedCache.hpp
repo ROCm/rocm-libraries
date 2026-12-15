@@ -206,8 +206,9 @@ public:
                     hipdnn_data_sdk::utilities::cache::ConstBytes key,
                     const ValueProducer& producer);
 
-    /// Where the cache is and what it holds.
-    CacheInfo info();
+    /// Where the cache is and what it holds. Pass `includeUsage = false` when only configuration
+    /// metadata is needed so store contents are not scanned.
+    CacheInfo info(bool includeUsage = true);
 
     /// Empties L0 and the current L1. Never touches a shared tier (§11.2).
     bool clear();
@@ -218,6 +219,13 @@ public:
 private:
     struct StoreState;
     struct InFlight;
+
+    enum class RelocatedState
+    {
+        READY,
+        MISSING,
+        UNUSABLE,
+    };
 
     struct Context
     {
@@ -235,6 +243,7 @@ private:
     std::shared_ptr<StoreState> makeStoreState(const CacheConfig& config,
                                                const std::string& identity);
     static bool l1Usable(const Context& context, const NamespaceSpec& spec);
+    RelocatedState inspectStore(StoreState& state);
     bool prepareForWrite(const std::shared_ptr<StoreState>& state);
     bool writableNow(StoreState& state);
     static uint64_t entryLimit(const NamespaceSpec& spec);
@@ -253,8 +262,6 @@ private:
     std::optional<CachedValue> l0Get(const std::string& l0Key, bool* l1TouchDue = nullptr);
     /// Stores @p value in L0. @p inL1 is true when L1 holds the entry, so L0 hits refresh it.
     void l0Put(const std::string& l0Key, const CachedValue& value, bool inL1 = false);
-    /// Records that L1 now holds the entry for @p l0Key and was just written or touched.
-    void l0MarkInL1(const std::string& l0Key);
     void l0Erase(const std::string& l0Key);
 
     std::optional<CachedValue> l1Get(const Context& context, const NamespaceSpec& spec);

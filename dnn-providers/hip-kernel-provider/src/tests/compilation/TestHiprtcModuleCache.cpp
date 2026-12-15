@@ -1,7 +1,10 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "compilation/CodeObjectCache.hpp"
 #include "compilation/HiprtcModuleCache.hpp"
+#include <hipdnn_plugin_sdk/PluginCache.hpp>
+#include <hipdnn_plugin_sdk/PluginCacheApi.h>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <gtest/gtest.h>
@@ -69,6 +72,57 @@ TEST(TestHiprtcModuleCache, ContainsReturnsFalseForUnknownKey)
 {
     const HiprtcModuleCache cache;
     EXPECT_FALSE(cache.contains("/path/to/nonexistant.cpp", {"-03"}));
+}
+
+TEST(TestHiprtcModuleCache, RoutesLoadThroughPluginCodeObjectCacheCallbacks)
+{
+    struct ScopedFakeCallbacks
+    {
+        int gets = 0;
+        ~ScopedFakeCallbacks()
+        {
+            hipdnn_plugin_sdk::plugin_cache::detail::clearCacheCallbacksForTesting();
+        }
+    } state;
+
+    hipdnnPluginCacheCallbacks_t table{};
+    table.struct_size = sizeof(table);
+    table.version = HIPDNN_PLUGIN_CACHE_CALLBACKS_VERSION;
+    table.user_data = &state;
+    table.process_scope = &state;
+    table.get = [](void* userData,
+                   void* /*scope*/,
+                   const char* /*suffix*/,
+                   uint32_t /*schema*/,
+                   const void* /*key*/,
+                   size_t /*keySize*/,
+                   hipdnnPluginCacheValue_t* out) -> hipdnnPluginCacheStatus_t {
+        ++static_cast<ScopedFakeCallbacks*>(userData)->gets;
+        static constexpr uint8_t K_TINY[4] = {0, 1, 2, 3};
+        out->data = K_TINY;
+        out->size = sizeof(K_TINY);
+        out->release_context = nullptr;
+        return HIPDNN_PLUGIN_CACHE_HIT;
+    };
+    table.release = [](void* /*userData*/, void* /*ctx*/) {};
+    table.put
+        = [](void* /*userData*/,
+             void* /*scope*/,
+             const char* /*suffix*/,
+             uint32_t /*schema*/,
+             const void* /*key*/,
+             size_t /*keySize*/,
+             const void* /*value*/,
+             size_t /*valueSize*/,
+             uint32_t /*flags*/) -> hipdnnPluginCacheStatus_t { return HIPDNN_PLUGIN_CACHE_HIT; };
+    ASSERT_EQ(hipdnn_plugin_sdk::plugin_cache::detail::setCacheCallbacks(&table),
+              HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    HiprtcModuleCache cache;
+    EXPECT_EQ(cache.getOrLoad("vector_add.cpp",
+                              {"--offload-arch=gfx942", "--definitely-invalid-hiprtc-flag"}),
+              nullptr);
+    EXPECT_EQ(state.gets, 1);
 }
 
 // Positive cache-hit tests (module loads successfully and is returned from

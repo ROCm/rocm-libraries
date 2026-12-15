@@ -7,6 +7,9 @@
 #include "cache/CacheStorePluginManager.hpp"
 #include "cache/CodeIdentity.hpp"
 #include "cache/UnifiedCache.hpp"
+#include "logging/Logging.hpp"
+#include <hipdnn_plugin_sdk/CachePluginApi.h>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
@@ -194,5 +197,67 @@ TEST(TestCacheStorePlugin, StoreUrlRoutesUnifiedCacheL1ThroughPluginAndClampsLoc
     EXPECT_FALSE(reader->get(fileDigestSpec(), bytesOf("local-inode")).has_value());
 }
 
+TEST(TestCacheStorePlugin, RejectsReservedFileSchemeNonCachePluginsOpenFailuresAndBadTables)
+{
+    const auto engineFixtureDir = fixturePluginDir().parent_path() / "codegen_fixture_revisions";
+    CacheStorePluginManager manager({fixturePluginDir(), engineFixtureDir});
+
+    // Fixture lists "file" in hipdnnCachePluginGetSchemes, which must never shadow built-in "file".
+    EXPECT_FALSE(manager.hasSchemeForUrl("file:///tmp/cache"));
+    const auto infos = manager.getBackendInfos();
+    ASSERT_FALSE(infos.empty());
+    EXPECT_TRUE(infos.front().isBuiltIn);
+    EXPECT_EQ(infos.front().schemes, "file");
+    EXPECT_EQ(infos.front().apiVersion, HIPDNN_CACHE_API_VERSION);
+    for(size_t i = 1; i < infos.size(); ++i)
+    {
+        EXPECT_EQ(infos[i].schemes.find("file"), std::string::npos) << infos[i].schemes;
+        EXPECT_EQ(infos[i].apiVersion, HIPDNN_CACHE_API_VERSION);
+    }
+
+    EXPECT_EQ(manager.open("testmem://fail-bucket?open_fail=1", true), nullptr);
+    EXPECT_EQ(manager.open("testmem://bad-v0?bad_table=version0", true), nullptr);
+    EXPECT_EQ(manager.open("testmem://bad-short?bad_table=short", true), nullptr);
+    EXPECT_EQ(manager.open("testmem://bad-get?bad_table=null_get", true), nullptr);
+    EXPECT_EQ(manager.open("testmem://bad-rel?bad_table=null_release", true), nullptr);
+}
+
+TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
+{
+    const ScopedEnvironmentVariableSetter pluginEnv("HIPDNN_CACHE_PLUGIN_DIR",
+                                                    fixturePluginDir().u8string());
+    // Trigger plugin load while log level is OFF.
+    (void)CacheStorePluginManager::defaultInstance().getBackendInfos();
+
+    // Raise global log level and verify HIPDNN_PLUGIN_LOG_INFO inside hipdnnCachePluginOpen fires.
+    int callbackToken = 0;
+    hipdnnSeverity_t originalLevel = HIPDNN_SEV_OFF;
+    ASSERT_EQ(logging::getGlobalLogLevel(originalLevel), HIPDNN_STATUS_SUCCESS);
+    const auto recorder
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto cb
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::getIsolatedUserRecordingCallback();
+    ASSERT_EQ(
+        logging::setUserLogCallback(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &callbackToken),
+        HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(logging::setGlobalLogLevel(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+    struct RestoreLogGuard
+    {
+        hipdnnUserLogCallback_t callback;
+        void* token;
+        hipdnnSeverity_t saved;
+        ~RestoreLogGuard()
+        {
+            (void)logging::setUserLogCallback(
+                callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, token);
+            (void)logging::setGlobalLogLevel(saved);
+        }
+    } restore{cb, &callbackToken, originalLevel};
+
+    auto store = CacheStorePluginManager::defaultInstance().open("testmem://loglevel-check", true);
+    ASSERT_NE(store, nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "opening fixture cache store"))
+        << recorder.getRecordedLogsAsString();
+}
 } // namespace
 } // namespace hipdnn_backend::cache

@@ -384,3 +384,22 @@ TEST_F(TestPluginCache, InstalledTableIsACopy)
     EXPECT_EQ(_fake.getCalls, 1);
     EXPECT_EQ(other.getCalls, 0);
 }
+
+TEST_F(TestPluginCache, EntrySurvivesRepeatedTableReplacementsAndTrivialStoreTeardown)
+{
+    static_assert(std::is_trivially_destructible_v<plugin_cache::detail::CacheCallbacksStore>);
+    install();
+    _fake.getStatus = HIPDNN_PLUGIN_CACHE_HIT;
+    auto entry = plugin_cache::get("code", 1, K_KEY);
+    ASSERT_TRUE(entry.has_value());
+
+    FakeCache replacement;
+    for(int i = 0; i < 16; ++i)
+    {
+        const auto next = tableFor(replacement);
+        ASSERT_EQ(plugin_cache::detail::setCacheCallbacks(&next), HIPDNN_PLUGIN_STATUS_SUCCESS);
+    }
+    entry.reset();
+    EXPECT_EQ(_fake.releaseCount, 1);
+    EXPECT_EQ(replacement.releaseCount, 0);
+}

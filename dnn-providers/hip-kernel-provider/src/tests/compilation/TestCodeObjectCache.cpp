@@ -160,15 +160,23 @@ TEST(TestEmbedsPerCompilePath, DetectsDebugAndSaveTempsOptionsOrEnvironment)
     EXPECT_FALSE(embedsPerCompilePath({"-fno-gpu-rdc", "--offload-arch=gfx942"}));
     EXPECT_FALSE(embedsPerCompilePath({"-fno-debug-info-for-profiling", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-g", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-gmlt", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"--gpu-debug", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-ggdb", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-gline-tables-only", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-fdebug-info-for-profiling", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"--gpu-rdc", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-fgpu-rdc", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-save-temps=obj", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"--save-temps", "--offload-arch=gfx942"}));
     {
         const ScopedEnvironmentVariableSetter hiprtcDebug("HIPRTC_COMPILE_OPTIONS_APPEND",
                                                           "-O2 -g");
+        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
+    }
+    {
+        const ScopedEnvironmentVariableSetter comgrDriver("AMD_COMGR_DRIVER_OPTIONS_APPEND",
+                                                          "--save-temps");
         EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
     }
     {
@@ -568,9 +576,31 @@ TEST_F(TestCodeObjectCache, UnknownProgramThrowsAndStoresNothing)
     EXPECT_TRUE(backend.puts.empty());
 }
 
+TEST_F(TestCodeObjectCache, LoadProgramBypassesCacheOnDebugFlagsOrMissingOffloadArch)
+{
+    backend.install();
+    backend.store(K_KEY, asBytes(K_CACHED));
+
+    EXPECT_THROW(loadProgram("vector_add.cpp",
+                             {"-g", "--offload-arch=gfx942", "--definitely-invalid-hiprtc-flag"}),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_EQ(backend.gets, 0);
+    EXPECT_TRUE(backend.puts.empty());
+
+    EXPECT_THROW(loadProgram("vector_add.cpp", {"-O3", "--definitely-invalid-hiprtc-flag"}),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_EQ(backend.gets, 0);
+    EXPECT_TRUE(backend.puts.empty());
+}
+
+// Instantiated with `Standard` so hip_kernel_provider_tests_quick_suite stays host-only.
+class TestGpuCodeObjectCache : public TestCodeObjectCache, public ::testing::WithParamInterface<int>
+{
+};
+
 // The production path end to end: a real compile is stored, and a second load of the same
 // program is served from the cache and runs.
-TEST_F(TestCodeObjectCache, RealProgramRoundTripsThroughTheCache)
+TEST_P(TestGpuCodeObjectCache, RealProgramRoundTripsThroughTheCache)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -598,5 +628,6 @@ TEST_F(TestCodeObjectCache, RealProgramRoundTripsThroughTheCache)
     EXPECT_EQ(d.compiles, 1U);
 }
 
+INSTANTIATE_TEST_SUITE_P(Standard, TestGpuCodeObjectCache, ::testing::Values(0));
 } // namespace
 } // namespace hip_kernel_provider::compilation

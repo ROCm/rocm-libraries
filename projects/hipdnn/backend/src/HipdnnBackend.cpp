@@ -1438,9 +1438,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheConfig_ext(hipdnnCacheConfig_
             throwIfNull(effectiveStoreUrlLen);
         }
 
-        const auto info = hipdnn_backend::cache::UnifiedCache::instance().info();
+        const auto info = hipdnn_backend::cache::UnifiedCache::instance().info(false);
         if(config != nullptr)
         {
+            config->structSize = sizeof(hipdnnCacheConfig_ext_t);
             config->persistenceDisabled = info.persistenceDisabled ? 1 : 0;
             config->storeUrl = nullptr;
             config->maxSizeBytes = info.maxBytes;

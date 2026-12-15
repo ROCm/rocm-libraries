@@ -10,6 +10,7 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <hipdnn_data_sdk/logging/CallbackTypes.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,8 @@ public:
     /// Process-wide singleton that resolves paths from the environment (`HIPDNN_CACHE_PLUGIN_DIR`
     /// or `hipdnn_plugins/cache/`) and keeps loaded plugin libraries alive for the process.
     static CacheStorePluginManager& defaultInstance();
+    /// Propagates global log-level updates to all loaded cache-store plugins.
+    static void setPluginLogLevel(hipdnnSeverity_t level);
 
     /// Constructs an isolated manager over @p searchPaths, for unit tests. Loaded `SharedLibrary`
     /// handles remain process-lifetime in an internal pool so plugins are never unloaded early.

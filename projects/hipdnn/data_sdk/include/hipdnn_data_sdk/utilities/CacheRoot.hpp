@@ -30,7 +30,7 @@ namespace hipdnn_data_sdk::utilities
 /// silently disabling the cache.
 inline bool cacheDisabledByEnv()
 {
-    const std::string normalized = toLower(trim(getEnv("HIPDNN_DISABLE_CACHE")));
+    const std::string normalized = toLower(trim(getSecureEnv("HIPDNN_DISABLE_CACHE")));
     return normalized == "1" || normalized == "true" || normalized == "on" || normalized == "yes"
            || normalized == "enable" || normalized == "enabled";
 }
@@ -97,11 +97,20 @@ inline bool startsWithUserProfileToken(const std::wstring& path)
 } // namespace detail
 #endif
 
-/// Expands a UTF-8 cache root path string (`~` on POSIX; `~` or `%USERPROFILE%` on Windows)
-/// without creating anything. Returns an empty path if @p utf8Path is empty or still starts with
-/// an unexpanded home token (`~user`, or unset `HOME`/`USERPROFILE`), so callers never create a
-/// literal `~` directory in the working directory. Never throws.
-inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
+/// The cache root as configured, before anything is created.
+struct ResolvedCacheRoot
+{
+    /// The root, or empty if caching is disabled or the root cannot be resolved.
+    std::filesystem::path path;
+    /// True if the root came from `HIPDNN_CACHE_DIR` rather than the built-in default.
+    bool fromEnv = false;
+};
+
+namespace detail
+{
+
+inline std::filesystem::path expandCacheRootPathImpl(std::string_view utf8Path,
+                                                     bool secureExecution)
 {
     try
     {
@@ -112,14 +121,23 @@ inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
 #if defined(_WIN32)
         const std::wstring rawWide
             = std::filesystem::u8path(utf8Path.begin(), utf8Path.end()).wstring();
+        if(secureExecution
+           && (!rawWide.empty()
+               && (rawWide.front() == L'~' || startsWithUserProfileToken(rawWide))))
+        {
+            return {};
+        }
         std::wstring expanded = expandUserW(rawWide);
-        if(expanded.empty() || expanded.front() == L'~'
-           || detail::startsWithUserProfileToken(expanded))
+        if(expanded.empty() || expanded.front() == L'~' || startsWithUserProfileToken(expanded))
         {
             return {};
         }
         return {std::move(expanded)};
 #else
+        if(secureExecution && utf8Path.front() == '~')
+        {
+            return {};
+        }
         std::string expanded = expandUser(std::string(utf8Path));
         if(expanded.empty() || expanded.front() == '~')
         {
@@ -134,39 +152,11 @@ inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
     }
 }
 
-/// The cache root as configured, before anything is created.
-struct ResolvedCacheRoot
+inline ResolvedCacheRoot resolveCacheRootImpl(bool secureExecution)
 {
-    /// The root, or empty if caching is disabled or the root cannot be resolved.
-    std::filesystem::path path;
-    /// True if the root came from `HIPDNN_CACHE_DIR` rather than the built-in default.
-    bool fromEnv = false;
-};
-
-/// Resolves hipDNN's shared on-disk cache root without creating anything.
-///
-/// `HIPDNN_DISABLE_CACHE` is checked first: if set to a truthy value, this returns an
-/// empty path unconditionally -- see cacheDisabledByEnv(). Otherwise, resolution order is:
-/// `HIPDNN_CACHE_DIR` if set to a non-empty value, otherwise a CMake-baked per-platform
-/// default (`~/.cache/hipdnn/` on Linux, `%USERPROFILE%\.hipdnn\cache\` on Windows),
-/// passed through expandUser() so a leading `~`/`%USERPROFILE%` follows $HOME at run
-/// time. `HIPDNN_CACHE_DIR` is read with getSecureEnv(): a cache can hold code that runs on
-/// the GPU, so a setuid process ignores it (RFC 0026 §9.3).
-///
-/// On Windows this is composed entirely in UTF-16 (getSecureEnvW()/expandUserW()), never
-/// through the narrow getEnv()/expandUser(): GetEnvironmentVariableA transcodes the
-/// natively-UTF-16 environment through the process ANSI code page, while
-/// std::filesystem::path's narrow constructor is interpreted as UTF-8 by MSVC's
-/// implementation. Those two encodings disagree for any non-ASCII byte -- e.g. a
-/// non-ASCII account name in `%USERPROFILE%` -- which would otherwise corrupt the path
-/// and fail `create_directories` silently, defeating the CreateFileW the design
-/// (LineStore.hpp) chose specifically to support such paths.
-///
-/// Never throws. Reading a cache must create nothing (RFC 0026 contract rule C3), so readers
-/// use this and create the root only when they first write.
-inline ResolvedCacheRoot resolveCacheRoot()
-{
-    if(cacheDisabledByEnv())
+    // Under secure execution (Linux AT_SECURE), neither HIPDNN_CACHE_DIR nor the invoker's
+    // HOME/USERPROFILE may steer hipDNN's on-disk cache root or privileged directory creation.
+    if(secureExecution || cacheDisabledByEnv())
     {
         return {};
     }
@@ -184,17 +174,12 @@ inline ResolvedCacheRoot resolveCacheRoot()
     }
 
     const std::wstring expanded = expandUserW(rawPath);
-    // expandUserW() returns its input unchanged when USERPROFILE is unset, and for a '~' not
-    // followed by a separator (`~user`), so a surviving leading '~' or '%userprofile%' is a
-    // home directory that cannot be resolved, not a request for a directory with that literal
-    // name. Creating it would silently make the cache per-working-directory. Empty is what
-    // every caller already treats as "no disk cache".
-    if(expanded.empty() || expanded.front() == L'~' || detail::startsWithUserProfileToken(expanded))
+    if(expanded.empty() || expanded.front() == L'~' || startsWithUserProfileToken(expanded))
     {
-        detail::warnUnexpandedCacheRoot(detail::pathForDiagnostic(std::filesystem::path(rawPath)),
-                                        fromEnv,
-                                        "USERPROFILE",
-                                        !getEnvW(L"USERPROFILE").empty());
+        warnUnexpandedCacheRoot(pathForDiagnostic(std::filesystem::path(rawPath)),
+                                fromEnv,
+                                "USERPROFILE",
+                                !getEnvW(L"USERPROFILE").empty());
         return {{}, fromEnv};
     }
 
@@ -208,18 +193,42 @@ inline ResolvedCacheRoot resolveCacheRoot()
     }
 
     const std::string expanded = expandUser(rawPath);
-    // expandUser() returns its input unchanged when HOME is unset, and for a '~' not followed by
-    // '/' (`~user`), so a surviving leading '~' is a home directory that cannot be resolved, not a
-    // request for a directory named "~". Creating it would silently make the cache
-    // per-working-directory. Empty is what every caller already treats as "no disk cache".
     if(expanded.empty() || expanded.front() == '~')
     {
-        detail::warnUnexpandedCacheRoot(rawPath, fromEnv, "HOME", !getEnv("HOME").empty());
+        warnUnexpandedCacheRoot(rawPath, fromEnv, "HOME", !getEnv("HOME").empty());
         return {{}, fromEnv};
     }
 
     return {std::filesystem::path(expanded), fromEnv};
 #endif
+}
+
+} // namespace detail
+
+/// Expands a UTF-8 cache root path string (`~` on POSIX; `~` or `%USERPROFILE%` on Windows)
+/// without creating anything. Returns an empty path if @p utf8Path is empty, starts with a home
+/// token under secure execution (`AT_SECURE`), or still starts with an unexpanded home token
+/// (`~user`, or unset `HOME`/`USERPROFILE`), so callers never create a literal `~` directory or
+/// trust an invoker's `HOME` under elevated privileges. Never throws.
+inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
+{
+    return detail::expandCacheRootPathImpl(utf8Path, isSecureExecution());
+}
+
+/// Resolves hipDNN's shared on-disk cache root without creating anything.
+///
+/// Under secure execution (`isSecureExecution()`, e.g. Linux `AT_SECURE`) or when
+/// `HIPDNN_DISABLE_CACHE` is truthy, returns an empty path so the invoking user's environment
+/// (`HIPDNN_CACHE_DIR` or `HOME`) never chooses an on-disk cache root. Otherwise, resolution
+/// order is `HIPDNN_CACHE_DIR` if non-empty, else the CMake-baked per-platform default
+/// (`~/.cache/hipdnn/` on Linux, `%USERPROFILE%\.hipdnn\cache\` on Windows) expanded against
+/// `HOME`/`USERPROFILE`.
+///
+/// Never throws. Reading a cache must create nothing (RFC 0026 contract rule C3), so readers
+/// use this and create the root only when they first write.
+inline ResolvedCacheRoot resolveCacheRoot()
+{
+    return detail::resolveCacheRootImpl(isSecureExecution());
 }
 
 /// Resolves and ensures the existence of hipDNN's shared on-disk cache root directory.

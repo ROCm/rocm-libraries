@@ -40,29 +40,40 @@ bool BackoffCacheStore::admit()
 
 StoreStatus BackoffCacheStore::record(StoreStatus status)
 {
-    std::string message;
+    uint32_t trippedFailures = 0;
+    int64_t backoffMs = 0;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
+        if(status == StoreStatus::READ_ONLY || status == StoreStatus::UNSUPPORTED)
+        {
+            return status;
+        }
         if(status != StoreStatus::TIMEOUT && status != StoreStatus::FAILED)
         {
             _failures = 0;
             _nextBackoff = _options.firstBackoff;
             return status;
         }
+        const auto current = _options.now();
+        if(current < _skipUntil)
+        {
+            return status;
+        }
         if(++_failures < _options.failuresToBackOff)
         {
             return status;
         }
-        _skipUntil = _options.now() + _nextBackoff;
-        message = _inner->describe() + ": " + std::to_string(_failures)
-                  + " calls in a row timed out or failed; skipping it for "
-                  + std::to_string(_nextBackoff.count()) + " ms";
+        _skipUntil = current + _nextBackoff;
+        trippedFailures = _failures;
+        backoffMs = _nextBackoff.count();
         _failures = 0;
         _nextBackoff = std::min(_nextBackoff * 2, _options.maxBackoff);
     }
     if(_options.log)
     {
-        _options.log(message);
+        _options.log(_inner->describe() + ": " + std::to_string(trippedFailures)
+                     + " calls in a row timed out or failed; skipping it for "
+                     + std::to_string(backoffMs) + " ms");
     }
     return status;
 }

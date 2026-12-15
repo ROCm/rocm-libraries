@@ -967,14 +967,37 @@ TEST_F(TestFileCacheStore, RefusedClearTurnsStoreReadOnly)
     {
         GTEST_SKIP() << "root ignores directory permissions";
     }
-    FileCacheStore store(options());
-    const auto address = makeAddress(CODE_NAMESPACE, "entry");
-    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
-    setTreeMode(_root / "rotating", 0500);
+    {
+        FileCacheStore store(options());
+        const auto address = makeAddress(CODE_NAMESPACE, "entry");
+        ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+        setTreeMode(_root / "rotating", 0500);
 
-    EXPECT_EQ(store.clear(), StoreStatus::READ_ONLY);
-    setTreeMode(_root / "rotating", 0700);
-    EXPECT_FALSE(store.capabilities().writable);
+        EXPECT_EQ(store.clear(), StoreStatus::READ_ONLY);
+        setTreeMode(_root / "rotating", 0700);
+        EXPECT_FALSE(store.capabilities().writable);
+    }
+    {
+        FileCacheStore shardLocked(options());
+        const auto address = makeAddress(CODE_NAMESPACE, "shard_entry");
+        ASSERT_EQ(shardLocked.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+        const auto shard = shardLocked.entryPath(address).parent_path();
+        ASSERT_EQ(::chmod(shard.c_str(), 0500), 0);
+
+        EXPECT_EQ(shardLocked.clear(), StoreStatus::READ_ONLY);
+        ASSERT_EQ(::chmod(shard.c_str(), 0700), 0);
+        EXPECT_FALSE(shardLocked.capabilities().writable);
+    }
+    {
+        FileCacheStore rootLocked(options());
+        const auto address = makeAddress(RECORD_NAMESPACE, "pinned_entry", true);
+        ASSERT_EQ(rootLocked.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+        ASSERT_EQ(::chmod(_root.c_str(), 0500), 0);
+
+        EXPECT_EQ(rootLocked.clear(), StoreStatus::READ_ONLY);
+        ASSERT_EQ(::chmod(_root.c_str(), 0700), 0);
+        EXPECT_FALSE(rootLocked.capabilities().writable);
+    }
 }
 
 TEST_F(TestFileCacheStore, GetOnReadOnlyRootReadsAndCreatesNothing)
@@ -1484,7 +1507,7 @@ TEST_F(TestFileCacheStore, ConcurrentWritersLeaveWholeValues)
     size_t reads = 0;
     size_t badReads = 0;
     std::vector<uint8_t> out;
-    while(writers.poll() > 0 && std::chrono::steady_clock::now() < deadline)
+    do
     {
         const auto status = reader.get(address, out);
         ++reads;
@@ -1493,7 +1516,7 @@ TEST_F(TestFileCacheStore, ConcurrentWritersLeaveWholeValues)
         {
             ++badReads;
         }
-    }
+    } while(writers.poll() > 0 && std::chrono::steady_clock::now() < deadline);
     const bool timedOut = writers.poll() > 0;
     writers.killAndReap();
 

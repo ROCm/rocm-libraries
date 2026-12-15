@@ -4,6 +4,7 @@
 #pragma once
 
 #include <hipdnn_plugin_sdk/PluginApi.h>
+#include <hipdnn_plugin_sdk/cache_api_version.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -14,13 +15,15 @@
  *
  * A cache-store plugin supplies a shared or networked backing store (such as PostgreSQL, Redis,
  * S3, or a framework artifact service) without rebuilding hipDNN. Plugins live in
- * `hipdnn_plugins/cache/` or `HIPDNN_CACHE_PLUGIN_DIR` (ignored under secure execution) and stay
- * loaded for the life of the process.
+ * `hipdnn_plugins/cache/` or the `;`-separated directories/library paths in
+ * `HIPDNN_CACHE_PLUGIN_DIR` (ignored under secure execution) and stay loaded for the life of the
+ * process.
  *
  * Every cache-store plugin implements the base `PluginApi.h` exports with
- * `hipdnnPluginGetType()` returning `HIPDNN_PLUGIN_TYPE_CACHE`, plus
- * `hipdnnCachePluginGetSchemes()` and `hipdnnCachePluginOpen()`.
- *
+ * `hipdnnPluginGetType()` returning `HIPDNN_PLUGIN_TYPE_CACHE` and `hipdnnPluginGetApiVersion()`
+ * returning `HIPDNN_CACHE_API_VERSION` (rejected at load time on a major-version mismatch with
+ * `HIPDNN_CACHE_API_VERSION_MAJOR`), plus `hipdnnCachePluginGetSchemes()` and
+ * `hipdnnCachePluginOpen()`.
  * Entries are opaque framed bytes under `(namespace, digest)`. The hipDNN core frames, hashes,
  * and verifies every entry before use, so a store never interprets keys or payloads.
  *
@@ -123,8 +126,10 @@ typedef struct
 {
     uint64_t max_bytes; ///< Maximum combined bytes (rotating + pinned).
     uint64_t max_entries; ///< Maximum combined entry count (rotating + pinned).
-    uint64_t pinned_max_bytes; ///< Pinned byte reserve protected from eviction.
-    uint64_t pinned_max_entries; ///< Pinned entry reserve protected from eviction.
+    uint64_t
+        pinned_max_bytes; ///< Pinned byte budget protected from eviction; excess pinned entries are evicted oldest-first.
+    uint64_t
+        pinned_max_entries; ///< Pinned entry budget protected from eviction; excess pinned entries are evicted oldest-first.
 } hipdnnCacheStorePruneTarget_t;
 
 /**
@@ -169,70 +174,110 @@ typedef int (*hipdnnCacheStoreEnumerateFn_t)(void* enumerate_context, const uint
  * @brief Dispatch table for one opened cache-store instance (RFC 0026 §8.3).
  *
  * On entry to `hipdnnCachePluginOpen()`, `struct_size` holds `sizeof(hipdnnCacheStoreTable_t)` as
- * known to the backend. If `struct_size` is smaller than the plugin's version-1 table, the plugin
- * returns `HIPDNN_PLUGIN_STATUS_BAD_PARAM`. Otherwise the plugin populates fields within that
- * bound and sets `struct_size` to the byte size it populated.
+ * known to the backend. A version-1 plugin checks `table->struct_size >=
+ * HIPDNN_CACHE_STORE_TABLE_V1_SIZE` (returning `HIPDNN_PLUGIN_STATUS_BAD_PARAM` if smaller),
+ * zero-initializes unpopulated version-1 fields to `NULL`/`0`, populates its callbacks, sets
+ * `version = HIPDNN_CACHE_STORE_TABLE_VERSION`, and sets `struct_size =
+ * HIPDNN_CACHE_STORE_TABLE_V1_SIZE` (or the larger vN prefix size it populated when compiled
+ * against a newer minor revision within `HIPDNN_CACHE_API_VERSION_MAJOR`).
  *
- * A read-only store needs only `get` and `release`; `put`, `remove`, `destroy`, and the
- * remaining optional callbacks may be NULL. Every populated callback must be thread-safe and must
- * not throw across the C boundary.
+ * Callback and capability invariants enforced by the backend adapter:
+ * - `get` and `release` are required (`NULL` is rejected on open).
+ * - A writable store (`HIPDNN_CACHE_STORE_CAP_WRITABLE`) MUST provide non-NULL `put` AND `remove`;
+ *   if either is `NULL`, the adapter treats the store as read-only (`capabilities().writable ==
+ *   false`) and refuses `put`, `merge`, `remove`, `prune`, and `clear` with `READ_ONLY`.
+ * - `merge` is invoked only when both `merge != NULL` and `HIPDNN_CACHE_STORE_CAP_ATOMIC_MERGE`
+ *   is set; `enumerate` is invoked only when both `enumerate != NULL` and
+ *   `HIPDNN_CACHE_STORE_CAP_ENUMERABLE` is set.
+ * - `destroy`, `touch`, `usage`, `prune`, `clear`, and `describe` have no capability bit and are
+ *   invoked whenever non-NULL.
+ * - Returning `HIPDNN_CACHE_STORE_READ_ONLY` from any callback permanently latches the store
+ *   instance read-only for the rest of its lifetime (use `HIPDNN_CACHE_STORE_UNSUPPORTED` when an
+ *   optional operation such as `prune` or `clear` is simply not implemented).
+ * - Every populated callback must be thread-safe and must not throw across the C boundary.
  *
  * @since 1.2.0
  */
 typedef struct
 {
-    size_t struct_size; ///< Caller's table size on input; populated byte size on output.
-    uint32_t version; ///< Table version (`HIPDNN_CACHE_STORE_TABLE_VERSION`).
+    size_t
+        struct_size; ///< Caller's table size on input; populated byte size (`>= HIPDNN_CACHE_STORE_TABLE_V1_SIZE`) on output.
+    uint32_t version; ///< Table version (`HIPDNN_CACHE_STORE_TABLE_VERSION`, `>= 1`).
     uint32_t reserved; ///< Reserved; must be set to 0.
     void* user_data; ///< Opaque store instance pointer passed to every callback.
     uint32_t capabilities; ///< Bitmask of `HIPDNN_CACHE_STORE_CAP_*` flags.
     uint32_t reserved_flags; ///< Reserved; must be set to 0.
 
+    /** @brief Required. Reads the framed entry at `address` into `*out` (`data` may be NULL if `size == 0`). */
     hipdnnCacheStoreStatus_t (*get)(void* user_data,
                                     const hipdnnCacheStoreAddress_t* address,
                                     hipdnnCacheStoreValue_t* out);
 
+    /** @brief Required. Releases `release_context` from a prior `get` that returned `HIPDNN_CACHE_STORE_OK`. */
     void (*release)(void* user_data, void* release_context);
 
+    /** @brief Required when `HIPDNN_CACHE_STORE_CAP_WRITABLE` is set. Stores `size` bytes from `data` (`data` may be NULL when `size == 0`). */
     hipdnnCacheStoreStatus_t (*put)(void* user_data,
                                     const hipdnnCacheStoreAddress_t* address,
                                     const void* data,
                                     size_t size,
                                     hipdnnCacheStorePutMode_t mode);
 
+    /** @brief Required when `HIPDNN_CACHE_STORE_CAP_WRITABLE` is set. Removes `address` if present (`OK` or `MISS`). */
     hipdnnCacheStoreStatus_t (*remove)(void* user_data, const hipdnnCacheStoreAddress_t* address);
 
+    /** @brief Optional. Releases `user_data` when the backend closes the store (skipped once process exit has begun). */
     void (*destroy)(void* user_data);
 
+    /** @brief Optional; dispatched only when `HIPDNN_CACHE_STORE_CAP_ATOMIC_MERGE` is set. Atomically reads, resolves via `resolve`, and stores. */
     hipdnnCacheStoreStatus_t (*merge)(void* user_data,
                                       const hipdnnCacheStoreAddress_t* address,
                                       hipdnnCacheStoreMergeResolveFn_t resolve,
                                       void* resolve_context);
 
+    /** @brief Optional. Best-effort recency update for `address` used by LRU eviction. */
     void (*touch)(void* user_data, const hipdnnCacheStoreAddress_t* address);
 
+    /**
+     * @brief Optional; dispatched only when `HIPDNN_CACHE_STORE_CAP_ENUMERABLE` is set.
+     *        `name_space` has length `name_space_size` (not NUL-terminated); each `sink` call
+     *        passes a non-NULL pointer to `HIPDNN_CACHE_PLUGIN_DIGEST_BYTES` digest bytes.
+     */
     hipdnnCacheStoreStatus_t (*enumerate)(void* user_data,
                                           const char* name_space,
                                           size_t name_space_size,
                                           hipdnnCacheStoreEnumerateFn_t sink,
                                           void* enumerate_context);
 
+    /** @brief Optional. Populates `*out` with rotating and pinned byte and entry totals. */
     hipdnnCacheStoreStatus_t (*usage)(void* user_data, hipdnnCacheStoreUsage_t* out);
 
+    /** @brief Optional. Evicts entries oldest-first toward `*target` and populates `*result`. */
     hipdnnCacheStoreStatus_t (*prune)(void* user_data,
                                       const hipdnnCacheStorePruneTarget_t* target,
                                       hipdnnCacheStorePruneResult_t* result);
 
+    /** @brief Optional. Removes every entry in the store. */
     hipdnnCacheStoreStatus_t (*clear)(void* user_data);
 
+    /**
+     * @brief Optional. Returns a NUL-terminated diagnostic label valid across concurrent calls
+     *        until `destroy(user_data)`, or `NULL` / `""` to use the backend's redacted URL label.
+     */
     const char* (*describe)(void* user_data);
 } hipdnnCacheStoreTable_t;
+
+/** @brief Byte size of the version-1 `hipdnnCacheStoreTable_t` layout (up through `describe`). @since 1.2.0 */
+#define HIPDNN_CACHE_STORE_TABLE_V1_SIZE \
+    (offsetof(hipdnnCacheStoreTable_t, describe) + sizeof(const char* (*)(void*)))
 
 /**
  * @brief Reports the URL scheme or `;`-separated scheme aliases served by this plugin.
  *
- * Examples: `"postgresql;postgres"`, `"redis"`. Schemes are matched case-insensitively; if a
- * second plugin claims an already-registered scheme, the backend logs and skips that scheme.
+ * Examples: `"postgresql;postgres"`, `"redis"`. Schemes must match `[a-z][a-z0-9+.-]*` after
+ * ASCII lowercasing and whitespace trimming; the built-in `"file"` scheme is reserved and
+ * silently ignored if listed. If a second plugin claims an already-registered scheme, the backend
+ * logs a warning and skips the duplicate scheme.
  *
  * @param[out] schemes Pointer receiving a NUL-terminated string valid for the plugin's lifetime.
  * @return `HIPDNN_PLUGIN_STATUS_SUCCESS` on success.

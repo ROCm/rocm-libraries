@@ -34,16 +34,15 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginHelpers.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace hipdnn_plugin_sdk::plugin_cache
 {
@@ -66,22 +65,27 @@ static_assert(sizeof(hipdnnPluginCacheCallbacks_t) == K_CACHE_CALLBACKS_V1_SIZE,
 
 /// The installed callback table of this shared object.
 ///
-/// Readers take the current table with one atomic load. Every installed copy is kept until the
-/// shared object unloads, so a CachedEntry still releases through the table that served it
-/// after a later install or a clear.
-class CacheCallbacksStore
+/// Trivially destructible and heap-free: `dlclose` under `HIPDNN_PLUGIN_UNLOAD_EAGER` leaks
+/// nothing under LeakSanitizer, and C++ static teardown registers no destructor so plugin static
+/// destructors running at exit never read freed callback memory. `CachedEntry` copies `release`
+/// and `user_data` by value, so live entries remain independent of later installs or clears.
+class HIPDNN_HIDDEN CacheCallbacksStore
 {
 public:
-    /// Copies @p callbacks and makes the copy current.
-    void install(const hipdnnPluginCacheCallbacks_t& callbacks)
+    /// Copies @p callbacks into inline static storage and makes it current.
+    void install(const hipdnnPluginCacheCallbacks_t& callbacks) noexcept
     {
-        auto copy = std::make_unique<const hipdnnPluginCacheCallbacks_t>(callbacks);
-        const std::lock_guard<std::mutex> lock(_mutex);
-        _retained.push_back(std::move(copy));
-        _current.store(_retained.back().get(), std::memory_order_release);
+        while(_writeLock.exchange(true, std::memory_order_acquire))
+        {
+        }
+        auto& slot = _slots[_nextSlot % K_SLOT_COUNT];
+        ++_nextSlot;
+        slot = callbacks;
+        _current.store(&slot, std::memory_order_release);
+        _writeLock.store(false, std::memory_order_release);
     }
 
-    /// Makes no table current. Copies stay alive for entries that still hold them.
+    /// Makes no table current.
     void clear() noexcept
     {
         _current.store(nullptr, std::memory_order_release);
@@ -94,13 +98,18 @@ public:
     }
 
 private:
-    std::mutex _mutex;
-    std::vector<std::unique_ptr<const hipdnnPluginCacheCallbacks_t>> _retained;
+    static constexpr size_t K_SLOT_COUNT = 8;
+    std::atomic<bool> _writeLock{false};
+    size_t _nextSlot = 0;
+    std::array<hipdnnPluginCacheCallbacks_t, K_SLOT_COUNT> _slots{};
     std::atomic<const hipdnnPluginCacheCallbacks_t*> _current{nullptr};
 };
 
+static_assert(std::is_trivially_destructible_v<CacheCallbacksStore>,
+              "CacheCallbacksStore must stay trivially destructible across plugin static teardown");
+
 /// HIPDNN_HIDDEN gives each shared object its own store, as each plugin gets its own table.
-HIPDNN_HIDDEN inline CacheCallbacksStore& cacheCallbacksStore()
+HIPDNN_HIDDEN inline CacheCallbacksStore& cacheCallbacksStore() noexcept
 {
     static CacheCallbacksStore s_store;
     return s_store;
@@ -111,7 +120,8 @@ HIPDNN_HIDDEN inline CacheCallbacksStore& cacheCallbacksStore()
 /// Rejects a null table, a table smaller than version 1, version 0, and a null `get`,
 /// `release` or `put` with HIPDNN_PLUGIN_STATUS_BAD_PARAM and the last error set; a rejected
 /// table changes nothing. Tests install a fake table through this too.
-inline hipdnnPluginStatus_t setCacheCallbacks(const hipdnnPluginCacheCallbacks_t* callbacks)
+HIPDNN_HIDDEN inline hipdnnPluginStatus_t
+    setCacheCallbacks(const hipdnnPluginCacheCallbacks_t* callbacks)
 {
     return tryCatch([&, apiName = "hipdnnPluginSetCacheCallbacks"]() {
         throwIfNull(callbacks);
@@ -141,14 +151,14 @@ inline hipdnnPluginStatus_t setCacheCallbacks(const hipdnnPluginCacheCallbacks_t
 }
 
 /// Test only: uninstalls the current table, so get() misses and put() is dropped again.
-inline void clearCacheCallbacksForTesting() noexcept
+HIPDNN_HIDDEN inline void clearCacheCallbacksForTesting() noexcept
 {
     cacheCallbacksStore().clear();
 }
 
 /// The suffix as a NUL-terminated string, or nullopt if it holds a NUL, which the C callback
 /// would read as a shorter, different suffix.
-inline std::optional<std::string> terminatedSuffix(std::string_view suffix)
+HIPDNN_HIDDEN inline std::optional<std::string> terminatedSuffix(std::string_view suffix)
 {
     if(suffix.find('\0') != std::string_view::npos)
     {
@@ -156,14 +166,13 @@ inline std::optional<std::string> terminatedSuffix(std::string_view suffix)
     }
     return std::string(suffix);
 }
-
 } // namespace detail
 
 /**
  * @brief A value read from the cache. Move-only; releases the backend's bytes exactly once,
  *        when the last owner is destroyed or assigned over.
  */
-class CachedEntry
+class HIPDNN_HIDDEN CachedEntry
 {
 public:
     CachedEntry(const CachedEntry&) = delete;
@@ -171,7 +180,8 @@ public:
 
     /** @brief Takes over @p other's bytes; @p other no longer releases them. */
     CachedEntry(CachedEntry&& other) noexcept
-        : _callbacks(std::exchange(other._callbacks, nullptr))
+        : _release(std::exchange(other._release, nullptr))
+        , _userData(std::exchange(other._userData, nullptr))
         , _value(other._value)
         , _negative(other._negative)
     {
@@ -183,7 +193,8 @@ public:
         if(this != &other)
         {
             release();
-            _callbacks = std::exchange(other._callbacks, nullptr);
+            _release = std::exchange(other._release, nullptr);
+            _userData = std::exchange(other._userData, nullptr);
             _value = other._value;
             _negative = other._negative;
         }
@@ -207,7 +218,7 @@ public:
     /** @brief The value's bytes, valid while this entry lives. Empty after a move. */
     ConstBytes bytes() const noexcept
     {
-        if(_callbacks == nullptr)
+        if(_release == nullptr)
         {
             return {};
         }
@@ -215,13 +226,14 @@ public:
     }
 
 private:
-    friend std::optional<CachedEntry>
+    friend HIPDNN_HIDDEN std::optional<CachedEntry>
         get(std::string_view suffix, uint32_t schema, ConstBytes key) noexcept;
 
-    CachedEntry(const hipdnnPluginCacheCallbacks_t* callbacks,
+    CachedEntry(const hipdnnPluginCacheCallbacks_t& callbacks,
                 const hipdnnPluginCacheValue_t& value,
                 bool isNegative) noexcept
-        : _callbacks(callbacks)
+        : _release(callbacks.release)
+        , _userData(callbacks.user_data)
         , _value(value)
         , _negative(isNegative)
     {
@@ -229,22 +241,24 @@ private:
 
     void release() noexcept
     {
-        if(_callbacks != nullptr)
+        if(_release != nullptr)
         {
-            _callbacks->release(_callbacks->user_data, _value.release_context);
-            _callbacks = nullptr;
+            _release(_userData, _value.release_context);
+            _release = nullptr;
+            _userData = nullptr;
         }
     }
 
-    const hipdnnPluginCacheCallbacks_t* _callbacks;
-    hipdnnPluginCacheValue_t _value;
-    bool _negative;
+    void (*_release)(void*, void*) = nullptr;
+    void* _userData = nullptr;
+    hipdnnPluginCacheValue_t _value{};
+    bool _negative = false;
 };
 
 /**
  * @brief True once the backend has installed its cache callbacks in this plugin.
  */
-inline bool available() noexcept
+HIPDNN_HIDDEN inline bool available() noexcept
 {
     return detail::cacheCallbacksStore().current() != nullptr;
 }
@@ -260,7 +274,7 @@ inline bool available() noexcept
  * @return The entry on a hit or a negative hit; nullopt on a miss, an error, or when no
  *         callbacks are installed. Never throws.
  */
-inline std::optional<CachedEntry>
+HIPDNN_HIDDEN inline std::optional<CachedEntry>
     get(std::string_view suffix, uint32_t schema, ConstBytes key) noexcept
 {
     const auto* callbacks = detail::cacheCallbacksStore().current();
@@ -275,21 +289,22 @@ inline std::optional<CachedEntry>
         {
             return std::nullopt;
         }
+        const auto snapshot = *callbacks;
         hipdnnPluginCacheValue_t value{nullptr, 0, nullptr};
-        const auto status = callbacks->get(callbacks->user_data,
-                                           callbacks->process_scope,
-                                           terminated->c_str(),
-                                           schema,
-                                           key.data,
-                                           key.size,
-                                           &value);
+        const auto status = snapshot.get(snapshot.user_data,
+                                         snapshot.process_scope,
+                                         terminated->c_str(),
+                                         schema,
+                                         key.data,
+                                         key.size,
+                                         &value);
         if(status == HIPDNN_PLUGIN_CACHE_HIT)
         {
-            return CachedEntry(callbacks, value, false);
+            return CachedEntry(snapshot, value, false);
         }
         if(status == HIPDNN_PLUGIN_CACHE_HIT_NEGATIVE)
         {
-            return CachedEntry(callbacks, value, true);
+            return CachedEntry(snapshot, value, true);
         }
         return std::nullopt;
     }
@@ -315,11 +330,11 @@ inline std::optional<CachedEntry>
  * @return True if the backend stored the value or kept an existing one; false if it dropped
  *         the write or no callbacks are installed. Never throws.
  */
-inline bool put(std::string_view suffix,
-                uint32_t schema,
-                ConstBytes key,
-                ConstBytes value,
-                uint32_t flags = 0U) noexcept
+HIPDNN_HIDDEN inline bool put(std::string_view suffix,
+                              uint32_t schema,
+                              ConstBytes key,
+                              ConstBytes value,
+                              uint32_t flags = 0U) noexcept
 {
     const auto* callbacks = detail::cacheCallbacksStore().current();
     if(callbacks == nullptr)
@@ -333,15 +348,16 @@ inline bool put(std::string_view suffix,
         {
             return false;
         }
-        const auto status = callbacks->put(callbacks->user_data,
-                                           callbacks->process_scope,
-                                           terminated->c_str(),
-                                           schema,
-                                           key.data,
-                                           key.size,
-                                           value.data,
-                                           value.size,
-                                           flags);
+        const auto snapshot = *callbacks;
+        const auto status = snapshot.put(snapshot.user_data,
+                                         snapshot.process_scope,
+                                         terminated->c_str(),
+                                         schema,
+                                         key.data,
+                                         key.size,
+                                         value.data,
+                                         value.size,
+                                         flags);
         return status == HIPDNN_PLUGIN_CACHE_HIT;
     }
     catch(...)

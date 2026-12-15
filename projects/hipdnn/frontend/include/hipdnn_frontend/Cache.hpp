@@ -23,6 +23,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -130,6 +131,17 @@ inline std::vector<std::string> splitCacheSchemes(std::string_view text)
     return out;
 }
 
+inline Error formatCacheBackendFailure(const std::shared_ptr<IHipdnnBackend>& backend,
+                                       hipdnnStatus_t status,
+                                       std::string_view prefix)
+{
+    std::array<char, 1024> backendErrMsg{};
+    backend->getLastErrorString(backendErrMsg.data(), backendErrMsg.size());
+    const char* detail
+        = backendErrMsg[0] != '\0' ? backendErrMsg.data() : backend->getErrorString(status);
+    return {ErrorCode::HIPDNN_BACKEND_ERROR, std::string{prefix} + " Backend error: " + detail};
+}
+
 } // namespace detail
 
 /**
@@ -146,10 +158,9 @@ inline std::pair<std::vector<CacheBackendInfo>, Error> getAvailableCacheBackends
     auto status = backend->getCacheBackendCountExt(&count);
     if(status != HIPDNN_STATUS_SUCCESS)
     {
-        return {
-            {},
-            {ErrorCode::HIPDNN_BACKEND_ERROR,
-             std::string{"Failed to get cache backend count: "} + backend->getErrorString(status)}};
+        return {{},
+                detail::formatCacheBackendFailure(
+                    backend, status, "Failed to get cache backend count.")};
     }
 
     std::vector<CacheBackendInfo> infos;
@@ -176,9 +187,11 @@ inline std::pair<std::vector<CacheBackendInfo>, Error> getAvailableCacheBackends
         if(status != HIPDNN_STATUS_SUCCESS)
         {
             return {{},
-                    {ErrorCode::HIPDNN_BACKEND_ERROR,
-                     "Failed to query cache backend info sizes for index " + std::to_string(i)
-                         + ": " + backend->getErrorString(status)}};
+                    detail::formatCacheBackendFailure(
+                        backend,
+                        status,
+                        "Failed to query cache backend info sizes for index " + std::to_string(i)
+                            + ".")};
         }
 
         std::vector<char> schemesBuf(std::max<size_t>(schemesLen, 1));
@@ -198,10 +211,12 @@ inline std::pair<std::vector<CacheBackendInfo>, Error> getAvailableCacheBackends
                                                  &isBuiltIn);
         if(status != HIPDNN_STATUS_SUCCESS)
         {
-            return {{},
-                    {ErrorCode::HIPDNN_BACKEND_ERROR,
-                     "Failed to retrieve cache backend info for index " + std::to_string(i) + ": "
-                         + backend->getErrorString(status)}};
+            return {
+                {},
+                detail::formatCacheBackendFailure(backend,
+                                                  status,
+                                                  "Failed to retrieve cache backend info for index "
+                                                      + std::to_string(i) + ".")};
         }
 
         CacheBackendInfo info;
@@ -273,9 +288,8 @@ inline std::pair<EffectiveCacheConfig, Error> getCacheConfig()
     if(status != HIPDNN_STATUS_SUCCESS)
     {
         return {{},
-                {ErrorCode::HIPDNN_BACKEND_ERROR,
-                 std::string{"Failed to query cache configuration sizes: "}
-                     + backend->getErrorString(status)}};
+                detail::formatCacheBackendFailure(
+                    backend, status, "Failed to query cache configuration sizes.")};
     }
 
     std::vector<char> schemeBuf(std::max<size_t>(schemeLen, 1));
@@ -286,9 +300,8 @@ inline std::pair<EffectiveCacheConfig, Error> getCacheConfig()
     if(status != HIPDNN_STATUS_SUCCESS)
     {
         return {{},
-                {ErrorCode::HIPDNN_BACKEND_ERROR,
-                 std::string{"Failed to retrieve cache configuration: "}
-                     + backend->getErrorString(status)}};
+                detail::formatCacheBackendFailure(
+                    backend, status, "Failed to retrieve cache configuration.")};
     }
 
     EffectiveCacheConfig out;

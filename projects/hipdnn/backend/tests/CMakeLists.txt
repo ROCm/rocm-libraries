@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 
 add_executable(
     hipdnn_backend_tests
+    cache/MemoryCacheStore.cpp
     cache/TestBackoffCacheStore.cpp
     cache/TestCacheConfig.cpp
     cache/TestCachePlacement.cpp
@@ -153,6 +154,7 @@ add_executable(
     TestVersion.cpp
     utilities/TestEngineOrdering.cpp
 )
+target_include_directories(hipdnn_backend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(
     hipdnn_backend_tests
@@ -204,7 +206,11 @@ target_compile_definitions(
 add_executable(hipdnn_cache_store_helper_test cache/CacheStoreHelper.cpp)
 target_link_libraries(hipdnn_cache_store_helper_test Threads::Threads hipdnn_backend_private)
 target_compile_definitions(hipdnn_cache_store_helper_test PRIVATE HIPDNN_BACKEND_COMPILATION)
-target_compile_options(hipdnn_cache_store_helper_test PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+target_compile_options(
+    hipdnn_cache_store_helper_test PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS}
+                                           ${HIPDNN_NO_RTTI_OPTIONS}
+)
+clang_tidy_check(hipdnn_cache_store_helper_test)
 set_target_properties(
     hipdnn_cache_store_helper_test
     PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
@@ -361,10 +367,18 @@ foreach(_cs_fixture ${TEST_CACHE_STORE_PLUGIN_NAME} ${TEST_CACHE_STORE_DUPLICATE
     set(_cs_output_dir "${HIPDNN_TEST_PLUGIN_DIR}/cache_store_fixture")
     set(_cs_install_dir "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/cache_store_fixture")
 
-    add_library(${_cs_fixture} SHARED plugins/cache_store_fixture/CacheStoreFixturePlugin.cpp)
+    add_library(
+        ${_cs_fixture} SHARED plugins/cache_store_fixture/CacheStoreFixturePlugin.cpp
+                              cache/MemoryCacheStore.cpp
+    )
+    target_include_directories(${_cs_fixture} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+                                                      ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    )
     target_link_libraries(${_cs_fixture} PRIVATE hipdnn_data_sdk hipdnn_plugin_sdk)
     set_target_properties(${_cs_fixture} PROPERTIES CXX_VISIBILITY_PRESET hidden)
-    target_compile_options(${_cs_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+    target_compile_options(
+        ${_cs_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS} ${HIPDNN_NO_RTTI_OPTIONS}
+    )
     target_compile_definitions(${_cs_fixture} PRIVATE HIPDNN_COMPONENT_NAME="cacheStoreFixture")
     clang_tidy_check(${_cs_fixture})
     add_dependencies(hipdnn_backend_tests ${_cs_fixture})

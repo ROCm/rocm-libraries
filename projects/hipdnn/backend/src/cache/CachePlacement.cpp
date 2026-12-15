@@ -3,7 +3,9 @@
 
 #include "CachePlacement.hpp"
 
+#include "FileOps.hpp"
 #include <array>
+#include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <system_error>
 #include <utility>
 
@@ -129,9 +131,10 @@ const char* toString(DirectoryState state)
 DirectoryState checkDirectory(const std::filesystem::path& path, bool allowSymlink)
 {
     const auto leaf = detail::leafOf(path);
+    const auto fsLeaf = file_ops::filesystemPath(leaf);
     std::error_code error;
-    const auto status = allowSymlink ? std::filesystem::status(leaf, error)
-                                     : std::filesystem::symlink_status(leaf, error);
+    const auto status = allowSymlink ? std::filesystem::status(fsLeaf, error)
+                                     : std::filesystem::symlink_status(fsLeaf, error);
     switch(status.type())
     {
     case std::filesystem::file_type::directory:
@@ -154,14 +157,15 @@ DirectoryState createCacheDirectory(const std::filesystem::path& path, bool allo
     if(!parent.empty())
     {
         // A failure here shows up as the leaf's state below.
-        std::filesystem::create_directories(parent, ignored);
+        std::filesystem::create_directories(file_ops::filesystemPath(parent), ignored);
     }
+    const auto fsLeaf = file_ops::filesystemPath(leaf);
     // An existing leaf, and every other failure, are judged by the check that follows.
-    if(std::filesystem::create_directory(leaf, ignored))
+    if(std::filesystem::create_directory(fsLeaf, ignored))
     {
 #if !defined(_WIN32)
         // Only a directory this call created; on Windows TEMP and the profile are per user.
-        std::filesystem::permissions(leaf,
+        std::filesystem::permissions(fsLeaf,
                                      std::filesystem::perms::owner_all,
                                      std::filesystem::perm_options::replace,
                                      ignored);
@@ -175,7 +179,30 @@ namespace detail
 
 std::filesystem::path leafOf(const std::filesystem::path& path)
 {
-    return path.has_filename() ? path : path.parent_path();
+    auto current = path;
+    while(!current.empty() && (!current.has_filename() || current.filename() == "."))
+    {
+        auto parent = current.parent_path();
+        if(parent == current)
+        {
+            break;
+        }
+        if(parent.empty())
+        {
+            std::error_code ec;
+            auto abs = std::filesystem::absolute(current, ec);
+            if(ec || abs == current)
+            {
+                break;
+            }
+            current = std::move(abs);
+        }
+        else
+        {
+            current = std::move(parent);
+        }
+    }
+    return current;
 }
 
 std::filesystem::path nearestExistingAncestor(const std::filesystem::path& path)
@@ -191,7 +218,7 @@ std::filesystem::path nearestExistingAncestor(const std::filesystem::path& path)
     while(true)
     {
         std::error_code existsError;
-        if(std::filesystem::exists(current, existsError))
+        if(std::filesystem::exists(file_ops::filesystemPath(current), existsError))
         {
             return current;
         }
@@ -206,14 +233,8 @@ std::filesystem::path nearestExistingAncestor(const std::filesystem::path& path)
 
 bool isTruthy(const std::string& value)
 {
-    std::string lowered;
-    lowered.reserve(value.size());
-    for(const auto character : value)
-    {
-        lowered.push_back(character >= 'A' && character <= 'Z'
-                              ? static_cast<char>(character - 'A' + 'a')
-                              : character);
-    }
+    const auto lowered
+        = hipdnn_data_sdk::utilities::toLower(hipdnn_data_sdk::utilities::trim(value));
     static constexpr std::array<const char*, 6> TRUTHY
         = {"1", "true", "on", "yes", "enable", "enabled"};
     for(const auto* candidate : TRUTHY)

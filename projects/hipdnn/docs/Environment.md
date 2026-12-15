@@ -402,9 +402,9 @@ The root directory hipDNN writes its file-backed caches to. Three features share
 | `<path>`   | Use the given directory as the cache root instead       |
 
 A leading `~` alone or followed by a path separator (and, on Windows, a leading `%USERPROFILE%`) is expanded to the home directory (`HOME`, or `USERPROFILE` on Windows);
-every other character is left alone, so an embedded `~` is never substituted and a `~user` form is not expanded. If the value still starts with `~` or `%USERPROFILE%` after expansion, because the home variable is unset or empty or because the value uses a `~user` form, hipDNN logs a warning once and disables on-disk caching instead of creating a directory with that literal name. Relative paths resolve against the current working directory. The directory is created if it does not exist.
+every other character is left alone, so an embedded `~` is never substituted and a `~user` form is not expanded. If the value still starts with `~` or `%USERPROFILE%` after expansion, because the home variable is unset or empty or because the value uses a `~user` form, hipDNN logs a warning once and disables on-disk caching instead of creating a directory with that literal name. Relative paths resolve against the current working directory. Each consumer creates its directory on first write rather than on lookup alone.
 
-In a setuid or otherwise secure-execution process (Linux `AT_SECURE`), `HIPDNN_CACHE_DIR` is ignored and code-object namespaces stay in process memory (`L0`) only: a cache can hold code that runs on the GPU, so the invoking user's environment does not choose where it comes from.
+In a setuid or otherwise secure-execution process (Linux `AT_SECURE`), both `HIPDNN_CACHE_DIR` and the default `~`-expanded per-user cache root are disabled and code-object namespaces stay in process memory (`L0`) only: a cache can hold code that runs on the GPU, so the invoking user's environment does not choose where it comes from.
 
 For the unified cache, hipDNN checks whether the resolved root sits on a local or RAM-backed filesystem (`ext2`/`ext3`/`ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `bcachefs`, `overlayfs`, `tmpfs`, `ramfs` on Linux; fixed or RAM drives on Windows). When the root is on a shared or network filesystem (such as NFS, Lustre, GPFS, CIFS, or UNC paths), the unified cache logs a warning once and relocates its writable `L1` store to a private node-local directory (`${TMPDIR:-/tmp}/hipdnn-<uid>` with mode `0700` on Linux, `%TEMP%\hipdnn-<SID>` with an owner-only DACL on Windows), refusing symlinks or directories owned/writable by other users. Set `HIPDNN_CACHE_SHARED_L1=1` to keep `L1` on the shared root.
 
@@ -509,6 +509,10 @@ Diagnostic switches for the unified cache (truthy values `1`, `true`, `on`, `yes
 
 - `HIPDNN_CACHE_VERIFY=1`: On a hit, still runs the producer (for example recompiling the kernel via hipRTC) and compares the freshly produced bytes against the cached entry, logging a warning if they differ.
 - `HIPDNN_CACHE_TRACE=1`: Logs every `hit L0`, `hit L1`, `miss`, `write L0`, and `write` event at `INFO` level with its namespace and 16-hex entry digest prefix (requires `HIPDNN_LOG_LEVEL=info`).
+
+#### Compiler and Runtime Environment Mixed into Unified-Cache Keys
+
+To prevent cross-contaminating cached GPU code objects across altered toolchains, the backend's unified-cache compiler fingerprint mixes the presence and value of the following HIP/COMGR/Clang environment variables into every `code` namespace key (in addition to loaded HIP/COMGR/device-library binaries): `AMD_COMGR_DRIVER_OPTIONS_APPEND`, `AMD_COMGR_USE_EMBEDDED_LIBCXX`, `AMD_COMGR_SAVE_LLVM_TEMPS`, `GPU_ENABLE_WGP_MODE`, `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND`, `HIP_DEVICE_LIB_PATH`, `LLVM_PATH`, `CLANG_NO_DEFAULT_CONFIG`, and `CLANG_CONFIG_PATH`. When `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND`, or `AMD_COMGR_DRIVER_OPTIONS_APPEND` contains debug-info or `-save-temps` flags (or `AMD_COMGR_SAVE_LLVM_TEMPS` is truthy), `hip-kernel-provider` bypasses persistent caching so debug artifacts and source line info are preserved.
 
 ### Autotune Ranking Cache (`autotune-rankings/`)
 

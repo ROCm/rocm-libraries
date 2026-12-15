@@ -8,6 +8,7 @@
 #include <hipdnn_frontend/Cache.hpp>
 #include <hipdnn_frontend/Handle.hpp>
 #include <hipdnn_frontend/PluginPaths.hpp>
+#include <hipdnn_plugin_sdk/cache_api_version.h>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
@@ -23,24 +24,9 @@ namespace
 
 using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
 
-std::filesystem::path executableDirectory()
-{
-#if defined(_WIN32)
-    std::array<wchar_t, 4096> buffer{};
-    const auto len
-        = ::GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    return len > 0 ? std::filesystem::path(buffer.data()).parent_path()
-                   : std::filesystem::current_path();
-#else
-    std::error_code ec;
-    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    return ec ? std::filesystem::current_path() : exe.parent_path();
-#endif
-}
-
 std::filesystem::path cacheFixturePluginDir()
 {
-    const auto root = executableDirectory().parent_path();
+    const auto root = hipdnn_data_sdk::utilities::getCurrentExecutableDirectory().parent_path();
 #if defined(_WIN32)
     return root / "bin" / "test_plugins" / "cache_store_fixture";
 #else
@@ -68,8 +54,12 @@ protected:
 
     static void resetState()
     {
-        (void)hipdnnSetCachePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
-        (void)hipdnnSetCachePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE);
+        (void)hipdnn_frontend::setCachePluginPaths(
+            std::vector<std::filesystem::path>{},
+            hipdnn_frontend::PluginLoadingMode::MODE_ABSOLUTE);
+        (void)hipdnn_frontend::setCachePluginPaths(
+            std::vector<std::filesystem::path>{},
+            hipdnn_frontend::PluginLoadingMode::MODE_ADDITIVE);
         (void)hipdnn_frontend::resetCacheConfig();
     }
 
@@ -112,6 +102,8 @@ TEST_F(IntegrationCacheControlApi, BuiltInFileBackendIsDefaultAndAlwaysListedFir
     EXPECT_TRUE(backends[0].isBuiltIn);
     EXPECT_EQ(backends[0].schemes, std::vector<std::string>({"file"}));
     EXPECT_EQ(backends[0].pluginName, "hipdnn_backend");
+    EXPECT_FALSE(backends[0].pluginVersion.empty());
+    EXPECT_EQ(backends[0].apiVersion, HIPDNN_CACHE_API_VERSION);
 
     const auto customDir = makeTempDir();
     const ScopedEnvironmentVariableSetter clearCacheDir("HIPDNN_CACHE_DIR", "");
@@ -162,7 +154,8 @@ TEST_F(IntegrationCacheControlApi, CustomStorePluginCanBeDiscoveredAndSelectedPr
             foundAlias = true;
             EXPECT_FALSE(backend.isBuiltIn);
             EXPECT_EQ(backend.pluginName, "test_cache_store_plugin");
-            EXPECT_EQ(backend.apiVersion, "1.2.0");
+            EXPECT_EQ(backend.pluginVersion, "1.0.0");
+            EXPECT_EQ(backend.apiVersion, HIPDNN_CACHE_API_VERSION);
         }
     }
     EXPECT_TRUE(foundAlias);
@@ -238,6 +231,24 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
     ASSERT_TRUE(disabledErr.is_good()) << disabledErr.get_message();
     EXPECT_TRUE(disabledEff.persistenceDisabled);
     EXPECT_TRUE(disabledEff.activeScheme.empty());
+    EXPECT_FALSE(disabledEff.overriddenByEnv);
+
+    // Programmatic persistenceDisabled = true with empty storeUrl disables persistence cleanly,
+    // and resetCacheConfig() restores built-in file persistence.
+    hipdnn_frontend::CacheConfig pureDisableCfg;
+    pureDisableCfg.persistenceDisabled = true;
+    ASSERT_TRUE(hipdnn_frontend::setCacheConfig(pureDisableCfg).is_good());
+    const auto [pureDisEff, pureDisErr] = hipdnn_frontend::getCacheConfig();
+    ASSERT_TRUE(pureDisErr.is_good()) << pureDisErr.get_message();
+    EXPECT_TRUE(pureDisEff.persistenceDisabled);
+    EXPECT_TRUE(pureDisEff.activeScheme.empty());
+    EXPECT_TRUE(pureDisEff.storeUrl.empty());
+    EXPECT_FALSE(pureDisEff.overriddenByEnv);
+    ASSERT_TRUE(hipdnn_frontend::resetCacheConfig().is_good());
+    const auto [resetEff, resetErr] = hipdnn_frontend::getCacheConfig();
+    ASSERT_TRUE(resetErr.is_good()) << resetErr.get_message();
+    EXPECT_FALSE(resetEff.persistenceDisabled);
+    EXPECT_EQ(resetEff.activeScheme, "file");
 
     // Leading '~' in programmatic storeUrl expands against HOME/USERPROFILE.
     hipdnn_frontend::CacheConfig tildeCfg;
@@ -272,13 +283,14 @@ TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheC
     cfgA.storeUrl = dirA.u8string();
     ASSERT_TRUE(hipdnn_frontend::setCacheConfig(cfgA).is_good());
 
+    const auto backend = hipdnn_frontend::detail::hipdnnBackend();
     hipdnnHandle_t rawHandle = nullptr;
-    ASSERT_EQ(hipdnnCreate(&rawHandle), HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(backend->create(&rawHandle), HIPDNN_STATUS_SUCCESS);
     ASSERT_NE(rawHandle, nullptr);
 
     // Re-applying the exact same config or plugin paths while a handle is alive is a valid no-op.
     EXPECT_TRUE(hipdnn_frontend::setCacheConfig(cfgA).is_good());
-    EXPECT_EQ(hipdnnSetCachePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
+    EXPECT_EQ(backend->setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
               HIPDNN_STATUS_SUCCESS);
 
     // Changing either while a handle exists is rejected with HIPDNN_STATUS_NOT_SUPPORTED.
@@ -287,14 +299,14 @@ TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheC
     hipdnnCacheConfig_ext_t cCfgB{};
     cCfgB.structSize = sizeof(cCfgB);
     cCfgB.storeUrl = cfgB.storeUrl.c_str();
-    EXPECT_EQ(hipdnnSetCacheConfig_ext(&cCfgB), HIPDNN_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(hipdnnSetCachePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
+    EXPECT_EQ(backend->setCacheConfigExt(&cCfgB), HIPDNN_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(backend->setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
               HIPDNN_STATUS_NOT_SUPPORTED);
 
     // Once the handle is destroyed, swapping backends succeeds.
-    ASSERT_EQ(hipdnnDestroy(rawHandle), HIPDNN_STATUS_SUCCESS);
-    EXPECT_EQ(hipdnnSetCacheConfig_ext(&cCfgB), HIPDNN_STATUS_SUCCESS);
-    EXPECT_EQ(hipdnnSetCachePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
+    ASSERT_EQ(backend->destroy(rawHandle), HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(backend->setCacheConfigExt(&cCfgB), HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(backend->setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
               HIPDNN_STATUS_SUCCESS);
 }
 

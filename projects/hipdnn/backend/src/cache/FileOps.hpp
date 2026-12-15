@@ -111,6 +111,18 @@ private:
     NativeFileHandle _handle = invalidNativeFileHandle();
 };
 
+#if defined(_WIN32)
+/// Converts @p path to an extended-length Win32 path (`\\?\...` or `\\?\UNC\...`) so host
+/// applications without a `longPathAware` manifest are not capped at `MAX_PATH`.
+std::wstring extendedPath(const std::filesystem::path& path);
+std::filesystem::path filesystemPath(const std::filesystem::path& path);
+#else
+inline const std::filesystem::path& filesystemPath(const std::filesystem::path& path) noexcept
+{
+    return path;
+}
+#endif
+
 /// Creates one directory, mode 0700 on POSIX. Its parent must exist. An existing directory is
 /// OK; a missing parent is NOT_FOUND.
 FileError makeDirectory(const std::filesystem::path& directory) noexcept;

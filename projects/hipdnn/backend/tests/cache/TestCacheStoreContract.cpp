@@ -257,6 +257,33 @@ TEST_P(TestCacheStoreContract, PrunedPinnedEntriesWithinBudgetStayAndRemainingIs
     EXPECT_EQ(result.remaining.rotatingEntries, usage.rotatingEntries);
 }
 
+TEST_P(TestCacheStoreContract, OverBudgetPinnedEntriesAreEvictedEvenWhenTotalFitsTarget)
+{
+    auto& store = *_store;
+    ASSERT_EQ(store.put(addressOf("selection", 30, true), bytesOf("p1"), PutMode::REPLACE),
+              StoreStatus::OK);
+    ASSERT_EQ(store.put(addressOf("selection", 31, true), bytesOf("p2"), PutMode::REPLACE),
+              StoreStatus::OK);
+    ASSERT_EQ(store.put(addressOf("selection", 32, true), bytesOf("p3"), PutMode::REPLACE),
+              StoreStatus::OK);
+    ASSERT_EQ(store.put(addressOf("plugins/t/code", 33), bytesOf("r1"), PutMode::REPLACE),
+              StoreStatus::OK);
+
+    PruneTarget target;
+    target.maxBytes = 10000;
+    target.maxEntries = 1000;
+    target.pinnedMaxBytes = 10000;
+    target.pinnedMaxEntries = 1;
+    PruneResult result;
+    ASSERT_EQ(store.prune(target, result), StoreStatus::OK);
+
+    StoreUsage usage;
+    ASSERT_EQ(store.usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.pinnedEntries, 1U);
+    EXPECT_EQ(usage.rotatingEntries, 1U);
+    EXPECT_EQ(result.removedEntries, 2U);
+}
+
 TEST_P(TestCacheStoreContract, ClearRemovesEverything)
 {
     auto& store = *_store;

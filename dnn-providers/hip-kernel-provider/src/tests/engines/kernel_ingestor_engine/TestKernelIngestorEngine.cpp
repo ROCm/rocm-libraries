@@ -777,6 +777,87 @@ TEST(TestKernelIngestorEngine, EngineRevisionsTrackMissingArtifactsAndDeclineUni
     EXPECT_NE(awaitingRev->selector, hipdnn_plugin_sdk::ingestor::engineSelectorRevision(awaiting));
 }
 
+TEST(TestKernelIngestorEngine,
+     EngineRevisionsAppendFeatureSemanticsForTopOrSlotRankersAndCanonicalizeAwaitingIds)
+{
+    const std::string expectedFsrSuffix
+        = ";fsr=" + std::to_string(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
+
+    // Top-level fallback ranker with featuresSignature.
+    {
+        DescriptorSet topFallback = withRecordedCodeObjects(
+            setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+        auto& ranker = topFallback.heuristic.emplace();
+        ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        ranker.featuresSignature = {nlohmann::json("sig_v2")};
+        const auto rev = engineRevisions(topFallback);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(topFallback)
+                      + expectedFsrSuffix);
+    }
+
+    // Top-level metric-keyed ranker with featuresSignature.
+    {
+        DescriptorSet topMetric = withRecordedCodeObjects(
+            setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor ranker;
+        ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        ranker.featuresSignature = {nlohmann::json("sig_v2")};
+        topMetric.heuristicsByMetric["tflops"]["gfx942"] = ranker;
+        const auto rev = engineRevisions(topMetric);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(topMetric)
+                      + expectedFsrSuffix);
+    }
+
+    // Slot-level ranker with featuresSignature.
+    {
+        DescriptorSet slotted = withRecordedCodeObjects(slottedFrom(setWithKernels(
+            {{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+        ASSERT_FALSE(slotted.slots.empty());
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor slotRanker;
+        slotRanker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::LINEAR_DATA;
+        slotRanker.featuresSignature = {nlohmann::json("slot_sig_v2")};
+        slotted.slots.front().heuristicsByMetric["tflops"]["gfx942"] = slotRanker;
+        const auto rev = engineRevisions(slotted);
+        ASSERT_TRUE(rev.has_value());
+        EXPECT_EQ(rev->selector,
+                  hipdnn_plugin_sdk::ingestor::engineSelectorRevision(slotted) + expectedFsrSuffix);
+    }
+
+    // Duplicate and reordered missing-artifact rankers produce identical ";awaiting=" suffixes.
+    auto makeMissingRanker = [](uint8_t tag) {
+        hipdnn_plugin_sdk::ingestor::HeuristicDescriptor r;
+        r.id.fill(tag);
+        r.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::TREE_DATA;
+        r.modelArtifactPath = "/nonexistent/hipdnn_test_missing_model.bin";
+        r.modelHash = std::string(64, static_cast<char>('a' + (tag % 6)));
+        return r;
+    };
+    DescriptorSet orderA = withRecordedCodeObjects(slottedFrom(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+    orderA.heuristicsByMetric["tflops"]["gfx942"] = makeMissingRanker(2);
+    orderA.heuristicsByMetric["latency"]["gfx942"] = makeMissingRanker(1);
+    orderA.slots.front().heuristic = makeMissingRanker(2);
+
+    DescriptorSet orderB = withRecordedCodeObjects(slottedFrom(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch)));
+    orderB.heuristicsByMetric["tflops"]["gfx90a"] = makeMissingRanker(1);
+    orderB.slots.front().heuristic = makeMissingRanker(2);
+
+    const auto revA = engineRevisions(orderA);
+    const auto revB = engineRevisions(orderB);
+    ASSERT_TRUE(revA.has_value());
+    ASSERT_TRUE(revB.has_value());
+    const auto awaitingPosA = revA->selector.find(";awaiting=");
+    const auto awaitingPosB = revB->selector.find(";awaiting=");
+    ASSERT_NE(awaitingPosA, std::string::npos);
+    ASSERT_NE(awaitingPosB, std::string::npos);
+    EXPECT_EQ(revA->selector.substr(awaitingPosA), revB->selector.substr(awaitingPosB));
+}
+
 TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)
 {
     // getDetails reads the knob values from the device.

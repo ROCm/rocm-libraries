@@ -150,7 +150,7 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     // 100-nanosecond intervals since 1601.
     const auto ticks = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U)
                        | info.ftLastWriteTime.dwLowDateTime;
-    stamp.modifiedNanoseconds = static_cast<int64_t>(ticks) * 100;
+    stamp.modifiedNanoseconds = ticks * 100ULL;
     return stamp;
 }
 
@@ -164,31 +164,82 @@ std::optional<CompilerInputs> compilerFiles()
         {
             return std::nullopt;
         }
-        const auto directory = hip->parent_path();
+        std::vector<fs::path> candidateDirs;
+        const auto addCandidateDir = [&candidateDirs](const fs::path& dir) {
+            if(!dir.empty()
+               && std::find(candidateDirs.begin(), candidateDirs.end(), dir) == candidateDirs.end())
+            {
+                candidateDirs.push_back(dir);
+            }
+        };
+        if(const auto loadedHiprtc = findLoaded(modules, L"hiprtc"))
+        {
+            addCandidateDir(loadedHiprtc->parent_path());
+        }
+        if(const auto loadedComgr = findLoaded(modules, L"amd_comgr"))
+        {
+            addCandidateDir(loadedComgr->parent_path());
+        }
+        addCandidateDir(hip->parent_path());
 
         CompilerInputs inputs;
         for(const std::wstring_view stem : {L"amd_comgr", L"hiprtc", L"hiprtc-builtins"})
         {
             auto library = findLoaded(modules, stem);
-            if(!library)
+            for(const auto& dir : candidateDirs)
             {
-                library = findBeside(directory, stem);
+                if(library)
+                {
+                    break;
+                }
+                library = findBeside(dir, stem);
             }
             if(!library)
             {
                 return std::nullopt;
             }
+            addCandidateDir(library->parent_path());
             // The stems are ASCII, so they are also the logical names (RFC 0026 §7.1).
             inputs.libraries.push_back(
                 {fs::path(std::wstring(stem)).string(), std::move(*library)});
         }
 
-        auto bitcode = findDeviceBitcode(directory);
-        if(!bitcode)
+        std::vector<fs::path> bitcodeSearchOrder;
+        for(size_t idx = 0; idx < 2 && idx < inputs.libraries.size(); ++idx)
         {
-            return std::nullopt;
+            const auto dir = inputs.libraries[idx].path.parent_path();
+            if(std::find(bitcodeSearchOrder.begin(), bitcodeSearchOrder.end(), dir)
+               == bitcodeSearchOrder.end())
+            {
+                bitcodeSearchOrder.push_back(dir);
+            }
         }
-        inputs.bitcode = std::move(*bitcode);
+        for(const auto& dir : candidateDirs)
+        {
+            if(std::find(bitcodeSearchOrder.begin(), bitcodeSearchOrder.end(), dir)
+               == bitcodeSearchOrder.end())
+            {
+                bitcodeSearchOrder.push_back(dir);
+            }
+        }
+        std::optional<DeviceBitcode> chosenBitcode;
+        for(const auto& dir : bitcodeSearchOrder)
+        {
+            auto bitcode = findDeviceBitcode(dir);
+            if(!bitcode)
+            {
+                return std::nullopt;
+            }
+            if(!chosenBitcode || chosenBitcode->source == "none")
+            {
+                chosenBitcode = std::move(bitcode);
+            }
+            if(chosenBitcode && chosenBitcode->source != "none")
+            {
+                break;
+            }
+        }
+        inputs.bitcode = chosenBitcode ? std::move(*chosenBitcode) : DeviceBitcode{};
         return inputs;
     }
     catch(...)

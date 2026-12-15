@@ -48,9 +48,25 @@ Observed observe(const std::string& loadedPath)
     return {getSetCount(), getRoundTrip(), getRevisionQueries()};
 }
 
+void resetPluginCounters(const std::string& pluginPath)
+{
+    const ScopedTestPluginLibrary library(pluginPath);
+    const auto reset
+        = library.requireSymbol<void (*)()>("hipdnnTestCacheCallbacksPluginResetCounters");
+    reset();
+}
+
 class IntegrationPluginCacheCallbacks : public ::testing::Test
 {
 protected:
+    void SetUp() override
+    {
+        resetEnginePluginPaths();
+        resetPluginCounters(hipdnn_tests::plugin_constants::testCacheCallbacksPluginPath());
+        resetPluginCounters(
+            hipdnn_tests::plugin_constants::testCacheCallbacksDuplicatePluginPath());
+    }
+
     void TearDown() override
     {
         if(_handle != nullptr)
@@ -58,17 +74,22 @@ protected:
             EXPECT_EQ(hipdnnDestroy(_handle), HIPDNN_STATUS_SUCCESS);
             _handle = nullptr;
         }
+        resetEnginePluginPaths();
     }
 
+    static void resetEnginePluginPaths()
+    {
+        (void)hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+        (void)hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE);
+    }
+
+    hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _noPersistence{
+        "HIPDNN_DISABLE_CACHE", "1"};
     hipdnnHandle_t _handle = nullptr;
 };
 
 TEST_F(IntegrationPluginCacheCallbacks, OnePluginPerNameGetsAWorkingTableOncePerLoad)
 {
-    // The probe entry stays in process memory.
-    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter noPersistence(
-        "HIPDNN_DISABLE_CACHE", "1");
-
     const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendLogCapture logCapture(

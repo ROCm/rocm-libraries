@@ -185,5 +185,18 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
     }
 }
 
+TEST(TestCacheConfig, RedactStoreUrlPreservesQueryAtSignsAndRedactsComplexSecrets)
+{
+    EXPECT_EQ(redactStoreUrl("postgresql://db.example.com:5432/hipdnn?user=svc@corp.local"),
+              "postgresql://db.example.com:5432/hipdnn?user=svc@corp.local");
+    EXPECT_EQ(redactStoreUrl("postgresql://alice:p@ssword@db.example.com:5432/hipdnn"),
+              "postgresql://alice:***@db.example.com:5432/hipdnn");
+    EXPECT_EQ(
+        redactStoreUrl("postgresql://db.example.com/hipdnn?password=\"ab\\\"cd\"&sslmode=require"),
+        "postgresql://db.example.com/hipdnn?password=***&sslmode=require");
+    EXPECT_EQ(redactStoreUrl("postgresql://db.example.com/hipdnn?token='xy\\'zw'"),
+              "postgresql://db.example.com/hipdnn?token=***");
+}
+
 } // namespace
 } // namespace hipdnn_backend::cache

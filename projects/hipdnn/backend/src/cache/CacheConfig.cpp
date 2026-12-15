@@ -343,9 +343,9 @@ std::string redactStoreUrl(const std::string& url)
 {
     try
     {
-        static const std::regex s_uriPassword(R"(^([A-Za-z][A-Za-z0-9+.-]*://[^:/@]*):[^@]*@)");
+        static const std::regex s_uriPassword(R"(^([A-Za-z][A-Za-z0-9+.-]*://[^/?#:@]*):[^/?#]*@)");
         static const std::regex s_secretParam(
-            R"(((?:^|[?&;\s])(?:password|passwd|token|access_token|api_key|secret|signature|x-amz-signature))\s*=\s*('[^']*'|"[^"]*"|[^&;\s]+))",
+            R"(((?:^|[?&;\s])(?:password|passwd|token|access_token|api_key|secret|signature|x-amz-signature))\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^&;\s]+))",
             std::regex::icase);
         const auto redacted = std::regex_replace(url, s_uriPassword, "$1:***@");
         return std::regex_replace(redacted, s_secretParam, "$1=***");

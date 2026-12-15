@@ -649,8 +649,10 @@ TEST(TestContainer, GetEngineRevisionsReportsEachIngestorEnginesDescriptorRevisi
             EXPECT_FALSE(engineRevisions(set).has_value());
             continue;
         }
-        EXPECT_EQ(std::string(selector), hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set));
-        EXPECT_EQ(std::string(codegen), hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set));
+        const auto expected = engineRevisions(set);
+        ASSERT_TRUE(expected.has_value());
+        EXPECT_EQ(std::string(selector), expected->selector);
+        EXPECT_EQ(std::string(codegen), expected->codegen);
     }
 }
 

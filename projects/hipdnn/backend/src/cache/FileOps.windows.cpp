@@ -49,8 +49,10 @@ bool hasExtendedPrefix(const std::wstring& native) noexcept
            && (native.compare(0, 4, L"\\\\?\\") == 0 || native.compare(0, 4, L"\\\\.\\") == 0);
 }
 
-/// Converts @p path to an extended-length Win32 path (\\?\C:\... or \\?\UNC\server\share\...),
-/// so applications without a longPathAware manifest are not limited to MAX_PATH (§8.8).
+FileError classifyError(DWORD error) noexcept;
+
+} // namespace
+
 std::wstring extendedPath(const std::filesystem::path& path)
 {
     const std::wstring& raw = path.native();
@@ -81,6 +83,13 @@ std::wstring extendedPath(const std::filesystem::path& path)
     return L"\\\\?\\" + full;
 }
 
+std::filesystem::path filesystemPath(const std::filesystem::path& path)
+{
+    return std::filesystem::path(extendedPath(path));
+}
+
+namespace
+{
 FileError classifyError(DWORD error) noexcept
 {
     switch(error)

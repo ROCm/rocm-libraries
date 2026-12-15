@@ -42,6 +42,15 @@ Program::Program(LoadCodeObject /*tag*/, std::string programName, std::vector<ch
     : _programName(std::move(programName))
     , _binary(std::move(codeObject))
 {
+    // hipModuleLoadData takes no length, so reject empty or sub-ELF-header buffers up front.
+    constexpr size_t K_MIN_CODE_OBJECT_BYTES = 64U;
+    if(_binary.size() < K_MIN_CODE_OBJECT_BYTES)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "Code object for " + _programName + " is too small (" + std::to_string(_binary.size())
+                + " bytes)");
+    }
     HIP_CHECK(hipModuleLoadData(&_module, _binary.data()));
 }
 
@@ -63,7 +72,7 @@ std::vector<char> Program::compile(const std::string& programName,
     }
 
     // Create program
-    hiprtcProgram prog;
+    hiprtcProgram prog = nullptr;
     // Kernel sources are generated from R-string literals (null-terminated) — see
     // kernels/templates/kernel_sources.cpp.in.
     // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
@@ -73,6 +82,17 @@ std::vector<char> Program::compile(const std::string& programName,
                                      static_cast<int>(headersData.size()),
                                      headersData.data(),
                                      headerNames.data()));
+    struct HiprtcProgramGuard
+    {
+        hiprtcProgram* handle = nullptr;
+        ~HiprtcProgramGuard()
+        {
+            if(handle != nullptr && *handle != nullptr)
+            {
+                (void)hiprtcDestroyProgram(handle);
+            }
+        }
+    } const progGuard{&prog};
 
     // Compile
     std::vector<const char*> optPtrs;
@@ -98,7 +118,6 @@ std::vector<char> Program::compile(const std::string& programName,
                 log = "(failed to retrieve compilation log)";
             }
         }
-        hiprtcDestroyProgram(&prog);
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
             "hiprtcCompileProgram failed for " + programName + ": " + hiprtcGetErrorString(result)
@@ -106,13 +125,10 @@ std::vector<char> Program::compile(const std::string& programName,
     }
 
     // Extract binary
-    size_t codeSize;
+    size_t codeSize = 0;
     HIPRTC_CHECK(hiprtcGetCodeSize(prog, &codeSize));
     std::vector<char> binary(codeSize);
     HIPRTC_CHECK(hiprtcGetCode(prog, binary.data()));
-
-    // Cleanup rtc program (no longer needed)
-    hiprtcDestroyProgram(&prog);
 
     return binary;
 }

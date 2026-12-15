@@ -149,7 +149,25 @@ std::shared_ptr<PluginCacheContext> PluginCacheContext::create(std::string_view 
     registryKey.append(pluginVersion);
     registryKey.push_back('\0');
     registryKey.append(library.u8string());
-
+    registryKey.push_back('\0');
+    if(!library.empty())
+    {
+        if(const auto stamp = stampOf(library))
+        {
+            registryKey.append(std::to_string(stamp->device)).push_back(':');
+            registryKey.append(std::to_string(stamp->inode)).push_back(':');
+            registryKey.append(std::to_string(stamp->size)).push_back(':');
+            registryKey.append(std::to_string(stamp->modifiedNanoseconds));
+        }
+        else
+        {
+            registryKey.append("unreadable");
+        }
+    }
+    else
+    {
+        registryKey.append("nolibrary");
+    }
     const std::lock_guard<std::mutex> lock(*s_mutex);
     if(const auto found = s_contexts->find(registryKey); found != s_contexts->end())
     {

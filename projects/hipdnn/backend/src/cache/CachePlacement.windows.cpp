@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "CachePlacement.hpp"
+#include "FileOps.hpp"
 
 // Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
@@ -26,11 +27,30 @@ bool startsWith(const std::wstring& text, std::wstring_view prefix)
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
+bool startsWithIgnoreCase(const std::wstring& text, std::wstring_view prefix)
+{
+    if(text.size() < prefix.size())
+    {
+        return false;
+    }
+    for(size_t i = 0; i < prefix.size(); ++i)
+    {
+        const auto lhs = static_cast<wchar_t>(::towlower(text[i]));
+        const auto rhs = static_cast<wchar_t>(::towlower(prefix[i]));
+        if(lhs != rhs)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// True for \\server\share\... and \\?\UNC\server\share\...; false for local device paths
 /// such as \\?\C:\... and \\.\...
 bool isUncPath(const std::wstring& native)
 {
-    if(startsWith(native, L"\\\\?\\UNC\\"))
+    if(startsWithIgnoreCase(native, L"\\\\?\\UNC\\")
+       || startsWithIgnoreCase(native, L"\\\\.\\UNC\\"))
     {
         return true;
     }
@@ -62,9 +82,10 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
         return FilesystemKind::SHARED;
     }
 
+    const std::wstring extended = file_ops::extendedPath(ancestor);
     // The volume path is never longer than the path it comes from, plus a trailing separator.
-    std::vector<wchar_t> volume(std::max<size_t>(native.size() + 2, MAX_PATH + 1), L'\0');
-    if(GetVolumePathNameW(native.c_str(), volume.data(), static_cast<DWORD>(volume.size())) == 0)
+    std::vector<wchar_t> volume(std::max<size_t>(extended.size() + 2, MAX_PATH + 1), L'\0');
+    if(GetVolumePathNameW(extended.c_str(), volume.data(), static_cast<DWORD>(volume.size())) == 0)
     {
         return FilesystemKind::SHARED;
     }
@@ -92,36 +113,6 @@ namespace
 constexpr DWORD WRITE_LIKE_ACCESS_MASK = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA
                                          | FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER
                                          | GENERIC_WRITE | GENERIC_ALL;
-
-std::wstring extendedPlacementPath(const std::filesystem::path& path)
-{
-    const std::wstring raw = path.native();
-    if(raw.empty() || startsWith(raw, L"\\\\?\\") || startsWith(raw, L"\\\\.\\"))
-    {
-        return raw;
-    }
-    const DWORD needed = ::GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
-    if(needed == 0)
-    {
-        return raw;
-    }
-    std::wstring full(needed, L'\0');
-    const DWORD written = ::GetFullPathNameW(raw.c_str(), needed, full.data(), nullptr);
-    if(written == 0 || written >= needed)
-    {
-        return raw;
-    }
-    full.resize(written);
-    if(startsWith(full, L"\\\\?\\") || startsWith(full, L"\\\\.\\"))
-    {
-        return full;
-    }
-    if(startsWith(full, L"\\\\"))
-    {
-        return L"\\\\?\\UNC\\" + full.substr(2);
-    }
-    return L"\\\\?\\" + full;
-}
 
 struct ProcessSids
 {
@@ -189,7 +180,7 @@ bool isTrustedWriterSid(PSID sid, const ProcessSids& processSids)
 DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
 {
     const auto leaf = detail::leafOf(path);
-    const auto extended = extendedPlacementPath(leaf);
+    const auto extended = file_ops::extendedPath(leaf);
     HANDLE handle = ::CreateFileW(extended.c_str(),
                                   READ_CONTROL | FILE_READ_ATTRIBUTES,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -250,12 +241,9 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
     }
 
     DirectoryState state = DirectoryState::DIRECTORY;
-    const bool ownedByCaller
-        = ownerSid != nullptr
-          && (::EqualSid(ownerSid, processSids->user)
-              || (processSids->owner != nullptr && ::EqualSid(ownerSid, processSids->owner)));
+    const bool ownedByTrusted = isTrustedWriterSid(ownerSid, *processSids);
     // A null DACL grants everyone full access.
-    if(!ownedByCaller || dacl == nullptr)
+    if(!ownedByTrusted || dacl == nullptr)
     {
         state = DirectoryState::NOT_PRIVATE;
     }
@@ -281,12 +269,25 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
                 {
                     const auto* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
                     PSID aceSid = const_cast<DWORD*>(&allowed->SidStart);
+                    if((header->AceFlags & INHERIT_ONLY_ACE) != 0 && aceSid != nullptr
+                       && ::IsValidSid(aceSid)
+                       && ::IsWellKnownSid(aceSid, WinCreatorOwnerSid) != FALSE)
+                    {
+                        continue;
+                    }
                     if((allowed->Mask & WRITE_LIKE_ACCESS_MASK) != 0
                        && !isTrustedWriterSid(aceSid, *processSids))
                     {
                         state = DirectoryState::NOT_PRIVATE;
                         break;
                     }
+                }
+                else if(header->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE
+                        || header->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+                        || header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE)
+                {
+                    state = DirectoryState::NOT_PRIVATE;
+                    break;
                 }
             }
         }
@@ -305,7 +306,7 @@ DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
     if(!parent.empty())
     {
         std::error_code ignored;
-        std::filesystem::create_directories(parent, ignored);
+        std::filesystem::create_directories(file_ops::filesystemPath(parent), ignored);
     }
 
     const auto processSids = queryProcessSids();
@@ -324,10 +325,12 @@ DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
                                       FILE_ALL_ACCESS,
                                       processSids->user)
            && ::InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)
-           && ::SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE))
+           && ::SetSecurityDescriptorOwner(&sd, processSids->user, FALSE)
+           && ::SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE)
+           && ::SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
         {
             SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), &sd, FALSE};
-            const auto extended = extendedPlacementPath(leaf);
+            const auto extended = file_ops::extendedPath(leaf);
             ::CreateDirectoryW(extended.c_str(), &sa);
         }
     }

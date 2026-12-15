@@ -87,12 +87,20 @@ uint64_t alignUp(uint64_t value, uint64_t alignment)
 }
 
 // Not PT_NOTE and NT_GNU_BUILD_ID: <elf.h>, which <sys/auxv.h> pulls in, defines those as macros.
+constexpr uint64_t ELF_PT_LOAD = 1;
+constexpr uint64_t ELF_PT_DYNAMIC = 2;
 constexpr uint64_t ELF_PT_NOTE = 4;
 constexpr uint64_t ELF_NT_GNU_BUILD_ID = 3;
-/// Larger note segments are not plausible and are not read.
+constexpr uint64_t ELF_DT_NULL = 0;
+constexpr uint64_t ELF_DT_NEEDED = 1;
+constexpr uint64_t ELF_DT_STRTAB = 5;
+constexpr uint64_t ELF_DT_STRSZ = 10;
+constexpr uint64_t ELF_DT_RPATH = 15;
+constexpr uint64_t ELF_DT_RUNPATH = 29;
+/// Larger note or dynamic string segments are not plausible and are not read.
 constexpr uint64_t MAX_NOTE_SEGMENT_BYTES = uint64_t{1} << 20U;
+constexpr uint64_t MAX_DYNAMIC_SEGMENT_BYTES = uint64_t{4} << 20U;
 constexpr uint64_t MAX_PROGRAM_HEADERS = 4096;
-
 /// Finds a GNU build-ID note in one note segment.
 std::optional<std::vector<uint8_t>> buildIdInNotes(const std::vector<uint8_t>& notes,
                                                    uint64_t alignment)
@@ -104,12 +112,12 @@ std::optional<std::vector<uint8_t>> buildIdInNotes(const std::vector<uint8_t>& n
         const auto descriptionSize = littleEndian(&notes[position + 4], 4);
         const auto type = littleEndian(&notes[position + 8], 4);
         const auto nameStart = position + 12;
-        if(nameSize > notes.size() || descriptionSize > notes.size())
+        if(nameSize > notes.size() - 12 || descriptionSize > notes.size())
         {
             return std::nullopt;
         }
-        const auto descriptionStart = nameStart + alignUp(nameSize, alignment);
-        if(descriptionStart + descriptionSize > notes.size())
+        const auto descriptionStart = position + alignUp(12 + nameSize, alignment);
+        if(descriptionStart > notes.size() || descriptionSize > notes.size() - descriptionStart)
         {
             return std::nullopt;
         }
@@ -147,7 +155,7 @@ std::optional<Sha256Digest> fileDigest(UnifiedCache& cache, const std::filesyste
                              .addUnsigned(stamp->device)
                              .addUnsigned(stamp->inode)
                              .addUnsigned(stamp->size)
-                             .addUnsigned(static_cast<uint64_t>(stamp->modifiedNanoseconds))
+                             .addUnsigned(stamp->modifiedNanoseconds)
                              .take();
         const auto value = cache.getOrCreate(
             fileDigestSpec(), key, [&]() -> std::optional<std::vector<uint8_t>> {
@@ -246,6 +254,217 @@ std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file
             }
         }
         return std::nullopt;
+    }
+    catch(...)
+    {
+        return std::nullopt;
+    }
+}
+
+std::optional<ElfDynamicInfo> elfDynamicInfo(const std::filesystem::path& file)
+{
+    try
+    {
+        std::ifstream in(file, std::ios::binary);
+        if(!in)
+        {
+            return std::nullopt;
+        }
+        const auto readAt = [&in](uint64_t offset, size_t size, uint8_t* out) {
+            in.clear();
+            in.seekg(static_cast<std::streamoff>(offset));
+            in.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(size));
+            return in.gcount() == static_cast<std::streamsize>(size);
+        };
+
+        std::array<uint8_t, 64> header{};
+        if(!readAt(0, 16, header.data()) || header[0] != 0x7F || header[1] != 'E'
+           || header[2] != 'L' || header[3] != 'F')
+        {
+            return std::nullopt;
+        }
+        const bool is64 = header[4] == 2;
+        if((header[4] != 1 && !is64) || header[5] != 1)
+        {
+            return std::nullopt;
+        }
+        if(!readAt(0, is64 ? 64 : 52, header.data()))
+        {
+            return std::nullopt;
+        }
+        const auto programHeaders
+            = is64 ? littleEndian(&header[32], 8) : littleEndian(&header[28], 4);
+        const auto entrySize = is64 ? littleEndian(&header[54], 2) : littleEndian(&header[42], 2);
+        const auto entryCount = is64 ? littleEndian(&header[56], 2) : littleEndian(&header[44], 2);
+        if(entrySize < (is64 ? 56U : 32U) || entryCount > MAX_PROGRAM_HEADERS)
+        {
+            return std::nullopt;
+        }
+
+        struct LoadSegment
+        {
+            uint64_t offset = 0;
+            uint64_t vaddr = 0;
+            uint64_t filesz = 0;
+        };
+        std::vector<LoadSegment> loads;
+        uint64_t dynOffset = 0;
+        uint64_t dynSize = 0;
+        bool hasDynamic = false;
+
+        std::vector<uint8_t> entry(entrySize);
+        for(uint64_t index = 0; index < entryCount; ++index)
+        {
+            if(!readAt(programHeaders + index * entrySize, entry.size(), entry.data()))
+            {
+                return std::nullopt;
+            }
+            const auto pType = littleEndian(entry.data(), 4);
+            const auto offset = is64 ? littleEndian(&entry[8], 8) : littleEndian(&entry[4], 4);
+            const auto vaddr = is64 ? littleEndian(&entry[16], 8) : littleEndian(&entry[8], 4);
+            const auto filesz = is64 ? littleEndian(&entry[32], 8) : littleEndian(&entry[16], 4);
+            if(pType == ELF_PT_LOAD && filesz > 0)
+            {
+                loads.push_back({offset, vaddr, filesz});
+            }
+            else if(pType == ELF_PT_DYNAMIC)
+            {
+                dynOffset = offset;
+                dynSize = filesz;
+                hasDynamic = true;
+            }
+        }
+
+        ElfDynamicInfo out;
+        if(!hasDynamic || dynSize == 0)
+        {
+            return out;
+        }
+        if(dynSize > MAX_DYNAMIC_SEGMENT_BYTES)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<uint8_t> dynBytes(dynSize);
+        if(!readAt(dynOffset, dynBytes.size(), dynBytes.data()))
+        {
+            return std::nullopt;
+        }
+
+        const size_t dynEntrySize = is64 ? 16U : 8U;
+        const size_t fieldSize = is64 ? 8U : 4U;
+        std::vector<uint64_t> neededOffsets;
+        std::vector<uint64_t> runpathOffsets;
+        std::vector<uint64_t> rpathOffsets;
+        uint64_t strtabVaddr = 0;
+        uint64_t strtabSize = 0;
+        bool hasStrtab = false;
+
+        for(size_t pos = 0; pos + dynEntrySize <= dynBytes.size(); pos += dynEntrySize)
+        {
+            const auto tag = littleEndian(&dynBytes[pos], fieldSize);
+            const auto val = littleEndian(&dynBytes[pos + fieldSize], fieldSize);
+            if(tag == ELF_DT_NULL)
+            {
+                break;
+            }
+            if(tag == ELF_DT_NEEDED)
+            {
+                neededOffsets.push_back(val);
+            }
+            else if(tag == ELF_DT_STRTAB)
+            {
+                strtabVaddr = val;
+                hasStrtab = true;
+            }
+            else if(tag == ELF_DT_STRSZ)
+            {
+                strtabSize = val;
+            }
+            else if(tag == ELF_DT_RUNPATH)
+            {
+                runpathOffsets.push_back(val);
+            }
+            else if(tag == ELF_DT_RPATH)
+            {
+                rpathOffsets.push_back(val);
+            }
+        }
+
+        const auto& pathOffsets = !runpathOffsets.empty() ? runpathOffsets : rpathOffsets;
+        if(neededOffsets.empty() && pathOffsets.empty())
+        {
+            return out;
+        }
+        if(!hasStrtab || strtabSize == 0 || strtabSize > MAX_DYNAMIC_SEGMENT_BYTES)
+        {
+            return std::nullopt;
+        }
+
+        std::optional<uint64_t> strtabFileOffset;
+        uint64_t maxReadable = 0;
+        for(const auto& seg : loads)
+        {
+            if(strtabVaddr >= seg.vaddr && strtabVaddr < seg.vaddr + seg.filesz)
+            {
+                const auto delta = strtabVaddr - seg.vaddr;
+                strtabFileOffset = seg.offset + delta;
+                maxReadable = seg.filesz - delta;
+                break;
+            }
+        }
+        if(!strtabFileOffset || strtabSize > maxReadable)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<char> strtab(strtabSize);
+        if(!readAt(*strtabFileOffset, strtab.size(), reinterpret_cast<uint8_t*>(strtab.data())))
+        {
+            return std::nullopt;
+        }
+        const auto readString = [&strtab](uint64_t offset) -> std::optional<std::string> {
+            if(offset >= strtab.size())
+            {
+                return std::nullopt;
+            }
+            const auto* start = strtab.data() + offset;
+            const auto* nul
+                = static_cast<const char*>(std::memchr(start, '\0', strtab.size() - offset));
+            if(nul == nullptr)
+            {
+                return std::nullopt;
+            }
+            return std::string(start, static_cast<size_t>(nul - start));
+        };
+
+        for(const auto off : neededOffsets)
+        {
+            if(auto s = readString(off); s && !s->empty())
+            {
+                out.needed.push_back(std::move(*s));
+            }
+        }
+        for(const auto off : pathOffsets)
+        {
+            auto raw = readString(off);
+            if(!raw)
+            {
+                continue;
+            }
+            size_t pos = 0;
+            while(pos <= raw->size())
+            {
+                const auto end = std::min(raw->find(':', pos), raw->size());
+                auto entryPath = raw->substr(pos, end - pos);
+                if(!entryPath.empty())
+                {
+                    out.runpaths.push_back(std::move(entryPath));
+                }
+                pos = end + 1;
+            }
+        }
+        return out;
     }
     catch(...)
     {
@@ -511,12 +730,13 @@ std::vector<std::string> compilerEnvironment()
     //                                     clr/hipamd/src/hiprtc/hiprtcInternal.hpp:132
     //   HIPRTC_LINK_OPTIONS_APPEND        clr/rocclr/utils/flags.hpp:234, used by
     //                                     clr/hipamd/src/hip_comgr_helper.hpp:236
-    // HIP_DEVICE_LIB_PATH is covered by the bitcode it selects (findDeviceBitcode). Install
-    // locations (HIP_PATH, ROCM_PATH, LLVM_PATH) are left out: they are absolute paths, so they
-    // would split identical toolchains under different prefixes, and what they point to is
-    // already content-hashed. Logging, save-temps, cache, VFS and timing variables
-    // (AMD_COMGR_SAVE_TEMPS, AMD_COMGR_LOG_LEVEL, AMD_COMGR_CACHE*, AMD_COMGR_USE_VFS,
-    // AMD_COMGR_TIME_STATISTICS, AMD_LOG_LEVEL, ...) do not change output and are left out.
+    // HIP_DEVICE_LIB_PATH is covered by the bitcode it selects (findDeviceBitcode). Pure install
+    // roots (HIP_PATH, ROCM_PATH) are left out so identical toolchains under different prefixes
+    // share a fingerprint, whereas LLVM_PATH, CLANG_NO_DEFAULT_CONFIG, CLANG_CONFIG_PATH, and
+    // AMD_COMGR_SAVE_LLVM_TEMPS alter driver/toolchain resolution or emitted sections and are
+    // included below. Logging, cache, VFS and timing variables (AMD_COMGR_SAVE_TEMPS,
+    // AMD_COMGR_LOG_LEVEL, AMD_COMGR_CACHE*, AMD_COMGR_USE_VFS, AMD_COMGR_TIME_STATISTICS,
+    // AMD_LOG_LEVEL, ...) do not change output and are left out.
     static constexpr std::array<const char*, 9> NAMES = {"AMD_COMGR_DRIVER_OPTIONS_APPEND",
                                                          "AMD_COMGR_USE_EMBEDDED_LIBCXX",
                                                          "AMD_COMGR_SAVE_LLVM_TEMPS",
@@ -548,8 +768,7 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
         builder.addUnsigned(inputs.libraries.size());
         for(const auto& library : inputs.libraries)
         {
-            // "build-id:<hex>" when the ELF carries one, else "sha256:<hex>". Windows DLLs are
-            // PE files, which elfBuildId does not parse, so they always take the SHA-256 path.
+            // "build-id:<hex>" on ELF, "pe-cv:<hex>" on PE/RSDS, else "sha256:<hex>".
             const auto identity = libraryRevisionFallback(cache, library.path);
             if(!identity)
             {

@@ -25,7 +25,63 @@ namespace
 constexpr auto GROUP_OR_OTHER_WRITE = static_cast<mode_t>(S_IWGRP | S_IWOTH);
 constexpr auto OWNER_ONLY = static_cast<mode_t>(S_IRWXU);
 
-/// Checks that the existing ancestor of @p leaf's parent directory cannot have children renamed
+bool isSafeAncestorChain(const std::filesystem::path& start, uid_t euid, int symlinkDepth)
+{
+    if(symlinkDepth > 16)
+    {
+        return false;
+    }
+    auto current = detail::nearestExistingAncestor(start);
+    while(!current.empty())
+    {
+        struct stat info
+        {
+        };
+        if(::lstat(current.c_str(), &info) != 0)
+        {
+            return false;
+        }
+        if(info.st_uid != 0 && info.st_uid != euid)
+        {
+            return false;
+        }
+        if(S_ISLNK(info.st_mode))
+        {
+            std::error_code ec;
+            const auto resolved = std::filesystem::canonical(current, ec);
+            if(ec || !isSafeAncestorChain(resolved, euid, symlinkDepth + 1))
+            {
+                return false;
+            }
+        }
+        else if(S_ISDIR(info.st_mode))
+        {
+            const bool sticky = (info.st_mode & S_ISVTX) != 0;
+            if((info.st_mode & S_IWOTH) != 0 && !sticky)
+            {
+                return false;
+            }
+            if(info.st_uid == 0 && (info.st_mode & S_IWGRP) != 0 && !sticky)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        auto parent = current.parent_path();
+        if(parent.empty() || parent == current)
+        {
+            break;
+        }
+        current = std::move(parent);
+    }
+    return true;
+}
+
+/// Checks that every existing ancestor of @p leaf's parent directory cannot have children renamed
 /// or replaced by an unprivileged third party: owned by root or the effective user, never
 /// world-writable without the sticky bit, and if root-owned, never group-writable without the
 /// sticky bit (§9.2).
@@ -36,29 +92,28 @@ bool isSafeRelocatedParent(const std::filesystem::path& leaf)
     {
         return true;
     }
-    const auto ancestor = detail::nearestExistingAncestor(parent);
-    struct stat info
+    return isSafeAncestorChain(parent, ::geteuid(), 0);
+}
+
+void createMissingParentsOwnerOnly(const std::filesystem::path& parent)
+{
+    std::error_code ec;
+    const auto abs = std::filesystem::absolute(parent, ec);
+    const auto& target = ec ? parent : abs;
+    std::filesystem::path current;
+    for(const auto& part : target)
     {
-    };
-    if(::stat(ancestor.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
-    {
-        return false;
+        current /= part;
+        if(current.empty() || current == "/")
+        {
+            continue;
+        }
+        std::error_code existsEc;
+        if(!std::filesystem::exists(current, existsEc) && !existsEc)
+        {
+            ::mkdir(current.c_str(), OWNER_ONLY);
+        }
     }
-    const uid_t euid = ::geteuid();
-    if(info.st_uid != 0 && info.st_uid != euid)
-    {
-        return false;
-    }
-    const bool sticky = (info.st_mode & S_ISVTX) != 0;
-    if((info.st_mode & S_IWOTH) != 0 && !sticky)
-    {
-        return false;
-    }
-    if(info.st_uid == 0 && (info.st_mode & S_IWGRP) != 0 && !sticky)
-    {
-        return false;
-    }
-    return true;
 }
 
 } // namespace
@@ -162,9 +217,8 @@ DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
     const auto parent = leaf.parent_path();
     if(!parent.empty())
     {
-        // A failure here shows up as the leaf's state below.
-        std::error_code ignored;
-        std::filesystem::create_directories(parent, ignored);
+        // Create missing TMPDIR parents with 0700 regardless of process umask.
+        createMissingParentsOwnerOnly(parent);
     }
     // Created owner-only in one step, so the directory is never open to others. An existing
     // directory is not changed: EEXIST and every other failure are judged by the check below,

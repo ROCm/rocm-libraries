@@ -172,4 +172,11 @@ HIPDNN_PLUGIN_EXPORT uint32_t hipdnnTestCacheCallbacksPluginGetRevisionQueries()
     return gRevisionQueries.load();
 }
 
+HIPDNN_PLUGIN_EXPORT void hipdnnTestCacheCallbacksPluginResetCounters()
+{
+    gSetCount.store(0);
+    gRoundTrip.store(-1);
+    gRevisionQueries.store(0);
+}
+
 } // extern "C"

@@ -8,6 +8,7 @@
 #include <hipdnn_data_sdk/utilities/cache/CacheKeyBuilder.hpp>
 
 #include <cctype>
+#include <hip/hip_runtime_api.h>
 
 namespace hip_kernel_provider::compilation
 {
@@ -41,7 +42,8 @@ bool startsWith(std::string_view text, std::string_view prefix) noexcept
 
 bool isDebugOrSaveTempsToken(std::string_view token) noexcept
 {
-    if(token == "-g" || token == "-g1" || token == "-g2" || token == "-g3" || token == "--gpu-debug"
+    if(token == "-g" || token == "-g1" || token == "-g2" || token == "-g3" || token == "-gmlt"
+       || token == "-glldb" || token == "-gfull" || token == "-gsce" || token == "--gpu-debug"
        || token == "-fdebug-info-for-profiling" || token == "--gpu-rdc" || token == "-fgpu-rdc")
     {
         return true;
@@ -123,6 +125,7 @@ std::shared_ptr<Program> loadProgram(const std::string& programName,
                                      const std::vector<std::string>& options)
 {
     const auto sources = loadProgramSources(programName);
+    bool compileRan = false;
     return loadThroughCodeObjectCache<Program>(
         programName,
         [&]() -> std::optional<std::vector<uint8_t>> {
@@ -137,10 +140,28 @@ std::shared_ptr<Program> loadProgram(const std::string& programName,
             }
             return codeObjectKey(*targetId, options, programName, sources);
         },
-        [&] { return Program::compile(programName, sources, options); },
+        [&] {
+            compileRan = true;
+            return Program::compile(programName, sources, options);
+        },
         [&](std::vector<char> codeObject) {
-            return std::make_shared<Program>(
-                Program::LoadCodeObject{}, programName, std::move(codeObject));
+            const bool hadPriorHipError = (hipPeekAtLastError() != hipSuccess);
+            try
+            {
+                return std::make_shared<Program>(
+                    Program::LoadCodeObject{}, programName, std::move(codeObject));
+            }
+            catch(...)
+            {
+                // Recovering from a bad cached entry swallows the exception and recompiles, so do
+                // not leave a sticky HIP error in hipGetLastError()/hipExtGetLastError().
+                if(!compileRan && !hadPriorHipError)
+                {
+                    (void)hipGetLastError();
+                    (void)hipExtGetLastError();
+                }
+                throw;
+            }
         });
 }
 

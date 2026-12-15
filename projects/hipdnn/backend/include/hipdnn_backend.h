@@ -1144,7 +1144,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendCount_ext(size_t* numB
 /**
  * @brief Gets metadata for an available cache backend by index.
  *
- * Uses the two-call size-query / retrieve pattern of @ref hipdnnGetHeuristicPolicyInfo_ext:
+ * Uses the two-call size-query / retrieve pattern of @ref hipdnnGetHeuristicPolicyInfo_ext --
  * pass `nullptr` for any string buffer to query the required lengths (including NUL terminators),
  * then pass allocated buffers of at least those lengths to retrieve the strings.
  *

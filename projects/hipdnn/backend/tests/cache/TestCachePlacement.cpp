@@ -111,6 +111,13 @@ protected:
     {
         _dir = makeUniqueTestDir();
         std::filesystem::create_directories(_dir);
+#if !defined(_WIN32)
+        std::error_code ignored;
+        std::filesystem::permissions(_dir,
+                                     std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace,
+                                     ignored);
+#endif
     }
 
     void TearDown() override
@@ -567,6 +574,31 @@ TEST_F(TestCachePlacement, WorldWritableNonStickyTempDirectoryDisablesRelocation
     EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
 }
 
+#endif
+
+#if defined(__linux__)
+TEST_F(TestCachePlacement, MissingTmpDirParentIsCreatedOwnerOnlyAndUnsafeGrandparentIsRejected)
+{
+    const auto missingParent = _dir / "nested_tmp" / "sub";
+    const auto relocatedLeaf = missingParent / "hipdnn-test";
+    EXPECT_EQ(createRelocatedDirectory(relocatedLeaf), DirectoryState::DIRECTORY);
+    struct stat parentStat
+    {
+    };
+    ASSERT_EQ(::stat(missingParent.c_str(), &parentStat), 0);
+    EXPECT_EQ(parentStat.st_mode & 0777, 0700);
+
+    if(!isRoot())
+    {
+        const auto unsafeGrandparent = _dir / "world_writable_non_sticky";
+        const auto innerTmp = unsafeGrandparent / "user_tmp";
+        std::filesystem::create_directories(innerTmp);
+        ASSERT_EQ(::chmod(unsafeGrandparent.c_str(), 0777), 0);
+        ASSERT_EQ(::chmod(innerTmp.c_str(), 0700), 0);
+        EXPECT_EQ(createRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
+        EXPECT_EQ(checkRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
+    }
+}
 #endif
 
 #if defined(_WIN32)

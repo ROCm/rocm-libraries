@@ -161,14 +161,15 @@ std::vector<uint8_t> note(const std::string& name,
     const auto padded
         = [alignment](size_t size) { return (size + alignment - 1) / alignment * alignment; };
     const auto nameSize = name.size() + 1;
-    std::vector<uint8_t> out(12 + padded(nameSize) + padded(description.size()), 0);
+    const auto descOffset = padded(12 + nameSize);
+    std::vector<uint8_t> out(padded(descOffset + description.size()), 0);
     putLittleEndian(out, 0, nameSize, 4);
     putLittleEndian(out, 4, description.size(), 4);
     putLittleEndian(out, 8, type, 4);
     std::copy(name.begin(), name.end(), out.begin() + 12);
     std::copy(description.begin(),
               description.end(),
-              out.begin() + static_cast<std::ptrdiff_t>(12 + padded(nameSize)));
+              out.begin() + static_cast<std::ptrdiff_t>(descOffset));
     return out;
 }
 
@@ -627,6 +628,30 @@ TEST_F(TestCodeIdentity, CompilerFilesAreTheOnesBesideTheLoadedHipRuntime)
     EXPECT_EQ(found[0].path.parent_path(), found[1].path.parent_path());
 }
 #endif
+
+TEST_F(TestCodeIdentity, EightByteAlignedMultiNoteSegmentParsesBuildIdAfterPropertyNote)
+{
+    const std::vector<uint8_t> propDesc(16, 0x11);
+    const std::vector<uint8_t> expectedId{0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45,
+                                          0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc,
+                                          0xba, 0x98, 0x76, 0x54, 0x32, 0x10};
+    auto combined = note("GNU", 5U, propDesc, 8);
+    const auto idNote = note("GNU", 3U, expectedId, 8);
+    combined.insert(combined.end(), idNote.begin(), idNote.end());
+
+    const auto path = writeFile("eight_align_notes.so", elfWithNotes(true, {{combined, 8}}));
+    EXPECT_EQ(elfBuildId(path), expectedId);
+
+#if defined(__linux__)
+    const auto inputs = compilerFiles();
+    if(inputs && !inputs->libraries.empty())
+    {
+        const auto dyn = elfDynamicInfo(inputs->libraries.front().path);
+        ASSERT_TRUE(dyn.has_value());
+        EXPECT_FALSE(dyn->needed.empty());
+    }
+#endif
+}
 
 } // namespace
 } // namespace hipdnn_backend::cache

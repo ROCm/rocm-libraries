@@ -11,6 +11,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -623,6 +625,43 @@ TEST(TestPluginCacheBridgeRegistry, AReloadOfTheSamePluginRevivesItsContext)
         = PluginCacheContext::create("registry_test_plugin", "1.0", "/b/lib.so", never);
     EXPECT_NE(otherVersion.get(), first.get());
     EXPECT_NE(otherLibrary.get(), first.get());
+}
+
+TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFreshContext)
+{
+    const auto tempFile
+        = std::filesystem::temp_directory_path()
+          / ("hipdnn_bridge_rebuilt_"
+             + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".so");
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } const cleanup{tempFile};
+
+    {
+        std::ofstream out(tempFile, std::ios::binary | std::ios::trunc);
+        out << "plugin_build_v1";
+    }
+    const auto never = [] { return false; };
+    const auto first = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    first->markDead();
+
+    // Unchanged file on disk revives the same context.
+    const auto sameBuild = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    EXPECT_EQ(sameBuild.get(), first.get());
+
+    // Rewriting the binary at the same path changes its FileStamp (size), producing a new context.
+    {
+        std::ofstream out(tempFile, std::ios::binary | std::ios::trunc);
+        out << "plugin_build_v2_with_different_size";
+    }
+    const auto rebuilt = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    EXPECT_NE(rebuilt.get(), first.get());
 }
 
 } // namespace

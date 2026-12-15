@@ -13,6 +13,7 @@
 #include <hipdnn_backend/version.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
+#include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
 #include <hipdnn_plugin_sdk/CachePluginApi.h>
 #include <hipdnn_plugin_sdk/PluginDataTypeHelpers.hpp>
 #include <hipdnn_plugin_sdk/version.h>
@@ -38,10 +39,20 @@ using hipdnn_data_sdk::utilities::trim;
 
 std::atomic<bool> sProcessExiting{false};
 
+void markProcessExiting()
+{
+    sProcessExiting.store(true, std::memory_order_release);
+}
+
 void registerProcessExitFlag()
 {
+    std::atexit(&markProcessExiting);
+}
+
+void registerInitialProcessExitFlag()
+{
     static const bool s_registered = [] {
-        std::atexit([] { sProcessExiting.store(true, std::memory_order_release); });
+        registerProcessExitFlag();
         return true;
     }();
     (void)s_registered;
@@ -99,32 +110,94 @@ std::vector<std::string> splitSchemes(std::string_view raw)
 
 /// Loaded plugin libraries stay mapped for the life of the process (RFC 0026 §8.3), so store
 /// instances and leaked singletons never call into an unloaded code segment.
-struct LoadedCachePlugin
+class LoadedCachePlugin final : public plugin::PluginBase
 {
-    plugin::SharedLibrary library;
-    std::string name;
-    std::string version;
-    std::string apiVersion;
-    std::vector<std::string> schemes;
-    hipdnnPluginStatus_t (*getSchemes)(const char**) = nullptr;
-    hipdnnPluginStatus_t (*openStore)(const char*, int, hipdnnCacheStoreTable_t*) = nullptr;
-    void (*getLastError)(const char**) = nullptr;
-
+public:
     explicit LoadedCachePlugin(plugin::SharedLibrary&& lib)
-        : library(std::move(lib))
+        : PluginBase(std::move(lib))
     {
+        if(type() != HIPDNN_PLUGIN_TYPE_CACHE)
+        {
+            throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
+                                  "expected HIPDNN_PLUGIN_TYPE_CACHE, got "
+                                      + std::string(toString(type())));
+        }
+        if(cachedName().empty())
+        {
+            throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "plugin name is empty");
+        }
+
+        // CachePluginApi.h requires hipdnnPluginGetApiVersion() matching HIPDNN_CACHE_API_VERSION_MAJOR.
+        (void)_lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>("hipdnnPluginGetApiVersion");
+        _apiVersion = std::string(apiVersion());
+        const hipdnn_data_sdk::utilities::Version parsedApi{_apiVersion};
+        if(parsedApi.major != HIPDNN_CACHE_API_VERSION_MAJOR)
+        {
+            throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
+                                  "cache plugin API version '" + _apiVersion
+                                      + "' does not match expected major version "
+                                      + std::to_string(HIPDNN_CACHE_API_VERSION_MAJOR));
+        }
+
+        _version = std::string(version());
+        _getSchemes = _lib.getSymbol<decltype(_getSchemes)>("hipdnnCachePluginGetSchemes");
+        _openStore = _lib.getSymbol<decltype(_openStore)>("hipdnnCachePluginOpen");
+
+        const char* rawSchemes = nullptr;
+        invokePluginFunction("get cache plugin schemes", _getSchemes, &rawSchemes);
+        if(rawSchemes == nullptr)
+        {
+            throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
+                                  "hipdnnCachePluginGetSchemes returned null");
+        }
+        _schemes = splitSchemes(rawSchemes);
+
+        (void)setLoggingCallback(logging::backendLoggingCallback);
+        hipdnnSeverity_t level{};
+        logging::getGlobalLogLevel(level);
+        (void)setLogLevel(level);
+    }
+
+    const std::filesystem::path& libraryPath() const
+    {
+        return _lib.libraryPath();
+    }
+
+    const std::string& pluginVersion() const
+    {
+        return _version;
+    }
+
+    const std::string& pluginApiVersion() const
+    {
+        return _apiVersion;
+    }
+
+    const std::vector<std::string>& schemes() const
+    {
+        return _schemes;
+    }
+
+    hipdnnPluginStatus_t
+        openStore(const char* url, int writable, hipdnnCacheStoreTable_t* table) const
+    {
+        const auto status = _openStore(url, writable, table);
+        std::call_once(_postOpenExitRegistered, &registerProcessExitFlag);
+        return status;
     }
 
     std::string lastError() const noexcept
     {
-        if(getLastError == nullptr)
-        {
-            return {};
-        }
-        const char* message = nullptr;
-        getLastError(&message);
-        return message != nullptr ? std::string(message) : std::string{};
+        return std::string(getLastErrorString());
     }
+
+private:
+    std::string _version;
+    std::string _apiVersion;
+    std::vector<std::string> _schemes;
+    hipdnnPluginStatus_t (*_getSchemes)(const char**) = nullptr;
+    hipdnnPluginStatus_t (*_openStore)(const char*, int, hipdnnCacheStoreTable_t*) = nullptr;
+    mutable std::once_flag _postOpenExitRegistered;
 };
 
 class ImmortalPluginPool
@@ -153,95 +226,17 @@ public:
             }
 
             plugin::SharedLibrary lib(filePath);
+            // Register after dlopen so sProcessExiting is set before this DSO's static destructors run.
+            registerProcessExitFlag();
             const auto actualKey = lib.libraryPath();
             if(const auto found = _byPath.find(actualKey); found != _byPath.end())
             {
                 return found->second.get();
             }
 
-            auto* getName
-                = lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>("hipdnnPluginGetName");
-            auto* getVersion
-                = lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>("hipdnnPluginGetVersion");
-            auto* getType = lib.getSymbol<hipdnnPluginStatus_t (*)(hipdnnPluginType_t*)>(
-                "hipdnnPluginGetType");
-            auto* getLastError
-                = lib.getSymbol<void (*)(const char**)>("hipdnnPluginGetLastErrorString");
-            auto* setLogging = lib.getSymbol<hipdnnPluginStatus_t (*)(hipdnnCallback_t)>(
-                "hipdnnPluginSetLoggingCallback");
-            auto* getSchemes = lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>(
-                "hipdnnCachePluginGetSchemes");
-            auto* openStore = lib.getSymbol<hipdnnPluginStatus_t (*)(
-                const char*, int, hipdnnCacheStoreTable_t*)>("hipdnnCachePluginOpen");
-
-            hipdnnPluginStatus_t (*setLogLevel)(hipdnnSeverity_t) = nullptr;
-            try
-            {
-                setLogLevel = lib.getSymbol<hipdnnPluginStatus_t (*)(hipdnnSeverity_t)>(
-                    "hipdnnPluginSetLogLevel");
-            }
-            catch(...)
-            {
-                setLogLevel = nullptr;
-            }
-            hipdnnPluginStatus_t (*getApiVersion)(const char**) = nullptr;
-            try
-            {
-                getApiVersion = lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>(
-                    "hipdnnPluginGetApiVersion");
-            }
-            catch(...)
-            {
-                getApiVersion = nullptr;
-            }
-
-            hipdnnPluginType_t type = HIPDNN_PLUGIN_TYPE_UNSPECIFIED;
-            if(getType(&type) != HIPDNN_PLUGIN_STATUS_SUCCESS || type != HIPDNN_PLUGIN_TYPE_CACHE)
-            {
-                HIPDNN_BACKEND_LOG_WARN("unified cache: skipping plugin '{}': expected "
-                                        "HIPDNN_PLUGIN_TYPE_CACHE, got {}",
-                                        filePath.string(),
-                                        toString(type));
-                return nullptr;
-            }
-
-            const char* rawName = nullptr;
-            const char* rawVersion = nullptr;
-            const char* rawSchemes = nullptr;
-            if(getName(&rawName) != HIPDNN_PLUGIN_STATUS_SUCCESS || rawName == nullptr
-               || getVersion(&rawVersion) != HIPDNN_PLUGIN_STATUS_SUCCESS || rawVersion == nullptr
-               || getSchemes(&rawSchemes) != HIPDNN_PLUGIN_STATUS_SUCCESS || rawSchemes == nullptr)
-            {
-                HIPDNN_BACKEND_LOG_WARN(
-                    "unified cache: cache-store plugin '{}' failed metadata or scheme query",
-                    filePath.string());
-                return nullptr;
-            }
-
-            const char* rawApiVersion = nullptr;
-            if(getApiVersion != nullptr
-               && getApiVersion(&rawApiVersion) != HIPDNN_PLUGIN_STATUS_SUCCESS)
-            {
-                rawApiVersion = nullptr;
-            }
-            (void)setLogging(logging::backendLoggingCallback);
-            if(setLogLevel != nullptr)
-            {
-                hipdnnSeverity_t level{};
-                logging::getGlobalLogLevel(level);
-                (void)setLogLevel(level);
-            }
-
             auto loaded = std::make_unique<LoadedCachePlugin>(std::move(lib));
-            loaded->name = rawName;
-            loaded->version = rawVersion;
-            loaded->apiVersion = rawApiVersion != nullptr ? rawApiVersion : "";
-            loaded->schemes = splitSchemes(rawSchemes);
-            loaded->getSchemes = getSchemes;
-            loaded->openStore = openStore;
-            loaded->getLastError = getLastError;
-
             const auto* ptr = loaded.get();
+            _inLoadOrder.push_back(ptr);
             _byPath.emplace(actualKey, std::move(loaded));
             return ptr;
         }
@@ -254,21 +249,24 @@ public:
         }
     }
 
+    void setPluginLogLevel(hipdnnSeverity_t level)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        for(const auto* loaded : _inLoadOrder)
+        {
+            (void)loaded->setLogLevel(level);
+        }
+    }
+
 private:
     std::mutex _mutex;
     std::map<std::filesystem::path, std::unique_ptr<LoadedCachePlugin>> _byPath;
+    std::vector<const LoadedCachePlugin*> _inLoadOrder;
 };
 
 bool isSharedLibraryCandidate(const std::filesystem::path& path)
 {
-#if defined(_WIN32)
-    return toLower(path.extension().string()) == ".dll";
-#elif defined(__APPLE__)
-    return path.extension() == ".dylib";
-#else
-    const auto name = path.filename().string();
-    return path.extension() == ".so" || name.find(".so.") != std::string::npos;
-#endif
+    return path.extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT;
 }
 
 hipdnnCacheStoreAddress_t makeAddress(const CacheAddress& address)
@@ -332,18 +330,30 @@ int mergeResolveTrampoline(void* contextPtr,
     }
 }
 
+struct EnumerateCallbackContext
+{
+    std::vector<Sha256Digest>* out = nullptr;
+    bool failed = false;
+};
+
 int enumerateSinkTrampoline(void* contextPtr, const uint8_t* digest) noexcept
 {
+    auto& ctx = *static_cast<EnumerateCallbackContext*>(contextPtr);
+    if(digest == nullptr)
+    {
+        ctx.failed = true;
+        return 0;
+    }
     try
     {
-        auto& out = *static_cast<std::vector<Sha256Digest>*>(contextPtr);
         Sha256Digest copy{};
         std::memcpy(copy.data(), digest, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
-        out.push_back(copy);
+        ctx.out->push_back(copy);
         return 1;
     }
     catch(...)
     {
+        ctx.failed = true;
         return 0;
     }
 }
@@ -368,9 +378,15 @@ public:
 
     ~PluginCacheStoreAdapter() override
     {
-        if(!isExiting() && _table.destroy != nullptr)
+        try
         {
-            _table.destroy(_table.user_data);
+            if(!isExiting() && _table.destroy != nullptr)
+            {
+                _table.destroy(_table.user_data);
+            }
+        }
+        catch(...)
+        {
         }
     }
 
@@ -379,13 +395,19 @@ public:
 
     std::string describe() const override
     {
-        if(!isExiting() && _table.describe != nullptr)
+        try
         {
-            const char* text = _table.describe(_table.user_data);
-            if(text != nullptr && text[0] != '\0')
+            if(!isExiting() && _table.describe != nullptr)
             {
-                return text;
+                const char* text = _table.describe(_table.user_data);
+                if(text != nullptr && text[0] != '\0')
+                {
+                    return text;
+                }
             }
+        }
+        catch(...)
+        {
         }
         return _fallbackDescription;
     }
@@ -531,8 +553,14 @@ public:
         {
             return;
         }
-        const auto cAddr = makeAddress(address);
-        _table.touch(_table.user_data, &cAddr);
+        try
+        {
+            const auto cAddr = makeAddress(address);
+            _table.touch(_table.user_data, &cAddr);
+        }
+        catch(...)
+        {
+        }
     }
 
     StoreStatus enumerate(std::string_view nameSpace, std::vector<Sha256Digest>& out) override
@@ -549,11 +577,13 @@ public:
         try
         {
             out.clear();
-            return mapStatus(_table.enumerate(_table.user_data,
+            EnumerateCallbackContext ctx{&out, false};
+            const auto raw = _table.enumerate(_table.user_data,
                                               nameSpace.data(),
                                               nameSpace.size(),
                                               &enumerateSinkTrampoline,
-                                              &out));
+                                              &ctx);
+            return ctx.failed ? StoreStatus::FAILED : mapStatus(raw);
         }
         catch(...)
         {
@@ -571,13 +601,20 @@ public:
         {
             return StoreStatus::UNSUPPORTED;
         }
-        hipdnnCacheStoreUsage_t cUsage{};
-        const auto status = mapStatus(_table.usage(_table.user_data, &cUsage));
-        if(status == StoreStatus::OK)
+        try
         {
-            out = fromPluginUsage(cUsage);
+            hipdnnCacheStoreUsage_t cUsage{};
+            const auto status = mapStatus(_table.usage(_table.user_data, &cUsage));
+            if(status == StoreStatus::OK)
+            {
+                out = fromPluginUsage(cUsage);
+            }
+            return status;
         }
-        return status;
+        catch(...)
+        {
+            return StoreStatus::FAILED;
+        }
     }
 
     StoreStatus prune(const PruneTarget& target, PruneResult& result) override
@@ -594,24 +631,31 @@ public:
         {
             return StoreStatus::UNSUPPORTED;
         }
-        hipdnnCacheStorePruneTarget_t cTarget{};
-        cTarget.max_bytes = target.maxBytes;
-        cTarget.max_entries = target.maxEntries;
-        cTarget.pinned_max_bytes = target.pinnedMaxBytes;
-        cTarget.pinned_max_entries = target.pinnedMaxEntries;
-        hipdnnCacheStorePruneResult_t cResult{};
-        const auto status = mapStatus(_table.prune(_table.user_data, &cTarget, &cResult));
-        if(status == StoreStatus::OK)
+        try
         {
-            result.removedEntries = cResult.removed_entries;
-            result.removedBytes = cResult.removed_bytes;
-            result.remainingKnown = cResult.remaining_known != 0;
-            if(result.remainingKnown)
+            hipdnnCacheStorePruneTarget_t cTarget{};
+            cTarget.max_bytes = target.maxBytes;
+            cTarget.max_entries = target.maxEntries;
+            cTarget.pinned_max_bytes = target.pinnedMaxBytes;
+            cTarget.pinned_max_entries = target.pinnedMaxEntries;
+            hipdnnCacheStorePruneResult_t cResult{};
+            const auto status = mapStatus(_table.prune(_table.user_data, &cTarget, &cResult));
+            if(status == StoreStatus::OK)
             {
-                result.remaining = fromPluginUsage(cResult.remaining);
+                result.removedEntries = cResult.removed_entries;
+                result.removedBytes = cResult.removed_bytes;
+                result.remainingKnown = cResult.remaining_known != 0;
+                if(result.remainingKnown)
+                {
+                    result.remaining = fromPluginUsage(cResult.remaining);
+                }
             }
+            return status;
         }
-        return status;
+        catch(...)
+        {
+            return StoreStatus::FAILED;
+        }
     }
 
     StoreStatus clear() override
@@ -628,7 +672,14 @@ public:
         {
             return StoreStatus::UNSUPPORTED;
         }
-        return mapStatus(_table.clear(_table.user_data));
+        try
+        {
+            return mapStatus(_table.clear(_table.user_data));
+        }
+        catch(...)
+        {
+            return StoreStatus::FAILED;
+        }
     }
 
 private:
@@ -720,9 +771,14 @@ std::vector<std::filesystem::path> resolveCacheStorePluginPaths()
     return {direct};
 }
 
+void CacheStorePluginManager::setPluginLogLevel(hipdnnSeverity_t level)
+{
+    ImmortalPluginPool::instance().setPluginLogLevel(level);
+}
+
 CacheStorePluginManager& CacheStorePluginManager::defaultInstance()
 {
-    registerProcessExitFlag();
+    registerInitialProcessExitFlag();
     static auto* s_instance
         = new CacheStorePluginManager({}, defaultExitCheck, defaultBackoffOptions);
     s_instance->_dynamicEnvPaths = true;
@@ -737,7 +793,7 @@ CacheStorePluginManager::CacheStorePluginManager(std::vector<std::filesystem::pa
     , _backoffFactory(backoffFactory ? std::move(backoffFactory)
                                      : BackoffFactory{defaultBackoffOptions})
 {
-    registerProcessExitFlag();
+    registerInitialProcessExitFlag();
 }
 
 std::vector<std::filesystem::path> CacheStorePluginManager::effectiveSearchPathsLocked() const
@@ -773,6 +829,10 @@ void CacheStorePluginManager::setPluginPaths(const std::vector<std::filesystem::
     }
     const std::set<std::filesystem::path> incoming(pluginPaths.begin(), pluginPaths.end());
     const std::lock_guard<std::mutex> lock(_mutex);
+    if(_loadingMode == loadingMode && _customPaths == incoming)
+    {
+        return;
+    }
     std::set<std::filesystem::path> nextPaths = _customPaths;
     if(loadingMode == HIPDNN_PLUGIN_LOADING_ABSOLUTE)
     {
@@ -781,10 +841,6 @@ void CacheStorePluginManager::setPluginPaths(const std::vector<std::filesystem::
     else
     {
         nextPaths.insert(incoming.begin(), incoming.end());
-    }
-    if(_loadingMode == loadingMode && _customPaths == nextPaths)
-    {
-        return;
     }
     if(hasActiveHandles)
     {
@@ -810,7 +866,20 @@ CacheStorePluginManager::PathSetRegistry&
     }
 
     PathSetRegistry registry;
-    std::set<std::filesystem::path> candidateFiles;
+    std::vector<std::filesystem::path> candidateFiles;
+    std::set<std::filesystem::path> seenCanonical;
+    const auto addCandidate = [&](const std::filesystem::path& file) {
+        std::error_code canonEc;
+        auto canonical = std::filesystem::weakly_canonical(file, canonEc);
+        if(canonEc)
+        {
+            canonical = file;
+        }
+        if(seenCanonical.insert(canonical).second)
+        {
+            candidateFiles.push_back(std::move(canonical));
+        }
+    };
     const auto moduleDir = platform_utilities::getCurrentModuleDirectory();
     for(const auto& rawPath : paths)
     {
@@ -819,16 +888,17 @@ CacheStorePluginManager::PathSetRegistry&
         const auto decorated = plugin::detail::decoratedLibraryPath(resolved);
         if(decorated && std::filesystem::is_regular_file(*decorated, ec) && !ec)
         {
-            candidateFiles.insert(*decorated);
+            addCandidate(*decorated);
             continue;
         }
         if(std::filesystem::is_regular_file(resolved, ec) && !ec)
         {
-            candidateFiles.insert(resolved);
+            addCandidate(resolved);
             continue;
         }
         if(std::filesystem::is_directory(resolved, ec) && !ec)
         {
+            std::set<std::filesystem::path> dirEntries;
             for(const auto& entry : std::filesystem::directory_iterator(resolved, ec))
             {
                 if(ec)
@@ -837,8 +907,12 @@ CacheStorePluginManager::PathSetRegistry&
                 }
                 if(entry.is_regular_file(ec) && !ec && isSharedLibraryCandidate(entry.path()))
                 {
-                    candidateFiles.insert(entry.path());
+                    dirEntries.insert(entry.path());
                 }
+            }
+            for(const auto& file : dirEntries)
+            {
+                addCandidate(file);
             }
         }
     }
@@ -850,8 +924,8 @@ CacheStorePluginManager::PathSetRegistry&
         {
             continue;
         }
-        registry.loadedFiles.insert(loaded->library.libraryPath());
-        for(const auto& scheme : loaded->schemes)
+        registry.loadedFiles.insert(loaded->libraryPath());
+        for(const auto& scheme : loaded->schemes())
         {
             if(const auto existing = registry.schemes.find(scheme);
                existing != registry.schemes.end())
@@ -859,12 +933,12 @@ CacheStorePluginManager::PathSetRegistry&
                 HIPDNN_BACKEND_LOG_WARN(
                     "unified cache: plugin '{}' claims scheme '{}', already registered by '{}'; "
                     "skipping duplicate scheme",
-                    loaded->name,
+                    loaded->cachedName(),
                     scheme,
                     existing->second.pluginName);
                 continue;
             }
-            registry.schemes.emplace(scheme, SchemeEntry{loaded->name, loaded});
+            registry.schemes.emplace(scheme, SchemeEntry{loaded->cachedName(), loaded});
         }
     }
 
@@ -926,7 +1000,7 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
     builtIn.schemes = "file";
     builtIn.pluginName = "hipdnn_backend";
     builtIn.pluginVersion = HIPDNN_BACKEND_VERSION_STRING;
-    builtIn.apiVersion = HIPDNN_PLUGIN_SDK_VERSION_STRING;
+    builtIn.apiVersion = HIPDNN_CACHE_API_VERSION;
     builtIn.isBuiltIn = true;
     infos.push_back(std::move(builtIn));
 
@@ -935,7 +1009,7 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
         const LoadedCachePlugin* plugin = nullptr;
         std::vector<std::string> wonSchemes;
     };
-    std::map<std::string, PluginGroup> byPluginName;
+    std::vector<PluginGroup> groups;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         const auto paths = effectiveSearchPathsLocked();
@@ -943,17 +1017,28 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
         for(const auto& [scheme, entry] : registry.schemes)
         {
             const auto* loaded = static_cast<const LoadedCachePlugin*>(entry.libraryToken);
-            auto& group = byPluginName[loaded->name];
-            group.plugin = loaded;
-            group.wonSchemes.push_back(scheme);
+            auto found = std::find_if(groups.begin(), groups.end(), [loaded](const PluginGroup& g) {
+                return g.plugin == loaded;
+            });
+            if(found == groups.end())
+            {
+                groups.push_back(PluginGroup{loaded, {scheme}});
+            }
+            else
+            {
+                found->wonSchemes.push_back(scheme);
+            }
         }
     }
+    std::sort(groups.begin(), groups.end(), [](const PluginGroup& lhs, const PluginGroup& rhs) {
+        return std::tie(lhs.plugin->cachedName(), lhs.plugin->libraryPath())
+               < std::tie(rhs.plugin->cachedName(), rhs.plugin->libraryPath());
+    });
 
-    for(auto& [pluginName, group] : byPluginName)
+    for(const auto& group : groups)
     {
-        (void)pluginName;
         std::string joined;
-        for(const auto& scheme : group.plugin->schemes)
+        for(const auto& scheme : group.plugin->schemes())
         {
             if(std::find(group.wonSchemes.begin(), group.wonSchemes.end(), scheme)
                == group.wonSchemes.end())
@@ -972,9 +1057,9 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
         }
         CacheBackendDescriptor desc;
         desc.schemes = std::move(joined);
-        desc.pluginName = group.plugin->name;
-        desc.pluginVersion = group.plugin->version;
-        desc.apiVersion = group.plugin->apiVersion;
+        desc.pluginName = group.plugin->cachedName();
+        desc.pluginVersion = group.plugin->pluginVersion();
+        desc.apiVersion = group.plugin->pluginApiVersion();
         desc.isBuiltIn = false;
         infos.push_back(std::move(desc));
     }
@@ -1019,33 +1104,39 @@ std::unique_ptr<ICacheStore> CacheStorePluginManager::open(const std::string& ur
         plugin = static_cast<const LoadedCachePlugin*>(found->second.libraryToken);
     }
 
-    hipdnnCacheStoreTable_t table{};
-    table.struct_size = sizeof(table);
-    const auto status = plugin->openStore(url.c_str(), writable ? 1 : 0, &table);
+    static_assert(sizeof(hipdnnCacheStoreTable_t) == HIPDNN_CACHE_STORE_TABLE_V1_SIZE,
+                  "hipdnnCacheStoreTable_t grew: update prefix copy and validation");
+    hipdnnCacheStoreTable_t rawTable{};
+    rawTable.struct_size = sizeof(rawTable);
+    const auto status = plugin->openStore(url.c_str(), writable ? 1 : 0, &rawTable);
     if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
     {
         HIPDNN_BACKEND_LOG_WARN("unified cache: plugin '{}' could not open {}: {} ({})",
-                                plugin->name,
+                                plugin->cachedName(),
                                 redactStoreUrl(url),
                                 toString(status),
                                 plugin->lastError());
         return nullptr;
     }
 
-    if(table.version != HIPDNN_CACHE_STORE_TABLE_VERSION
-       || table.struct_size < sizeof(hipdnnCacheStoreTable_t) || table.get == nullptr
-       || table.release == nullptr)
+    constexpr size_t K_DESTROY_END_OFFSET
+        = offsetof(hipdnnCacheStoreTable_t, destroy) + sizeof(rawTable.destroy);
+    if(rawTable.version < 1U || rawTable.struct_size < HIPDNN_CACHE_STORE_TABLE_V1_SIZE
+       || rawTable.get == nullptr || rawTable.release == nullptr)
     {
-        if(table.struct_size >= sizeof(hipdnnCacheStoreTable_t) && table.destroy != nullptr)
+        if(rawTable.version >= 1U && rawTable.struct_size >= K_DESTROY_END_OFFSET
+           && rawTable.destroy != nullptr)
         {
-            table.destroy(table.user_data);
+            rawTable.destroy(rawTable.user_data);
         }
         HIPDNN_BACKEND_LOG_WARN("unified cache: plugin '{}' returned an invalid store table for {}",
-                                plugin->name,
+                                plugin->cachedName(),
                                 redactStoreUrl(url));
         return nullptr;
     }
 
+    hipdnnCacheStoreTable_t table{};
+    std::memcpy(&table, &rawTable, std::min(rawTable.struct_size, sizeof(table)));
     auto adapter = std::make_unique<PluginCacheStoreAdapter>(
         table, "plugin store " + redactStoreUrl(url), writable, _exitCheck);
     return std::make_unique<BackoffCacheStore>(std::move(adapter), _backoffFactory());

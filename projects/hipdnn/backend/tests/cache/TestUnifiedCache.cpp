@@ -1193,5 +1193,208 @@ TEST(TestUnifiedCache, LargeWritesTriggerUsageResyncBeforeWriteCountThreshold)
     EXPECT_LE(usage.rotatingBytes, 800U);
 }
 
+TEST(TestUnifiedCache, ClearInfoAndRemoveEnforceRelocatedRootAndMemoryModeGuards)
+{
+    Harness harness;
+    harness.placement.relocated = true;
+    harness.relocatedReadState = DirectoryState::NOT_A_DIRECTORY;
+    auto tainted = harness.makeCache();
+
+    ASSERT_EQ(harness.l1->put({"plugins/test/code", Sha256Digest{}, false},
+                              bytesOf("preexisting"),
+                              PutMode::REPLACE),
+              StoreStatus::OK);
+
+    const auto beforeInfo = tainted->info();
+    EXPECT_FALSE(beforeInfo.storeOpened);
+    EXPECT_FALSE(beforeInfo.codeAllowed);
+    EXPECT_FALSE(beforeInfo.usage.has_value());
+    EXPECT_FALSE(tainted->clear());
+
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.rotatingEntries, 1U);
+
+    // Configuration-only info(false) does not invoke store->usage().
+    Harness healthy;
+    auto healthyCache = healthy.makeCache();
+    ASSERT_EQ(healthyCache->put(codeSpec(), bytesOf("k1"), bytesOf("v1")), CacheWrite::STORED);
+    const auto usagesBefore = healthy.lastStore->usages.load();
+    const auto cfgInfo = healthyCache->info(false);
+    EXPECT_TRUE(cfgInfo.storeOpened);
+    EXPECT_FALSE(cfgInfo.usage.has_value());
+    EXPECT_EQ(healthy.lastStore->usages.load(), usagesBefore);
+
+    // remove() under NamespaceMode::MEMORY erases L0 without unlinking L1.
+    healthy.config.namespaceModes = {{"plugins/*/code", NamespaceMode::MEMORY}};
+    healthyCache->remove(codeSpec(), bytesOf("k1"));
+    healthy.config.namespaceModes.clear();
+    const auto stillInL1 = healthyCache->get(codeSpec(), bytesOf("k1"));
+    ASSERT_TRUE(stillInL1.has_value());
+    EXPECT_EQ(*stillInL1->bytes, bytesOf("v1"));
+}
+
+TEST(TestUnifiedCache, PruneNeverSelfEvictsNewlyWrittenEntryWithinConfiguredCap)
+{
+    {
+        Harness harness;
+        harness.config.maxEntries = 1;
+        auto cache = harness.makeCache();
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("k1"), bytesOf("first")), CacheWrite::STORED);
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("k2"), bytesOf("second")), CacheWrite::STORED);
+        StoreUsage usage;
+        ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+        EXPECT_EQ(usage.rotatingEntries, 1U);
+        auto peer = harness.makeCache();
+        ASSERT_TRUE(peer->get(codeSpec(), bytesOf("k2")).has_value());
+    }
+    {
+        Harness harness;
+        harness.config.maxBytes = 1000;
+        auto cache = harness.makeCache();
+        const std::string payload(880, 'z');
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("b1"), bytesOf("small")), CacheWrite::STORED);
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("b2"), bytesOf(payload)), CacheWrite::STORED);
+        auto peer = harness.makeCache();
+        ASSERT_TRUE(peer->get(codeSpec(), bytesOf("b2")).has_value());
+    }
+}
+
+TEST(TestUnifiedCache, VerifyModePreservesStaleL1AndIfAbsentSemantics)
+{
+    Harness harness;
+    auto writer = harness.makeCache();
+    ASSERT_EQ(writer->put(codeSpec(), bytesOf("k"), bytesOf("stale")), CacheWrite::STORED);
+
+    harness.config.verify = true;
+    auto verifier = harness.makeCache();
+    for(int i = 0; i < 2; ++i)
+    {
+        const auto out
+            = verifier->getOrCreate(codeSpec(), bytesOf("k"), [] { return bytesOf("fresh"); });
+        ASSERT_NE(out, nullptr);
+        EXPECT_EQ(*out, bytesOf("fresh"));
+    }
+    EXPECT_EQ(verifier->counters("plugins/test/code").verifyMismatches, 2U);
+
+    Harness memHarness;
+    memHarness.config.persistenceDisabled = true;
+    memHarness.config.verify = true;
+    auto memCache = memHarness.makeCache();
+    EXPECT_EQ(memCache->put(recordSpec(), bytesOf("rk"), bytesOf("winner"), 0, PutMode::IF_ABSENT),
+              CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(memCache->put(recordSpec(), bytesOf("rk"), bytesOf("loser"), 0, PutMode::IF_ABSENT),
+              CacheWrite::KEPT_EXISTING);
+    memHarness.config.verify = false;
+    const auto kept = memCache->get(recordSpec(), bytesOf("rk"));
+    ASSERT_TRUE(kept.has_value());
+    EXPECT_EQ(*kept->bytes, bytesOf("winner"));
+}
+
+TEST(TestUnifiedCache, MergeResetsResolverStateAcrossRetriesAndReplaceableIfAbsentKeepsL0)
+{
+    class RetryingMergeStore final : public ICacheStore
+    {
+    public:
+        explicit RetryingMergeStore(std::shared_ptr<MemoryCacheStore> inner)
+            : _inner(std::move(inner))
+        {
+        }
+        std::string describe() const override
+        {
+            return "retrying";
+        }
+        StoreCapabilities capabilities() const override
+        {
+            return _inner->capabilities();
+        }
+        StoreStatus get(const CacheAddress& a, std::vector<uint8_t>& o) override
+        {
+            return _inner->get(a, o);
+        }
+        StoreStatus put(const CacheAddress& a, ConstBytes f, PutMode m) override
+        {
+            if(m == PutMode::IF_ABSENT)
+            {
+                return StoreStatus::UNSUPPORTED;
+            }
+            return _inner->put(a, f, m);
+        }
+        StoreStatus merge(const CacheAddress& a, const MergeResolver& r) override
+        {
+            (void)r(bytesOf("aborted"));
+            return _inner->merge(a, r);
+        }
+        StoreStatus remove(const CacheAddress& a) override
+        {
+            return _inner->remove(a);
+        }
+        void touch(const CacheAddress& a) override
+        {
+            _inner->touch(a);
+        }
+        StoreStatus enumerate(std::string_view ns, std::vector<Sha256Digest>& o) override
+        {
+            return _inner->enumerate(ns, o);
+        }
+        StoreStatus usage(StoreUsage& o) override
+        {
+            return _inner->usage(o);
+        }
+        StoreStatus prune(const PruneTarget& t, PruneResult& res) override
+        {
+            return _inner->prune(t, res);
+        }
+        StoreStatus clear() override
+        {
+            return _inner->clear();
+        }
+
+    private:
+        std::shared_ptr<MemoryCacheStore> _inner;
+    };
+
+    auto backing = std::make_shared<MemoryCacheStore>();
+    UnifiedCache cache(
+        [] {
+            CacheConfig cfg;
+            cfg.root = "/fake";
+            return cfg;
+        },
+        [](const CacheConfig&) {
+            Placement p;
+            p.l1Root = "/fake";
+            p.l1Kind = FilesystemKind::LOCAL;
+            p.summary = "local";
+            return p;
+        },
+        [backing](const Placement&) { return std::make_unique<RetryingMergeStore>(backing); },
+        [](const std::filesystem::path&, bool, bool) { return DirectoryState::DIRECTORY; });
+
+    NamespaceSpec smallLimit = recordSpec();
+    smallLimit.maxEntryBytes = 8;
+    int attempt = 0;
+    EXPECT_EQ(cache.merge(smallLimit,
+                          bytesOf("mk"),
+                          bytesOf("ok"),
+                          [&attempt](const auto&, ConstBytes in) {
+                              ++attempt;
+                              return attempt == 1
+                                         ? std::optional<std::vector<uint8_t>>(
+                                               std::vector<uint8_t>(32, 'x'))
+                                         : std::optional<std::vector<uint8_t>>(
+                                               std::vector<uint8_t>(in.data, in.data + in.size));
+                          }),
+              CacheWrite::STORED);
+    EXPECT_EQ(cache.counters(smallLimit.name).oversize, 0U);
+
+    // Replaceable IF_ABSENT on a store returning UNSUPPORTED still caches in L0.
+    EXPECT_EQ(cache.put(recordSpec(), bytesOf("ifabs"), bytesOf("memo"), 0, PutMode::IF_ABSENT),
+              CacheWrite::MEMORY_ONLY);
+    const auto memo = cache.get(recordSpec(), bytesOf("ifabs"));
+    ASSERT_TRUE(memo.has_value());
+    EXPECT_EQ(*memo->bytes, bytesOf("memo"));
+}
+
 } // namespace
 } // namespace hipdnn_backend::cache
