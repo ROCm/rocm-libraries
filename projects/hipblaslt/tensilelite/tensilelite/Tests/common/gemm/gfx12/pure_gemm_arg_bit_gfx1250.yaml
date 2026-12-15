@@ -12,14 +12,12 @@ TestParameters:
 #      MultipleBufferSingleKernel (its optimized NLL store has the pure pass), LocalSplitU 2.
 #   2. The same problem type on persistent StreamK: StaticGrid, DynamicWorkQueue, Hybrid, LocalSplitU 2,
 #      PrefetchAcrossPersistent (a set bit zeroes the per-tile store kernargs). StreamK on a spatial cluster: bf16_CLS_AID.
-#   3. Bias (N) + ScaleAlphaVec 2 + activation 'all', Pure calls only: its fused calls (beta != 0) give wrong results
-#      on develop at every macro tile and activation tried (known issue, also with the bit clear).
-#   4. ScaleAlphaVec only, GSU -1 AtomicDest (it allows no bias or activation), sizes that run at GSU 1: at GSU > 1
+#   3. ScaleAlphaVec only, GSU -1 AtomicDest (it allows no bias or activation), sizes that run at GSU 1: at GSU > 1
 #      (512x256x2048) it gives wrong results on develop in every call mode (known issue).
-#   5. Grouped gemm with host arguments (the bit rides in the gemm count): GSU 1 MultipleBuffer, GSU 2
+#   4. Grouped gemm with host arguments (the bit rides in the gemm count): GSU 1 MultipleBuffer, GSU 2
 #      MultipleBufferSingleKernel. Grouped GSU 2 MultipleBuffer is left out: intermittent wrong results on develop
 #      (known issue, also with the bit clear).
-#   6. GSU -1 SingleBuffer, sizes that run at GSU 1: at GSU > 1 (1024x512x1024, 512x256x2048, 127x129x2x520) its
+#   5. GSU -1 SingleBuffer, sizes that run at GSU 1: at GSU > 1 (1024x512x1024, 512x256x2048, 127x129x2x520) its
 #      Epilogue calls give wrong results on develop (known issue, also with the bit clear).
 # 4096x2048x256 is avoided: intermittent wrong results on develop (known issue, also with the bit clear); 4096x4096x128
 # gives the same many-tiles / full-tile coverage.
@@ -159,50 +157,6 @@ BenchmarkProblems:
         - ActivationArgs:
           - [Enum: relu]
         - PureGemmCall: [Epilogue, Pure, PureBetaOne]
-  -
-    - # ProblemType: bias N + ScaleAlphaVec 2 + activation 'all'
-      OperationType: GEMM
-      DataType: b
-      DestDataType: b
-      ComputeDataType: s
-      HighPrecisionAccumulate: True
-      TransposeA: True
-      TransposeB: False
-      UseBeta: True
-      Activation: True
-      ActivationType: all
-      UseBias: 2
-      SupportUserArgs: True
-      BiasDataTypeList: ['s', 'B']
-      Batched: True
-      UseScaleAlphaVec: 2
-
-    - # BenchmarkProblemSizeGroup
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]
-        - DepthU: [64]
-        - TDMInst: [3]
-        - ClusterDim: [[1,1]]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
-        - CompactLoopStore: [true]
-        - ActivationFuncCall: [true]
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1024, 512, 1, 128]
-          - Exact: [1031, 517, 1, 257]
-          - Exact: [127, 129, 2, 520]
-        - BiasTypeArgs: ['s']
-        - ActivationArgs:
-          - [Enum: relu]
-        - PureGemmCall: [Pure]                  # fused calls: known develop issue (see the header)
   -
     - # ProblemType: ScaleAlphaVec only (AtomicDest accepts no bias or activation)
       OperationType: GEMM

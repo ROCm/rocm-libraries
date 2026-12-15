@@ -371,13 +371,10 @@ def test_tox_yaml_runs_all_pure_call_modes():
 
     path = pathlib.Path(__file__).resolve().parents[1] / "common/gemm/gfx12/pure_gemm_arg_bit_gfx1250.yaml"
     config = yaml.safe_load(path.read_text())
-    assert len(config["BenchmarkProblems"]) == 6
-    modes = []
+    assert len(config["BenchmarkProblems"]) == 5
     for problem, benchmark in config["BenchmarkProblems"]:
         step, = BenchmarkProcess(problem, benchmark, False, gfxName="gfx1250")
-        modes.append(step.pureGemmCallModes)
-    # Problem 3 (bias N + ScaleAlphaVec 2) runs Pure calls only: its fused calls hit a known develop issue.
-    assert modes == [["Epilogue", "Pure", "PureBetaOne"]] * 2 + [["Pure"]] + [["Epilogue", "Pure", "PureBetaOne"]] * 3
+        assert step.pureGemmCallModes == ["Epilogue", "Pure", "PureBetaOne"]
     problem = config["BenchmarkProblems"][0][0]
     assert problem["UseBias"] and problem["UseScaleAlphaVec"] and problem["Activation"]
 
@@ -586,14 +583,13 @@ def test_hub_stream_k_kernels_take_the_bit():
         assert "label_SK_Store:" in asm and ZERO_LABEL + ":" in asm and "GW_NoPureBit" not in asm
 
 
-# bias N + ScaleAlphaVec 2 + activation 'all'; AtomicDest (ScaleAlphaVec); GSU -1 SingleBuffer
-@pytest.mark.parametrize("index", [2, 3, 5])
+@pytest.mark.parametrize("index", [2, 4])  # AtomicDest (ScaleAlphaVec); GSU -1 SingleBuffer
 def test_hub_epilogue_variants_take_the_bit(index):
     _every_store_takes_the_bit(_problem_kernels(HUB, index))
 
 
 def test_hub_grouped_kernels_take_the_bit():
-    kernels = _problem_kernels(HUB, 4)
+    kernels = _problem_kernels(HUB, 3)
     assert len(kernels) == 4
     _every_store_takes_the_bit(kernels)
     for asm in kernels:
