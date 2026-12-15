@@ -18,8 +18,9 @@ arch modules, and adding an arch touches exactly one line here.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
-from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from rocke.dispatch.core import (
     CandidateRegistry,
@@ -377,7 +378,9 @@ def priority_ranker(
     return candidates
 
 
-# Per-arch dense candidate order for unpinned dense-layout requests.
+# Per-arch dense candidate order for unpinned dense- and paged-layout requests.
+# The persistent bodies have no varlen path, so they refuse paged requests (every
+# dispatched paged spec is varlen), which fall through to the grid body.
 _DENSE_AUTO_ORDER = {
     # One candidate whose default spec already picks its body.
     "gfx942": lambda req: (gfx942_dense.CANDIDATE_NAME,),
@@ -385,15 +388,24 @@ _DENSE_AUTO_ORDER = {
 }
 
 
-def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
-    """Pin an unpinned ``layout='dense'`` request with more than one query row
-    to the first dense candidate of its arch's order that admits it.
+def _dense_auto_pin(
+    req: AttentionRequest, refusals: Optional[List[str]] = None
+) -> Optional[AttentionRequest]:
+    """Pin an unpinned ``layout='dense'`` or ``layout='paged'`` request with
+    more than one query row to the first dense candidate of its arch's order
+    that admits it.
 
-    The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
-    admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
-    so a paged (or unspecified) layout never reaches them. Single-row (decode)
-    requests go to the strided split-KV decode kernel, which reads K/V as a
-    strided view.
+    An unspecified layout never reaches the dense kernels. Dense requests may
+    use any ``[B, S, H, D]`` strides the runner admits (see
+    :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
+    bodies read packed tensors only. A paged request no candidate of its arch's
+    order admits keeps the unified route, which reads paged K/V too
+    and refuses it where it would compute another mask.
+    Single-row (decode) requests go to the strided split-KV decode kernel
+    (dense K/V, read as a strided view) or to unified (paged K/V).
+
+    ``refusals`` collects ``"<candidate>: <reason>"`` for each dense candidate
+    that declined, so the route that follows can say why dense did not take it.
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
@@ -401,7 +413,7 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     ):
         return None
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
-    if layout != "dense" or int(req.seqlen_q) <= 1:
+    if layout not in ("dense", "paged") or int(req.seqlen_q) <= 1:
         return None
     order = _DENSE_AUTO_ORDER.get(req.arch)
     if order is None:
@@ -409,8 +421,11 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     for name in order(req):
         candidate = ATTENTION_REGISTRY.get(name)
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
-        if candidate.admits(pinned)[0]:
+        ok, why = candidate.admits(pinned)
+        if ok:
             return pinned
+        if refusals is not None:
+            refusals.append(f"{candidate.name}: {why}")
     return None
 
 
@@ -421,11 +436,13 @@ def dispatch_attention(
 
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
-    CTA geometry the instance builder resolves (see :mod:`.common`). The one
-    exception is a request for dense tensors (``layout='dense'``): with
-    more than one query row on an arch with a dense kernel it gets that
-    kernel's default spec (see :func:`_dense_auto_pin`), and with one query
-    row on gfx942/gfx950 the strided split-KV decode kernel. Otherwise a tuned
+    CTA geometry the instance builder resolves (see :mod:`.common`). The
+    exceptions are prefill on an arch with a dense kernel: a request for dense
+    tensors (``layout='dense'``) with more than one query row gets that kernel's
+    default spec, and a ``layout='paged'`` request the first dense paged
+    candidate that admits it (see :func:`_dense_auto_pin`); with one query row and
+    dense tensors gfx942/gfx950 take the strided split-KV decode kernel.
+    Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -441,8 +458,32 @@ def dispatch_attention(
     ``ranker`` is the engine-level selection seam; it defaults to
     :func:`priority_ranker`.
     """
-    req = _dense_auto_pin(req) or req
-    candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    dense_refusals: List[str] = []
+    pinned = _dense_auto_pin(req, dense_refusals)
+    if pinned is not None:
+        # A later dense candidate served it: earlier refusals are not news.
+        dense_refusals = []
+        req = pinned
+    try:
+        candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    except PinRefused:
+        raise
+    except ValueError as exc:
+        if not dense_refusals or not str(exc).startswith(
+            "no candidate supports request"
+        ):
+            raise
+        # ``select`` reports a dense candidate that auto routing declined as
+        # "opt-in: pin ...", which hides why the request was refused.
+        message = str(exc)
+        for line in dense_refusals:
+            name = line.split(": ", 1)[0]
+            message = re.sub(
+                re.escape(name) + r": opt-in: pin [^;]*",
+                lambda _m, line=line: line,
+                message,
+            )
+        raise ValueError(message) from exc
     spec = candidate.select_spec(req)
     request = (
         pin_to_spec(req, candidate, spec)
@@ -453,13 +494,20 @@ def dispatch_attention(
     # no `path` -- selecting one *is* the decision, with nothing left to route.
     path = getattr(spec, "path", "")
     selected = f"{path} path" if path else candidate.algorithm
-    return make_dispatch_result(
+    result = make_dispatch_result(
         request,
         candidate,
         spec,
         kernel_id=_kernel_id(request, candidate, spec),
         headline=f"selected {candidate.name} ({selected}) on {req.arch}",
     )
+    if dense_refusals:
+        result = replace(
+            result,
+            explanation=result.explanation
+            + tuple(f"dense declined: {line}" for line in dense_refusals),
+        )
+    return result
 
 
 def dispatch_for_arches(

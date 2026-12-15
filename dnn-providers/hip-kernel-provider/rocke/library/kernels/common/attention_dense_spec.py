@@ -16,15 +16,23 @@ from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
 from rocke.helpers.attention_band import is_sliding_window_below_i32_far
-from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
+from rocke.helpers.spec import (
+    kernel_name_join,
+    require_annotated_bool_fields,
+    require_bool,
+)
 
 from kernels.common._attention_additive_bias import validate_dense_additive_bias
 from kernels.common._attention_dense_paged import (
-    paged_cache_bytes,
+    paged_page_bytes,
     paged_tile_check,
     validate_paged_launch,
 )
 from kernels.common._attention_dense_varlen import validate_varlen_offsets
+from kernels.common._attention_kv_addr_checks import (
+    I32_KV_BUFFER_BYTES,
+    kv_cache_needs_i64_addr,
+)
 from kernels.common._launch_aliasing import refuse_output_aliasing
 from kernels.common._lse_store import validate_dense_lse
 from kernels.common.attention_dense_decode import (
@@ -149,6 +157,12 @@ class AttentionDenseSpec:
     causal_bottom_right: bool = field(default=False, kw_only=True)
     # Block order of the non-persistent grid; ignored on the persistent one.
     nonpersist_decode: str = field(default="auto", kw_only=True)
+    # Paged only: one buffer resource per page with a 64-bit page base instead of
+    # one i32-addressed resource over the whole cache. Required past the i32 range
+    # (see ``__post_init__``); dispatch sets it from the smallest cache that holds
+    # the request and binding raises it, never clears it, if the real cache needs it. A field rather
+    # than derived from the cache so a small cache can be forced onto the i64 path.
+    use_i64_kv_addr: bool = field(default=False, kw_only=True)
     # XCDs the hardware round-robins workgroups over. A wrong value keeps results
     # correct and only weakens the L2 locality of the XCD-aware block orders.
     chiplet_num_xcds: int = field(default=8, kw_only=True)
@@ -233,7 +247,9 @@ class AttentionDenseSpec:
                     f"{partial_tile_reason(self)} (the partial-tile path has no "
                     "window mask)"
                 )
-        else:
+        elif not (self.paged and self.varlen):
+            # Paged varlen handles each sequence's Q and KV tails in the kernel;
+            # its seqlen_q / seqlen_kv are only the per-sequence maxima.
             if self.seqlen_q % self.block_m != 0:
                 raise ValueError(
                     f"seqlen_q must be a multiple of block_m={self.block_m}, "
@@ -317,40 +333,48 @@ class AttentionDenseSpec:
                 raise ValueError(why)
             if self.num_kv_blocks <= 0:
                 raise ValueError("paged=True requires num_kv_blocks > 0")
-            cache_bytes = paged_cache_bytes(self)
-            if cache_bytes > 2**31 - 1:
+            if paged_page_bytes(self) > I32_KV_BUFFER_BYTES:
+                # The bodies form a page's byte size (and the i32 path the in-page
+                # offsets) in i32, on both address forms.
                 raise ValueError(
-                    f"paged cache {cache_bytes} B exceeds i32 addressing (2 GiB)"
+                    f"paged page {paged_page_bytes(self)} B is past the i32 K/V "
+                    f"buffer range ({I32_KV_BUFFER_BYTES:#x} B)"
                 )
-            if self.batch != 1:
-                raise ValueError("paged multi-sequence (batch>1) not yet implemented")
-            if self.varlen:
-                raise ValueError("paged varlen not yet implemented (single-seq only)")
-            if self.persistent:
+            if (
+                kv_cache_needs_i64_addr(self.num_kv_blocks, paged_page_bytes(self))
+                and not self.use_i64_kv_addr
+            ):
+                cache_bytes = self.num_kv_blocks * paged_page_bytes(self)
                 raise ValueError(
-                    "paged + persistent not yet implemented "
-                    "(persistent builder is contiguous-only)"
+                    f"paged cache {cache_bytes} B is past the i32 K/V "
+                    f"buffer range ({I32_KV_BUFFER_BYTES:#x} B): set use_i64_kv_addr"
+                )
+            if not self.varlen and self.batch != 1:
+                raise ValueError(
+                    "paged multi-sequence (batch>1) needs varlen=True "
+                    "(packed Q + cu_seqlens_q)"
                 )
             if self.dtype not in ("fp16", "bf16"):
                 raise ValueError(f"paged not yet implemented for dtype={self.dtype}")
-            if self.seqlen_kv % self.block_n:
+            if not self.varlen and self.seqlen_kv % self.block_n:
                 # The padded keys of a partial KV tile would read stale page rows
                 # (or block 0) instead of the zeros the contiguous bound gives.
+                # Paged varlen zeroes them in its V loads.
                 raise ValueError(
                     f"paged needs whole KV tiles: seqlen_kv ({self.seqlen_kv}) must be "
                     f"a multiple of block_n ({self.block_n})"
                 )
             if not self.causal:
                 raise ValueError("paged attention is causal-only")
-            if self.causal_bottom_right:
-                # The shifted diagonal is untested with paged K/V on both arches.
+            if self.causal_bottom_right and not self.varlen:
+                # The single-sequence paged body has no shifted diagonal; the varlen
+                # body shifts it per sequence.
                 raise ValueError(
-                    "causal_bottom_right is not yet supported with paged KV"
+                    "causal_bottom_right is not supported with paged=True unless "
+                    "varlen=True"
                 )
-        if self.use_sinks and self.paged:
-            raise ValueError("use_sinks is not yet supported with paged KV")
-        if self.use_sinks and self.varlen:
-            raise ValueError("use_sinks is not yet supported with varlen")
+        elif self.use_i64_kv_addr:
+            raise ValueError("use_i64_kv_addr requires paged=True")
 
     @property
     def num_waves(self) -> int:
@@ -386,7 +410,7 @@ class AttentionDenseSpec:
             balance_causal(self)
             and not moving_diagonal
             and not self.ragged
-            and not self.varlen
+            and not (self.varlen and not self.paged)
         )
 
     @property
@@ -420,11 +444,28 @@ class AttentionDenseSpec:
         return PersistQbMajor.name
 
     @property
+    def paged_varlen_kv_clamp(self) -> bool:
+        """Top-left causal paged varlen: the body clamps the causal bound to
+        ``kv_len - 1`` and keeps the partial last KV tile out of the mask-free
+        phases (``paged_kv_tail_tile``); bottom-right shifts the diagonal instead."""
+        return (
+            self.paged and self.varlen and self.causal and not self.causal_bottom_right
+        )
+
+    @property
     def resolved_nonpersist_decode(self) -> str:
         """Resolve the non-persistent auto policy. The existing qb_minor grid
         stays the best measured order without causal masking."""
         if self.nonpersist_decode != "auto":
             return self.nonpersist_decode
+        if self.paged and self.varlen and self.batch > 1:
+            # Packed sequences of different lengths: an order with the sequence as
+            # the fastest digit puts each sequence on one XCD, so a long one runs on
+            # a fraction of the GPU. A head band per XCD spreads every sequence.
+            # A measured choice: re-measure it when the compiler or bodies change.
+            if self.num_query_heads % self.chiplet_num_xcds == 0:
+                return NonpersistHqMinorSwz.name
+            return NonpersistQbMinor.name
         if not self._aligned_causal:
             return NonpersistQbMinor.name
         # Swizzled Head-first measured ahead of every other order, persistent
@@ -472,6 +513,13 @@ class AttentionDenseSpec:
         and per-batch specialization, where the symbol IS the identity.
         """
         return ()
+
+    def _runtime_shape_fields(self) -> tuple[str, ...]:
+        """:attr:`runtime_param_fields` of an arch's runtime-shape body: the shape,
+        and with paged K/V the cache size ``num_kv_blocks``, whose ``nb`` name
+        token the shared name drops with the shape tokens."""
+        fields = ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
+        return fields + ("num_kv_blocks",) if self.paged else fields
 
     @property
     def runtime_shape(self) -> bool:
@@ -571,7 +619,14 @@ class AttentionDenseSpec:
         if self.varlen:
             parts.append("varlen")
         if self.paged:
-            parts.extend((f"pgd{self.block_size}", f"nb{self.num_kv_blocks}"))
+            parts.append(f"pgd{self.block_size}")
+            # Named exactly when the cache key keeps it. The C port gates the token
+            # on its shape-parts flag: every arch body takes num_kv_blocks as a
+            # kernarg together with the shape.
+            if "num_kv_blocks" not in self.runtime_param_fields:
+                parts.append(f"nb{self.num_kv_blocks}")
+            if self.use_i64_kv_addr:
+                parts.append("i64kv")
         parts.extend(self._algorithm_name_parts())
         if self.persistent:
             parts.append(f"persist{self.num_persistent}")
@@ -662,7 +717,7 @@ def validate_dense_launch(
     sinks: object = None,
     additive_bias: object = None,
     validate_paged: bool = True,
-    validate_varlen: bool = True,
+    unsafe_skip_varlen_validation: bool = False,
 ) -> tuple[int, int, int] | None:
     """Every host check of a dense launch's inputs, in the order both dense
     runners need: the paged metadata and caches
@@ -678,9 +733,15 @@ def validate_dense_launch(
     against those shapes
     (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`).
 
-    ``validate_paged=False`` skips the synchronized checks of the block-table
-    contents; ``validate_varlen=False`` skips the offsets of a launch without
-    LSE or an additive bias (with either they always run). The views' layout is
+    ``validate_paged=False`` skips the synchronized checks of the paged contents
+    (block table, ``kv_lens`` and, for paged varlen, ``cu_seqlens_q``).
+    ``unsafe_skip_varlen_validation=True`` skips the offsets of a contiguous
+    varlen launch without LSE or an additive bias (with either they always run);
+    the caller then guarantees what the check enforces: the kernel trusts the
+    offsets, and lengths that are no tile multiples, past the maxima or out of
+    order make it read and write rows outside their sequence, the last one past
+    the end of ``out``. A paged varlen launch takes its KV lengths from
+    ``kv_lens``, checked by the paged launch check instead. The views' layout is
     not checked here: each runner then admits the q/k/v/out strides
     (:func:`kernels.common._attention_dense_strides.admit_dense_launch_strides`),
     which refuses a layout the body cannot read, with its reason.
@@ -692,7 +753,18 @@ def validate_dense_launch(
     """
     from rocke.runtime.device_array import array_info
 
-    validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
+    validate_paged_launch(
+        spec,
+        k,
+        v,
+        block_tables,
+        kv_lens,
+        validate_paged,
+        q=q,
+        out=out,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
+    )
     validate_dense_sinks(spec, q, sinks)
     # q is read only for a bias launch: plain launches may pass placeholder operands.
     bias_strides = validate_dense_additive_bias(
@@ -722,9 +794,19 @@ def validate_dense_launch(
     )
     # The additive bias is sized by the spec maxima and loaded unmasked, by
     # in-sequence position, so a bias launch checks its offsets even with
-    # validate_varlen=False.
+    # unsafe_skip_varlen_validation. Paged varlen takes its KV lengths from kv_lens
+    # (validate_paged_launch checks them), and its K is no packed tensor.
     biased = bias_strides is not None
-    if spec.varlen and (spec.emit_lse or biased or validate_varlen):
+    require_bool(
+        "unsafe_skip_varlen_validation",
+        unsafe_skip_varlen_validation,
+        what="validate_dense_launch",
+    )
+    if (
+        spec.varlen
+        and not spec.paged
+        and (spec.emit_lse or biased or not unsafe_skip_varlen_validation)
+    ):
         validate_varlen_offsets(
             spec,
             cu_seqlens_q,
@@ -786,7 +868,9 @@ def validate_dense_tensor_shapes(
             )
         token_counts[name] = shape[0]
     if spec.varlen:
-        for first, second in (("q", "out"), ("k", "v")):
+        # A paged cache holds pages, not tokens: only q and out pair up.
+        pairs = (("q", "out"),) if spec.paged else (("q", "out"), ("k", "v"))
+        for first, second in pairs:
             if token_counts[second] != token_counts[first]:
                 raise ValueError(
                     f"attention_dense launch failed - {second}.shape[0]="
@@ -889,6 +973,10 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_nonpersist_decode
         return getattr(spec, name)
 
+    # Off, the i64 address flag stays out of the key, so the keys of the specs
+    # that predate it (every non-paged one) do not move.
+    if not spec.use_i64_kv_addr:
+        skip |= {"use_i64_kv_addr"}
     rest = tuple(
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
@@ -906,8 +994,8 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
     divisibility its own DMA imposes). A check belongs HERE only if it reads
     base-spec fields only AND its verdict is the same for every dense body -- which
     is why the LDS budget stays per-arch (it needs the arch capacity and the body's
-    tile math) and the mode rejections stay per-arch (gfx942 defers varlen, gfx950
-    ships it).
+    tile math) and the mode rejections stay per-arch (gfx942 refuses contiguous
+    varlen and ragged, which gfx950 ships).
 
     The four checks, in a load-bearing order:
 
@@ -934,7 +1022,9 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
        signed i32 arithmetic, so the signed bound is the binding one on both paths.
 
        The UNIT differs per operand and is not cosmetic. K/V always go through a
-       buffer resource, so they are bounded in bytes. Q is bounded in bytes only
+       buffer resource, so they are bounded in bytes; paged K/V by the cache
+       bound of the spec instead, since a page id, not the logical row, builds
+       its offset. Q is bounded in bytes only
        when ``ragged`` (the buffer-resource path, whose voffset is ``addr * 2``)
        and in elements otherwise (``global_load_vN`` takes an element index). O is
        element-addressed in every mode, despite ``_emit_o_store`` naming its
@@ -983,16 +1073,20 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
         * spec.head_size
         * spec.kv_elem_bytes
     )
-    if kv_bytes >= INT32_LIMIT:
+    # Paged K/V is addressed per page: the cache bound in the spec covers the
+    # i32 path, and use_i64_kv_addr lifts it.
+    if not spec.paged and kv_bytes >= INT32_LIMIT:
         return False, (
             f"K/V extent is {kv_bytes} B, at or past the 32-bit buffer-resource "
             f"limit ({INT32_LIMIT} B)"
         )
     qo_elems = spec.batch * spec.seqlen_q * spec.num_query_heads * spec.head_size
-    if spec.ragged:
-        # A ragged Q goes through a buffer resource whose num_records AND voffset
-        # are both i32 BYTES, so the ceiling is half the element count the
-        # element-offset paths get. O stays element-addressed even here.
+    if spec.ragged or (spec.paged and spec.varlen):
+        # A ragged or paged varlen Q goes through a buffer resource whose
+        # num_records AND voffset are both i32 BYTES, so the ceiling is half the
+        # element count the element-offset paths get. O stays element-addressed
+        # even here. gfx942 paged varlen clamps its Q rows instead but keeps the
+        # limit, so both arches admit the same specs.
         qo_bytes = qo_elems * 2
         if qo_bytes >= INT32_LIMIT:
             return False, (

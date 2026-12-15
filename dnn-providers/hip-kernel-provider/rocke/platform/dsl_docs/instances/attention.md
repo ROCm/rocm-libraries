@@ -10,11 +10,12 @@ Production tiled matrix-core, paged-KV decode:
 - `library/kernels/gfx950/attention_tiled_2d.py`, `library/kernels/gfx942/attention_tiled_2d.py`, `library/kernels/gfx1250/attention_tiled_2d.py`
 - `library/kernels/gfx950/attention_tiled_3d.py`, `library/kernels/gfx942/attention_tiled_3d.py`, `library/kernels/gfx1250/attention_tiled_3d.py`
 - `library/kernels/gfx950/attention_tiled_2d_fastkv_regp.py` -- fast paged-KV + register-resident P (gfx950)
-- `library/kernels/gfx950/attention_dense.py` -- dense flash prefill (strided Q/K/V/O views, or paged K/V); block orders and
-  grid choice: [case study](../architecture/attention_thread_block_mapping_case_study.md).
+- `library/kernels/gfx950/attention_dense.py` -- dense flash prefill (strided Q/K/V/O views, or paged K/V for one
+  sequence or packed varlen sequences); block orders and grid choice: [case study](../architecture/attention_thread_block_mapping_case_study.md).
   Optional fp8 e4m3 (OCP) K/V (`kv_storage_dtype="fp8e4m3"`) with per-tensor `k_scale` /
   `v_scale`, dequantized on load into the bf16/fp16 compute path; default-order grid body
   only, aligned contiguous (non-paged) KV, no sinks
+- `library/kernels/gfx942/attention_dense.py` -- dense flash prefill (contiguous or paged K/V)
 - `library/kernels/common/fmha_mfma.py` (unified MFMA/WMMA forward, MFMA on CDNA / WMMA on RDNA).
   Opt-in `FmhaMfmaSpec.free_stride` adds per-tensor batch strides and rebases Q/K/V/O per batch
   (`global_ptr_add`), so one kernel reads BSHD, BHSD, general strides and packed QKV. Default off and
@@ -623,6 +624,8 @@ logical token/block
 
 The transform DAG uses `indirect(...)` and `unmerge(...)` so page-table lookup is part of the descriptor rather than scattered through the kernel.
 
+A cache past the i32 K/V buffer range (`kv_cache_needs_i64_addr`, one threshold for the unified and dense kernels) needs `use_i64_kv_addr`, which dispatch sets at selection from the smallest cache that holds the request (`dense_rules.dense_paged_fields`) and binding raises from the real cache, never clears (`with_num_kv_blocks`), and which changes the kernel identity, not `tuning_id`. The mechanism is in the gfx950 attention `ALGORITHM.md` §7.2 and §8.4.
+
 ## Online Softmax
 
 The stable update is conceptually:
@@ -668,7 +671,7 @@ The block order the kernel uses is keyed explicitly because auto may pick it fro
 
 The declaration lives on the spec that owns the body, not in the shared key function, because the two must agree: declaring a field the body still bakes is a cache collision — different problems served by the wrong binary. `library/tests/test_attention_builds.py::TestAttentionDenseRuntimeShapeCollision` guards that direction by asserting specs sharing a key lower to identical IR.
 
-Both dense kernels opt in, `library/kernels/gfx942/attention_dense.py` and `library/kernels/gfx950/attention_dense.py`, on their default and persistent grids (sliding window included), declaring `("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")`. Sub-modes that still bake the shape into the body declare nothing and keep per-shape identity: ragged, varlen and paged on both arches, and on gfx950 also bottom-right causal with unequal Q/K lengths and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their workgroup count is a formula of the shape). Equal-length bottom-right adds no extra shape specialization. The persistent body also takes a host-computed fast-division magic/shift pair per work-decode divisor, after those five (`runtime_kernarg_fields`); the pairs are derived from the declared fields, so they do not enter the key. The twelve launch-time stride arguments (below) come after all of these. Every other family declares nothing, so its identity is unchanged.
+Both dense kernels opt in, `library/kernels/gfx942/attention_dense.py` and `library/kernels/gfx950/attention_dense.py`, on their default and persistent grids (sliding window included), declaring `("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")`. Sub-modes that still bake the shape into the body declare nothing and keep per-shape identity: ragged and contiguous varlen on both arches (paged, one sequence or packed varlen, is runtime-shape and also declares `num_kv_blocks`; only gfx950 paged with a ragged single sequence stays baked), and on gfx950 also bottom-right causal with unequal Q/K lengths and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their workgroup count is a formula of the shape). Equal-length bottom-right adds no extra shape specialization. The persistent body also takes a host-computed fast-division magic/shift pair per work-decode divisor, after those five (`runtime_kernarg_fields`); the pairs are derived from the declared fields, so they do not enter the key. The twelve launch-time stride arguments (below) come after all of these. Every other family declares nothing, so its identity is unchanged.
 
 A spec on the runtime path also drops the `sq`/`sk` tokens from its symbol name, since one symbol now covers all shapes; the gfx942 spec likewise drops `hq`/`kv`. See `## Runtime Assumptions` in [runtime/limitations.md](../runtime/limitations.md) for why partial specialization (baking `batch` while keeping the seqlens runtime) is not safe to ship yet.
 

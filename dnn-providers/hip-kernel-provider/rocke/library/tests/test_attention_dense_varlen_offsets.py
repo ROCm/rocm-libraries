@@ -380,7 +380,7 @@ def test_launcher_lets_an_idle_slot_past_the_check(path, offset_checks):
 def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
     validate, path, offset_checks
 ):
-    """``validate_varlen=False`` skips the host check (it reads the offsets, a device
+    """``unsafe_skip_varlen_validation=True`` skips the host check (it reads the offsets, a device
     sync) of a plain launch only. The LSE contract depends on the offsets, and an
     additive bias is loaded unmasked by in-sequence position, so with either the
     check runs whatever the flag says. A launch checks its offsets at most once."""
@@ -393,7 +393,7 @@ def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
             cu_kv,
             q_tokens=512,
             kv_tokens=512,
-            validate_varlen=validate,
+            unsafe_skip_varlen_validation=not validate,
             **_path_operands(spec, 512),
         )
     checked = validate or spec.emit_lse or spec.use_additive_bias
