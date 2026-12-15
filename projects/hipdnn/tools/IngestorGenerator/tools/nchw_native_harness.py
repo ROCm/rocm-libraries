@@ -238,7 +238,9 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
 
     fields = ["A"] + step_fields(steps[0])
     fields += step_fields(steps[1]) if len(steps) == 2 else ["-", "-", "-", "-"]
-    krsc = type(spec).__name__ == "DirectNchwFwdSpec"
+    krsc = type(spec).__name__ == "DirectNchwFwdSpec" and not getattr(
+        spec, "w_kcyx", False
+    )
     fields += [str(ws_bytes), "KRSC" if krsc else "KCYX", str(align), str(w_bytes)]
     # The engines' filter staging (ConvNchwNativeGeometry.hpp weightStaging).
     taps = kh * kw

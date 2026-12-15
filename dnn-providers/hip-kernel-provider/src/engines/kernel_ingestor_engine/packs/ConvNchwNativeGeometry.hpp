@@ -343,6 +343,8 @@ struct FwdInstance
     bool cTail = false;
     bool wTail = false;
     bool smallk = false;
+    /// w_kcyx: the kernel reads the graph's KCYX filter (no per-call repack).
+    bool wKcyx = false;
     // DirectNchwDwFwdSpec
     int64_t tileH = 16;
     int64_t tileW = 32;
@@ -370,7 +372,7 @@ struct FwdInstance
     }
     WeightLayout weightLayout() const
     {
-        return family == FwdFamily::DENSE ? WeightLayout::KRSC : WeightLayout::KCYX;
+        return family == FwdFamily::DENSE && !wKcyx ? WeightLayout::KRSC : WeightLayout::KCYX;
     }
 };
 
@@ -517,6 +519,7 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
         read.flag("c_tail", instance.cTail);
         read.flag("w_tail", instance.wTail);
         read.flag("smallk", instance.smallk);
+        read.flag("w_kcyx", instance.wKcyx);
         for(const auto* name : {"atom",
                                 "lds_pad",
                                 "lds_wpad",
