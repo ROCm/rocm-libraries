@@ -5628,6 +5628,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
 
+    mxfp8GeneratedAtoms = []
+
     # Initialize stream-k loop
     module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
     if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -5716,10 +5718,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
       module.add(globalReadDTLInitCommonSgpr(self, kernel))
+      mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
 
     if mxsatileInfo != None and mxsbtileInfo != None:
       if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
         module.add(globalReadScaleSwizzledDTLInitCommonSgpr(self, kernel))
+        mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
 
     # TODOBS: globalWriteWorkGroupInit can be emitted here or later on, check..
     if self.states.doShadowInit:
@@ -5786,6 +5790,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(initTDMDescriptorSubtile(self, kernel, tensorParametersB))
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
+      mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module, self)
       module.add(emitLsuGroupKOffset(self, kernel))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
@@ -5816,12 +5821,27 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if not hasTDM:
       module.add(graTileAssignmentScaleSwizzled(self, kernel))
+      mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
     _lraScaleModule = lraTileAssignmentScaleSwizzled(self, kernel)
     if _deferLra:
       self._deferredPreloopLraModules = [_lraModule, _lraSwapModule, _lraScaleModule]
     else:
       module.add(_lraScaleModule)
 
+    if (mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16','n2048'))
+    ):
+        ready = mxopt.specialized_prologue.specialized_prologue_build_entry_dispatch(
+                    _lraModule,
+                    _lraScaleModule,
+                    _lraSwapModule,
+                    kernel,
+                    module,
+                    mxfp8GeneratedAtoms,
+                    self,
+                )
+
+    if mxopt.enabled(kernel, "specialized-prologue") and mxopt.variant(kernel, "specialized-prologue") == "n512":
+        module.add(ready)
     module.add(self.calculateLoopNumIter(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx))
 
     # Apply StreamK K-offset to TDM global addresses.
@@ -6123,6 +6143,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
     moduleKernelBody.addBody(module)
+    if mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16',)): mxopt.common.common_apply_issue_spacing(moduleKernelBody, self)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)
 

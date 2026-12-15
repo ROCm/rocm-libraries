@@ -672,6 +672,8 @@ def _grComputeAllOffsets(module, writer, tileInfo, colId, rowId, rowOffset):
 # Subroutine to generate GR offset calculation code
 #
 def graTileAssignment(writer, kernel, useSwizzling=True):
+  if mxopt.enabled(kernel,'specialized-prologue') and mxopt.specialized_prologue.specialized_prologue_n2048_gate(kernel):
+    return mxopt.specialized_prologue.specialized_prologue_n2048_geometry(writer,kernel)
   return _graTileAssignment_legacy(writer, kernel, useSwizzling)
 
 # --- Legacy interleaved A+B GR offset (temporary, matches reference exactly) ---
