@@ -53,7 +53,7 @@ GPU_TARGET = "gfx1250-strict"
 # but the shards check one moment at a time and reserve nothing, so these tests stay out
 # of them.
 LARGE_MEMORY_TESTS = [
-    "*fast_check_size_t_index_overflow*",
+    "*freivalds_size_t_index_overflow*",
     "*stress_matmul_size_t_index_overflow*",
     "*size_t_output_overflow*",
     "*offset_above_2_32*",
@@ -63,7 +63,7 @@ LARGE_MEMORY_TESTS = [
 # because together they keep ~1.4x the larger one's memory: the _hpa tests, then the other
 # stress tests ("everything matching ..._overflow_ except ..._overflow_hpa").
 LARGE_MEMORY_GROUPS = [
-    "*fast_check_size_t_index_overflow*",
+    "*freivalds_size_t_index_overflow*",
     "*stress_matmul_size_t_index_overflow_hpa*",
     "*stress_matmul_size_t_index_overflow_*-*stress_matmul_size_t_index_overflow_hpa*",
     "*size_t_output_overflow*",
@@ -84,7 +84,7 @@ STREAMK_DEADLOCK_ENV = {"TENSILE_PERSISTENT_FIXED_GRID": "360"}
 # Tests that skip unless a mode is set when hipblaslt-test starts: the library reads these
 # variables once per process, so each mode gets its own process and the shards leave its
 # tests out. Each entry is (process name, gtest filter, environment).
-# - Stream-K fast_check cases: on gfx1250-strict the library offers Stream-K solutions only
+# - Stream-K Freivalds cases: on gfx1250-strict the library offers Stream-K solutions only
 #   when TENSILE_SOLUTION_SELECTION_METHOD=2 at startup (streamk_unavailable_reason() in
 #   clients/common/include/testing_matmul.hpp).
 # - Adaptive sm_count tests (clients/tests/src/adaptive_sm_count_gtest.cpp): the ones that
@@ -95,7 +95,7 @@ STREAMK_DEADLOCK_ENV = {"TENSILE_PERSISTENT_FIXED_GRID": "360"}
 MODE_PROCESSES = [
     (
         "hipblaslt_test_shard_streamk_selection",
-        "*_fast_check_streamk_*",
+        "*_freivalds_streamk_*",
         {"TENSILE_SOLUTION_SELECTION_METHOD": "2"},
     ),
     (
