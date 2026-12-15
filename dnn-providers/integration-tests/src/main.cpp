@@ -227,9 +227,32 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. Engines that do not report the SUPPORTS_GRAPH_CAPTURE "
-                  "behavior note are skipped. Needs a GPU; cannot be combined with "
-                  "--benchmark.");
+                  "same oracle. The captured plan has already executed once. The "
+                  "capture does not stage a bundle's start_offsets: the eager run is "
+                  "staged, but its capture and replays use aligned (unstaged) buffers. "
+                  "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
+                  "are skipped. Needs a GPU; cannot be combined with --benchmark or "
+                  "--graph-capture-first-execute.");
+        parser.add_argument("--graph-capture-first-execute")
+            .default_value(false)
+            .implicit_value(true)
+            .help("Build a plan for the bundle's graph and capture its first execute (no "
+                  "eager run beforehand) into a HIP graph in the Global stream capture "
+                  "mode. That capture is the verified run: its replay supplies the "
+                  "outputs the test is graded on. After verification, a fresh plan for "
+                  "the same graph is captured in the ThreadLocal mode and in the Relaxed "
+                  "mode, and each replay is verified against the same oracle. A change in "
+                  "free device memory across execute() fails the test; the check reads "
+                  "the whole device, so another process on the same GPU can fail it. The "
+                  "three captures run in one process, so the free-memory check is "
+                  "meaningful for the first capture that loads each kernel code object "
+                  "in the process; the ThreadLocal and Relaxed captures verify "
+                  "capturability and replay. This lane does not stage a bundle's "
+                  "start_offsets: bundles that have them are captured on aligned "
+                  "(unstaged) buffers. A decline or failure of the Global-mode "
+                  "capture shows as a skipped or failed test. Engines that do not report "
+                  "the SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; "
+                  "cannot be combined with --graph-capture or --benchmark.");
 
         std::vector<std::string> remainingArgs;
         try
@@ -455,6 +478,7 @@ int main(int argc, char** argv) noexcept
 
         hipdnn_integration_tests::CaptureRequest captureRequest;
         captureRequest.enabled = parser.get<bool>("--graph-capture");
+        captureRequest.firstExecute = parser.get<bool>("--graph-capture-first-execute");
         captureRequest.benchmark = benchmarkRequest.enabled;
         captureRequest.skipGraphValidation = skipGraphValidation;
         captureRequest.captureBundles = captureDir.has_value();
@@ -794,10 +818,10 @@ int main(int argc, char** argv) noexcept
                 const auto captures = hipdnn_integration_tests::CaptureTally::get().counts();
                 std::cerr << "Graph capture: replayed " << captures.replayed << ", mismatch "
                           << captures.mismatch << ", declined " << captures.declined << ", failed "
-                          << captures.failed << "\n";
+                          << captures.failed << ", allocated " << captures.allocated << "\n";
 
                 // A pass that never reached the capture step (an enforcement-level rung,
-                // or a C++ graph test) checks nothing --graph-capture asked for. A run
+                // or a C++ graph test) checks nothing the capture flag asked for. A run
                 // whose passes were all of that kind would otherwise report success
                 // having captured nothing. A run where every test skipped is left
                 // alone: on another architecture an engine-pinned lane skips by design.
@@ -809,7 +833,11 @@ int main(int argc, char** argv) noexcept
                 const int capturablePasses = passed > rejected ? passed - rejected : 0;
                 if(capturablePasses > 0 && captures.replayed == 0)
                 {
-                    std::cerr << "\nFATAL: --graph-capture is active and " << capturablePasses
+                    std::cerr << "\nFATAL: "
+                              << (graphCapture.settings->firstExecute
+                                      ? "--graph-capture-first-execute"
+                                      : "--graph-capture")
+                              << " is active and " << capturablePasses
                               << " test(s) passed other than expected rejections, but not one "
                                  "graph was captured and replayed.\n";
                     exitCode = 1;

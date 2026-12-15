@@ -57,18 +57,30 @@ class ClusterTileMapping:
             module.add(SLShiftLeftB32(dst=sgpr("WorkGroup1"), shiftHex=hex(log2(ck)), src=sgpr("WorkGroup1"), comment="blockN * Ck"))
             module.add(SLShiftRightB32(dst=sgpr(sPeer), shiftHex=hex(log2(cs)), src=sgpr(sPeer), comment="peerY"))
             module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sPeer), comment="N tile = blockN*Ck + peerY"))
-            # A peer past the tile edge of a boundary block still issues the same
-            # multicast loads as its partners, so it aliases the edge tile and
-            # only skips the store.
-            module.add(SCmpGeU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="M tile past the edge?"))
-            module.add(SCSelectB32(dst=sgpr("PersistentPhantomTile"), src0=1, src1=0))
-            module.add(SCmpGeU32(src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups1"), comment="N tile past the edge?"))
-            module.add(SCMovB32(dst=sgpr("PersistentPhantomTile"), src=1, comment="phantom tile: compute, do not store"))
-            module.add(SSubU32(dst=sgpr(sRem), src0=sgpr("NumWorkGroups0"), src1=1))
-            module.add(SMinU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sRem), comment="clamp M tile to the edge"))
-            module.add(SSubU32(dst=sgpr(sRem), src0=sgpr("NumWorkGroups1"), src1=1))
-            module.add(SMinU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sRem), comment="clamp N tile to the edge"))
+        # ClusterAIDRemap moves the block first, then clamps at its new position.
+        from .WorkGroupMappingAlgos import persistentClusterAIDRemap
+        if not persistentClusterAIDRemap(kernel):
+            module.add(ClusterTileMapping.clampPhantomTile(writer, kernel))
         module.addSpaceLine()
+        return module
+
+    @staticmethod
+    def clampPhantomTile(writer, kernel):
+        """Flag a peer past the tile edge as a phantom tile and clamp it to the edge tile.
+
+        A peer past the tile edge of a boundary block still issues the same multicast
+        loads as its partners, so it aliases the edge tile and only skips the store.
+        """
+        module = Module("DataParallel cluster clampPhantomTile")
+        module.add(SCmpGeU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="M tile past the edge?"))
+        module.add(SCSelectB32(dst=sgpr("PersistentPhantomTile"), src0=1, src1=0))
+        module.add(SCmpGeU32(src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups1"), comment="N tile past the edge?"))
+        module.add(SCMovB32(dst=sgpr("PersistentPhantomTile"), src=1, comment="phantom tile: compute, do not store"))
+        with writer.allocTmpSgpr(1, tag="ClusterPhantomClamp") as tmp:
+            module.add(SSubU32(dst=sgpr(tmp.idx), src0=sgpr("NumWorkGroups0"), src1=1))
+            module.add(SMinU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmp.idx), comment="clamp M tile to the edge"))
+            module.add(SSubU32(dst=sgpr(tmp.idx), src0=sgpr("NumWorkGroups1"), src1=1))
+            module.add(SMinU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(tmp.idx), comment="clamp N tile to the edge"))
         return module
 
     @staticmethod
