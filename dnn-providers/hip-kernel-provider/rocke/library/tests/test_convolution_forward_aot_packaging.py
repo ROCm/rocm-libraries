@@ -962,14 +962,14 @@ _REFUSED_DIRECT_COUNTS = {
     "direct_fwd_smallc_mfma": 222,
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 4,
-    "direct_fwd_flex_mfma": 12053,
+    "direct_fwd_flex_mfma": 1699,
     "direct_depthwise_spatial": 12,
     "direct_depthwise_win": 42,
 }
 #: Where bf16's grid differs from fp16's (None: no such identity).
 _BF16_DIRECT_COUNTS: dict = {}
 _BF16_REFUSED_DIRECT_COUNTS = {
-    "direct_fwd_flex_mfma": 12017,
+    "direct_fwd_flex_mfma": 1673,
     "direct_depthwise_win": 29,
 }
 

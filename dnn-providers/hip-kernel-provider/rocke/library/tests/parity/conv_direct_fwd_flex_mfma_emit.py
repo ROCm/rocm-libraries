@@ -48,6 +48,12 @@
 #  34  bf16, 3x3 pad 1, cs 2 (bx 128, bk 256)
 #  35  fp16, 3x3 pad 1, cs 2, wt
 #  36  rejected by both engines: zf without ds
+#  37  bf16, 3x3 pad 1, xcd 2, sw, kmaj, bk 128
+#  38  fp16, 3x3 pad 1, xcd 3, sw
+#  39  fp16, 1x1 s2 dgrad, C = 256, K = 128, ds, wt, zf, zl 8, bx 128
+#  40  bf16, 1x1 s2 dgrad, C = 256, K = 264, ds, wt, zf, zl 8, c_tail, bx 128
+#  41  rejected by both engines: ds with cs 4
+#  42  rejected by both engines: xcd 2 without sw
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_flex_mfma import (
     FwdFlexMfmaSpec,
@@ -162,6 +168,43 @@ def _spec(idx: int):
         34: (S(problem=_p(), cs=2, bx=128, bk=256), "gfx950"),
         35: (S(problem=_p(dtype=h), cs=2, bx=128, bk=256, wt=True), "gfx950"),
         36: (S(problem=_p(), zf=True), "gfx950"),
+        37: (S(problem=_p(), bk=128, xcd=2, sw=True, kmaj=True), "gfx950"),
+        38: (S(problem=_p(dtype=h), xcd=3, sw=True), "gfx950"),
+        39: (
+            S(
+                problem=_p(KH=1, KW=1, PAD=0, stride=2, C=256, K=128, dtype=h),
+                bx=128,
+                wt=True,
+                ds=True,
+                zf=True,
+                zl=8,
+            ),
+            "gfx950",
+        ),
+        40: (
+            S(
+                problem=_p(KH=1, KW=1, PAD=0, stride=2, C=256, K=264),
+                bx=128,
+                wt=True,
+                ds=True,
+                zf=True,
+                zl=8,
+                c_tail=True,
+            ),
+            "gfx950",
+        ),
+        41: (
+            S(
+                problem=_p(stride=2, C=128, K=128),
+                ds=True,
+                wt=True,
+                cs=4,
+                bx=128,
+                bk=128,
+            ),
+            "gfx950",
+        ),
+        42: (S(problem=_p(), xcd=2), "gfx950"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
