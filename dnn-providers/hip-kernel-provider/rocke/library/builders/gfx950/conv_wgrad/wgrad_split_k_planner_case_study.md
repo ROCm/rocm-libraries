@@ -114,8 +114,12 @@ add (an auto-upgraded `seq_cst` intrinsic); see
 [the fp16 wgrad case study](wgrad_fp16_split_k_case_study.md). With the fence
 gone the fp16 atomic takes the bf16 constant.
 
-The packed 16-bit atomic is capped at 128: `--verify` fails broadly from 256
-up, while the workspace path passes at every degree.
+The packed 16-bit atomic was capped at 128: `--verify` fails broadly from 256
+up, while the workspace path passes at every degree. gfx950 wgrad now holds it
+to 64 (`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`, `wgrad_atomic_16bit_max_split_k`), a
+precautionary margin below the first measured failure: a later forced-degree
+sweep passed through 128, and the workspace-vs-atomic cost of the lower cap is
+not re-measured; degrees 65..128 go to the f32 workspace where it fits.
 
 ## Finding 5: a wave bound is as good as exact occupancy
 
