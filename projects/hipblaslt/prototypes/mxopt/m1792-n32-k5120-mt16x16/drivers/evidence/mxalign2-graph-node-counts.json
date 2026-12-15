@@ -1,0 +1,201 @@
+{
+  "d00_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d00_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d01_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d01_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d02_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d02_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d03_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d03_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d04_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d04_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d05_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d05_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d06_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d06_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d07_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d07_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d08_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "d08_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "previous_specialized_p1": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "previous_specialized_p0": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "prod": {
+    "calls": 2,
+    "graph_nodes": 2,
+    "node_types": {
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.0
+  },
+  "flydsl": {
+    "calls": 2,
+    "graph_nodes": 3,
+    "node_types": {
+      "2": 1,
+      "0": 2
+    },
+    "kernel_nodes_per_call": 1.0,
+    "memset_nodes_per_call": 0.5
+  }
+}

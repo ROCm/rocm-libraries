@@ -1,0 +1,19 @@
+{
+  "torch": "2.16.0a0+rocm10.3.0a20261127",
+  "torch_hip": "7.18.26473",
+  "flydsl": "0.4.0",
+  "aiter": "78f416704fa989cc9db3765bcdccc10f89e8afb8",
+  "physical_gpu": null,
+  "script_sha256": {
+    "/workspace/patches/rt.py": "6f281201791ea8a3ccf7e6d3f9a7fd6dd133019c749116e371de61d3b617ff08",
+    "/workspace/patches/fixture.py": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+    "/workspace/asmlab/scripts/replay.py": "cc8c3061164b891288176efab99073cbdbfd081605eb2729ba23801ac9bec093",
+    "/workspace/asmlab/scripts/lab.py": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800"
+  },
+  "mapped_hipblaslt": [
+    "/opt/rocm/lib/libhipblaslt.so.1.5"
+  ],
+  "mapped_hipblaslt_sha256": {
+    "/opt/rocm/lib/libhipblaslt.so.1.5": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+  }
+}

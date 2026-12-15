@@ -1,0 +1,38 @@
+[
+  {
+    "opt": "specialized-prologue",
+    "sha": "0a4a2010bb577b41abc9bcdb1d1d907c551fe635",
+    "subject": "mxopt specialized-prologue: specialize exact launch entry and optional pointer checks",
+    "root": "/home/rkayaith/repos/iree-workspace/workspaces/aiter-custom-hipblaslt-image/tmp/gap-prototype-20261201/round8/mxalign2/prefix-source/specialized-prologue",
+    "spec": "prefix-specialized-prologue.json",
+    "run": "prefix-specialized-prologue",
+    "count": 64,
+    "generated": 64,
+    "mismatches": [],
+    "pass_": true
+  },
+  {
+    "opt": "lds-ring",
+    "sha": "a3e0fc381cdc47b9c5d1add9f31ecf9a697d56a4",
+    "subject": "mxopt lds-ring: use disjoint LDS stages with fixed lane addresses",
+    "root": "/home/rkayaith/repos/iree-workspace/workspaces/aiter-custom-hipblaslt-image/tmp/gap-prototype-20261201/round8/mxalign2/prefix-source/lds-ring",
+    "spec": "prefix-lds-ring.json",
+    "run": "prefix-lds-ring",
+    "count": 66,
+    "generated": 66,
+    "mismatches": [],
+    "pass_": true
+  },
+  {
+    "opt": "prologue-trim",
+    "sha": "c0484134517c5c45e81368f68c9bd081ab5eabba",
+    "subject": "mxopt prologue-trim: trim fixed native prologue setup",
+    "root": "/home/rkayaith/repos/iree-workspace/workspaces/aiter-custom-hipblaslt-image/tmp/gap-prototype-20261201/round8/mxalign2/prefix-source/prologue-trim",
+    "spec": "prefix-prologue-trim.json",
+    "run": "prefix-prologue-trim",
+    "count": 242,
+    "generated": 242,
+    "mismatches": [],
+    "pass_": true
+  }
+]
