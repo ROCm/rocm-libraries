@@ -3222,7 +3222,7 @@ std::vector<rocke_value_t*> py__emit_scan_body(const py_ScanCtx_t* sc,
                                           int64_t,
                                           rocke_value_t*>>,
                    rocke_value_t*>
-            tup_62 = (*issued);
+            tup_62 = issued.value();
         const auto& seq_64 = std::get<0>(tup_62);
         std::vector<std::tuple<rocke_value_t*,
                                rocke_value_t*,
