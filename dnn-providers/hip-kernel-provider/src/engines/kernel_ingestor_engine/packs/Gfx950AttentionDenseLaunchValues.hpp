@@ -35,8 +35,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
 /// Contract v1: the launch passes 8 kernel arguments (q, k, v, o, scale, batch, seqlen_q,
-/// seqlen_kv), for kernels that bake the head counts. Its handler stays registered so plans
-/// saved under it still load.
+/// seqlen_kv), for kernels that bake the head counts. v1 to v5 save no grid: their plans
+/// restore at qb_minor, the only grid the catalog launched when they were saved. Its handler
+/// stays registered so plans saved under it still load.
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V1
     = "hipkernel.gfx950_attention_dense.dispatch.v1";
 
@@ -61,48 +62,80 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V3
 /// and `reads_strides` (whether its body reads them, see candidateReadsStrides: 1 for the grid
 /// body and the persistent work orders that decode through the shape arguments, 0 for the
 /// ragged body, the gqa_pair work orders and the bias bodies, whose plans hold packed strides
-/// only). Its role (current today) is the contract table's.
+/// only). It saves no grid: its plans restore at qb_minor, the only grid its catalog launched.
+/// Its handler stays registered so plans saved under it still load.
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4
     = "hipkernel.gfx950_attention_dense.dispatch.v4";
 
 /// Contract v5, the strided bias contract: v4's values plus the bias uid and its batch,
 /// query-head and query-row element strides (attention_dense::BIAS_*_VALUE); the launch passes
 /// v2's ten arguments, additive_bias_ptr and the three bias strides, and then the twelve
-/// strides (26 kernel arguments). Its role (the bias contract today) is the contract table's.
+/// strides (26 kernel arguments). Like v4 it saves no grid and restores at qb_minor, and its
+/// handler stays registered so plans saved under it still load.
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5
     = "hipkernel.gfx950_attention_dense.dispatch.v5";
 
+/// Contract v6, the strided contract that records the launch grid: v4's values and arguments
+/// (22 kernel arguments) plus `grid_order`, `persist_decode` and `num_persistent`
+/// (attention_dense::GRID_ORDER_VALUE and its companions). The catalog now holds kernels built
+/// at two block orders (qb_minor and bt_hkv_minor) that take the same arguments, so a plan must
+/// say which grid its code object was built for. This engine launches no persistent grid, so
+/// the last two are always empty and 0. Its role (current today) is the contract table's.
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V6
+    = "hipkernel.gfx950_attention_dense.dispatch.v6";
+
+/// Contract v7, the strided bias contract that records the launch grid: v6's values plus the
+/// bias uid and its batch, query-head and query-row element strides, and v5's 26 kernel
+/// arguments. Its role (the bias contract today) is the contract table's.
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V7
+    = "hipkernel.gfx950_attention_dense.dispatch.v7";
+
 /**
  * Every launch contract of the gfx950 engine, oldest first: the dispatch name its plans are
- * saved under, the kernel arguments a launch under it passes (which also decide what a plan under
- * it saves, attention_dense::launchValues), and its role. The engine's descriptor, its dispatch
- * handlers and their registration, the restore's name lookup and the two names below all derive
+ * saved under, the kernel arguments a launch under it passes (which, with whether it carries the
+ * grid, decide what a plan under it saves, attention_dense::launchValues), and its role. The
+ * engine's descriptor, its dispatch handlers and their registration, the restore's name lookup
+ * and the two names below all derive
  * from this one table. The bias contract is versioned with the current one, so a new current
  * version is two names above, two new rows (current, then bias) and two changed rows (the
  * superseded current and bias rows turn LEGACY); isContractTable refuses a bias row left before
  * the current one. A new bias version alone is one name, one new row and one changed row.
  */
-inline constexpr std::array<attention_dense::AttentionDenseContractRow, 5>
+inline constexpr std::array<attention_dense::AttentionDenseContractRow, 7>
     GFX950_ATTENTION_DENSE_CONTRACTS{{
         // v1: the eight arguments of kernels that bake the head counts; plans save
         // `stride_layout`.
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V1,
-          attention_dense::AttentionDenseAbi::BAKED_HEAD_COUNTS},
+          attention_dense::AttentionDenseAbi::BAKED_HEAD_COUNTS,
+          false},
          attention_dense::AttentionDenseContractRole::LEGACY},
         // v2: v1's arguments and the two head counts (10); v1's values.
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V2,
-          attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS},
+          attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS,
+          false},
          attention_dense::AttentionDenseContractRole::LEGACY},
         // v3: v2's arguments and the bias pointer and strides (14); v2's values and the bias's.
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V3,
-          attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS_WITH_BIAS},
+          attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS_WITH_BIAS,
+          false},
          attention_dense::AttentionDenseContractRole::LEGACY},
         // v4: v2's arguments and the twelve strides (22); the strides, block_n and reads_strides.
+        // No grid is saved: restores at qb_minor.
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4,
-          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES},
-         attention_dense::AttentionDenseContractRole::CURRENT},
+          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES,
+          false},
+         attention_dense::AttentionDenseContractRole::LEGACY},
         // v5: v4's with the bias's four before the strides (26); v4's values and the bias's.
         {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5,
+          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS,
+          false},
+         attention_dense::AttentionDenseContractRole::LEGACY},
+        // v6: v4's arguments (22); v4's values and the grid.
+        {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V6,
+          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES},
+         attention_dense::AttentionDenseContractRole::CURRENT},
+        // v7: v5's arguments (26); v6's values and the bias's.
+        {{GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V7,
           attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS},
          attention_dense::AttentionDenseContractRole::BIAS},
     }};
@@ -132,10 +165,11 @@ using Gfx950AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 /// shared matching and dispatch apply. Process-lifetime.
 const attention_dense::AttentionDenseArch& gfx950AttentionDenseArch();
 
-/// Reads the values of the strided contract, the strided bias contract, or of the
-/// `hipkernel.gfx950_attention_dense.dispatch.v1`, `.v2` or `.v3` contract (v1 and v2 share
-/// one value set and differ only in the kernel arguments the launch passes; v3 adds the bias
-/// values). `block_m` must be 128 or 256, the two gfx950 builds. For every other rule, the
+/// Reads the values of the strided contract, the strided bias contract, or of a legacy
+/// `hipkernel.gfx950_attention_dense.dispatch.v1` to `.v5` contract (v1 and v2 share one value
+/// set and differ only in the kernel arguments the launch passes; v3 adds the bias values; v4
+/// and v5 are v6 and v7 without the grid, which they restore at qb_minor). `block_m` must be 128
+/// or 256, the two gfx950 builds. For every other rule, the
 /// strides and the bias values included, and the one gfx950 exception to them, see
 /// attention_dense::readLaunchInputs.
 ///

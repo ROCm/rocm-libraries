@@ -140,14 +140,17 @@ struct Gfx950AttentionDenseGeometry
 /**
  * @brief The launch geometry for one selected candidate over one graph.
  *
- * Mirrors `attention_dense_grid` for the grid every shipped variant launches: the
- * qb_minor decode (`NonpersistQbMinor.grid`) at kv_segments 1, the only value a gfx950
- * variant is built at, so the decode's x extent is not multiplied:
+ * Mirrors `attention_dense_grid` for the qb_minor decode (`NonpersistQbMinor.grid`) at
+ * kv_segments 1, the only value a gfx950 variant is built at, so the decode's x extent is not
+ * multiplied:
  *
  *     nqb = (spec.seqlen_q + spec.block_m - 1) // spec.block_m      # _spec_nqb
  *     return (nqb, spec.num_query_heads, spec.batch)
  *
- * and `attention_dense_block`, `(spec.num_waves * 64, 1, 1)`.
+ * and `attention_dense_block`, `(spec.num_waves * 64, 1, 1)`. The block is the same at every
+ * block order. The causal `_btmin` twins launch the bt_hkv_minor grid, (batch, Hq, nqb), which
+ * AttentionDensePersistent.hpp gridDims sizes: this function supplies their block and
+ * validates their block_m, but its own grid is the qb_minor one only.
  *
  * @p blockM is the selected candidate's own completed `block_m`; @p seqLenQ,
  * @p numQueryHeads and @p batch are the graph's, since the binary takes its shape at

@@ -75,7 +75,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 constexpr std::array<const char*, 1> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_attention_dense",
 };
-constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 90> ARCH0_KERNEL_NAMES = {
     "attention_dense.bf16_d128_c0_bm128_bn128.gfx950",
     "attention_dense.bf16_d128_c0_bm128_bn32.gfx950",
     "attention_dense.bf16_d128_c0_bm128_bn64.gfx950",
@@ -84,12 +84,19 @@ constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
     "attention_dense.bf16_d128_c0_bm256_bn32.gfx950",
     "attention_dense.bf16_d128_c0_bm256_bn64.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn128.gfx950",
+    "attention_dense.bf16_d128_c1_bm128_bn128_btmin.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn32.gfx950",
+    "attention_dense.bf16_d128_c1_bm128_bn32_btmin.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn64.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn64_addb.gfx950",
+    "attention_dense.bf16_d128_c1_bm128_bn64_addb_btmin.gfx950",
+    "attention_dense.bf16_d128_c1_bm128_bn64_btmin.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn128.gfx950",
+    "attention_dense.bf16_d128_c1_bm256_bn128_btmin.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn32.gfx950",
+    "attention_dense.bf16_d128_c1_bm256_bn32_btmin.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn64.gfx950",
+    "attention_dense.bf16_d128_c1_bm256_bn64_btmin.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn128.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn32.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn64.gfx950",
@@ -99,13 +106,21 @@ constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
     "attention_dense.bf16_d64_c0_bm256_bn32.gfx950",
     "attention_dense.bf16_d64_c0_bm256_bn64.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn128.gfx950",
+    "attention_dense.bf16_d64_c1_bm128_bn128_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn32.gfx950",
+    "attention_dense.bf16_d64_c1_bm128_bn32_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn64.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn64_addb.gfx950",
+    "attention_dense.bf16_d64_c1_bm128_bn64_addb_btmin.gfx950",
+    "attention_dense.bf16_d64_c1_bm128_bn64_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn128.gfx950",
+    "attention_dense.bf16_d64_c1_bm256_bn128_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn256.gfx950",
+    "attention_dense.bf16_d64_c1_bm256_bn256_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn32.gfx950",
+    "attention_dense.bf16_d64_c1_bm256_bn32_btmin.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn64.gfx950",
+    "attention_dense.bf16_d64_c1_bm256_bn64_btmin.gfx950",
     "attention_dense.fp16_d128_c0_bm128_bn128.gfx950",
     "attention_dense.fp16_d128_c0_bm128_bn32.gfx950",
     "attention_dense.fp16_d128_c0_bm128_bn64.gfx950",
@@ -114,12 +129,19 @@ constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
     "attention_dense.fp16_d128_c0_bm256_bn32.gfx950",
     "attention_dense.fp16_d128_c0_bm256_bn64.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn128.gfx950",
+    "attention_dense.fp16_d128_c1_bm128_bn128_btmin.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn32.gfx950",
+    "attention_dense.fp16_d128_c1_bm128_bn32_btmin.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn64.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn64_addb.gfx950",
+    "attention_dense.fp16_d128_c1_bm128_bn64_addb_btmin.gfx950",
+    "attention_dense.fp16_d128_c1_bm128_bn64_btmin.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn128.gfx950",
+    "attention_dense.fp16_d128_c1_bm256_bn128_btmin.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn32.gfx950",
+    "attention_dense.fp16_d128_c1_bm256_bn32_btmin.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn64.gfx950",
+    "attention_dense.fp16_d128_c1_bm256_bn64_btmin.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn128.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn32.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn64.gfx950",
@@ -129,13 +151,21 @@ constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
     "attention_dense.fp16_d64_c0_bm256_bn32.gfx950",
     "attention_dense.fp16_d64_c0_bm256_bn64.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn128.gfx950",
+    "attention_dense.fp16_d64_c1_bm128_bn128_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn32.gfx950",
+    "attention_dense.fp16_d64_c1_bm128_bn32_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn64.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn64_addb.gfx950",
+    "attention_dense.fp16_d64_c1_bm128_bn64_addb_btmin.gfx950",
+    "attention_dense.fp16_d64_c1_bm128_bn64_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn128.gfx950",
+    "attention_dense.fp16_d64_c1_bm256_bn128_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn256.gfx950",
+    "attention_dense.fp16_d64_c1_bm256_bn256_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn32.gfx950",
+    "attention_dense.fp16_d64_c1_bm256_bn32_btmin.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn64.gfx950",
+    "attention_dense.fp16_d64_c1_bm256_bn64_btmin.gfx950",
 };
 // clang-format on
 
@@ -261,10 +291,12 @@ TEST_F(TestGfx950AttentionDensePacks, DeclaresTheConfiguredSdkVersion)
 
 TEST_F(TestGfx950AttentionDensePacks, ExposesTheConfiguredKnobs)
 {
-    ASSERT_EQ(_set->engine.knobs.size(), 2U);
+    ASSERT_EQ(_set->engine.knobs.size(), 3U);
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "block_m"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "block_n"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "nonpersist_decode"),
               _set->engine.knobs.end());
 }
 

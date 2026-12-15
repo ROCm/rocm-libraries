@@ -16,7 +16,8 @@
   },
   "knobs": [
     "block_m",
-    "block_n"
+    "block_n",
+    "nonpersist_decode"
   ],
   "behavior_notes": [
     "supports_graph_capture"

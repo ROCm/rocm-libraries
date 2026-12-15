@@ -63,7 +63,7 @@
  * Both arches also ship use_additive_bias kernels, which take the ten arguments (after any
  * lse_ptr), the bias pointer and its three strides, then the twelve strides (twenty-six); a
  * bias graph prepares that form and a plain graph the twenty-two-argument one. The saved plan
- * of a bias kernel (gfx942 dispatch v4, gfx950 v5) restores against the same. Those cases run
+ * of a bias kernel (gfx942 dispatch v4, gfx950 v7) restores against the same. Those cases run
  * on the arches that serve a bias (biasServingArches()).
  *
  * The last section pins AttentionDenseArch::isConsistent(), the rule each engine static_asserts
@@ -936,6 +936,12 @@ std::optional<bool> unreachedHook(const hipdnn_plugin_sdk::ingestor::KernelDefin
     return std::nullopt;
 }
 
+std::optional<attention_dense::AttentionDenseGrid>
+    unreachedGridHook(const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/)
+{
+    return std::nullopt;
+}
+
 bool unreachedStrideRule(const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/)
 {
     return false;
@@ -1028,6 +1034,34 @@ static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.biasContract 
               "a bias hook without a bias contract must be refused");
 static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.candidateAddsBias = nullptr; }),
               "a bias contract without a bias hook must be refused");
+
+// An arch that serves grids saves the grid under its current and its bias contract: a plan saved
+// under one that does not would restore every kernel at qb_minor, whichever order it was built
+// for. Superseded contracts may lack it (their plans restore at qb_minor), and an arch with one
+// grid has nothing to save.
+static_assert(consistentAfter([](AttentionDenseArch& arch) {
+                  arch.candidateGrid = &unreachedGridHook;
+                  for(auto& legacy : arch.legacyContracts)
+                  {
+                      legacy.carriesGrid = false;
+                  }
+              }),
+              "a grid-serving arch whose superseded contracts record no grid is consistent");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.candidateGrid = &unreachedGridHook;
+    arch.currentContract.carriesGrid = false;
+}),
+              "a grid-serving arch whose current contract records no grid must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.candidateGrid = &unreachedGridHook;
+    arch.biasContract.carriesGrid = false;
+}),
+              "a grid-serving arch whose bias contract records no grid must be refused");
+static_assert(consistentAfter([](AttentionDenseArch& arch) {
+                  arch.currentContract.carriesGrid = false;
+                  arch.biasContract.carriesGrid = false;
+              }),
+              "the flag means nothing on an arch with one grid");
 
 // A served bias spells all five of its tokens.
 static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.tokens.bias = {}; }),

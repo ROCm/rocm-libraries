@@ -61,7 +61,7 @@ struct AttentionDenseTestArch
     /// A D128 bm256/bn64 catalog kernel name.
     std::string_view kernelName;
     /// gfx942 records carry the grid-order fields the KMD defaults complete; gfx950
-    /// records carry the tile alone.
+    /// records carry the tile alone, and so launch the qb_minor grid its KMD defaults to.
     bool completesGridOrder;
     /// gfx942 binds a stats output and ships an emit_lse form; gfx950 does neither.
     bool bindsStats;
@@ -114,8 +114,8 @@ inline constexpr AttentionDenseTestArch GFX950_ATTENTION_DENSE{
     false,
     "hipkernel.gfx950_attention_dense.kernel_match",
     "hipkernel:Gfx950AttentionDense",
-    "hipkernel.gfx950_attention_dense.dispatch.v4",
-    "hipkernel.gfx950_attention_dense.dispatch.v5",
+    "hipkernel.gfx950_attention_dense.dispatch.v6",
+    "hipkernel.gfx950_attention_dense.dispatch.v7",
     &gfx950AttentionDenseArch};
 
 /// The arches a case on the additive bias runs on: those that serve one.

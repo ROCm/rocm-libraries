@@ -146,7 +146,8 @@ inline constexpr std::string_view READS_STRIDES_VALUE = "reads_strides";
 /// stats; it also selects the kernel arguments a restored plan launches.
 inline constexpr std::string_view STATS_UID_VALUE = "stats.uid";
 /// The launch grid, saved only by an arch whose catalog carries more than the qb_minor
-/// grid: `grid_order` (qb_minor, bt_hkv_minor, hq_minor_swz or persistent), and on the
+/// grid, under a contract that carries it (AttentionDenseContract::carriesGrid):
+/// `grid_order` (qb_minor, bt_hkv_minor, hq_minor_swz or persistent), and on the
 /// persistent grid its `persist_decode` and `num_persistent` (empty and 0 off it). They
 /// also select the kernel arguments a restored plan launches. The fast-division magic
 /// numbers and the grid are recomputed, never saved.
@@ -247,12 +248,17 @@ struct AttentionDenseContract
 {
     std::string_view symbol;
     AttentionDenseAbi abi = AttentionDenseAbi::RUNTIME_HEAD_COUNTS;
+    /// Whether a plan under this contract saves the launch grid (GRID_ORDER_VALUE and its
+    /// companions), on an arch that serves grids. False on a contract saved before the arch's
+    /// catalog carried a second grid: its plans hold no grid and restore at qb_minor, which is
+    /// the grid every kernel it could name launches.
+    bool carriesGrid = true;
 };
 
 /// How many superseded contracts an arch can keep restoring (AttentionDenseArch). A change of the
 /// kernel arguments supersedes two contracts at once, the current one and the bias one. gfx950
-/// keeps three today (v1, v2, v3), so 8 holds the next two such changes (3 + 2 + 2 = 7) with a
-/// slot to spare. A larger cap costs only empty slots in each descriptor.
+/// keeps five today (v1 to v5), so 8 holds the next change (5 + 2 = 7) with a slot to spare. A
+/// larger cap costs only empty slots in each descriptor.
 inline constexpr std::size_t ATTENTION_DENSE_MAX_LEGACY_CONTRACTS = 8;
 
 /// The part a contract plays in its arch's contract table (AttentionDenseArch::setContracts).
@@ -505,6 +511,13 @@ struct AttentionDenseArch
         return candidateGrid != nullptr;
     }
 
+    /// Whether a plan under @p contract saves, and restores, the launch grid: an arch that
+    /// serves grids, under a contract that carries one.
+    constexpr bool savesGrid(const AttentionDenseContract& contract) const
+    {
+        return servesGrids() && contract.carriesGrid;
+    }
+
     /// Whether @p kernel's body reads the twelve strides: false for a body that adds a bias
     /// (BIAS_BODIES_READ_STRIDES) or whose bias field is malformed, else the arch's own rule
     /// (candidateReadsStrides). The kernel match, prepare() and the served-set census all ask
@@ -520,7 +533,9 @@ struct AttentionDenseArch
     /// tokens spelled and a bias contract whose kernels take the strides and the bias. A hook
     /// without its contract would otherwise prepare under an empty name and the default
     /// RUNTIME_HEAD_COUNTS (10 arguments); a contract without its hook would never be
-    /// reached. Each engine static_asserts it on its descriptor.
+    /// reached. On an arch that serves grids, the current and bias contracts carry the grid:
+    /// a plan saved under one that does not would restore every kernel at qb_minor, whichever
+    /// order it was built for. Each engine static_asserts it on its descriptor.
     constexpr bool isConsistent() const
     {
         if(candidateReadsStrides == nullptr || currentContract.symbol.empty()
@@ -529,6 +544,11 @@ struct AttentionDenseArch
             return false;
         }
         if(servesStats() && tokens.stats.empty())
+        {
+            return false;
+        }
+        if(servesGrids()
+           && (!currentContract.carriesGrid || (servesBias() && !biasContract.carriesGrid)))
         {
             return false;
         }
@@ -686,6 +706,22 @@ void requireStatsDisjointFromOperands(const AttentionDenseLaunchInputs& launch,
 
 /// The launch shape of @p launch, for AttentionDensePersistent.hpp's grid functions.
 AttentionDenseGridShape gridShape(const AttentionDenseLaunchInputs& launch);
+
+/**
+ * @brief The workgroup and grid @p launch is launched with.
+ *
+ * The block is the arch's geometry for the candidate's own block_m (which also validates it),
+ * the same at every block order. The grid is the arch's geometry for qb_minor, and
+ * AttentionDensePersistent.hpp's gridDims over the launch shape for another order, which must be
+ * legal (gridIllegality); the persistent grid is exactly num_persistent workgroups.
+ *
+ * @param kernelName Only for the diagnostics.
+ * @throws HipdnnPluginException with BAD_PARAM for a block_m or extent the arch does not launch,
+ *         an order that cannot launch this shape, or a grid dimension outside [1, INT32_MAX].
+ */
+AttentionDenseGeometry launchGeometry(const AttentionDenseArch& arch,
+                                      const AttentionDenseLaunchInputs& launch,
+                                      const std::string& kernelName);
 
 /// A candidate's (block_m, block_n) tile, read from its completed metadata.
 struct AttentionDenseTile

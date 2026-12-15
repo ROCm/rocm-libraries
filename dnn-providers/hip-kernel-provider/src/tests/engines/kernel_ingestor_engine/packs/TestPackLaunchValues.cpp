@@ -459,8 +459,8 @@ TEST(TestPackLaunchValues, Gfx950AttentionDenseBiasInputsRoundTripThroughTheirVa
 
 // v1 and v2 differ only in the kernel arguments the launch passes, so one value set reads
 // the same under either name, and a version the pack never defined is refused. (v3, the
-// legacy bias contract, and v4, the strided contract, have value sets of their own: see the
-// bias and strided contracts.)
+// legacy bias contract, and v4 to v7, the strided contracts, have value sets of their own: see
+// the bias and strided contracts.)
 TEST(TestPackLaunchValues, Gfx950AttentionDenseReadsTheSameValuesUnderV1AndV2)
 {
     auto v1 = savedGfx950AttentionDense();
@@ -476,9 +476,9 @@ TEST(TestPackLaunchValues, Gfx950AttentionDenseReadsTheSameValuesUnderV1AndV2)
     EXPECT_EQ(fromV1.problem.numKvHeads, fromV2.problem.numKvHeads);
     EXPECT_EQ(fromV1.blockM, fromV2.blockM);
 
-    auto v6 = savedGfx950AttentionDense();
-    v6.dispatchSymbol = "hipkernel.gfx950_attention_dense.dispatch.v6";
-    expectReadRefusal(&readGfx950AttentionDenseLaunchInputs, v6, "names no launch-value contract");
+    auto v8 = savedGfx950AttentionDense();
+    v8.dispatchSymbol = "hipkernel.gfx950_attention_dense.dispatch.v8";
+    expectReadRefusal(&readGfx950AttentionDenseLaunchInputs, v8, "names no launch-value contract");
 }
 
 TEST(TestPackLaunchValues, PointwiseRefusesMalformedValues)
@@ -1154,7 +1154,9 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseReadsOnlyItsOwnContracts)
                              "hipkernel.gfx950_attention_dense.dispatch.v2",
                              "hipkernel.gfx950_attention_dense.dispatch.v3",
                              "hipkernel.gfx950_attention_dense.dispatch.v4",
-                             "hipkernel.gfx950_attention_dense.dispatch.v5"})
+                             "hipkernel.gfx950_attention_dense.dispatch.v5",
+                             "hipkernel.gfx950_attention_dense.dispatch.v6",
+                             "hipkernel.gfx950_attention_dense.dispatch.v7"})
     {
         SCOPED_TRACE(other);
         auto saved = savedGfx942AttentionDense();
@@ -1521,9 +1523,9 @@ TEST(TestPackLaunchValues, AttentionDensePackedStridesAreThoseOfTokenMajorHeadFa
 TEST(TestPackLaunchValues, Gfx950AttentionDenseStridedValuesMatchTheStridedContract)
 {
     EXPECT_EQ(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
-              "hipkernel.gfx950_attention_dense.dispatch.v4");
+              "hipkernel.gfx950_attention_dense.dispatch.v6");
     EXPECT_EQ(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED_BIAS,
-              "hipkernel.gfx950_attention_dense.dispatch.v5");
+              "hipkernel.gfx950_attention_dense.dispatch.v7");
     const auto launch = withPackedStrides(gfx950AttentionDenseInputs());
 
     const MetadataValues values = launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
@@ -1551,7 +1553,146 @@ TEST(TestPackLaunchValues, Gfx950AttentionDenseStridedValuesMatchTheStridedContr
                             {"reads_strides", int64_t{1}}};
     const auto strides = packedStrideValues();
     expected.insert(strides.begin(), strides.end());
+
+    // The superseded v4 saves exactly these values; v6 adds the grid.
+    EXPECT_EQ(launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4,
+                                gfx950AttentionDenseArch(),
+                                launch.binding,
+                                launch.problem,
+                                launch.blockM),
+              expected);
+    expected.insert({{"grid_order", std::string("qb_minor")},
+                     {"persist_decode", std::string()},
+                     {"num_persistent", int64_t{0}}});
     EXPECT_EQ(values, expected);
+}
+
+// A gfx950 plan under the current (v6) or bias (v7) contract, saved at @p order. A plan with a
+// bias is saved from a bias body, which does not read the strides.
+SavedLaunchInputs savedGfx950AttentionDenseAtOrder(attention_dense::AttentionDenseGridOrder order,
+                                                   bool withBias)
+{
+    auto launch = withPackedStrides(withBias ? gfx950AttentionDenseBiasInputs()
+                                             : gfx950AttentionDenseInputs());
+    launch.binding.readsStrides = !withBias;
+    attention_dense::AttentionDenseGrid grid;
+    grid.order = order;
+    const auto symbol = withBias ? GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED_BIAS
+                                 : GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED;
+    return {std::string(symbol),
+            launchValuesUnder(symbol,
+                              gfx950AttentionDenseArch(),
+                              launch.binding,
+                              launch.problem,
+                              launch.blockM,
+                              grid)};
+}
+
+// The catalog holds kernels built at two block orders that take the same arguments, so a plan
+// must carry its kernel's order: a kernel built at bt_hkv_minor restored at the qb_minor grid
+// would run every block on the wrong work and return wrong data with no fault.
+TEST(TestPackLaunchValues, Gfx950AttentionDenseGridContractsRecordAndRestoreTheBlockOrder)
+{
+    for(const bool withBias : {false, true})
+    {
+        for(const auto order : {attention_dense::AttentionDenseGridOrder::QB_MINOR,
+                                attention_dense::AttentionDenseGridOrder::BT_HKV_MINOR})
+        {
+            const std::string name(attention_dense::gridOrderName(order));
+            SCOPED_TRACE((withBias ? "bias " : "plain ") + name);
+            const auto saved = savedGfx950AttentionDenseAtOrder(order, withBias);
+
+            EXPECT_EQ(std::get<std::string>(saved.values.at("grid_order")), name);
+            EXPECT_EQ(std::get<std::string>(saved.values.at("persist_decode")), "");
+            EXPECT_EQ(std::get<int64_t>(saved.values.at("num_persistent")), 0);
+            EXPECT_EQ(readGfx950AttentionDenseLaunchInputs(saved).grid.order, order);
+        }
+    }
+
+    // A v6 or v7 plan without its grid is refused, not read as qb_minor.
+    for(const bool withBias : {false, true})
+    {
+        auto saved = savedGfx950AttentionDenseAtOrder(
+            attention_dense::AttentionDenseGridOrder::BT_HKV_MINOR, withBias);
+        saved.values.erase("grid_order");
+        expectReadRefusal(
+            &readGfx950AttentionDenseLaunchInputs, saved, "needs launch value 'grid_order'");
+    }
+}
+
+// Plans saved before the grid was recorded (v4, v5) hold no grid and restore at qb_minor, the
+// only grid their catalog launched. A superseded contract cannot record another order, even
+// from a bt_hkv_minor candidate, and a value it does not name is refused rather than ignored.
+TEST(TestPackLaunchValues, Gfx950AttentionDenseV4AndV5PlansRestoreAtQbMinor)
+{
+    for(const bool withBias : {false, true})
+    {
+        SCOPED_TRACE(withBias ? "v5" : "v4");
+        auto launch = withPackedStrides(withBias ? gfx950AttentionDenseBiasInputs()
+                                                 : gfx950AttentionDenseInputs());
+        launch.binding.readsStrides = !withBias;
+        const auto symbol = withBias ? GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5
+                                     : GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4;
+        attention_dense::AttentionDenseGrid btHkvMinor;
+        btHkvMinor.order = attention_dense::AttentionDenseGridOrder::BT_HKV_MINOR;
+        SavedLaunchInputs saved{std::string(symbol),
+                                launchValuesUnder(symbol,
+                                                  gfx950AttentionDenseArch(),
+                                                  launch.binding,
+                                                  launch.problem,
+                                                  launch.blockM,
+                                                  btHkvMinor)};
+
+        EXPECT_EQ(saved.values.count("grid_order"), 0U);
+        EXPECT_EQ(saved.values.count("persist_decode"), 0U);
+        EXPECT_EQ(saved.values.count("num_persistent"), 0U);
+        const auto restored = readGfx950AttentionDenseLaunchInputs(saved);
+        EXPECT_EQ(restored.grid.order, attention_dense::AttentionDenseGridOrder::QB_MINOR);
+        EXPECT_EQ(restored.problem.seqLenQ, launch.problem.seqLenQ);
+
+        saved.values.emplace("grid_order", std::string("bt_hkv_minor"));
+        expectReadRefusal(&readGfx950AttentionDenseLaunchInputs,
+                          saved,
+                          "launch value 'grid_order' is not part of the contract");
+    }
+}
+
+// A grid the engine's kernel match never admits at the saved shape is refused: hq_minor_swz
+// drops and repeats work items when Hq is not a multiple of the XCD count.
+TEST(TestPackLaunchValues, Gfx950AttentionDenseRefusesASavedGridItCannotLaunch)
+{
+    auto launch = gfx950AttentionDenseInputs();
+    launch.problem.numQueryHeads = 12;
+    launch.problem.numKvHeads = 4;
+    launch = withPackedStrides(launch);
+    attention_dense::AttentionDenseGrid swz;
+    swz.order = attention_dense::AttentionDenseGridOrder::HQ_MINOR_SWZ;
+    SavedLaunchInputs saved{std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED),
+                            launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
+                                              gfx950AttentionDenseArch(),
+                                              launch.binding,
+                                              launch.problem,
+                                              launch.blockM,
+                                              swz)};
+    expectReadRefusal(&readGfx950AttentionDenseLaunchInputs, saved, "launch value 'grid_order'");
+    expectReadRefusal(&readGfx950AttentionDenseLaunchInputs, saved, "num_query_heads (12)");
+
+    // The same order over a head count that divides is launchable.
+    auto sixteen = gfx950AttentionDenseInputs();
+    sixteen.problem.numQueryHeads = 16;
+    sixteen = withPackedStrides(sixteen);
+    saved = {std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED),
+             launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
+                               gfx950AttentionDenseArch(),
+                               sixteen.binding,
+                               sixteen.problem,
+                               sixteen.blockM,
+                               swz)};
+    EXPECT_EQ(readGfx950AttentionDenseLaunchInputs(saved).grid.order,
+              attention_dense::AttentionDenseGridOrder::HQ_MINOR_SWZ);
+
+    saved.values["grid_order"] = std::string("zigzag");
+    expectReadRefusal(&readGfx950AttentionDenseLaunchInputs, saved, "launch value 'grid_order'");
 }
 
 TEST(TestPackLaunchValues, Gfx942AttentionDenseStridedValuesMatchTheStridedContract)
