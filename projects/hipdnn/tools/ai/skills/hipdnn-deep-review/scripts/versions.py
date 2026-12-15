@@ -164,13 +164,15 @@ FLOOR_CONSTANTS = f"{API_HEADERS}/PluginVersionConstants.hpp"
 ENGINE_LOADER = f"{HIPDNN}/backend/src/plugin/EnginePlugin.cpp"
 HEURISTIC_LOADER = f"{HIPDNN}/backend/src/plugin/HeuristicPlugin.cpp"
 PLUGIN_BASE_LOADER = f"{HIPDNN}/backend/src/plugin/PluginCore.cpp"
-# API row -> (its own plugin-API header, the backend source that resolves its entry points).
-# PluginBase::resolveSymbols() in PluginCore.cpp resolves the shared PluginApi.h entry points
-# for both rows, so each row reads that source too; the row's own loader wins on a conflict.
-# A PluginApi.h declaration that neither source resolves is unresolved for both rows.
+# API row -> (its own plugin-API header, the backend sources that resolve its entry points, in
+# merge order: a later source wins on a conflict). EnginePlugin is built on PluginBase, whose
+# resolveSymbols() in PluginCore.cpp resolves the shared PluginApi.h entry points, so engine_api
+# reads PluginCore.cpp before EnginePlugin.cpp. HeuristicPlugin resolves every entry point,
+# PluginApi.h ones included, in its own resolveSymbols(), so heuristic_api reads only
+# HeuristicPlugin.cpp. A declaration that none of a row's sources resolves is unresolved for it.
 API_SOURCES = {
-    "engine_api": (PLUGIN_API_HEADERS[0], ENGINE_LOADER),
-    "heuristic_api": (PLUGIN_API_HEADERS[1], HEURISTIC_LOADER),
+    "engine_api": (PLUGIN_API_HEADERS[0], (PLUGIN_BASE_LOADER, ENGINE_LOADER)),
+    "heuristic_api": (PLUGIN_API_HEADERS[1], (HEURISTIC_LOADER,)),
 }
 
 # Signal id -> (tier, keyword of the policy.md row that states the rule).
@@ -215,7 +217,7 @@ PAYLOAD_CUT = 120
 DOC_SUFFIXES = (".md", ".rst", ".txt")
 TEST_DIRS = {"tests", "test"}
 PROVIDER_TEST_DIRS = TEST_DIRS | {"integration_tests"}
-HEADER_SUFFIXES = (".h", ".hpp", ".inl", ".h.in")
+HEADER_SUFFIXES = (".h", ".hpp", ".inl", ".h.in", ".hpp.in")
 
 
 def die(msg):
@@ -2267,16 +2269,15 @@ class Check:
     # -- plugin API rows --
 
     def api(self, comp):
-        header, loader = API_SOURCES[comp]
+        header, loaders = API_SOURCES[comp]
         shared = PLUGIN_API_HEADERS[2]
         sets = {}
         for k, sha in self.refs().items():
             if not sha:
                 continue
-            kinds = {
-                **loader_entries(self.blob(sha, PLUGIN_BASE_LOADER)),
-                **loader_entries(self.blob(sha, loader)),
-            }
+            kinds = {}
+            for path in loaders:
+                kinds.update(loader_entries(self.blob(sha, path)))
             own = c_functions(header, self.blob(sha, header))
             common = c_functions(shared, self.blob(sha, shared))
             entries = {n: kinds.get(n, "unresolved") for n in (*common, *own)}
