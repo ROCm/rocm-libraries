@@ -85,6 +85,11 @@ NATIVE_ALGORITHMS = {
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
 #: main kernel must have.
 RECIPES = {"pw": "direct_nchw_fwd"}
+#: "dpw:": a 1x1 stride-2 unpadded dgrad as the label's 1x1 stride-1 forward kernel
+#: over the flat dY with the filter transposed (dXs = W^T dY), then
+#: ``direct_nchw_scatter2`` writing all of dX (pw_s2_dgrad_problem in
+#: conv_direct_nchw_phase.py).
+RECIPES["dpw"] = "direct_nchw_fwd"
 
 
 def split_recipe(instance_id: str) -> tuple[str, str]:
@@ -155,6 +160,15 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         or identity.kpg
     ):
         return "recipe pw runs a 1x1 stride-1 unpadded kernel of runtime channels"
+    if recipe == "dpw" and (
+        (identity.filter_h, identity.filter_w, identity.stride_h, identity.stride_w)
+        != (1, 1, 1, 1)
+        or identity.pad_h
+        or identity.pad_w
+        or identity.cpg
+        or identity.kpg
+    ):
+        return "recipe dpw runs a 1x1 stride-1 unpadded kernel of runtime channels"
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
     if identity.algorithm not in NATIVE_ALGORITHMS.get(identity.direction, ()):
@@ -315,3 +329,31 @@ def mirror_label(instance_id: str) -> str:
     other = {"fp16": "bf16", "bf16": "fp16"}[identity.dtype_a]
     mirrored = replace(identity, dtype_a=other, dtype_b=other, dtype_d=other).label()
     return f"{recipe}:{mirrored}" if recipe else mirrored
+
+
+def supports_gfx950_conv_nchw_native_aot_scatter2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_scatter2`: a packageable ``dpw:``
+    instance."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe != "dpw":
+        return False, "only a dpw: instance scatters its output"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_scatter2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``scatter`` launch of a ``dpw:`` instance (after its ``conv``):
+    ``kernels.common.conv_direct_nchw_phase.build_scatter`` in its dtype, which
+    writes ``dX[:, :, ::2, ::2] = dXs`` and zeroes the rest of dX."""
+    from kernels.common.conv_direct_nchw_phase import ScatterSpec, build_scatter
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_scatter2(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW dpw instance: {why}")
+    return build_scatter(ScatterSpec(dtype=spec.dtype), arch)

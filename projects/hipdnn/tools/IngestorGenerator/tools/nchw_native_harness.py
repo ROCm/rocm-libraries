@@ -260,6 +260,202 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
     return "|".join(fields)
 
 
+# ---------------------------------------------------------------------------
+# dgrad (hipkernel:Gfx950ConvDgradAot; ConvNchwNativeDgradGeometry.hpp)
+# ---------------------------------------------------------------------------
+
+NODE_TYPE["dgrad"] = "ConvolutionBwdAttributes"
+
+
+def dgrad_graph_problem(graph: dict):
+    """The forward problem (N, C, K, H, W, ...) of an NCHW 16-bit dgrad graph: dX's dims,
+    W's, and dY's dims equal to the forward output, as the engine's matcher reads it."""
+    nodes = graph.get("nodes", [])
+    if len(nodes) != 1 or nodes[0].get("type") != NODE_TYPE["dgrad"]:
+        return None
+    node = nodes[0]
+    tensors = {t["uid"]: t for t in graph["tensors"]}
+    dy = tensors[node["inputs"]["dy_tensor_uid"]]
+    w = tensors[node["inputs"]["w_tensor_uid"]]
+    dx = tensors[node["outputs"]["dx_tensor_uid"]]
+    if any(t["data_type"] not in ("half", "bfloat16") for t in (dy, w, dx)):
+        return None
+    if not (_packed_nchw(dy) and _packed_nchw(w) and _packed_nchw(dx)):
+        return None
+    par = node["parameters"]
+    if par["pre_padding"] != par["post_padding"] or len(par["stride"]) != 2:
+        return None
+    n, c, h, wi = dx["dims"]
+    k, cpg, kh, kw = w["dims"]
+    if c % cpg:
+        return None
+    (sh, sw), (ph, pw), (dh, dw) = par["stride"], par["pre_padding"], par["dilation"]
+    ho = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+    wo = (wi + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+    if dy["dims"] != [n, k, ho, wo]:
+        return None
+    dtype = "fp16" if dx["data_type"] == "half" else "bf16"
+    return (n, c, k, h, wi, kh, kw, sh, sw, ph, pw, dh, dw, c // cpg, dtype)
+
+
+def dgrad_synth_shape(label, identity):
+    """The identity whose caps the synthetic problems of a dgrad catalog entry take: a
+    dpw: entry serves 1x1 stride-2 graphs, a flipped Winograd's caps are the transposed
+    problem's (padding 2 - PAD)."""
+    if label.startswith("dpw:"):
+        return dataclasses.replace(identity, stride_h=2, stride_w=2)
+    if identity.algorithm == "direct_nchw_wino23":
+        return dataclasses.replace(
+            identity, pad_h=identity.filter_h - 1 - identity.pad_h,
+            pad_w=identity.filter_w - 1 - identity.pad_w)
+    return identity
+
+
+def dgrad_record(identity, label, problem, rocke) -> str:
+    """rocKE's plan of a native dgrad catalog entry on the forward problem ``problem`` as
+    one record ("D" for a decline): plan_for of the dgrad families; the flipped Winograd
+    over dgrad_4c_transposed_problem (spec.grid(), as run_wr3.py of the nm3 kit); a dpw:
+    entry as run_ps_dgrad.py (the 1x1 forward over pw_s2_dgrad_problem, then the scatter).
+    The filter staging is the engine's (the dgrad's CYXK repack, K padded to the spec's
+    alignment), restated here."""
+    DirectConvProblem, identity_supports_problem, plan_for, direct_spec_for_problem = rocke
+    from kernels.common.conv_args import ConvArgs
+    from kernels.common.conv_direct_grouped import dgrad_4c_transposed_problem
+
+    n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
+    if h == 1 and kh == 1 and ph == 0:
+        # A 1-D row: one output row at any row stride (rocKE's front end takes the
+        # column stride, patch_row_step).
+        sh = sw
+    if sh != sw or dt != identity.dtype_a or c % g or k % g:
+        return "D"
+    p = DirectConvProblem(
+        N=n, H=h, W=w, groups=g, cpg=c // g, kpg=k // g, KH=kh, KW=kw, PAD=ph,
+        stride=sh, dtype=dt, dil_h=dh, dil_w=dw, pad_w=pw if pw != ph else -1,
+    )
+    if p.Ho < 1 or p.Wo < 1:
+        return "D"
+    dy_bytes = 2 * n * k * p.Ho * p.Wo
+    dx_bytes = 2 * n * c * h * w
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    taps = kh * kw
+
+    class _Cache:
+        @staticmethod
+        def entry_meta(_identity):
+            return {"kernel_name": "k"}
+
+        @staticmethod
+        def hsaco_path(_identity):
+            return Path("k")
+
+    def plan_steps(problem_):
+        plan, _ = plan_for(_Cache(), identity, Path("k"), {"kernel_name": "k"}, problem_, "gfx950")
+        if plan is None:
+            return None, {}
+        return [(s.grid, s.block[0], s.conv_args, s.buffers) for s in plan.steps], plan.workspaces
+
+    scatter = None
+    if label.startswith("dpw:"):
+        from kernels.common.conv_direct_nchw_phase import (
+            ScatterSpec,
+            pw_s2_dgrad_problem,
+            pw_s2_dgrad_reason,
+            scatter_values,
+        )
+
+        if pw_s2_dgrad_reason(p) is not None:
+            return "D"
+        pp = pw_s2_dgrad_problem(p)
+        ok, _ = identity_supports_problem(identity, pp, llvm_flavor=identity.llvm_flavor)
+        if not ok:
+            return "D"
+        spec, _ = direct_spec_for_problem(identity.algorithm, pp, knobs, "gfx950", identity.wave_size)
+        if spec is None:
+            return "D"
+        steps, ws = plan_steps(pp)
+        if steps is None or len(steps) != 1:
+            return "D"
+        steps = [(steps[0][0], steps[0][1], steps[0][2], ("dy", "w", "xs"))]
+        align, layout = spec.weight_c_align, "CYXK"
+        xs_bytes = 2 * pp.N * pp.total_k * pp.H * pp.W
+        hs = ScatterSpec(dtype=dt)
+        vals = scatter_values(1, 2, p)
+        names = ("n", "H", "W2", "Ho", "Wo", "mW2", "sW2", "mH", "sH")
+        scatter = [_fmt(hs.grid(p)), str(hs.block()[0]), _fmt(vals[x] for x in names)]
+    elif identity.algorithm == "direct_nchw_wino23":
+        t = dgrad_4c_transposed_problem(p)
+        ok, _ = identity_supports_problem(identity, t, llvm_flavor=identity.llvm_flavor)
+        if not ok:
+            return "D"
+        spec, _ = direct_spec_for_problem(identity.algorithm, t, knobs, "gfx950", identity.wave_size)
+        if spec is None:
+            return "D"
+        steps = [(spec.grid(), spec.threads_per_block, ConvArgs.from_problem(t, direction="fwd"), ("dy", "w", "dx"))]
+        ws, align, layout, xs_bytes = {}, 1, "KCYX", 0
+    else:
+        ok, _ = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
+        if not ok:
+            return "D"
+        spec, _ = direct_spec_for_problem(identity.algorithm, p, knobs, "gfx950", identity.wave_size)
+        if spec is None:
+            # plan_for would try a batch split (nchw_batch_chunks); the engine declines.
+            return "D"
+        steps, ws = plan_steps(p)
+        if steps is None:
+            return "D"
+        fprop = identity.algorithm == "direct_nchw_dgrad_fprop"
+        align = spec.weight_c_align if fprop else spec.weight_k_align
+        layout = "KCYX" if identity.algorithm == "direct_nchw_dw_dgrad" else "CYXK"
+        xs_bytes = 0
+    kpg, cpg = k // g, c // g
+    if layout == "CYXK":
+        w_bytes = 2 * g * cpg * taps * (-(-kpg // align) * align)
+    else:
+        w_bytes = 2 * k * cpg * taps
+    ws_bytes = ws.get("ws_split", 0)
+    sizes = {"dy": dy_bytes, "w": w_bytes, "dx": dx_bytes, "ws_split": ws_bytes, "xs": xs_bytes}
+    if max(dy_bytes, w_bytes, dx_bytes, xs_bytes) > OOB_BASE:
+        # The engine's own rule: every byte count is an i32 kernarg below the masked offset.
+        return "D"
+    if len(steps) not in (1, 2) or (len(steps) == 2) != bool(ws_bytes):
+        return "X(unexpected plan: %d steps)" % len(steps)
+
+    def step_fields(step):
+        grid, block, args, buffers = step
+        vals = args.to_launch_values(1, 2, 3, *(sizes[b] for b in buffers))
+        return [_fmt(grid), str(block), _fmt(vals[a] for a in DIRECT_ARGS), _fmt(sizes[b] for b in buffers)]
+
+    fields = ["A"] + step_fields(steps[0])
+    fields += step_fields(steps[1]) if len(steps) == 2 else ["-", "-", "-", "-"]
+    fields += [str(ws_bytes), layout, str(align), str(w_bytes)]
+    base = xs_bytes or ws_bytes
+    cols = cpg * taps
+    transpose = layout == "CYXK" and kpg > 1 and cols > 1
+    pad = layout == "CYXK" and kpg % align != 0
+    if transpose or pad:
+        align_up = lambda v: -(-v // STAGING_ALIGNMENT) * STAGING_ALIGNMENT  # noqa: E731
+        koff = align_up(base)
+        end = koff + w_bytes
+        tbytes = 2 * k * cols
+        if pad and transpose:
+            toff = align_up(end)
+            end = toff + tbytes
+        else:
+            toff = koff
+        stage = [1, int(transpose), int(pad), g, kpg, cols, koff, toff, tbytes, end]
+    else:
+        stage = [0, 0, 0, 0, 0, 0, 0, 0, 0, base]
+    fields.append(_fmt(stage))
+    fields += scatter if scatter else ["-"]
+    return "|".join(fields)
+
+
+GRAPH_PROBLEM = {"dgrad": lambda graph, _direction: dgrad_graph_problem(graph)}
+RECORD = {"dgrad": dgrad_record}
+SYNTH_SHAPE = {"dgrad": dgrad_synth_shape}
+
+
 def labels_of(kdp_paths):
     labels = []
     for path in kdp_paths:
@@ -291,7 +487,9 @@ def emit(args) -> int:
     for f in files:
         if keep is not None and os.path.basename(f) not in keep:
             continue
-        prob = graph_problem(json.loads(Path(f).read_text()), args.direction)
+        prob = GRAPH_PROBLEM.get(args.direction, graph_problem)(
+            json.loads(Path(f).read_text()), args.direction
+        )
         if prob is None:
             continue
         problems.append((os.path.basename(f), prob))
@@ -308,13 +506,15 @@ def emit(args) -> int:
             shape = identity
             if label.startswith("pw:"):  # the recipe serves the stride-2 graph
                 shape = dataclasses.replace(identity, stride_h=2, stride_w=2)
+            if args.direction in SYNTH_SHAPE:
+                shape = SYNTH_SHAPE[args.direction](label, identity)
             for i, prob in enumerate(synthetic_problems(shape)):
                 pairs.append((f"synth~{i}", prob, label, identity))
     accepted = 0
     with open(args.cases, "w") as cases, open(args.records, "w") as records:
         for name, prob, label, identity in pairs:
             cases.write(f"{name}\t{' '.join(str(v) for v in prob)}\t{label}\n")
-            rec = python_record(identity, label, prob, rocke)
+            rec = RECORD.get(args.direction, python_record)(identity, label, prob, rocke)
             accepted += rec.startswith("A")
             records.write(f"{name}\t{label}\t{rec}\n")
     print(f"problems {len(problems)} labels {len(labels)} pairs {len(pairs)} accepted {accepted}")

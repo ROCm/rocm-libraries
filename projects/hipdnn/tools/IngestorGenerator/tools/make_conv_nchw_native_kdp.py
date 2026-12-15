@@ -61,11 +61,28 @@ SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
 RECIPE_LAUNCHES = {
     "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
 }
+RECIPE_LAUNCHES["dpw"] = (
+    ("conv", ""),
+    ("scatter", "build_gfx950_conv_nchw_native_aot_scatter2"),
+)
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
+
+
+def foreign_direction_ok(direction: str, recipe: str, identity) -> bool:
+    """Whether an engine of ``direction`` packages ``identity`` of another cache
+    direction: the dgrad engine runs forward kernels as the stride-1 dgrad (the
+    fused Winograd with ``flip``) and in its ``dpw:`` recipe."""
+    if direction != "dgrad" or identity.direction != "direct_fwd":
+        return False
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    return recipe == "dpw" or (
+        not recipe and identity.algorithm == "direct_nchw_wino23" and bool(knobs.get("flip"))
+    )
+
 
 #: Fixed metadata of every native instance, where the KMD has the field: placeholder
 #: values the engine's other families also use (and its ranker knows).
@@ -221,7 +238,11 @@ def main(argv=None) -> int:
         recipe, label = native.split_recipe(instance_id)
         why = native.nchw_native_label_reason(instance_id)
         identity = KernelIdentity.from_label(label) if why is None else None
-        if why is None and identity.direction != DIRECTIONS[args.direction]:
+        if (
+            why is None
+            and identity.direction != DIRECTIONS[args.direction]
+            and not foreign_direction_ok(args.direction, recipe, identity)
+        ):
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
         if why is None and recipe and recipe not in RECIPE_LAUNCHES:
             why = f"recipe {recipe} has no launch list here"
