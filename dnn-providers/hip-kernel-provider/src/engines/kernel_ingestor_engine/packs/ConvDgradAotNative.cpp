@@ -1055,10 +1055,10 @@ public:
             }
         }
         const auto& bytes = dgradPrepared.bytes();
-        if(!dgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(dy),
-                                             reinterpret_cast<uintptr_t>(w),
-                                             reinterpret_cast<uintptr_t>(dx)},
-                                            bytes))
+        const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(dy),
+                                                 reinterpret_cast<uintptr_t>(w),
+                                                 reinterpret_cast<uintptr_t>(dx)};
+        if(!dgrad::bufferRangesDoNotOverlap(addresses, bytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1074,6 +1074,19 @@ public:
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 engineMessage(E, "requires a workspace aligned to 16 bytes"));
+        }
+        // The whole workspace (the plan's regions, then the NHWC copies) against the graph's
+        // tensors: the steps below see only the copies, so they cannot tell that an input
+        // transpose would write over an NCHW input not read yet, or that a record table
+        // would land in a tensor.
+        if(!conv_aot::workspaceOverlapsNoTensor(
+               addresses, bytes, reinterpret_cast<uintptr_t>(workspace), staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E,
+                              "requires a workspace that overlaps no gradient, filter, or "
+                              "input-gradient tensor"));
         }
         // Each buffer a step can bind, with its size: the graph tensors (or their NHWC
         // copies) and the regions of the caller's workspace.

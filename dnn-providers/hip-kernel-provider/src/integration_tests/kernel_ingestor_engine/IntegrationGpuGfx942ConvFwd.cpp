@@ -213,11 +213,12 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsMatchCpuReference)
     nchwOperandsMatchCpuReference();
 }
 
-// A plan that copies an NCHW operand refuses a missing or misaligned workspace before any
-// kernel runs (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingOrMisalignedWorkspace).
-TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingOrMisalignedWorkspace)
+// A plan that copies an NCHW operand refuses a missing, misaligned or overlapping
+// workspace before any kernel runs
+// (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace).
+TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
 {
-    nchwOperandsRefuseAMissingOrMisalignedWorkspace();
+    nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
 }
 
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,

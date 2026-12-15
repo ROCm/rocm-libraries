@@ -1641,16 +1641,30 @@ public:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 errorPrefix<E>() + " on NCHW operands requires a workspace aligned to 16 bytes");
         }
-        if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(a.ptr),
-                                            reinterpret_cast<uintptr_t>(b.ptr),
-                                            reinterpret_cast<uintptr_t>(d.ptr)},
-                                           convPrepared.batchChunks().empty()
-                                               ? wholeBytes(convPrepared.bytes())
-                                               : convPrepared.wholeBytes()))
+        const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(a.ptr),
+                                                 reinterpret_cast<uintptr_t>(b.ptr),
+                                                 reinterpret_cast<uintptr_t>(d.ptr)};
+        const auto tensorBytes = convPrepared.batchChunks().empty()
+                                     ? wholeBytes(convPrepared.bytes())
+                                     : convPrepared.wholeBytes();
+        if(!conv::bufferRangesDoNotOverlap(addresses, tensorBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 errorPrefix<E>() + " requires nonoverlapping input, filter, and output storage");
+        }
+        // The whole workspace (split-C partial sums, then the NHWC copies) against the
+        // graph's tensors: launchConv sees only the copies, so it cannot tell that an
+        // input transpose would write over an NCHW input it has not read yet.
+        if(!conv_aot::workspaceOverlapsNoTensor(addresses,
+                                                tensorBytes,
+                                                reinterpret_cast<uintptr_t>(workspace),
+                                                staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " requires a workspace that overlaps no input, filter, or output tensor");
         }
         // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
         // into them first and the output out of its copy last, all on the launch stream.

@@ -426,10 +426,11 @@ protected:
         }
     }
 
-    /// OperandsRefuseAMissingOrMisalignedWorkspace: an NCHW operand's NHWC copy lives in
-    /// the caller's workspace, so a plan that copies one refuses to launch without a
-    /// workspace or with one off 16-byte alignment, before any kernel runs.
-    void nchwOperandsRefuseAMissingOrMisalignedWorkspace()
+    /// OperandsRefuseAMissingMisalignedOrOverlappingWorkspace: an NCHW operand's NHWC copy
+    /// lives in the caller's workspace, so a plan that copies one refuses to launch without
+    /// a workspace, with one off 16-byte alignment, or with one over a graph tensor (the
+    /// input transpose would overwrite X before reading it), before any kernel runs.
+    void nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace()
     {
         const auto& variant = GetParam();
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
@@ -454,6 +455,12 @@ protected:
             misaligned.err_msg.find("on NCHW operands requires a workspace aligned to 16 bytes"),
             std::string::npos)
             << misaligned.err_msg;
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(1));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over X";
+        EXPECT_NE(overlapping.err_msg.find(
+                      "requires a workspace that overlaps no input, filter, or output tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
         // The refusals launched nothing; the aligned workspace still serves the graph.
         const auto served = graph->execute(_handle, buffers, workspace);
         EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;

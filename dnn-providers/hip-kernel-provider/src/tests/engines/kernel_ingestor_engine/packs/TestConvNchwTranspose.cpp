@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -75,6 +76,37 @@ TEST(TestConvNchwTranspose, CopiesFollowTheConvolutionsWorkspaceEachAlignedTo256
                                    nchw::Operand{Layout::NHWC, false, 2, 8, 16, 512}});
     EXPECT_TRUE(none.operands.empty());
     EXPECT_EQ(none.workspaceBytes, 480);
+}
+
+TEST(TestConvNchwTranspose, AWorkspaceOverAGraphTensorIsRefusedBeforeAnyTranspose)
+{
+    // An NCHW input X at 0x10000 and the workspace its NHWC copy goes into: the engines
+    // check the graph's own pointers (launch()), not the copies, so a workspace that
+    // starts inside X is refused before the input transpose overwrites X unread.
+    namespace conv_aot = hip_kernel_provider::kernel_ingestor_engine::conv_aot;
+    const auto staging = nchw::stage(480,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 8, 9, 288},
+                                      nchw::Operand{Layout::NHWC, true, 8, 8, 9, 1152},
+                                      nchw::Operand{Layout::NHWC, false, 2, 8, 16, 512}});
+    const std::array<uintptr_t, 3> tensors{0x10000, 0x20000, 0x30000};
+    const std::array<int64_t, 3> bytes{288, 1152, 512};
+    const auto span = static_cast<uintptr_t>(staging.workspaceBytes);
+    EXPECT_FALSE(
+        conv_aot::workspaceOverlapsNoTensor(tensors, bytes, 0x10000 + 256, staging.workspaceBytes));
+    // A workspace that ends where X starts, or starts where Y ends, is legal.
+    EXPECT_TRUE(conv_aot::workspaceOverlapsNoTensor(
+        tensors, bytes, 0x10000 - span, staging.workspaceBytes));
+    EXPECT_TRUE(
+        conv_aot::workspaceOverlapsNoTensor(tensors, bytes, 0x30000 + 512, staging.workspaceBytes));
+    // The copy region past the convolution's own workspace is checked too: one byte of it
+    // over W is enough.
+    EXPECT_FALSE(conv_aot::workspaceOverlapsNoTensor(
+        tensors, bytes, 0x20000 - span + 1, staging.workspaceBytes));
+    // No workspace, or none needed, overlaps nothing; one past the address space, all.
+    EXPECT_TRUE(conv_aot::workspaceOverlapsNoTensor(tensors, bytes, 0, staging.workspaceBytes));
+    EXPECT_TRUE(conv_aot::workspaceOverlapsNoTensor(tensors, bytes, 0x10000, 0));
+    EXPECT_FALSE(conv_aot::workspaceOverlapsNoTensor(
+        tensors, bytes, std::numeric_limits<uintptr_t>::max() - 63, staging.workspaceBytes));
 }
 
 std::vector<nchw::Variant> allVariants()

@@ -1270,8 +1270,8 @@ protected:
     }
 
     /// An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies
-    /// one refuses to launch without a workspace or with one off 16-byte alignment,
-    /// before any kernel runs.
+    /// one refuses to launch without a workspace, with one off 16-byte alignment, or with
+    /// one over a graph tensor, before any kernel runs.
     void refusesNchwOperandsWithoutAnAlignedWorkspace()
     {
         const auto variant = dtypeVariants().front();
@@ -1294,6 +1294,13 @@ protected:
         EXPECT_NE(misaligned.err_msg.find("requires a workspace aligned to 16 bytes"),
                   std::string::npos)
             << misaligned.err_msg;
+        // A workspace over dY: the input transpose would overwrite dY before reading it.
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(DY_UID));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over dY";
+        EXPECT_NE(overlapping.err_msg.find("requires a workspace that overlaps no gradient, "
+                                           "filter, or input-gradient tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
         // The refusals launched nothing; the aligned workspace still serves the graph.
         const auto served = graph->execute(_handle, buffers, workspace);
         EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
