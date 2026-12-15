@@ -17,6 +17,13 @@
 # counts therefore sit in enumerate.fixed rather than in a cell axis: every head
 # configuration lands on the same kernels.
 #
+# use_alibi is a compile-time variant too: a use_alibi kernel adds hipDNN's ALiBi term
+# (alibi_mask, SdpaSemanticsRegister SEM-021) with slopes it computes from the query head
+# count, so its launch passes one null alibi_slopes_ptr. hipDNN defines ALiBi only on the
+# top-left causal band (any left window, no right bound), so only the causal cells carry
+# ALiBi kernels, at the 128/64 and 256/64 tiles, in the satellite bundle gfx942_attention_dense_alibi
+# (configs/gfx942_attention_dense_alibi.engine.yaml).
+#
 # emit_lse is a compile-time variant: an emit_lse kernel also writes the softmax
 # log-sum-exp (the graph's stats output) through one trailing lse_ptr argument. It is a
 # cell axis, a KMD field and a name slot, so an LSE kernel and its non-LSE twin with the
@@ -182,6 +189,14 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
+# 1: the kernel adds ALiBi with hipDNN's slopes, computed in the kernel from the query head
+# count (SdpaSemanticsRegister SEM-021), and serves only alibi_mask graphs; 0: neither. A
+# record omitting it completes to the plain kernel. Only the satellite bundle
+# gfx942_attention_dense_alibi builds it; builder_default keeps it out of this bundle's descriptors.
+- name: use_alibi
+  type: int
+  default_value: 0
+  builder_default: true
 specialization:
   metadata_fields:
   - dtype
@@ -213,7 +228,8 @@ specialization:
   - use_cfvst
   - use_exp2_fast
   - use_additive_bias
-  matcher_only_fields: []
+  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
+  matcher_only_fields: [use_alibi]
   vocabulary:
     dtype:
       bf16: BF16
@@ -358,7 +374,9 @@ enumerate:
   # are reduction.fields.performance, every other varying field is held at default.
   space: full
   # Fields of the registry spec every generated kernel carries: the whole
-  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default.
+  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default,
+  # except use_alibi (off in this catalog; the ALiBi satellite carries it) and
+  # alibi_mode (its default "auto" lets the spec pick the ALiBi mode).
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
   # enumerated registry never sets one.
@@ -493,7 +511,7 @@ launch_surface:
   - name: kernargs
     python_source: kernels/gfx942/attention_dense.py:attention_dense_signature
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp
-    kmd_fields: [seqlen_q, seqlen_kv, num_query_heads, num_kv_heads, batch, persistent, persist_decode, use_additive_bias]
+    kmd_fields: [seqlen_q, seqlen_kv, num_query_heads, num_kv_heads, batch, persistent, persist_decode, use_additive_bias, use_alibi]
     guard: >
       kernelSignature(RUNTIME_STRIDES, grid, writesLse), the ABI of gfx942's strided
       launch contract (hipkernel.gfx942_attention_dense.dispatch.v3), is the 10-arg
@@ -507,14 +525,20 @@ launch_surface:
       Validated at prepare() time by buildIngestorKernelCode(..., expectedSignature),
       and at restore by restoreIngestorLaunch() before any saved value is read; the
       restore selects the form from the saved stats.uid, grid_order and persist_decode
-      first. launch() packs its argument addresses in the same order and throws if their
-      count is not the signature's. A use_additive_bias=1 candidate takes the
-      RUNTIME_STRIDES_WITH_BIAS form of the dispatch.v4 contract: the same list with
-      additive_bias_ptr and its batch/head/sq strides after lse_ptr, before the twelve
-      strides, so the bias candidate has 26 arguments on the grid (27 with lse_ptr) and the
-      catalog ships no persistent bias kernel; its body addresses packed Q/K/V/O and ignores
-      the strides. The RUNTIME_HEAD_COUNTS_WITH_BIAS form (14 or 15 arguments) restores plans
-      saved with a bias under dispatch.v2.
+      first, and the ALiBi slot from the saved contract name. launch() packs its argument
+      addresses in the same order and throws if their count is not the signature's. A
+      use_alibi=1 candidate takes the RUNTIME_STRIDES_WITH_ALIBI form of the
+      hipkernel.gfx942_attention_dense.dispatch.alibi.v1 contract: the same list with
+      alibi_slopes_ptr after the shape and any fast-division pairs, before lse_ptr, which
+      the launch passes null (hipDNN's slopes, computed in the kernel from
+      num_query_heads), so the ALiBi candidate has 23 to 30 arguments. A
+      use_additive_bias=1 candidate takes the RUNTIME_STRIDES_WITH_BIAS form of the
+      dispatch.v4 contract: the same list with additive_bias_ptr and its batch/head/sq
+      strides after lse_ptr, before the twelve strides, so the bias candidate has 26
+      arguments on the grid (27 with lse_ptr) and the catalog ships no persistent bias
+      kernel; its body addresses packed Q/K/V/O and ignores the strides. The
+      RUNTIME_HEAD_COUNTS_WITH_BIAS form (14 or 15 arguments) restores plans saved with a
+      bias under dispatch.v2. No kernel adds both ALiBi and a bias.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseSignature.cpp
 
   # The gfx942 arch descriptor's additive-bias hook: the shared pack reads use_additive_bias
@@ -544,6 +568,23 @@ launch_surface:
       admits a candidate only when emit_lse == (the graph binds a stats output),
       and graph_match binds only the contiguous FP32 [B,Hq,Sq,1] stats tensor
       validate_dense_lse requires; prepare() re-checks it and throws BAD_PARAM.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionDenseMatchers.cpp
+
+  # Which candidates add ALiBi, read through the arch descriptor's candidateUsesAlibi.
+  - name: alibi
+    python_source: kernels/gfx942/attention_dense.py:attention_dense_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionDenseNative.cpp
+    kmd_fields: [use_alibi]
+    guard: >
+      candidateUsesAlibi() reads use_alibi as 0 or 1 (absent is 0, the KMD default) and
+      answers nullopt for any other value, which kernelMatches() declines and prepare()
+      refuses with BAD_PARAM. kernelMatches() admits a candidate only when use_alibi ==
+      (the graph sets alibi_mask), and graph_match binds alibi_mask only on the top-left
+      causal band, with or without a window; a use_alibi=1 candidate takes
+      alibi_slopes_ptr after the shape and any fast-division pairs, before lse_ptr and
+      the twelve strides (dispatch.alibi.v1). ALiBi is orthogonal to the operand layout:
+      an ALiBi record reads strides by the same body rule as a plain one, so a strided
+      alibi_mask graph matches exactly the candidates its packed twin would.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionDenseMatchers.cpp
 
   # The cold ranking reads the grid, the LDS/scheduling knobs, the persistent pipeline

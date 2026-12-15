@@ -396,13 +396,15 @@ def _dense_defaults(base, recorded: frozenset) -> Tuple[Tuple[str, object], ...]
     """The default spec's values that are neither request fields (problem or
     output) nor resolved per problem: the candidate's body, the base constants
     (the CU-count default, the shipped WPE, the layout pads) and every dataclass
-    default."""
+    default. ``use_alibi`` and ``alibi_mode`` are left out with ALiBi off, so
+    those ids keep their form."""
     return tuple(
         (f.name, getattr(base, f.name))
         for f in _dataclass_fields(base)
         if f.name not in _REQUEST_FIELDS
         and f.name not in recorded
         and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and getattr(base, f.name) is False)
+        and not (f.name in ("use_alibi", "alibi_mode") and not base.use_alibi)
     )
 
 

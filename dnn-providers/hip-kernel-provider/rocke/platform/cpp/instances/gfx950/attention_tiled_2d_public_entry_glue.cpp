@@ -48,6 +48,7 @@
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* binary_search_seq_idx */
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_* */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
@@ -334,11 +335,32 @@ static bool g950_layout_band_and_warp_rules(const rocke_attention_tiled_2d_spec_
     if(!rocke_is_unified_band_below_i32_far(
            spec->sliding_window, spec->right_bound, reason, reason_cap))
         return false;
+    {
+        char msg[ROCKE_ERR_MSG_CAP];
+        const char* why
+            = rocke_attn_alibi_check_mode(spec->alibi_mode,
+                                          spec->use_alibi,
+                                          spec->has_softcap,
+                                          spec->use_qq_bias || spec->use_additive_bias,
+                                          "QQ or additive",
+                                          spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32,
+                                          spec->use_transposed_mask_limit,
+                                          msg,
+                                          sizeof(msg));
+        if(why != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s", why);
+    }
     if(spec->right_bound != 0 && (spec->use_alibi || spec->use_qq_bias))
         ROCKE_SPEC_FAIL(reason,
                         reason_cap,
                         "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
                         "(their offsets are defined on the causal diagonal)");
+    {
+        const char* why = rocke_attn_alibi_mask_reason(
+            spec->use_alibi, spec->use_sinks, spec->emit_lse, spec->causal_top_left);
+        if(why != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s", why);
+    }
     if(spec->num_warps != 1 && spec->num_warps != 2 && spec->num_warps != 4 && spec->num_warps != 8)
         ROCKE_SPEC_FAIL(reason,
                         reason_cap,
@@ -640,11 +662,9 @@ static bool g950_storage_and_register_pv_rules(const rocke_attention_tiled_2d_sp
                             reason_cap,
                             "use_register_pv v1 requires no sinks, no sliding window, and no "
                             "softcap");
-        if(spec->use_alibi || spec->use_qq_bias || spec->use_additive_bias)
-            ROCKE_SPEC_FAIL(reason,
-                            reason_cap,
-                            "use_register_pv v1 does not support ALiBi, QQ bias, or additive "
-                            "bias");
+        if(spec->use_qq_bias || spec->use_additive_bias)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "use_register_pv v1 does not support QQ bias or additive bias");
     }
     return true;
 }
@@ -683,6 +703,41 @@ rocke_status_t rocke_gfx950_attention_tiled_2d_validate_spec(
        || !g950_tile_size_rule(spec, reason, reason_cap))
         return ROCKE_ERR_VALUE;
     return ROCKE_OK;
+}
+
+/* Python resolved_alibi_mode of the gfx950 spec: the ALiBi mode name the body
+ * emits, NULL with ALiBi off. */
+static const char*
+    rocke_gfx950_attn2d_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
+{
+    if(!spec->use_alibi)
+        return NULL;
+    if(spec->alibi_mode != NULL && strcmp(spec->alibi_mode, "auto") != 0)
+        return spec->alibi_mode;
+    if(spec->use_transposed_mask_limit)
+        return spec->head_size == 192 || spec->head_size == 256
+                       || (spec->head_size == 128 && !spec->use_k_single_buffer)
+                   ? "pre_qk"
+                   : "post_qk";
+    if(spec->use_grouped_kv2_softmax || spec->use_register_pv)
+        return "post_qk";
+    return "post_score";
+}
+
+/* The ctx code of the resolved mode. Runs after validation, so a set mode is a
+ * known one. */
+static int rocke_gfx950_attn2d_resolve_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
+{
+    const char* mode = rocke_gfx950_attn2d_resolved_alibi_mode(spec);
+    if(mode == NULL)
+        return ROCKE_GFX950_ATTN2D_ALIBI_NONE;
+    if(strcmp(mode, "pre_qk") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK;
+    if(strcmp(mode, "post_qk") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_POST_QK;
+    if(strcmp(mode, "post_score") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE;
+    return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT;
 }
 
 /* ===================================================================== *
@@ -777,6 +832,9 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     ctx->USE_ALIBI = spec->use_alibi;
     ctx->USE_QQ_BIAS = spec->use_qq_bias;
     ctx->USE_ADDITIVE_BIAS = spec->use_additive_bias;
+    ctx->ALIBI_MODE = rocke_gfx950_attn2d_resolve_alibi_mode(spec);
+    ctx->ALIBI_INVARIANT = ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT;
+    ctx->ALIBI_PRE_QK = ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK || ctx->ALIBI_INVARIANT;
 
     /* transposed-softmax + experimental predicate aliases (Py768-777). */
     ctx->TRANSPOSED_SCALAR_STATE = spec->use_transposed_scalar_state;
@@ -1281,7 +1339,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
 {
     char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], mw_buf[32], schedb_buf[32], smxil_buf[32], ring_buf[32];
-    char rb_buf[32];
+    char rb_buf[32], alibi_buf[8];
     int nqh, nkv;
 
     if(s == NULL || out == NULL)
@@ -1292,6 +1350,16 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
     /* The name carries the GQA ratio; reject a spec it cannot be formed for. */
     if(nkv <= 0)
         return ROCKE_ERR_VALUE;
+    /* An ALiBi kernel names its resolved mode. An unknown mode names no token
+     * here: the build refuses it with the Python __post_init__ message. */
+    {
+        const char* alibi_token
+            = rocke_attn_alibi_mode_token(rocke_gfx950_attn2d_resolved_alibi_mode(s));
+        if(alibi_token != NULL)
+            snprintf(alibi_buf, sizeof(alibi_buf), "am%s", alibi_token);
+        else
+            alibi_buf[0] = '\0';
+    }
 
     snprintf(d_buf, sizeof(d_buf), "d%d", s->head_size);
     snprintf(b_buf, sizeof(b_buf), "b%d", s->block_size);
@@ -1399,6 +1467,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_register_pv ? "regpv" : "",
             s->use_qblock_reverse ? "qrev" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
+            alibi_buf,
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(

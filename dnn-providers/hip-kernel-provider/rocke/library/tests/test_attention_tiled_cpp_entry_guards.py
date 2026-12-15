@@ -32,6 +32,12 @@ the same reason, instead of crashing.
   engines refuse rather than emit 32-bit offsets into a larger cache. The
   pre-loop refuses copies where a wave's part crosses a page; the cfvst V
   loader, inside the KV loop, refuses a load call that spans pages.
+* ALiBi with sinks or LSE output off the top-left diagonal: the specs refuse
+  the pairs the unified dispatch gate refuses, so a direct caller cannot build
+  them either.
+* A fused ALiBi mode (the term folded into the scale op or the QK
+  accumulator) where softcap or a score bias sits between the scale and the
+  term, or on a 32x32 QK no fused variant implements: only post_score runs.
 """
 
 from __future__ import annotations
@@ -55,6 +61,7 @@ from kernels.gfx942.attention_tiled_2d import (
 )
 from kernels.gfx942.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+    reduce_spec_for as gfx942_reduce_spec_for,
 )
 from kernels.gfx942.attention_tiled_3d import (
     UnifiedAttentionReduceTiledSpec as Gfx942ReduceSpec,
@@ -62,12 +69,13 @@ from kernels.gfx942.attention_tiled_3d import (
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
 )
+from kernels.gfx950.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx950Spec3D,
+    reduce_spec_for as gfx950_reduce_spec_for,
+)
 from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
     build_unified_attention_2d_fastkv_register_p,
     make_fastkv_register_p_spec,
-)
-from kernels.gfx950.attention_tiled_3d import (
-    UnifiedAttention3DTiledSpec as Gfx950Spec3D,
 )
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttentionReduceTiledSpec as Gfx950ReduceSpec,
@@ -512,15 +520,6 @@ _GKV2_RULES = [
         ),
     ),
     _Refusal(
-        rule="grouped-KV2 ALiBi",
-        change={"use_alibi": True},
-        py_reason=(
-            "use_grouped_kv2_softmax v1 does not support ALiBi - use_alibi=True, "
-            "expected False"
-        ),
-        fastkv_binding_carries=False,
-    ),
-    _Refusal(
         rule="grouped-KV2 QQ bias",
         change={"use_qq_bias": True},
         py_reason=(
@@ -588,14 +587,6 @@ _VALU_RULES = [
         py_reason=(
             "transposed softmax VALU opts do not support softcap - "
             "has_softcap=True, expected False"
-        ),
-    ),
-    _Refusal(
-        rule="VALU opts ALiBi",
-        change={"use_alibi": True},
-        py_reason=(
-            "transposed softmax VALU opts do not support ALiBi - "
-            "use_alibi=True, expected False"
         ),
     ),
     _Refusal(
@@ -919,8 +910,8 @@ def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
         ),
         pytest.param(
             _GFX950_VALU,
-            {"use_additive_bias": True, "use_alibi": True},
-            "transposed softmax VALU opts do not support ALiBi - use_alibi=True, "
+            {"use_additive_bias": True, "use_qq_bias": True},
+            "transposed softmax VALU opts do not support QQ bias - use_qq_bias=True, "
             "expected False",
             id="VALU opts additive bias after the shared rules",
         ),
@@ -1411,4 +1402,107 @@ def test_gfx942_2d_i64_cfvst_refuses_calls_that_span_pages_like_python():
         rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
             dataclasses.asdict(spec), "gfx942"
         )
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+# gfx942 has no top-left diagonal. Its split-KV LSE is the reduce kernel's,
+# refused with ALiBi by reduce_spec_for, not by the segment spec: see
+# test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python.
+_ALIBI_OFF_TOP_LEFT = [
+    ("gfx942", "2d", Gfx942Spec2D, {}, "use_sinks"),
+    ("gfx942", "2d", Gfx942Spec2D, {}, "emit_lse"),
+    ("gfx942", "3d", Gfx942Spec3D, {"num_segments": 4}, "use_sinks"),
+    ("gfx950", "2d", Gfx950Spec2D, {}, "use_sinks"),
+    ("gfx950", "2d", Gfx950Spec2D, {}, "emit_lse"),
+    ("gfx950", "3d", Gfx950Spec3D, {"num_segments": 4}, "use_sinks"),
+    ("gfx950", "3d", Gfx950Spec3D, {"num_segments": 4}, "emit_lse"),
+]
+
+
+@pytest.mark.parametrize("arch, dim, spec_cls, extra, flag", _ALIBI_OFF_TOP_LEFT)
+def test_tiled_spec_refuses_alibi_pairs_off_the_top_left_diagonal_like_python(
+    rocke_engine, arch, dim, spec_cls, extra, flag
+):
+    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, use_alibi=True, **extra)
+    fields = {**dataclasses.asdict(spec_cls(**kw)), flag: True}
+    with pytest.raises(ValueError, match="only defined on the top-left") as py_err:
+        spec_cls(**{**kw, flag: True})
+    if "causal_top_left" in fields:
+        spec_cls(**{**kw, flag: True}, causal_top_left=True)
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_{dim}_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower(fields, arch)
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+@pytest.mark.parametrize(
+    "arch, spec_cls, reduce_spec_for",
+    [
+        ("gfx942", Gfx942Spec3D, gfx942_reduce_spec_for),
+        ("gfx950", Gfx950Spec3D, gfx950_reduce_spec_for),
+    ],
+)
+def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python(
+    rocke_engine, arch, spec_cls, reduce_spec_for
+):
+    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, num_segments=4)
+    spec = spec_cls(**kw, use_alibi=True)
+    with pytest.raises(ValueError, match="ALiBi with LSE output") as py_err:
+        reduce_spec_for(spec, emit_lse=True)
+    reduce_spec_for(spec_cls(**kw), emit_lse=True)
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_3d_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower({**dataclasses.asdict(spec), "reduce_emit_lse": True}, arch)
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+_NON_TRANSPOSED_32X32 = {
+    "gfx942": dict(
+        head_size=128,
+        block_size=64,
+        num_query_heads=32,
+        num_kv_heads=8,
+        num_warps=2,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32x8=True,
+    ),
+    "gfx950": dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=32,
+        num_kv_heads=32,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32=True,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "arch, spec_cls", [("gfx942", Gfx942Spec2D), ("gfx950", Gfx950Spec2D)]
+)
+@pytest.mark.parametrize("mode", ["pre_qk", "post_qk", "pre_qk_invariant"])
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("softcap", "is not supported on softcap"),
+        ("qq_bias", "is not supported with QQ"),
+        ("non_transposed_32x32", "is not supported on the non-transposed 32x32"),
+    ],
+)
+def test_fused_alibi_mode_refusals_like_python(
+    rocke_engine, arch, spec_cls, mode, case, reason
+):
+    if case == "non_transposed_32x32":
+        kw = {**_PROBLEM, **_NON_TRANSPOSED_32X32[arch]}
+    else:
+        kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8)
+        kw["has_softcap" if case == "softcap" else "use_qq_bias"] = True
+    post_score = spec_cls(**kw, use_alibi=True, alibi_mode="post_score")
+    with pytest.raises(ValueError, match=f"alibi_mode={mode} {reason}") as py_err:
+        spec_cls(**kw, use_alibi=True, alibi_mode=mode)
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_2d_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower({**dataclasses.asdict(post_score), "alibi_mode": mode}, arch)
     assert str(py_err.value) in str(cpp_err.value)

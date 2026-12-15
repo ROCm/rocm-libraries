@@ -55,6 +55,7 @@ constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx942_attention_dense.scor
 constexpr std::string_view CAUSAL_TOKEN = "gfx942_attention_dense.causal";
 constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx942_attention_dense.sliding_window";
 constexpr std::string_view STATS_TOKEN = "gfx942_attention_dense.stats.uid";
+constexpr std::string_view ALIBI_TOKEN = "gfx942_attention_dense.alibi";
 
 /// The stats uid of a graph that binds no stats output.
 constexpr int64_t NO_STATS = -1;
@@ -74,6 +75,14 @@ GraphSpec baseGraph()
 GraphSpec statsGraph()
 {
     return withStats(baseGraph());
+}
+
+/// The base graph asking for ALiBi; its top-left causal mask is the one hipDNN defines it with.
+GraphSpec alibiGraph()
+{
+    auto spec = baseGraph();
+    spec.alibiMask = true;
+    return spec;
 }
 
 std::optional<BoundTokens> matchGraph(const GraphSpec& spec)
@@ -116,6 +125,8 @@ struct KernelSpec
     int64_t ldsKGroupPad = 8;
     /// The additive bias (an fp32 attn_mask) the candidate adds; its grid is qb_minor.
     int64_t useAdditiveBias = 0;
+    /// Absent: a record written before the field.
+    std::optional<int64_t> useAlibi;
 };
 
 KernelDefinition makeKernel(const KernelSpec& spec)
@@ -153,6 +164,10 @@ KernelDefinition makeKernel(const KernelSpec& spec)
         {std::string("lds_k_group_pad"), spec.ldsKGroupPad},
         {std::string("use_additive_bias"), spec.useAdditiveBias},
     };
+    if(spec.useAlibi.has_value())
+    {
+        kernel.metadata[std::string("use_alibi")] = *spec.useAlibi;
+    }
     return kernel;
 }
 
@@ -460,6 +475,135 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesSinksADanglingStatsUidMaskTenso
     auto cuKv = baseGraph();
     cuKv.cuSeqLenKvUid = EXTRA_UID;
     EXPECT_FALSE(matchGraph(cuKv).has_value());
+}
+
+// ALiBi (alibi_mask)
+
+/// hipDNN defines ALiBi on the top-left causal band with any left window
+/// (SdpaSemanticsRegister SEM-021), so a causal window binds ALiBi and its window.
+TEST(TestGfx942AttentionDenseGraphMatch, BindsAlibiWithATopLeftCausalWindow)
+{
+    for(const int64_t window : {int64_t{128}, int64_t{512}, int64_t{1024}, int64_t{2048}})
+    {
+        auto spec = windowGraph(window);
+        spec.alibiMask = true;
+        const auto bound = matchGraph(spec);
+        ASSERT_TRUE(bound.has_value()) << window;
+        EXPECT_EQ(tryGetBoundInt(*bound, ALIBI_TOKEN).value_or(-1), 1) << window;
+        EXPECT_EQ(tryGetBoundInt(*bound, CAUSAL_TOKEN).value_or(-1), 1) << window;
+        EXPECT_EQ(tryGetBoundInt(*bound, SLIDING_WINDOW_TOKEN).value_or(-1), window) << window;
+    }
+}
+
+/// A bottom-right window is declined with ALiBi even at seqlen_q == seqlen_kv, which the plain
+/// path serves as top-left (the no-mask and bottom-right causal cases run in
+/// TestAttentionDenseMatch).
+TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAlibiWithABottomRightWindow)
+{
+    auto bottomRightWindow = windowGraph(512);
+    bottomRightWindow.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    ASSERT_TRUE(matchGraph(bottomRightWindow).has_value());
+    bottomRightWindow.alibiMask = true;
+
+    EXPECT_FALSE(matchGraph(bottomRightWindow).has_value());
+    EXPECT_EQ(loggedDecline(bottomRightWindow).cause, "alibi_mask");
+}
+
+/// ALiBi and the stats output are independent: an ALiBi graph binds stats like any other.
+TEST(TestGfx942AttentionDenseGraphMatch, BindsAlibiTogetherWithStats)
+{
+    auto spec = statsGraph();
+    spec.alibiMask = true;
+    const auto bound = matchGraph(spec);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*bound, ALIBI_TOKEN).value_or(-1), 1);
+    EXPECT_NE(tryGetBoundInt(*bound, STATS_TOKEN).value_or(NO_STATS), NO_STATS);
+}
+
+/// An ALiBi graph is served by ALiBi candidates only, and a plain graph by plain ones, on
+/// every grid and with or without LSE: their scores differ, and so do their argument
+/// lists. A record without the field is a plain candidate (the KMD default 0).
+TEST(TestGfx942AttentionDenseKernelMatch, PairsAlibiGraphsWithAlibiCandidatesOnly)
+{
+    auto statsAlibi = statsGraph();
+    statsAlibi.alibiMask = true;
+    for(const auto& [what, base] : {std::pair{"qb_minor", KernelSpec{}},
+                                    std::pair{"persistent", persistentKernel("bt_hkv_minor")}})
+    {
+        for(const bool lse : {false, true})
+        {
+            SCOPED_TRACE(std::string(what) + (lse ? " lse" : ""));
+            auto alibiKernel = base;
+            alibiKernel.emitLse = lse ? 1 : 0;
+            alibiKernel.useAlibi = 1;
+            auto plainKernel = alibiKernel;
+            plainKernel.useAlibi = 0;
+            auto legacyKernel = alibiKernel;
+            legacyKernel.useAlibi = std::nullopt;
+            const auto alibi = lse ? statsAlibi : alibiGraph();
+            const auto plain = lse ? statsGraph() : baseGraph();
+
+            EXPECT_TRUE(matches(alibi, alibiKernel));
+            EXPECT_FALSE(matches(alibi, plainKernel));
+            EXPECT_FALSE(matches(alibi, legacyKernel));
+
+            EXPECT_FALSE(matches(plain, alibiKernel));
+            EXPECT_TRUE(matches(plain, plainKernel));
+            EXPECT_TRUE(matches(plain, legacyKernel));
+        }
+    }
+}
+
+/// A windowed ALiBi graph is served only by the ALiBi candidate built for its window.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAWindowedAlibiGraphOnlyFromItsWindowsAlibiCandidate)
+{
+    auto graph = windowGraph(512);
+    graph.alibiMask = true;
+    KernelSpec w512;
+    w512.slidingWindow = 512;
+    w512.useAlibi = 1;
+    auto w128 = w512;
+    w128.slidingWindow = 128;
+    auto noWindow = w512;
+    noWindow.slidingWindow = 0;
+    auto plain = w512;
+    plain.useAlibi = 0;
+
+    EXPECT_TRUE(matches(graph, w512));
+    EXPECT_FALSE(matches(graph, w128));
+    EXPECT_FALSE(matches(graph, noWindow));
+    EXPECT_FALSE(matches(graph, plain));
+    EXPECT_FALSE(matches(windowGraph(512), w512));
+    EXPECT_FALSE(matches(alibiGraph(), w512));
+}
+
+/// An ALiBi window that leaves the last query rows no key follows the plain rule: without
+/// stats its ALiBi candidate serves it (the kernel zeroes those rows, ALiBi or not), with
+/// stats the graph match declines it. Shapes as in
+/// ServesAWindowWhoseLastBlockSeesNoKeyTileWithoutStats and
+/// KeepsDecliningAWindowThatLeavesRowsNoKeyWithStats.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAKeylessAlibiWindowOnlyWithoutStats)
+{
+    auto graph = windowGraph(128);
+    graph.alibiMask = true;
+    graph.seqLenQ = 4096;
+    graph.seqLenKv = 512;
+    KernelSpec w128;
+    w128.slidingWindow = 128;
+    w128.useAlibi = 1;
+    auto plain = w128;
+    plain.useAlibi = 0;
+    EXPECT_TRUE(matches(graph, w128));
+    EXPECT_FALSE(matches(graph, plain));
+
+    auto stats = statsGraph();
+    stats.alibiMask = true;
+    stats.leftBound = 128;
+    stats.seqLenQ = 512;
+    stats.seqLenKv = 384;
+    EXPECT_EQ(loggedDecline(stats).cause, "mask");
+    stats.seqLenKv = 385;
+    EXPECT_TRUE(matchGraph(stats).has_value());
 }
 
 // =============================================================================
@@ -940,6 +1084,43 @@ TEST(TestGfx942AttentionDenseKernelMatch, RefusesAStridedGraphFromAKdbOrVpfBody)
     }
 }
 
+// ALiBi (SdpaSemanticsRegister SEM-021) adds a term per (query, key) position and never reads
+// the operands' layout, so a strided ALiBi graph is served exactly where its plain twin is: by
+// each ALiBi body that reads the strides, and refused by the KDB and VPF ALiBi bodies through
+// the same knob fields.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAStridedAlibiGraphLikeItsPlainTwin)
+{
+    auto strided = headMajorGraph();
+    strided.alibiMask = true;
+    const auto bound = matchGraph(strided);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*bound, ALIBI_TOKEN).value_or(-1), 1);
+
+    const auto withAlibi = [](KernelSpec spec) {
+        spec.useAlibi = 1;
+        return spec;
+    };
+    for(const char* order : {"qb_minor", "bt_hkv_minor"})
+    {
+        SCOPED_TRACE(order);
+        EXPECT_TRUE(matches(strided, withAlibi(gridKernel(order))));
+        EXPECT_FALSE(matches(strided, gridKernel(order))) << "a plain candidate never serves ALiBi";
+    }
+    EXPECT_TRUE(matches(strided, withAlibi(persistentKernel("bt_hkv_minor"))));
+
+    KernelSpec lse;
+    lse.emitLse = 1;
+    auto stridedStats = statsGraph();
+    stridedStats.alibiMask = true;
+    stridedStats.setEveryLayout(SdpaLayout::BHSD);
+    EXPECT_TRUE(matches(stridedStats, withAlibi(lse)));
+
+    KernelSpec vpf;
+    vpf.vRegPrefetch = 1;
+    EXPECT_TRUE(matches(alibiGraph(), withAlibi(vpf))) << "a packed ALiBi graph is served";
+    EXPECT_FALSE(matches(strided, withAlibi(vpf))) << "this body ignores the strides";
+}
+
 // A packed graph with garbage in its exempt axes is still packed once canonicalized, so the
 // packed-only bodies serve it.
 TEST(TestGfx942AttentionDenseKernelMatch, ServesAPackedGraphWithGarbageInItsUnitExtentAxes)
@@ -1340,7 +1521,9 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
             cells[golden.cell].emplace_back(
                 score(graph.context(), BoundTokens{}, makeKernel(kernelSpecOf(golden))), &golden);
         }
-        EXPECT_EQ(cells.size(), 64U);
+        // The 48 swept cells, the 16 bias cells, then the 40 ALiBi cells of the manifest's also
+        // sections.
+        EXPECT_EQ(cells.size(), 104U);
         for(const auto& [cell, scored] : cells)
         {
             std::set<double> distinct;
@@ -1357,7 +1540,12 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
                 }
             }
             EXPECT_EQ(distinct.size(), scored.size()) << "cell " << cell << " CUs " << cus;
-            const bool persistentLeads = cus == 304 && best->headSize == 128
+            // Windowed ALiBi cells ship no persistent arm.
+            const bool hasPersistent
+                = std::any_of(scored.begin(), scored.end(), [](const auto& entry) {
+                      return entry.second->persistent != 0;
+                  });
+            const bool persistentLeads = cus == 304 && hasPersistent && best->headSize == 128
                                          && best->useAdditiveBias == 0
                                          && (best->slidingWindow == 0 || best->slidingWindow > 256);
             EXPECT_TRUE(persistentLeads ? best->persistentPolicy : best->gridPolicy)

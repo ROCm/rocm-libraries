@@ -154,8 +154,16 @@ struct DenseSpec
         field("o_store_width", spec.o_store_width);
         field("scalar_dma_offset", spec.scalar_dma_offset);
         field("scalar_mask_key", spec.scalar_mask_key);
+        field("use_alibi", b.use_alibi);
+        const char* alibi_mode = nullptr; // not mirrored in the C spec (see its header)
+        text("alibi_mode", alibi_mode);
         if(recognized != d.size())
             throw py::type_error(std::string("unexpected field in ") + DENSE_SPEC_OWNER);
+        // Until the C++ builder emits the ALiBi term, refuse rather than build an
+        // ALiBi-less kernel for an ALiBi spec.
+        if(b.use_alibi)
+            throw py::value_error(std::string(DENSE_SPEC_OWNER)
+                                  + ": use_alibi is not yet supported by the C++ builder");
     }
 };
 

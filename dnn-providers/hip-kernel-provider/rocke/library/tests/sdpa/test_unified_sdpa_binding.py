@@ -63,7 +63,8 @@ def _ints(values, dtype=np.int32) -> DeviceArray:
 
 
 def fake_kernel(plan, req):
-    """Attention over exactly the tensors the binding prepared."""
+    """Attention over exactly the tensors the binding prepared: its additive bias,
+    or ALiBi iff the problem the binding launches has it (never both)."""
     kt = plan.kernel_tensors()
     used = host_values(kt["seqused_k"]).tolist()
     table = host_values(kt["block_table"])
@@ -72,6 +73,7 @@ def fake_kernel(plan, req):
     def tokens(cache, b, n):
         return cache[table[b]].reshape(-1, *cache.shape[2:])[:n]
 
+    q_offsets = host_values(kt["cu_seqlens_q"])
     bias = None
     if plan.bias is not None:
         args = plan.bias.kernel_args()
@@ -88,6 +90,9 @@ def fake_kernel(plan, req):
                 ),
             )
         )
+    if plan.problem.use_alibi:
+        s_q = int(np.diff(q_offsets).max())
+        bias = H.alibi_oracle_bias(kt["q"].shape[1], s_q, max(used))
     o, lse = sdpa_reference(
         host_float64(kt["q"]),
         np.concatenate([tokens(k_cache, b, n) for b, n in enumerate(used)]),
@@ -97,7 +102,7 @@ def fake_kernel(plan, req):
         left_bound=hipdnn_left_to_window(req.left_bound),
         right_bound=req.right_bound,
         top_left=req.diagonal == "top_left",
-        q_offsets=host_values(kt["cu_seqlens_q"]),
+        q_offsets=q_offsets,
         kv_offsets=np.concatenate([[0], np.cumsum(used)]),
     )
     write_values(kt["out"], o)

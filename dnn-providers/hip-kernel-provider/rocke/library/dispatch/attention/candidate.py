@@ -52,7 +52,8 @@ DENSE_ALGORITHMS = frozenset(
 def _tuning_precheck(variant: AttentionGeometryVariant):
     """Coverage for one geometry variant, judged by ``_unified_path_coverage``
     on the variant's own path: the scalar check with the tiled-only features
-    (additive bias, LSE) stripped, then that path's gate for those features."""
+    (additive bias, LSE, ALiBi) stripped, then that path's gate for those
+    features."""
 
     def precheck(req):
         problem = _tuning_problem(req)
@@ -131,7 +132,8 @@ def make_tuning_candidate(
                 if variant.builder_kind == "gfx942_4warp_gqa"
                 else ATTENTION_FEATURES | {"lse"}
             )
-            | frozenset(extra_features),
+            | frozenset(extra_features)
+            | {"alibi", "alibi_external_slopes"},
         ),
         space=unified_space(variant),
         base=_tuning_problem,

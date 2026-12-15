@@ -59,6 +59,9 @@ _CONFIGS = {
     # mask-once, which would otherwise reject first and leave the fastKV
     # reject untested.
     10: dict(_BASE, use_transposed_mask_once=False, use_additive_bias=True),
+    # idx11: ALiBi; both engines' fastKV builders reject it (see
+    # _EXPECTED_REJECTIONS).
+    11: dict(_BASE, use_alibi=True),
 }
 
 # Configs both engines must reject, with the reason each one pins: run_diff
@@ -66,6 +69,7 @@ _CONFIGS = {
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
     10: r"fastKV register-P experiment does not support additive bias",
+    11: r"fastKV register-P experiment does not support ALiBi",
 }
 
 

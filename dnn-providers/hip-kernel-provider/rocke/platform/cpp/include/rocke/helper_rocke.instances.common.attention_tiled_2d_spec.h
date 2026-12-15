@@ -169,6 +169,9 @@ typedef struct rocke_attention_tiled_2d_spec
      * Adds four kernel params, before lse_ptr. Kept last: inserting a field
      * moves every later one (abi.h). */
     bool use_additive_bias; /* False */
+    /* alibi_mode (Python str, "auto" = the path's pick; NULL is read as
+     * "auto"). */
+    const char* alibi_mode; /* NULL */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required

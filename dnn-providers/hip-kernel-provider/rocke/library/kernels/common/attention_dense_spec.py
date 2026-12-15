@@ -13,12 +13,18 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
+from typing import Optional
 
 from rocke.core.ir import BF16, F16
 from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
 from kernels.common._attention_additive_bias import validate_dense_additive_bias
+from kernels.common._attention_alibi import (
+    ALIBI_MODES,
+    check_alibi_mode,
+    validate_alibi_slopes,
+)
 from kernels.common._attention_dense_paged import (
     paged_cache_bytes,
     paged_tile_check,
@@ -39,6 +45,11 @@ from kernels.common.attention_dense_decode import (
     PersistQbMajor,
     balance_causal,
 )
+
+
+# The dense bodies fold the ALiBi term into the QK accumulator or the scale op;
+# none has the separate per-score add (post_score).
+DENSE_ALIBI_MODES = frozenset(ALIBI_MODES) - {"post_score"}
 
 
 _DTYPE_IR = {"bf16": BF16, "fp16": F16}
@@ -152,6 +163,14 @@ class AttentionDenseSpec:
     # XCDs the hardware round-robins workgroups over. A wrong value keeps results
     # correct and only weakens the L2 locality of the XCD-aware block orders.
     chiplet_num_xcds: int = field(default=8, kw_only=True)
+    # ALiBi score bias (kernels.common._attention_alibi): the slopes come from the
+    # ``alibi_slopes_ptr`` kernel argument (fp32, one per query head) or, when it
+    # is null, are hipDNN's, derived from the query head count.
+    use_alibi: bool = field(default=False, kw_only=True)
+    # How the ALiBi term enters the scores (DENSE_ALIBI_MODES), or "auto", the
+    # arch's measured pick for the body (``resolved_alibi_mode``). Not mirrored in
+    # C++ specs or hipDNN descriptors, which take "auto".
+    alibi_mode: str = field(default="auto", kw_only=True)
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -347,10 +366,47 @@ class AttentionDenseSpec:
                 raise ValueError(
                     "causal_bottom_right is not yet supported with paged KV"
                 )
+        # The dense bodies have none of the tiled 2D paths a fused mode refuses.
+        check_alibi_mode(
+            self.alibi_mode,
+            use_alibi=self.use_alibi,
+            has_softcap=False,
+            has_score_bias=False,
+            score_bias_kinds="",
+            non_transposed_32x32=False,
+            transposed_mask_limit=False,
+            modes=DENSE_ALIBI_MODES,
+        )
+        if self.use_alibi:
+            for name in ("paged", "varlen"):
+                if getattr(self, name):
+                    raise ValueError(f"use_alibi is not yet supported with {name}")
+            # The sink logit has no positional term, so it needs the exact
+            # ``slope * (j - i)``: the kernels anchor each row at its diagonal on
+            # top-left causal masks with right bound 0 (hipDNN's ALiBi band), and
+            # at the last key elsewhere, a per-row shift that would move the sink.
+            if self.use_sinks and not self._alibi_anchor_is_query():
+                raise ValueError(
+                    "use_alibi with use_sinks needs a top-left causal mask with "
+                    "right bound 0"
+                )
+            # hipDNN defines ALiBi on the top-left diagonal only; off it, the LSE
+            # depends on which query index the term uses (O does not). Each arch
+            # spec declares ``emit_lse``.
+            if self.causal_bottom_right and getattr(self, "emit_lse", False):
+                raise ValueError(
+                    "use_alibi with causal_bottom_right does not support emit_lse"
+                )
         if self.use_sinks and self.paged:
             raise ValueError("use_sinks is not yet supported with paged KV")
         if self.use_sinks and self.varlen:
             raise ValueError("use_sinks is not yet supported with varlen")
+
+    def _alibi_anchor_is_query(self) -> bool:
+        """Whether the ALiBi anchor of every row is its own query index, so the
+        term is exactly ``slope * (j - i)``. Arches with a right band bound
+        narrow this to ``right_bound == 0``."""
+        return self.causal and not self.causal_bottom_right
 
     @property
     def num_waves(self) -> int:
@@ -418,6 +474,22 @@ class AttentionDenseSpec:
         if gqa > 1 and per_hkv >= 2 * self.num_persistent:
             return PersistHkvMajor.name
         return PersistQbMajor.name
+
+    @property
+    def resolved_alibi_mode(self) -> Optional[str]:
+        """The ALiBi mode the body emits (None with ALiBi off): the spec's
+        ``alibi_mode``, else the arch's pick (:meth:`_auto_alibi_mode`)."""
+        if not self.use_alibi:
+            return None
+        if self.alibi_mode != "auto":
+            return self.alibi_mode
+        return self._auto_alibi_mode()
+
+    def _auto_alibi_mode(self) -> str:
+        """The ALiBi mode "auto" picks. The bodies differ in register budget and
+        loop shape, so each arch spec overrides this with its measured pick; the
+        base answers with a mode every dense body serves."""
+        return "pre_qk_invariant"
 
     @property
     def resolved_nonpersist_decode(self) -> str:
@@ -568,6 +640,9 @@ class AttentionDenseSpec:
             parts.append(f"swa{self.sliding_window}")
         if self.use_sinks:
             parts.append("sinks")
+        if self.use_alibi:
+            parts.append("alibi")
+            parts.append("am" + ALIBI_MODES[self.resolved_alibi_mode])
         if self.varlen:
             parts.append("varlen")
         if self.paged:
@@ -660,6 +735,7 @@ def validate_dense_launch(
     block_tables: object = None,
     kv_lens: object = None,
     sinks: object = None,
+    alibi_slopes: object = None,
     additive_bias: object = None,
     validate_paged: bool = True,
     validate_varlen: bool = True,
@@ -667,12 +743,13 @@ def validate_dense_launch(
     """Every host check of a dense launch's inputs, in the order both dense
     runners need: the paged metadata and caches
     (:func:`kernels.common._attention_dense_paged.validate_paged_launch`), the
-    sinks (:func:`validate_dense_sinks`), the additive bias
+    sinks (:func:`validate_dense_sinks`), the caller's ALiBi slopes
+    (:func:`kernels.common._attention_alibi.validate_alibi_slopes`), the additive bias
     (:func:`kernels.common._attention_additive_bias.validate_dense_additive_bias`),
     the LSE buffer (:func:`kernels.common._lse_store.validate_dense_lse`, whose
     presence checks must fail before any input is touched), the q/k/v/out
-    shapes (:func:`validate_dense_tensor_shapes`), out held apart from the sinks
-    and the bias the kernel reads while it writes out
+    shapes (:func:`validate_dense_tensor_shapes`), out held apart from the sinks,
+    the ALiBi slopes and the bias the kernel reads while it writes out
     (:func:`kernels.common._launch_aliasing.refuse_output_aliasing`; out against
     q, k and v is the stride admission's), and a packed launch's offsets
     against those shapes
@@ -694,6 +771,7 @@ def validate_dense_launch(
 
     validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
     validate_dense_sinks(spec, q, sinks)
+    validate_alibi_slopes(spec, q, alibi_slopes)
     # q is read only for a bias launch: plain launches may pass placeholder operands.
     bias_strides = validate_dense_additive_bias(
         spec,
@@ -718,7 +796,7 @@ def validate_dense_launch(
     refuse_output_aliasing(
         "out",
         out,
-        {"sinks": sinks, "additive_bias": additive_bias},
+        {"sinks": sinks, "alibi_slopes": alibi_slopes, "additive_bias": additive_bias},
     )
     # The additive bias is sized by the spec maxima and loaded unmasked, by
     # in-sequence position, so a bias launch checks its offsets even with
@@ -876,7 +954,8 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
     the persistent grid, ``nonpersist_decode`` on the default grid. ``"auto"``
     resolves from the shape, and the order picks the work-decode body, so once the
     shape leaves the key the raw ``"auto"`` would let two shapes that resolve
-    differently share one slot.
+    differently share one slot. ``alibi_mode`` is keyed by its resolved mode too,
+    so ``"auto"`` and the mode it picks share one slot.
     """
     if not arch:
         raise ValueError("attention dense cache identity requires an explicit arch")
@@ -887,6 +966,8 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_persist_decode
         if name == "nonpersist_decode" and not spec.persistent:
             return spec.resolved_nonpersist_decode
+        if name == "alibi_mode":
+            return spec.resolved_alibi_mode
         return getattr(spec, name)
 
     rest = tuple(
@@ -894,6 +975,8 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
         for f in _dataclass_fields(spec)
         if f.name not in skip
         and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
+        # Absent with ALiBi off, so those keys keep their form.
+        and not (f.name in ("use_alibi", "alibi_mode") and not spec.use_alibi)
     )
     return (arch, type(spec), rest)
 
@@ -1008,6 +1091,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
 
 
 __all__ = [
+    "ALIBI_MODES",
     "AttentionDenseSpec",
     "DEFAULT_DENSE_TILE_GEOMETRY",
     "DEFAULT_OFF_DENSE_OPTIONS",

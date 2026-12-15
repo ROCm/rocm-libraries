@@ -27,6 +27,7 @@
 #include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.helpers.transforms.h" /* host magic division */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h" /* rocke_attn_alibi_mode_token */
 #include "rocke/ir.h" /* rocke_py_str_repr */
 
 const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_GEOMETRY_COUNT] = {
@@ -486,6 +487,7 @@ rocke_attention_dense_spec_t rocke_attention_dense_spec_default(void)
     s.causal_bottom_right = false;
     s.nonpersist_decode = "auto";
     s.chiplet_num_xcds = 8;
+    s.use_alibi = false;
     return s;
 }
 
@@ -729,6 +731,24 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         if(s->causal_bottom_right)
             ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right is not yet supported with paged KV");
     }
+    if(s->use_alibi)
+    {
+        if(s->paged)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not yet supported with paged");
+        if(s->varlen)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not yet supported with varlen");
+        /* Python _alibi_anchor_is_query (gfx950 adds right_bound == 0: !lookahead).
+         * The sink logit has no positional term, so it needs the exact
+         * slope * (j - i): the kernels anchor each row at its diagonal on top-left
+         * causal masks with right bound 0 only. */
+        if(s->use_sinks && !(s->causal && !s->causal_bottom_right && !lookahead))
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "use_alibi with use_sinks needs a top-left causal mask with "
+                            "right bound 0");
+        /* Python's next check, ALiBi with causal_bottom_right and emit_lse, reads
+         * the arch field emit_lse, so the arch validators run it. */
+    }
     if(s->use_sinks && s->paged)
         ROCKE_SPEC_FAIL(reason, cap, "use_sinks is not yet supported with paged KV");
     if(s->use_sinks && s->varlen)
@@ -826,6 +846,13 @@ rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense
     snprintf(out->persist_decode, sizeof(out->persist_decode), "%s", p != NULL ? p->tag : "");
     snprintf(
         out->nonpersist_decode, sizeof(out->nonpersist_decode), "%s", np != NULL ? np->tag : "");
+    /* Python AttentionDenseSpec._auto_alibi_mode; the C struct has no alibi_mode
+     * (hipDNN takes "auto"). */
+    if(s->use_alibi)
+        snprintf(out->alibi,
+                 sizeof(out->alibi),
+                 "am%s",
+                 rocke_attn_alibi_mode_token("pre_qk_invariant"));
     return ROCKE_OK;
 }
 
@@ -922,6 +949,11 @@ rocke_status_t rocke_dense_detail::kernel_name(const rocke_attention_dense_spec_
         add("swa%d", s->sliding_window);
     if(s->use_sinks)
         add("sinks");
+    if(s->use_alibi)
+    {
+        add("alibi");
+        add_tag(np->alibi);
+    }
     if(s->varlen)
         add("varlen");
     if(s->paged)

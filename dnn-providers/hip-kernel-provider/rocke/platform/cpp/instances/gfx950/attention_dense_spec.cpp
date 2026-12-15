@@ -44,6 +44,13 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
     const auto& b = s->base;
+    /* The last check of Python's base __post_init__, here because emit_lse is a
+     * gfx950 field; no later base check can fail for a spec reaching it. hipDNN
+     * defines ALiBi on the top-left diagonal only; off it, the LSE depends on
+     * which query index the term uses (O does not). */
+    if(b.use_alibi && b.causal_bottom_right && s->emit_lse)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "use_alibi with causal_bottom_right does not support emit_lse");
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,

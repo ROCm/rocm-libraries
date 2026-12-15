@@ -331,6 +331,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_decode.py"
     "test_attention_dense_gfx942_golden.py"
     "test_attention_dense_gfx950_lds.py"
+    "test_attention_alibi_helpers.py"
+    "test_attention_dense_alibi.py"
     "test_attention_dense_prefill_builder_gfx950.py"
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"

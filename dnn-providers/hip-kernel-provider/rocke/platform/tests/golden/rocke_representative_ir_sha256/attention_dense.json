@@ -1,9 +1,41 @@
 {
   "aliases": {},
-  "fingerprint": "d0fd96b93eb73b93c92429c11c918149ea6a2985259ac580c20d87905d5e1745",
+  "fingerprint": "f1fc9e92f4a507c969b5fdbe589683f915f21f18fe992df86a81a5c3349b6fe6",
   "flavors": {
     "llvm20": {
       "cases": {
+        "attention_dense/gfx942/alibi_d64_fp16_sq512": {
+          "arch": "gfx942",
+          "bytes": 111200,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_fp16_kpad8_causal_alibi_amprei_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "974f640980992836a8e3a4d1733695744bac089d970c8213899a2b85b1a25c4b",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_d64_wpe4_sq512": {
+          "arch": "gfx942",
+          "bytes": 117316,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_bf16_kpad8_causal_alibi_ampost_lazyrs_npbthkvmin_gfx942_wpe4",
+          "sha256": "a55da171d32b80128523a0bf295974ac5da36043edab9f7484cbeb4a5a13b820",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_full_lse_sq512": {
+          "arch": "gfx942",
+          "bytes": 132901,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_amprei_lazyrs_gfx942_wpe2_lse",
+          "sha256": "d1e18feccba5d86aa3ed6f77559478626c066eec10b553b8bf7217b5ea28812b",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 143318,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "bcc2254df4996dcf46911e1df4380df4bedfd3869fe6ba887f3f7232c0d06010",
+          "status": "ok"
+        },
         "attention_dense/gfx942/bias_bottom_right_dsplit_sq512": {
           "arch": "gfx942",
           "bytes": 255334,
@@ -244,6 +276,14 @@
           "sha256": "ea32dac019f02d807c581511fa126fc2b8f8174f87acec6fcc66af9f28e8af0e",
           "status": "ok"
         },
+        "attention_dense/gfx942/persist_alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 146397,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_persist304_bthkvmin_gfx942_wpe2",
+          "sha256": "94a5c0f8ed8ba94aac518efcbc1bbaa0e13aca2dc37dff7efb408a1e3e65e216",
+          "status": "ok"
+        },
         "attention_dense/gfx942/persist_bottom_right_sq512": {
           "arch": "gfx942",
           "bytes": 138033,
@@ -274,6 +314,38 @@
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hqminswz_gfx942_wpe2",
           "sha256": "b1cef6728a0fba22afc8cee6a58a9ee8fca27357b3332aa941c915a2549f1896",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_bottom_right_sq256": {
+          "arch": "gfx950",
+          "bytes": 340543,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_hq128_kv8_bn64_bf16_sq256_sk512_causal_br_alibi_amprei_lazyrs",
+          "sha256": "77bdd44d2020e895b46bc02b7c2c38fcb29e8c2a4e471ec4a1c171bce54b19bf",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_full_lse_sq512": {
+          "arch": "gfx950",
+          "bytes": 227251,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_lse",
+          "sha256": "270464308bce7f32525c8f4b120188988449479ee636c1d3ddc546902bd8465b",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 351130,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_npbthkvmin",
+          "sha256": "c739342b415521f4dc91252ec6661837dadc816bb896cde152eabfa03c804186",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 340969,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_npbthkvmin",
+          "sha256": "348a34b246fc88fcdf75183febb414adc5133182d80161091f18051c81c2712f",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
@@ -540,6 +612,30 @@
           "sha256": "866d02b92111e2a3821d4af52aa7e6ef0a1041a2e11c430afc89d09af291a052",
           "status": "ok"
         },
+        "attention_dense/gfx950/persist_alibi_full_sq512": {
+          "arch": "gfx950",
+          "bytes": 229293,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_persist256",
+          "sha256": "1b9647c179ebe70e9819730876e5103fd21424f40f1935cbb3525be33832ddac",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 365604,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_persist256_bthkvmin",
+          "sha256": "3f01020501dece4c44b2044075c6ea8b4a748f2d565a6ca3a0787e667b3fcecb",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 355366,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_persist256_bthkvmin",
+          "sha256": "d20d310c7d2faa6d0d9c3029b5142fb8dda1b5c58e63f7fad29dc1228d07745e",
+          "status": "ok"
+        },
         "attention_dense/gfx950/persist_h64_sq512": {
           "arch": "gfx950",
           "bytes": 228376,
@@ -793,6 +889,38 @@
     },
     "llvm22": {
       "cases": {
+        "attention_dense/gfx942/alibi_d64_fp16_sq512": {
+          "arch": "gfx942",
+          "bytes": 111339,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_fp16_kpad8_causal_alibi_amprei_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "f1a7f8f742b8bdebe0e639e2466760f9426249176e802038c128370009b4e681",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_d64_wpe4_sq512": {
+          "arch": "gfx942",
+          "bytes": 117455,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_bf16_kpad8_causal_alibi_ampost_lazyrs_npbthkvmin_gfx942_wpe4",
+          "sha256": "c54dae33d97dcfebda2de15f290b638a5c095371cd2609eb082f716bbb7bec34",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_full_lse_sq512": {
+          "arch": "gfx942",
+          "bytes": 133040,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_amprei_lazyrs_gfx942_wpe2_lse",
+          "sha256": "588e2579c8a0f4b1462bf11c83cb59e7f403df5ea9fc5dccc15a839828d0cdec",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 143457,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "5e9d63eba93a772870b1171638b921612fe080f708fb1d68f8b78ba5066472a9",
+          "status": "ok"
+        },
         "attention_dense/gfx942/bias_bottom_right_dsplit_sq512": {
           "arch": "gfx942",
           "bytes": 255430,
@@ -1033,6 +1161,14 @@
           "sha256": "4d7d7da27607add5589cf85f010aef441f0246b4a7d474347ce61b406b038209",
           "status": "ok"
         },
+        "attention_dense/gfx942/persist_alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 146536,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_persist304_bthkvmin_gfx942_wpe2",
+          "sha256": "5f96a8a5fb56c1f9ca3d3ecf7ba75b6eb2eebe28477ca02898240d03d44ac0c4",
+          "status": "ok"
+        },
         "attention_dense/gfx942/persist_bottom_right_sq512": {
           "arch": "gfx942",
           "bytes": 138129,
@@ -1063,6 +1199,38 @@
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hqminswz_gfx942_wpe2",
           "sha256": "ebad3dcf58e49fe251b389e1cf5cddd07ab0cdd02d59994c87d87466447d2be5",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_bottom_right_sq256": {
+          "arch": "gfx950",
+          "bytes": 340688,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_hq128_kv8_bn64_bf16_sq256_sk512_causal_br_alibi_amprei_lazyrs",
+          "sha256": "2de570d2d3d9dd384ad82356c9f0d82d92e33208aa23d0239ee90a15e29efa75",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_full_lse_sq512": {
+          "arch": "gfx950",
+          "bytes": 227390,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_lse",
+          "sha256": "96308ce8ac968e189bcffff0b772ed6d47e57197f3d610e27cf68bb8bf2a1901",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 351275,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_npbthkvmin",
+          "sha256": "da9e2cb0b8cd937f49103a38cacc913c334a2de573138dd2db079bb7ff987ebd",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 341114,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_npbthkvmin",
+          "sha256": "128c379dd22b7b3f386d75a917a200b8abc33cfb3f0f1711cbcc9ac6bad155d4",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
@@ -1329,6 +1497,30 @@
           "sha256": "cf313cd098bd9bc6b22768c9dc98c73d5a012f871b39847635d821bd23be871f",
           "status": "ok"
         },
+        "attention_dense/gfx950/persist_alibi_full_sq512": {
+          "arch": "gfx950",
+          "bytes": 229438,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_persist256",
+          "sha256": "09de3b8440e5527c19d8e30bd04e4149e9be13ace5fcca98991696e1cb6f6972",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 365749,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_persist256_bthkvmin",
+          "sha256": "30bfee9a981e17ecbb7002775a4efb908c403812348a1a8d1845c9fd9853708a",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 355511,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_persist256_bthkvmin",
+          "sha256": "fb2ffc926b8ea401718fca092b64d553e0539d4e85efb415ca93278c6b724c0d",
+          "status": "ok"
+        },
         "attention_dense/gfx950/persist_h64_sq512": {
           "arch": "gfx950",
           "bytes": 228472,
@@ -1582,6 +1774,38 @@
     },
     "llvm23": {
       "cases": {
+        "attention_dense/gfx942/alibi_d64_fp16_sq512": {
+          "arch": "gfx942",
+          "bytes": 111403,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_fp16_kpad8_causal_alibi_amprei_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "bc2553ae323a044deab0a56acfd38ba9bcaf00e4dd25cfd06b531f31e34e9c21",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_d64_wpe4_sq512": {
+          "arch": "gfx942",
+          "bytes": 117519,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_bf16_kpad8_causal_alibi_ampost_lazyrs_npbthkvmin_gfx942_wpe4",
+          "sha256": "1185eed42ff64b6b74511e1d87f66a1c2d88698e4ba3e4a241a8ec476212c4d2",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_full_lse_sq512": {
+          "arch": "gfx942",
+          "bytes": 133104,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_amprei_lazyrs_gfx942_wpe2_lse",
+          "sha256": "75beb62fbc7b70bcafccc92eaf5815c97a4d969a211e2906087e56e1b0cea9f1",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 143521,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "1637fa3df883baaa34efccd0b6ae594ebcc4b39f2e80daa95eb41fb7b4af70cf",
+          "status": "ok"
+        },
         "attention_dense/gfx942/bias_bottom_right_dsplit_sq512": {
           "arch": "gfx942",
           "bytes": 255494,
@@ -1822,6 +2046,14 @@
           "sha256": "f5ec0fb788f7d2dc08698dbfcf87b596e09eadfb17e9d4dfd653c5aca241272c",
           "status": "ok"
         },
+        "attention_dense/gfx942/persist_alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 146600,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_persist304_bthkvmin_gfx942_wpe2",
+          "sha256": "9e77ea7993b009228a4ea5442473b5bbec2552d720be521c39de10c01c21e112",
+          "status": "ok"
+        },
         "attention_dense/gfx942/persist_bottom_right_sq512": {
           "arch": "gfx942",
           "bytes": 138193,
@@ -1852,6 +2084,38 @@
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hqminswz_gfx942_wpe2",
           "sha256": "1fac4b6c14bdc3c46c99139a8441747daba672fbef0bd738f5956510f5fefa13",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_bottom_right_sq256": {
+          "arch": "gfx950",
+          "bytes": 340752,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_hq128_kv8_bn64_bf16_sq256_sk512_causal_br_alibi_amprei_lazyrs",
+          "sha256": "58c06dd4f011daa39e740cdcee4b14e6033751c76a43dd55d1f44d73ad08dac1",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_full_lse_sq512": {
+          "arch": "gfx950",
+          "bytes": 227454,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_lse",
+          "sha256": "b4035f2bab6c4f08ac6a4b4ef529438ec8e460a65cbee6a53f23d0b67e329af4",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 351339,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_npbthkvmin",
+          "sha256": "de062bd7818ceb59b23e475cc4c61ac2f3ffda26b3b35475c2c386bcf14d1fa5",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 341178,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_npbthkvmin",
+          "sha256": "792ed76ddc56b0d000ab830e173be19c495bb5d3d5ee1f5d37a7e7e358b6ddb8",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
@@ -2118,6 +2382,30 @@
           "sha256": "1a2f0c6cb665e916148cd5bab6f665786c858a735e6a123cadd5febb8e8fb0da",
           "status": "ok"
         },
+        "attention_dense/gfx950/persist_alibi_full_sq512": {
+          "arch": "gfx950",
+          "bytes": 229502,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_persist256",
+          "sha256": "70ed028a76fbde67e34e1f072fa67f9f9bde7692c3a3837eb33193c7ab0f0892",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 365813,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_persist256_bthkvmin",
+          "sha256": "cc8fa48e5b2badd7d0989a03fe4c691838a80b680496f57970a4f0dd0918b1b1",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 355575,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_persist256_bthkvmin",
+          "sha256": "27bf2b9ccc5a42adfec19151f286294aa7c94684acf41d7b86c4f94d0fd501ca",
+          "status": "ok"
+        },
         "attention_dense/gfx950/persist_h64_sq512": {
           "arch": "gfx950",
           "bytes": 228536,
@@ -2371,6 +2659,38 @@
     },
     "llvm24": {
       "cases": {
+        "attention_dense/gfx942/alibi_d64_fp16_sq512": {
+          "arch": "gfx942",
+          "bytes": 111393,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_fp16_kpad8_causal_alibi_amprei_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "ab5fbf6834353edfd6a7375ed343a0f83c385fcc63884c6b4e41ae1e0543ef20",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_d64_wpe4_sq512": {
+          "arch": "gfx942",
+          "bytes": 117509,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d64_bn64_bf16_kpad8_causal_alibi_ampost_lazyrs_npbthkvmin_gfx942_wpe4",
+          "sha256": "a302c21362d6cd09c233d607977965db9e64815a54c0a123ee8eede682c94caa",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_full_lse_sq512": {
+          "arch": "gfx942",
+          "bytes": 133094,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_amprei_lazyrs_gfx942_wpe2_lse",
+          "sha256": "7e07532ab1fab214711e42be770a0bff4f93ee71de5df6b6ec56d1c83d7666b8",
+          "status": "ok"
+        },
+        "attention_dense/gfx942/alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 143511,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_npbthkvmin_gfx942_wpe2",
+          "sha256": "84066babd69493dd6d799a40cd4524001198df54e553eb45c84936be95961aeb",
+          "status": "ok"
+        },
         "attention_dense/gfx942/bias_bottom_right_dsplit_sq512": {
           "arch": "gfx942",
           "bytes": 255484,
@@ -2611,6 +2931,14 @@
           "sha256": "c9d0192bdc2b61dffd5a7e8928c8eaaaa0642dbd0eaa1cce83a9a7e4347cc368",
           "status": "ok"
         },
+        "attention_dense/gfx942/persist_alibi_sq512": {
+          "arch": "gfx942",
+          "bytes": 146590,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampre_lazyrs_persist304_bthkvmin_gfx942_wpe2",
+          "sha256": "72d9fb99451136f5e3627d9047c2a60ee59762524b5cd31c372d069a0f5113ec",
+          "status": "ok"
+        },
         "attention_dense/gfx942/persist_bottom_right_sq512": {
           "arch": "gfx942",
           "bytes": 138183,
@@ -2641,6 +2969,38 @@
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hqminswz_gfx942_wpe2",
           "sha256": "92e4197947765abda4550f9be01c628e1e2c393eebfab744e56384c355593420",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_bottom_right_sq256": {
+          "arch": "gfx950",
+          "bytes": 340742,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_hq128_kv8_bn64_bf16_sq256_sk512_causal_br_alibi_amprei_lazyrs",
+          "sha256": "28b859c624c144930411988c30d4bac796ac1cd16e5a11c024751ae073267db3",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_full_lse_sq512": {
+          "arch": "gfx950",
+          "bytes": 227444,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_lse",
+          "sha256": "fd87f23b176ab2a7a27a842ba191d752dd397539b872e5eb47f74b03276cbb2b",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 351329,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_npbthkvmin",
+          "sha256": "86e7da1b8599d823dc11099827f65a19e364f2e24fb9b86eb109fbccc25c2429",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 341168,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_npbthkvmin",
+          "sha256": "a5b0fda30f7148d9c6f412c8dae3b14781f0f1caed2d696fa1b3e74379e6c5bd",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
@@ -2905,6 +3265,30 @@
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_hq128_kv8_bn64_fp16_sq512_sk512_causal_swa256_pgd16_nb32_lazyrs",
           "sha256": "a30707533efa3ae39532ed310b9b93de8b90329abb754521f8f2174e9be00022",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_full_sq512": {
+          "arch": "gfx950",
+          "bytes": 229492,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_full_alibi_ampre_lazyrs_persist256",
+          "sha256": "5483c990440dcbe14c64ec75fe6820c9c5054940a7832e197ceab84d894d87fa",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_post_qk_sq512": {
+          "arch": "gfx950",
+          "bytes": 365803,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_ampost_lazyrs_persist256_bthkvmin",
+          "sha256": "b448f34898020d87dd14ca269add7056792dd8a5b6d47956ba1d212f52a86eb3",
+          "status": "ok"
+        },
+        "attention_dense/gfx950/persist_alibi_sq512": {
+          "arch": "gfx950",
+          "bytes": 355565,
+          "family": "attention_dense",
+          "kernel_name": "rocke_attention_dense_d128_bn64_bf16_causal_alibi_amprei_lazyrs_persist256_bthkvmin",
+          "sha256": "befc2bcece231984248171e84f141130c5e607bcfbaba27e8bf31417307d5bde",
           "status": "ok"
         },
         "attention_dense/gfx950/persist_h64_sq512": {

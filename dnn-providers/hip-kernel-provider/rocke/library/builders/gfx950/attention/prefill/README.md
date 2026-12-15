@@ -429,6 +429,14 @@ reject a moving bottom-right diagonal.
 That rejection does not disable gfx942 dense sliding-window attention: top-left
 and equal-length bottom-right requests retain the windowed path on both grids.
 
+### Optional ALiBi
+
+`use_alibi=True` works as on gfx942, on the grid and persistent bodies alike
+([gfx942 README, "Optional ALiBi"](../../../gfx942/attention/prefill/README.md#optional-alibi)): the
+same term, slope sources, LSE rule, refusals and dispatcher flags.
+Two things apply on gfx950 only: its sinks/top-left anchor rule also checks `right_bound`
+(gfx942 dense has no such field), and fp8 K/V can be combined with ALiBi.
+
 ## Tuning — lds_k_group_pad
 
 `Gfx950AttentionDenseSpec.lds_k_group_pad` pads each K row-group in LDS to break
