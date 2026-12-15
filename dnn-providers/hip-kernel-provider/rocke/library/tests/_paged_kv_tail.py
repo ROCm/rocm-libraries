@@ -191,10 +191,15 @@ def spawn_results(jobs, process_of=None, wait_s=None):
                 )
             for entry in list(running):
                 proc, conn, keys, deadline = entry
-                if conn.poll():
+                try:
+                    ready = conn.poll()
+                except OSError:  # Windows: a pipe whose process died raises here
+                    ready = True
+                if ready:
                     try:
                         status, key, value = conn.recv()
-                    except EOFError:  # died without a result: a fault or an abort
+                    except (EOFError, OSError):
+                        # Died without a result: a fault or an abort.
                         fail_rest(
                             entry, RuntimeError(f"worker exited ({proc.exitcode})")
                         )
