@@ -2714,7 +2714,15 @@ def test_native_nchw_w_tail_grid_probe_and_count():
         tail_only = variant == "direct_nchw_wgrad"
         if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
             assert tails and len(tails) == len(grid), c
-        assert len(tails) <= 4, (variant, c)
+        # (+ the searched w_tail geometries of the 3x3 stride-1 forward rows:
+        # daj._FWD_TAIL_S12_P1 / _P0 and the c_tail + w_tail _FWD_CTAIL_S12_P0.)
+        s12 = {(3, 3, 1, 1, 1): len(daj._FWD_TAIL_S12_P1), (3, 3, 0, 0, 1): 5}
+        limit = 4 + (
+            s12.get((c.KH, c.KW, c.PAD, c.PAD_W, c.stride), 0)
+            if variant == "direct_nchw_fwd"
+            else 0
+        )
+        assert len(tails) <= limit, (variant, c)
         assert not any(k.get("persist") for k in tails)
         for knobs in tails:
             probe = daj.probe_problem(c, "fp16", variant, knobs)
@@ -2739,9 +2747,11 @@ def test_native_nchw_w_tail_grid_probe_and_count():
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
     # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
-    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4.
+    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4. The
+    # forward "same" 3x3 adds its 30 searched w_tail rows, the "valid" 3x3
+    # 3 + 2 (c_tail ones included).
     assert counts == {
-        "direct_nchw_fwd": 27,
+        "direct_nchw_fwd": 62,
         "direct_nchw_dgrad": 21,
         "direct_nchw_wgrad": 21,
     }
@@ -2825,8 +2835,9 @@ def test_native_nchw_c_tail_grid_probe_and_count():
             rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (dgrad 3x3 stride 2: the small-C stems' 16-channel c_tail tiles, P2c.)
+    # (fwd "valid" 3x3: + 2 searched c_tail + w_tail rows.)
     assert counts == {
-        "direct_nchw_fwd": 12,
+        "direct_nchw_fwd": 14,
         "direct_nchw_dgrad": 4,
         "direct_nchw_wgrad": 10,
     }
