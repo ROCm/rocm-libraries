@@ -332,7 +332,16 @@ std::optional<wgrad::AotInstance> aotInstance(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
-    return wgrad::parseAotInstance(KernelMetadata{kernel});
+    const KernelMetadata metadata{kernel};
+    auto instance = wgrad::parseAotInstance(metadata);
+    const auto* instanceId = metadata.stringField("instance_id");
+    if(!instance || instanceId == nullptr)
+    {
+        return instance;
+    }
+    // Label-carried entries (make_conv_wgrad_label_kdp.py): the label's launch knobs.
+    return wgrad::applyLabel(
+        std::move(*instance), *instanceId, metadata.intField(wgrad::LABEL_ORDINAL_FIELD));
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype, and
@@ -366,8 +375,9 @@ HelperKey helperKey(const KernelDefinition& kernel,
                     const std::string& dtype,
                     const wgrad::DirectInstance& helper)
 {
-    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD
-                           ? helper.taps
+    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD ? helper.taps
+                       : helper.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD
+                           ? helper.slabSlices
                            : helper.reduceWsReplicas;
     return HelperKey{archiveOf(kernel), kernel.packId, dtype, helper.variant, extra};
 }
@@ -393,6 +403,11 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
     case wgrad::PlanKernel::HELPER_REDUCE:
         variant = wgrad::DirectVariant::HELPER_REDUCE;
         extra = reduceWsReplicas;
+        break;
+    case wgrad::PlanKernel::HELPER_SLAB_FOLD:
+        // helperExtras carries a slab instance's fold slices in the taps slot.
+        variant = wgrad::DirectVariant::HELPER_SLAB_FOLD;
+        extra = taps;
         break;
     case wgrad::PlanKernel::SELF:
     default:
@@ -599,6 +614,7 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
     static const auto s_direct = buildStepSignature(wgrad::Abi::DIRECT_WGRAD);
     static const auto s_fold = buildStepSignature(wgrad::Abi::FOLD);
     static const auto s_reduce = buildStepSignature(wgrad::Abi::WGRAD_REDUCE);
+    static const auto s_slabFold = buildStepSignature(wgrad::Abi::SLAB_FOLD);
     switch(abi)
     {
     case wgrad::Abi::IMPLICIT:
@@ -609,6 +625,8 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
         return s_direct;
     case wgrad::Abi::FOLD:
         return s_fold;
+    case wgrad::Abi::SLAB_FOLD:
+        return s_slabFold;
     case wgrad::Abi::WGRAD_REDUCE:
     default:
         return s_reduce;
@@ -979,7 +997,8 @@ public:
             switch(step.abi)
             {
             case wgrad::Abi::FOLD:
-                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels.
+            case wgrad::Abi::SLAB_FOLD:
+                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels (n_elems).
                 params = {static_cast<void*>(pointers.data()),
                           static_cast<void*>(&pointers[2]),
                           static_cast<void*>(sizes.data()),
