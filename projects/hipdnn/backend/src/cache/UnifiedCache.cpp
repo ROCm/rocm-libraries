@@ -1001,12 +1001,13 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         {
             return CacheWrite::KEPT_EXISTING;
         }
-        trace(context.config, "write", spec, context);
         if(!l1Usable(context, spec))
         {
+            trace(context.config, "write L0", spec, context);
             l0Put(context.l0Key, CachedValue{copyBytes(value), flags});
             return CacheWrite::MEMORY_ONLY;
         }
+        trace(context.config, "write", spec, context);
         const auto written = l1Put(context, spec, value, flags, mode);
         if(written == CacheWrite::STORED)
         {

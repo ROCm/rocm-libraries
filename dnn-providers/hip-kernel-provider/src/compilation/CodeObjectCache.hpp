@@ -52,9 +52,10 @@ CodeObjectCacheCounters& codeObjectCacheCounters();
 /// The target ID hiprtc compiles for: the value of the first `--offload-arch=` option, or
 /// nullopt if there is none. Every option is in the key too, so a later one is still covered.
 std::optional<std::string_view> offloadTarget(const std::vector<std::string>& options);
-/// True when @p options or the hipRTC/comgr append environment variables enable debug symbols or
-/// LLVM temp-saving (`-g*`, `--gpu-debug`, `-save-temps*`), which embed a random per-compile path
-/// into the code object and so keep the compile in process memory only (RFC 0026 §7.1, §10.1).
+/// True when @p options or the hipRTC/comgr append environment variables enable debug symbols,
+/// relocatable device code, or LLVM temp-saving (`-g*`, `--gpu-debug`, `-fdebug-info-for-profiling`,
+/// `--gpu-rdc`, `-fgpu-rdc`, `-save-temps*`), keeping the compile in process memory only
+/// (RFC 0026 §7.1, §10.1).
 bool embedsPerCompilePath(const std::vector<std::string>& options);
 
 /// The cache key of the code object compiled from @p sources as @p programName for
@@ -68,10 +69,10 @@ std::vector<uint8_t> codeObjectKey(std::string_view targetId,
  * @brief Loads a program through the backend cache.
  *
  * Without cache callbacks, or when @p makeKey returns nullopt, this is `load(compile())` and
- * touches neither the cache nor the counters. Otherwise a hit loads the cached code object;
- * a miss, a negative entry, or a cached code object that fails to load compiles, loads, and
- * then stores the code object with HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT. A failed compile or
- * load throws and stores nothing.
+ * touches neither the cache nor the counters. Otherwise a hit loads the cached code object; a
+ * miss or negative entry compiles, loads, and stores with HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT,
+ * while a cached code object that fails to load compiles, loads, and repairs the entry with
+ * HIPDNN_PLUGIN_CACHE_FLAG_REPLACE. A failed compile or load throws and stores nothing.
  *
  * Compiling and loading are parameters so tests can run this without a GPU.
  *
@@ -111,6 +112,7 @@ std::shared_ptr<ProgramT> loadThroughCodeObjectCache(const std::string& programN
                        reinterpret_cast<const char*>(bytes.data) + bytes.size);
     }
 
+    bool loadFailed = false;
     if(cached.has_value())
     {
         counters.hits.fetch_add(1, std::memory_order_relaxed);
@@ -123,6 +125,7 @@ std::shared_ptr<ProgramT> loadThroughCodeObjectCache(const std::string& programN
         {
             // The in-process module cache in front of this keeps a loaded program, so this
             // fires at most once per program and process.
+            loadFailed = true;
             counters.loadFailures.fetch_add(1, std::memory_order_relaxed);
             HIPDNN_PLUGIN_LOG_WARN("Cached code object for "
                                    << programName << " failed to load, compiling: " << e.what());
@@ -141,7 +144,7 @@ std::shared_ptr<ProgramT> loadThroughCodeObjectCache(const std::string& programN
             K_CODE_OBJECT_SCHEMA,
             *key,
             pc::ConstBytes(reinterpret_cast<const uint8_t*>(binary.data()), binary.size()),
-            HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT);
+            loadFailed ? HIPDNN_PLUGIN_CACHE_FLAG_REPLACE : HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT);
     return program;
 }
 

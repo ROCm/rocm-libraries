@@ -174,6 +174,25 @@ TEST_F(TestCacheRoot, TildeUserCacheDirWarnsThatTheFormIsNotExpanded)
         << recorder.getRecordedLogsAsString();
 }
 
+TEST_F(TestCacheRoot, UnexpandableCacheDirPreservesFromEnvAndExpandHelperHandlesTilde)
+{
+    const auto fakeHome = makeUniqueTempDir();
+#if defined(__linux__)
+    const ScopedEnvironmentVariableSetter home("HOME", fakeHome.string());
+#else
+    const ScopedEnvironmentVariableSetter home("USERPROFILE", fakeHome.string());
+#endif
+    EXPECT_EQ(expandCacheRootPath("~/sub"), fakeHome / "sub");
+    EXPECT_TRUE(expandCacheRootPath("~hipdnn_no_such_user/sub").empty());
+    EXPECT_TRUE(expandCacheRootPath("").empty());
+
+    const ScopedEnvironmentVariableSetter cacheDir("HIPDNN_CACHE_DIR",
+                                                   "~hipdnn_no_such_user/cache");
+    const auto resolved = resolveCacheRoot();
+    EXPECT_TRUE(resolved.path.empty());
+    EXPECT_TRUE(resolved.fromEnv);
+}
+
 TEST_F(TestCacheRoot, CustomWritableDirIsUsedAndCreated)
 {
     const auto customDir = makeUniqueTempDir();

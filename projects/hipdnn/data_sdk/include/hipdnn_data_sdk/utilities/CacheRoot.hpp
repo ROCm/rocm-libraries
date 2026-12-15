@@ -97,6 +97,43 @@ inline bool startsWithUserProfileToken(const std::wstring& path)
 } // namespace detail
 #endif
 
+/// Expands a UTF-8 cache root path string (`~` on POSIX; `~` or `%USERPROFILE%` on Windows)
+/// without creating anything. Returns an empty path if @p utf8Path is empty or still starts with
+/// an unexpanded home token (`~user`, or unset `HOME`/`USERPROFILE`), so callers never create a
+/// literal `~` directory in the working directory. Never throws.
+inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
+{
+    try
+    {
+        if(utf8Path.empty())
+        {
+            return {};
+        }
+#if defined(_WIN32)
+        const std::wstring rawWide
+            = std::filesystem::u8path(utf8Path.begin(), utf8Path.end()).wstring();
+        std::wstring expanded = expandUserW(rawWide);
+        if(expanded.empty() || expanded.front() == L'~'
+           || detail::startsWithUserProfileToken(expanded))
+        {
+            return {};
+        }
+        return {std::move(expanded)};
+#else
+        std::string expanded = expandUser(std::string(utf8Path));
+        if(expanded.empty() || expanded.front() == '~')
+        {
+            return {};
+        }
+        return {std::move(expanded)};
+#endif
+    }
+    catch(...)
+    {
+        return {};
+    }
+}
+
 /// The cache root as configured, before anything is created.
 struct ResolvedCacheRoot
 {
@@ -158,7 +195,7 @@ inline ResolvedCacheRoot resolveCacheRoot()
                                         fromEnv,
                                         "USERPROFILE",
                                         !getEnvW(L"USERPROFILE").empty());
-        return {};
+        return {{}, fromEnv};
     }
 
     return {std::filesystem::path(expanded), fromEnv};
@@ -178,7 +215,7 @@ inline ResolvedCacheRoot resolveCacheRoot()
     if(expanded.empty() || expanded.front() == '~')
     {
         detail::warnUnexpandedCacheRoot(rawPath, fromEnv, "HOME", !getEnv("HOME").empty());
-        return {};
+        return {{}, fromEnv};
     }
 
     return {std::filesystem::path(expanded), fromEnv};

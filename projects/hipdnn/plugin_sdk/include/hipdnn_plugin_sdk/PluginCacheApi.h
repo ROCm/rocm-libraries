@@ -50,6 +50,12 @@ typedef enum
 #define HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE 0x1U
 /** @brief `put` flag: keep an existing entry for the key instead of replacing it. */
 #define HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT 0x2U
+/**
+ * @brief `put` flag: replace an existing entry even in a write-once `code` namespace (for example
+ *        after a cached code object failed module load and was recompiled). Mutually exclusive with
+ *        `HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT`.
+ */
+#define HIPDNN_PLUGIN_CACHE_FLAG_REPLACE 0x4U
 
 /**
  * @brief A value returned by `get`.

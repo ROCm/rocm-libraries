@@ -1358,30 +1358,34 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetCacheConfig_ext(const hipdnnCacheC
         next.persistenceDisabled = (config->persistenceDisabled != 0);
         if(config->storeUrl != nullptr && config->storeUrl[0] != '\0')
         {
-            next.storeUrl = config->storeUrl;
-            const auto sep = next.storeUrl.find("://");
-            if(sep != std::string::npos)
+            next.storeUrl = hipdnn_data_sdk::utilities::trim(config->storeUrl);
+            if(!next.storeUrl.empty())
             {
-                const auto scheme = hipdnn_backend::cache::parseStoreScheme(next.storeUrl);
-                if(scheme.empty())
+                const auto sep = next.storeUrl.find("://");
+                if(sep != std::string::npos)
                 {
-                    throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
-                                          "Invalid cache store URL scheme.");
-                }
-                if(scheme == "file")
-                {
-                    if(next.storeUrl.size() <= sep + 3)
+                    const auto scheme = hipdnn_backend::cache::parseStoreScheme(next.storeUrl);
+                    if(scheme.empty())
                     {
                         throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
-                                              "Empty path in file:// cache store URL.");
+                                              "Invalid cache store URL scheme.");
                     }
-                }
-                else if(!hipdnn_backend::cache::CacheStorePluginManager::defaultInstance()
-                             .hasSchemeForUrl(next.storeUrl))
-                {
-                    throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
-                                          "No loaded cache-store plugin serves scheme '" + scheme
-                                              + "'.");
+                    if(scheme == "file")
+                    {
+                        if(hipdnn_data_sdk::utilities::trim(next.storeUrl.substr(sep + 3)).empty())
+                        {
+                            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                                  "Empty path in file:// cache store URL.");
+                        }
+                    }
+                    else if(!next.persistenceDisabled
+                            && !hipdnn_backend::cache::CacheStorePluginManager::defaultInstance()
+                                    .hasSchemeForUrl(next.storeUrl))
+                    {
+                        throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                                              "No loaded cache-store plugin serves scheme '"
+                                                  + scheme + "'.");
+                    }
                 }
             }
         }

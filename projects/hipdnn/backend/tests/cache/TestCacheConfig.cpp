@@ -102,5 +102,88 @@ TEST(TestCacheConfig, TheEnvironmentIsReadOnEveryResolve)
     EXPECT_FALSE(std::filesystem::exists(root)) << "resolving the configuration created the root";
 }
 
+TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedence)
+{
+    struct ResetProgrammatic
+    {
+        ~ResetProgrammatic()
+        {
+            setProgrammaticCacheConfig(ProgrammaticCacheConfig{}, false);
+        }
+    } const resetGuard;
+
+    std::random_device device;
+    const auto fakeHome
+        = std::filesystem::temp_directory_path() / ("hipdnn_cfg_home_" + std::to_string(device()));
+    const auto progFallback
+        = std::filesystem::temp_directory_path() / ("hipdnn_cfg_prog_" + std::to_string(device()));
+    const auto wsDir
+        = std::filesystem::temp_directory_path() / ("hipdnn_cfg_ws_" + std::to_string(device()));
+
+#if defined(_WIN32)
+    const ScopedEnvironmentVariableSetter setHome("USERPROFILE", fakeHome.string());
+#else
+    const ScopedEnvironmentVariableSetter setHome("HOME", fakeHome.string());
+#endif
+    const ScopedEnvironmentVariableSetter noDisable("HIPDNN_DISABLE_CACHE", "");
+    const ScopedEnvironmentVariableSetter noStoreUrl("HIPDNN_CACHE_STORE_URL", "");
+    const ScopedEnvironmentVariableSetter noDir("HIPDNN_CACHE_DIR", "");
+    const ScopedEnvironmentVariableSetter noMaxSize("HIPDNN_CACHE_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter noMaxEntries("HIPDNN_CACHE_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter noModes("HIPDNN_CACHE_NAMESPACES", "");
+    const ScopedEnvironmentVariableSetter noExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
+    const ScopedEnvironmentVariableSetter noSharedL1("HIPDNN_CACHE_SHARED_L1", "");
+    const ScopedEnvironmentVariableSetter noSalt("HIPDNN_CACHE_SALT", "");
+
+    EXPECT_FALSE(isCacheConfigOverriddenByEnv());
+
+    ProgrammaticCacheConfig prog;
+    prog.storeUrl = "~/tilde_cache";
+    setProgrammaticCacheConfig(prog, false);
+    EXPECT_EQ(resolveCacheConfig().root, fakeHome / "tilde_cache");
+
+    prog.storeUrl = "file://~/tilde_url_cache";
+    setProgrammaticCacheConfig(prog, false);
+    EXPECT_EQ(resolveCacheConfig().root, fakeHome / "tilde_url_cache");
+
+    prog.storeUrl = "~hipdnn_no_such_user/cache";
+    setProgrammaticCacheConfig(prog, false);
+    EXPECT_TRUE(resolveCacheConfig().root.empty());
+
+    // Unexpandable HIPDNN_CACHE_DIR must disable persistence rather than falling back to prog.
+    prog.storeUrl = progFallback.u8string();
+    setProgrammaticCacheConfig(prog, false);
+    {
+        const ScopedEnvironmentVariableSetter badDir("HIPDNN_CACHE_DIR",
+                                                     "~hipdnn_no_such_user/cache");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+        EXPECT_TRUE(resolveCacheConfig().root.empty());
+    }
+
+    // Surrounding whitespace on HIPDNN_CACHE_STORE_URL is trimmed; whitespace-only is unset.
+    {
+        const ScopedEnvironmentVariableSetter blankUrl("HIPDNN_CACHE_STORE_URL", "   ");
+        EXPECT_FALSE(isCacheConfigOverriddenByEnv());
+        EXPECT_EQ(resolveCacheConfig().root, progFallback);
+    }
+    {
+        const ScopedEnvironmentVariableSetter paddedUrl("HIPDNN_CACHE_STORE_URL",
+                                                        "  file://" + wsDir.u8string() + "  ");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+        EXPECT_EQ(resolveCacheConfig().root, wsDir);
+    }
+
+    // Namespace modes, exact-cache disable, shared-L1, and salt each count as env overrides.
+    {
+        const ScopedEnvironmentVariableSetter modes("HIPDNN_CACHE_NAMESPACES",
+                                                    "plugins/*/code=off");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter salt("HIPDNN_CACHE_SALT", "tenant_a");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+}
+
 } // namespace
 } // namespace hipdnn_backend::cache

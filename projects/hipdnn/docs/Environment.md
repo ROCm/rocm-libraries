@@ -105,6 +105,25 @@ export HIPDNN_HEURISTIC_PLUGIN_DIR=/opt/rocm/lib/hipdnn/plugins/heuristics
 - See the [Plugin Development Guide](PluginDevelopment.md) for details on creating heuristic plugins
 - Ignored in a secure execution environment, for the same reason as `HIPDNN_PLUGIN_DIR`
 
+#### HIPDNN_CACHE_PLUGIN_DIR
+
+Specifies `;`-separated directory or shared-library paths where hipDNN searches for external cache-store plugins (`HIPDNN_PLUGIN_TYPE_CACHE`, see `CachePluginApi.h`).
+
+| Value      | Description                                            |
+|------------|--------------------------------------------------------|
+| (unset)    | Uses default path: `hipdnn_plugins/cache/` (relative to the hipDNN backend library's directory, or sibling `../lib/hipdnn_plugins/cache` on Linux) |
+| `<paths>`  | `;`-separated directories or plugin library paths replacing the default search path |
+
+**Example:**
+```bash
+export HIPDNN_CACHE_PLUGIN_DIR=/opt/site/hipdnn_plugins/cache
+```
+
+**Notes:**
+- Cache-store plugins register URL schemes via `hipdnnCachePluginGetSchemes()` (for example `postgresql;postgres`) and open stores via `hipdnnCachePluginOpen()`. Duplicate scheme claims are logged and skipped.
+- Search paths can also be configured programmatically before creating a `hipdnnHandle_t` via `hipdnnSetCachePluginPaths_ext()` / `hipdnn_frontend::setCachePluginPaths()`.
+- Ignored in a secure execution environment (`AT_SECURE` on Linux), for the same reason as `HIPDNN_PLUGIN_DIR`.
+
 ### Kernel Ingestor Descriptors
 
 Providers built with `HIPDNN_ENABLE_KERNEL_INGESTOR` (the hip-kernel-provider) build engines from descriptor trees: JSON descriptors and the model artifacts they name. Each process reads these variables once, the first time the provider discovers its descriptors. The provider loads its own tree first and then any additional roots, in the order listed below. Within one root, two files that define the same descriptor id with different contents are both ignored. An additional root cannot replace what an earlier root defined: a file redefining an id already loaded is ignored with an error, and the earlier definition stands.
@@ -375,7 +394,7 @@ export HIPDNN_APPLICABILITY_MIN_OFFLOAD_VARIANTS=0
 
 #### HIPDNN_CACHE_DIR
 
-The root directory hipDNN writes its on-disk caches to. Two features share it today: the kernel ingestor's winner cache, which persists the ranking a benchmarking run measured so a later process can reuse it instead of re-benchmarking, and the autotune exact-match ranking cache (see below).
+The root directory hipDNN writes its file-backed caches to. Three features share it: the backend-owned unified cache (JIT-compiled GPU code objects under `rotating/plugins/<plugin>/code/` and local file-digest records under `pinned/identity/files/`), the kernel ingestor's winner cache (`ingestor-winners/`), and the autotune exact-match ranking cache (`autotune-rankings/`, see below).
 
 | Value      | Description                                            |
 |------------|--------------------------------------------------------|
@@ -385,9 +404,11 @@ The root directory hipDNN writes its on-disk caches to. Two features share it to
 A leading `~` alone or followed by a path separator (and, on Windows, a leading `%USERPROFILE%`) is expanded to the home directory (`HOME`, or `USERPROFILE` on Windows);
 every other character is left alone, so an embedded `~` is never substituted and a `~user` form is not expanded. If the value still starts with `~` or `%USERPROFILE%` after expansion, because the home variable is unset or empty or because the value uses a `~user` form, hipDNN logs a warning once and disables on-disk caching instead of creating a directory with that literal name. Relative paths resolve against the current working directory. The directory is created if it does not exist.
 
-In a setuid or otherwise secure-execution process (Linux `AT_SECURE`), `HIPDNN_CACHE_DIR` is ignored and the default is used: a cache can hold code that runs on the GPU, so the invoking user's environment does not choose where it comes from.
+In a setuid or otherwise secure-execution process (Linux `AT_SECURE`), `HIPDNN_CACHE_DIR` is ignored and code-object namespaces stay in process memory (`L0`) only: a cache can hold code that runs on the GPU, so the invoking user's environment does not choose where it comes from.
 
-Each feature owns a child directory beneath the root, so caches never collide: the ingestor's winner cache lives under `ingestor-winners/`, further split per hipDNN version, per engine, and per GPU architecture; the autotune exact-match ranking cache lives under `autotune-rankings/`, further split per `data_sdk` library version (see below).
+For the unified cache, hipDNN checks whether the resolved root sits on a local or RAM-backed filesystem (`ext2`/`ext3`/`ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `bcachefs`, `overlayfs`, `tmpfs`, `ramfs` on Linux; fixed or RAM drives on Windows). When the root is on a shared or network filesystem (such as NFS, Lustre, GPFS, CIFS, or UNC paths), the unified cache logs a warning once and relocates its writable `L1` store to a private node-local directory (`${TMPDIR:-/tmp}/hipdnn-<uid>` with mode `0700` on Linux, `%TEMP%\hipdnn-<SID>` with an owner-only DACL on Windows), refusing symlinks or directories owned/writable by other users. Set `HIPDNN_CACHE_SHARED_L1=1` to keep `L1` on the shared root.
+
+Each feature owns child directories beneath its root, so caches never collide: the unified cache writes SHA-256-verified binary frames under `<root>/<pinned|rotating>/<namespace>/<aa>/<bb>/<sha256>`; the ingestor's winner cache lives under `ingestor-winners/`, further split per hipDNN version, per engine, and per GPU architecture; the autotune exact-match ranking cache lives under `autotune-rankings/`, further split per `data_sdk` library version (see below).
 
 **Example:**
 ```bash
@@ -433,6 +454,61 @@ export HIPDNN_DISABLE_CACHE=1
 **Notes:**
 - Takes precedence over `HIPDNN_CACHE_DIR`: both set is not an error, but the disable wins.
 - Read each time hipDNN resolves the cache root, not once per process, so it can be toggled between runs without restarting anything long-lived.
+- Takes precedence over `HIPDNN_CACHE_STORE_URL` and programmatic `hipdnnSetCacheConfig_ext()` / `hipdnn_frontend::setCacheConfig()`; in-process `L0` memoization stays active.
+
+#### HIPDNN_CACHE_STORE_URL
+
+Selects the persistent `L1` backing store for the unified cache by URL, overriding `HIPDNN_CACHE_DIR` and `hipdnnSetCacheConfig_ext()`.
+
+| Value            | Description                                            |
+|------------------|--------------------------------------------------------|
+| (unset or empty) | Use the built-in `file` store at `HIPDNN_CACHE_DIR` (or the default cache root) |
+| `file://<path>`  | Use the built-in per-entry file store at `<path>` (`~` expanded as for `HIPDNN_CACHE_DIR`) |
+| `<scheme>://...` | Open the store through the loaded cache-store plugin serving `<scheme>` (e.g. `postgresql://host:5432/db`) |
+
+Credentials in userinfo (`user:password@`) and secret query parameters (`password`, `passwd`, `token`, `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) are redacted in logs and in `hipdnnGetCacheConfig_ext()`. Node-local metadata namespaces (`identity/files`) stay in process memory when `L1` is a non-`file://` store. Ignored under secure execution (`AT_SECURE`).
+
+#### HIPDNN_CACHE_SHARED_L1
+
+When set to a truthy value (`1`, `true`, `on`, `yes`, `enable`, `enabled`), keeps the unified cache's `L1` file store on `HIPDNN_CACHE_DIR` even when filesystem detection classifies that root as shared/network storage, suppressing automatic relocation to `${TMPDIR:-/tmp}/hipdnn-<uid>` and disabling runtime pruning on that shared tree.
+
+#### HIPDNN_CACHE_MAX_SIZE and HIPDNN_CACHE_MAX_ENTRIES
+
+Override the unified cache's persistent `L1` byte and entry caps (overriding `hipdnnSetCacheConfig_ext()`).
+
+| Variable                   | Default                                     | Accepted Values |
+|----------------------------|---------------------------------------------|-----------------|
+| `HIPDNN_CACHE_MAX_SIZE`    | `2GiB` on local disk, `256MiB` on RAM-backed `tmpfs`/`ramfs` | Positive integer bytes or binary suffix `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB` |
+| `HIPDNN_CACHE_MAX_ENTRIES` | `100000`                                    | Positive integer (same suffix parser) |
+
+Zero, negative, overflowing, or malformed values are ignored. When usage crosses either cap on a node-local store, LRU pruning evicts rotating entries down to 90% of the cap while protecting pinned entries within their reserve (25% of the cap, up to `64MiB`).
+
+#### HIPDNN_CACHE_NAMESPACES
+
+`;`-separated `pattern=mode` rules controlling per-namespace tier participation in the unified cache (later matching rules win; `*` matches one `/` component).
+
+| Mode     | Behavior                                               |
+|----------|--------------------------------------------------------|
+| `off`    | Bypass both `L0` and `L1`                              |
+| `memory` | Keep entries in process memory (`L0`) only             |
+| `local`  | Use `L0` and node-local `L1`                           |
+| `full`   | Use all enabled tiers (default)                        |
+
+**Example:**
+```bash
+export HIPDNN_CACHE_NAMESPACES="selection=memory;plugins/*/code=local"
+```
+
+#### HIPDNN_CACHE_SALT
+
+Mixes an arbitrary string into every unified-cache key in this process, isolating cache entries logically without changing directories. Ignored under secure execution (`AT_SECURE`).
+
+#### HIPDNN_CACHE_VERIFY and HIPDNN_CACHE_TRACE
+
+Diagnostic switches for the unified cache (truthy values `1`, `true`, `on`, `yes`, `enable`, `enabled`):
+
+- `HIPDNN_CACHE_VERIFY=1`: On a hit, still runs the producer (for example recompiling the kernel via hipRTC) and compares the freshly produced bytes against the cached entry, logging a warning if they differ.
+- `HIPDNN_CACHE_TRACE=1`: Logs every `hit L0`, `hit L1`, `miss`, `write L0`, and `write` event at `INFO` level with its namespace and 16-hex entry digest prefix (requires `HIPDNN_LOG_LEVEL=info`).
 
 ### Autotune Ranking Cache (`autotune-rankings/`)
 

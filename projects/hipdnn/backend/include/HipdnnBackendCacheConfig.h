@@ -24,8 +24,9 @@ extern "C" {
  * append fields while keeping binary compatibility with callers compiled against earlier headers.
  *
  * Environment variables (`HIPDNN_DISABLE_CACHE`, `HIPDNN_CACHE_STORE_URL`, `HIPDNN_CACHE_DIR`,
- * `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES`), when set, take precedence over values set
- * through `hipdnnSetCacheConfig_ext()`.
+ * `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES`, `HIPDNN_CACHE_NAMESPACES`,
+ * `HIPDNN_DISABLE_EXACT_ENGINE_CACHE`, `HIPDNN_CACHE_SHARED_L1`, `HIPDNN_CACHE_SALT`), when set,
+ * take precedence over values set through `hipdnnSetCacheConfig_ext()`.
  */
 typedef struct
 {

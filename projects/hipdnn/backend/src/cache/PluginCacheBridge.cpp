@@ -29,8 +29,9 @@ using hipdnn_data_sdk::utilities::cache::ConstBytes;
 /// plugin reads alive until release.
 using SharedValue = std::shared_ptr<const std::vector<uint8_t>>;
 
-constexpr uint32_t KNOWN_PUT_FLAGS
-    = HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE | HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT;
+constexpr uint32_t KNOWN_PUT_FLAGS = HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE
+                                     | HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT
+                                     | HIPDNN_PLUGIN_CACHE_FLAG_REPLACE;
 
 bool isSuffixComponentChar(char c)
 {
@@ -364,6 +365,12 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
         logBadArgumentsOnce("unknown put flags");
         return HIPDNN_PLUGIN_CACHE_ERROR;
     }
+    if((flags & HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT) != 0
+       && (flags & HIPDNN_PLUGIN_CACHE_FLAG_REPLACE) != 0)
+    {
+        logBadArgumentsOnce("mutually exclusive put flags");
+        return HIPDNN_PLUGIN_CACHE_ERROR;
+    }
     if(!usable())
     {
         return HIPDNN_PLUGIN_CACHE_MISS;
@@ -374,9 +381,15 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
     const auto extraFlags = (flags & HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE) != 0
                                 ? static_cast<uint16_t>(CACHE_ENTRY_NEGATIVE)
                                 : uint16_t{0};
-    const std::optional<PutMode> modeOverride = (flags & HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT) != 0
-                                                    ? std::optional<PutMode>(PutMode::IF_ABSENT)
-                                                    : std::nullopt;
+    std::optional<PutMode> modeOverride;
+    if((flags & HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT) != 0)
+    {
+        modeOverride = PutMode::IF_ABSENT;
+    }
+    else if((flags & HIPDNN_PLUGIN_CACHE_FLAG_REPLACE) != 0)
+    {
+        modeOverride = PutMode::REPLACE;
+    }
     return statusOf(_cache.put(*spec, cacheKey, bytes, extraFlags, modeOverride));
 }
 

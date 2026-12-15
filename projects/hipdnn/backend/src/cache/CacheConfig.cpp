@@ -40,12 +40,12 @@ std::optional<std::filesystem::path> parseFileUrlPath(std::string_view text)
     {
         return std::nullopt;
     }
-    const auto rawPath = text.substr(FILE_SCHEME.size());
+    const auto rawPath = trim(std::string(text.substr(FILE_SCHEME.size())));
     if(rawPath.empty())
     {
         return std::filesystem::path{};
     }
-    return std::filesystem::u8path(rawPath.begin(), rawPath.end());
+    return hipdnn_data_sdk::utilities::expandCacheRootPath(rawPath);
 }
 
 struct ProgrammaticState
@@ -249,7 +249,7 @@ bool isCacheConfigOverriddenByEnv()
     {
         return true;
     }
-    if(!getSecureEnv("HIPDNN_CACHE_STORE_URL").empty())
+    if(!trim(getSecureEnv("HIPDNN_CACHE_STORE_URL")).empty())
     {
         return true;
     }
@@ -259,6 +259,17 @@ bool isCacheConfigOverriddenByEnv()
     }
     if(parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_SIZE")).has_value()
        || parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_ENTRIES")).has_value())
+    {
+        return true;
+    }
+    std::vector<std::string> rejected;
+    if(!parseNamespaceModes(getSecureEnv("HIPDNN_CACHE_NAMESPACES"), rejected).empty())
+    {
+        return true;
+    }
+    if(isTruthy(getSecureEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"))
+       || isTruthy(getSecureEnv("HIPDNN_CACHE_SHARED_L1"))
+       || !getSecureEnv("HIPDNN_CACHE_SALT").empty())
     {
         return true;
     }
@@ -273,7 +284,7 @@ CacheConfig resolveCacheConfig()
         = hipdnn_data_sdk::utilities::cacheDisabledByEnv() || prog.persistenceDisabled;
     if(!config.persistenceDisabled)
     {
-        const auto envStoreUrl = getSecureEnv("HIPDNN_CACHE_STORE_URL");
+        const auto envStoreUrl = trim(getSecureEnv("HIPDNN_CACHE_STORE_URL"));
         auto resolved = hipdnn_data_sdk::utilities::resolveCacheRoot();
         if(!envStoreUrl.empty())
         {
@@ -301,7 +312,7 @@ CacheConfig resolveCacheConfig()
             }
             else if(prog.storeUrl.find("://") == std::string::npos)
             {
-                config.root = std::filesystem::u8path(prog.storeUrl);
+                config.root = hipdnn_data_sdk::utilities::expandCacheRootPath(prog.storeUrl);
                 config.explicitRoot = true;
             }
             else

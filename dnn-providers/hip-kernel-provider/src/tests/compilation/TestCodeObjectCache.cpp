@@ -157,11 +157,15 @@ TEST(TestEmbedsPerCompilePath, DetectsDebugAndSaveTempsOptionsOrEnvironment)
 
     EXPECT_FALSE(embedsPerCompilePath(sampleOptions()));
     EXPECT_FALSE(embedsPerCompilePath({"-g0", "--offload-arch=gfx942"}));
+    EXPECT_FALSE(embedsPerCompilePath({"-fno-gpu-rdc", "--offload-arch=gfx942"}));
+    EXPECT_FALSE(embedsPerCompilePath({"-fno-debug-info-for-profiling", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-g", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-ggdb", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-gline-tables-only", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-fdebug-info-for-profiling", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"--gpu-rdc", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-fgpu-rdc", "--offload-arch=gfx942"}));
     EXPECT_TRUE(embedsPerCompilePath({"-save-temps=obj", "--offload-arch=gfx942"}));
-
     {
         const ScopedEnvironmentVariableSetter hiprtcDebug("HIPRTC_COMPILE_OPTIONS_APPEND",
                                                           "-O2 -g");
@@ -516,11 +520,19 @@ TEST_F(TestCodeObjectCache, CachedCodeObjectThatFailsToLoadFallsBackToCompiling)
     EXPECT_EQ(compileCalls, 1);
     EXPECT_EQ(loaded, (std::vector<std::vector<char>>{K_CACHED, K_COMPILED}));
     ASSERT_EQ(backend.puts.size(), 1U);
-    EXPECT_EQ(backend.puts.front().flags, HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT);
+    EXPECT_EQ(backend.puts.front().flags, HIPDNN_PLUGIN_CACHE_FLAG_REPLACE);
     const auto d = delta();
     EXPECT_EQ(d.hits, 1U);
     EXPECT_EQ(d.loadFailures, 1U);
     EXPECT_EQ(d.compiles, 1U);
+
+    // Subsequent loads hit the repaired code object without failing or recompiling again.
+    const auto second = run();
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(second->code, K_COMPILED);
+    EXPECT_EQ(compileCalls, 1);
+    EXPECT_EQ(delta().hits, 2U);
+    EXPECT_EQ(delta().loadFailures, 1U);
 }
 
 TEST_F(TestCodeObjectCache, CompileFailureIsNotPut)

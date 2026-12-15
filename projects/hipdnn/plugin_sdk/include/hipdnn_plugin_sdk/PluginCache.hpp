@@ -303,13 +303,15 @@ inline std::optional<CachedEntry>
  * @brief Writes @p value for @p key under `plugins/<plugin name>/<suffix>`.
  *
  * A record namespace replaces an existing entry (last writer wins) unless @p flags has
- * HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT; the `code` namespace keeps the first value written.
+ * HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT; the `code` namespace keeps the first value written unless
+ * @p flags has HIPDNN_PLUGIN_CACHE_FLAG_REPLACE.
  *
  * @param[in] suffix The namespace suffix, as for get().
  * @param[in] schema The plugin's version of the key and value format for @p suffix.
  * @param[in] key The key bytes.
  * @param[in] value The value bytes. Copied by the backend before put() returns.
- * @param[in] flags HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE and HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT.
+ * @param[in] flags Combination of `HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE`,
+ *            `HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT`, or `HIPDNN_PLUGIN_CACHE_FLAG_REPLACE`.
  * @return True if the backend stored the value or kept an existing one; false if it dropped
  *         the write or no callbacks are installed. Never throws.
  */

@@ -383,7 +383,7 @@ TEST_F(TestPluginCacheBridge, InvalidArgumentsAreErrors)
         table.put(table.user_data, table.process_scope, "records", SCHEMA, "k", 1, nullptr, 1, 0),
         HIPDNN_PLUGIN_CACHE_ERROR);
     EXPECT_EQ(
-        table.put(table.user_data, table.process_scope, "records", SCHEMA, "k", 1, "v", 1, 0x4U),
+        table.put(table.user_data, table.process_scope, "records", SCHEMA, "k", 1, "v", 1, 0x8U),
         HIPDNN_PLUGIN_CACHE_ERROR);
     EXPECT_EQ(table.put(nullptr, table.process_scope, "records", SCHEMA, "k", 1, "v", 1, 0),
               HIPDNN_PLUGIN_CACHE_ERROR);
@@ -529,6 +529,33 @@ TEST_F(TestPluginCacheBridge, IfAbsentPreservesReplaceableFlagInStoredFrame)
         framed, "plugins/test_plugin/winners", SCHEMA, std::string_view("k"));
     ASSERT_EQ(entry.check, hipdnn_data_sdk::utilities::cache::FrameCheck::OK);
     EXPECT_NE(entry.flags & hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_REPLACEABLE, 0U);
+}
+
+TEST_F(TestPluginCacheBridge, ReplaceFlagOverwritesCodeEntryAndRejectsConflictingFlags)
+{
+    const auto context = makeContext();
+    ASSERT_EQ(put(*context, "code", "kernel", "damaged_elf", HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(get(*context, "code", "kernel").value, "damaged_elf");
+
+    // Conflicting IF_ABSENT | REPLACE flags are rejected without modifying the entry.
+    EXPECT_EQ(put(*context,
+                  "code",
+                  "kernel",
+                  "ignored",
+                  HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT | HIPDNN_PLUGIN_CACHE_FLAG_REPLACE),
+              HIPDNN_PLUGIN_CACHE_ERROR);
+    EXPECT_EQ(get(*context, "code", "kernel").value, "damaged_elf");
+
+    // Explicit REPLACE repairs both L0 and L1 so this and later processes see the healed bytes.
+    ASSERT_EQ(put(*context, "code", "kernel", "repaired_elf", HIPDNN_PLUGIN_CACHE_FLAG_REPLACE),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(get(*context, "code", "kernel").value, "repaired_elf");
+
+    auto nextProcessCache = _harness.makeCache();
+    const PluginCacheContext nextProcess(
+        *nextProcessCache, "Test.Plugin", "1.0.0", Identity{}.sources(), [] { return false; });
+    EXPECT_EQ(get(nextProcess, "code", "kernel").value, "repaired_elf");
 }
 
 TEST_F(TestPluginCacheBridge, ADeadContextMissesAndDropsWrites)

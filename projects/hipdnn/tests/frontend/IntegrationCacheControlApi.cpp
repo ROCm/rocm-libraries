@@ -89,6 +89,12 @@ TEST_F(IntegrationCacheControlApi, BuiltInFileBackendIsDefaultAndAlwaysListedFir
 {
     const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
     const ScopedEnvironmentVariableSetter clearStoreUrl("HIPDNN_CACHE_STORE_URL", "");
+    const ScopedEnvironmentVariableSetter clearMaxSize("HIPDNN_CACHE_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearMaxEntries("HIPDNN_CACHE_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearNamespaces("HIPDNN_CACHE_NAMESPACES", "");
+    const ScopedEnvironmentVariableSetter clearExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
+    const ScopedEnvironmentVariableSetter clearSharedL1("HIPDNN_CACHE_SHARED_L1", "");
+    const ScopedEnvironmentVariableSetter clearSalt("HIPDNN_CACHE_SALT", "");
 
     // Suppress external cache-store plugins so only built-in "file" is present.
     ASSERT_TRUE(
@@ -199,6 +205,58 @@ TEST_F(IntegrationCacheControlApi, EnvironmentVariablesOverrideProgrammaticConfi
     EXPECT_EQ(effective.activeScheme, "file");
     EXPECT_NE(effective.storeUrl.find(envDir.filename().u8string()), std::string::npos)
         << effective.storeUrl;
+}
+
+TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloadedScheme)
+{
+    const auto fakeHome = makeTempDir() / "home";
+    const auto paddedEnvDir = _tempDir / "padded_env";
+    std::filesystem::create_directories(fakeHome);
+    std::filesystem::create_directories(paddedEnvDir);
+
+#if defined(_WIN32)
+    const ScopedEnvironmentVariableSetter setHome("USERPROFILE", fakeHome.u8string());
+#else
+    const ScopedEnvironmentVariableSetter setHome("HOME", fakeHome.u8string());
+#endif
+    const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
+    const ScopedEnvironmentVariableSetter clearStoreUrl("HIPDNN_CACHE_STORE_URL", "");
+    const ScopedEnvironmentVariableSetter clearCacheDir("HIPDNN_CACHE_DIR", "");
+    const ScopedEnvironmentVariableSetter clearMaxSize("HIPDNN_CACHE_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearMaxEntries("HIPDNN_CACHE_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearNamespaces("HIPDNN_CACHE_NAMESPACES", "");
+    const ScopedEnvironmentVariableSetter clearExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
+    const ScopedEnvironmentVariableSetter clearSharedL1("HIPDNN_CACHE_SHARED_L1", "");
+    const ScopedEnvironmentVariableSetter clearSalt("HIPDNN_CACHE_SALT", "");
+
+    // Disabling persistence succeeds even when storeUrl still names an unloaded plugin scheme.
+    hipdnn_frontend::CacheConfig disabledCfg;
+    disabledCfg.persistenceDisabled = true;
+    disabledCfg.storeUrl = "nosuchscheme://bucket";
+    ASSERT_TRUE(hipdnn_frontend::setCacheConfig(disabledCfg).is_good());
+    const auto [disabledEff, disabledErr] = hipdnn_frontend::getCacheConfig();
+    ASSERT_TRUE(disabledErr.is_good()) << disabledErr.get_message();
+    EXPECT_TRUE(disabledEff.persistenceDisabled);
+    EXPECT_TRUE(disabledEff.activeScheme.empty());
+
+    // Leading '~' in programmatic storeUrl expands against HOME/USERPROFILE.
+    hipdnn_frontend::CacheConfig tildeCfg;
+    tildeCfg.storeUrl = "~/expanded_cache";
+    ASSERT_TRUE(hipdnn_frontend::setCacheConfig(tildeCfg).is_good());
+    const auto [tildeEff, tildeErr] = hipdnn_frontend::getCacheConfig();
+    ASSERT_TRUE(tildeErr.is_good()) << tildeErr.get_message();
+    EXPECT_EQ(tildeEff.activeScheme, "file");
+    EXPECT_EQ(tildeEff.storeUrl.find("file://~"), std::string::npos) << tildeEff.storeUrl;
+    EXPECT_NE(tildeEff.storeUrl.find("expanded_cache"), std::string::npos) << tildeEff.storeUrl;
+
+    // Whitespace-padded HIPDNN_CACHE_STORE_URL is trimmed rather than dropping persistence.
+    const ScopedEnvironmentVariableSetter setPaddedUrl(
+        "HIPDNN_CACHE_STORE_URL", "  file://" + paddedEnvDir.u8string() + "  ");
+    const auto [paddedEff, paddedErr] = hipdnn_frontend::getCacheConfig();
+    ASSERT_TRUE(paddedErr.is_good()) << paddedErr.get_message();
+    EXPECT_TRUE(paddedEff.overriddenByEnv);
+    EXPECT_EQ(paddedEff.activeScheme, "file");
+    EXPECT_NE(paddedEff.storeUrl.find("padded_env"), std::string::npos) << paddedEff.storeUrl;
 }
 
 TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheConfigUntilDestroyed)

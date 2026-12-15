@@ -41,12 +41,13 @@ bool startsWith(std::string_view text, std::string_view prefix) noexcept
 
 bool isDebugOrSaveTempsToken(std::string_view token) noexcept
 {
-    if(token == "-g" || token == "-g1" || token == "-g2" || token == "-g3"
-       || token == "--gpu-debug")
+    if(token == "-g" || token == "-g1" || token == "-g2" || token == "-g3" || token == "--gpu-debug"
+       || token == "-fdebug-info-for-profiling" || token == "--gpu-rdc" || token == "-fgpu-rdc")
     {
         return true;
     }
-    if(token == "-g0" || token == "-gno-record-gcc-switches")
+    if(token == "-g0" || token == "-gno-record-gcc-switches" || token == "-fno-gpu-rdc"
+       || token == "-fno-debug-info-for-profiling")
     {
         return false;
     }
