@@ -411,10 +411,13 @@ At these measured configurations only:
 
 - `qk_lookahead` is faster than the gfx942_dense default on all 12 shapes.
 - It is faster than AITER RTNE, the equal-rounding comparison, on all 12 shapes.
-- It is faster than AITER RTNA on all 12 shapes; the smallest margin is at B=16,
-  S=8192, Hkv=8 (1.010×, +1.0%).
-- The margin over AITER RTNA is largest at S=1024 (+37.3% and +41.0%) and smallest
-  at the three B=16 shapes (+1.0% to +4.2%).
+- It is faster than AITER RTNA on all 12 measured shapes, with total `B × S`
+  work as the sensitive axis: the margin narrows from +37.3% / +41.0%
+  (1.373×–1.410×) at `B=1, S=1024` down to a 1.010× (+1.0%) floor at `B=16,
+  S=8192, Hkv=8` (+1.0% to +4.2% across the three `B=16` shapes).
+- Larger `B × S` shapes beyond `B=16, S=8192` (for example `B=16, S=16384` or
+  higher batch counts) were not measured, so advantage over AITER RTNA outside
+  the measured range is not established.
 
 ### Correctness
 
