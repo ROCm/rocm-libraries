@@ -25,6 +25,16 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_reduce.hpp"
 
+namespace rpp {
+
+// U8/I8 rows take byte minimums.
+template <typename Out, typename T>
+struct HostReduceSchedule<MinReduce<Out>, T> : HostReduceDefaultSchedule {
+    static constexpr bool kByteRows = sizeof(T) == 1;
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus tensor_min_host(T* srcPtr, RpptDescPtr srcDescPtr, T* minArr, RpptROIPtr roiTensorPtrSrc,
                           RpptRoiType roiType, rpp::Handle& handle) {

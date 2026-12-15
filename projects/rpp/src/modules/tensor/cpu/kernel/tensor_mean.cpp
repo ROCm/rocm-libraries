@@ -25,6 +25,16 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_reduce.hpp"
 
+namespace rpp {
+
+// U8/I8 rows sum with byte SADs.
+template <typename T>
+struct HostReduceSchedule<MeanReduce, T> : HostReduceDefaultSchedule {
+    static constexpr bool kByteRows = sizeof(T) == 1;
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus tensor_mean_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle) {
