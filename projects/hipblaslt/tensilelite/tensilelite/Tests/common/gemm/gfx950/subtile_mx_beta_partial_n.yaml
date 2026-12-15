@@ -25,7 +25,6 @@ GlobalParameters:
   DataInitTypeMXSB: 3
   MXScaleFormat: 1
   BoundsCheck: 3
-  CpuThreads: 1
   RotatingBufferSize: 0
 
 BenchmarkProblems:
