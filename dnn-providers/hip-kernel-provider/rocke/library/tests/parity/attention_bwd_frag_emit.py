@@ -422,6 +422,35 @@ CONFIGS = (
 )
 
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr.
+_EXPECTED_REJECTIONS = {
+    65: r"gfx942 has no ds_read_tr16_b64",
+    66: r"warp grid \(4, 2\) is not one of \(1, W\), \(W, 1\), \(2, W/2\)",
+    67: r"no native 16x16x32 bf16 atom on gfx942 \(available K: \[16\]\)",
+    68: r"gfx1151 has no AGPRs; the asm MFMA route is MFMA-only",
+    69: r"pinned AGPRs a\[250:313\] outside a0\.\.a255",
+    70: r"K slice 16 must be a positive multiple of the atom K 32 that divides K=128",
+    71: (
+        r"asm_tail_nop / asm_cluster / asm_agpr_base / asm_lead_wait need "
+        r"route='agpr_asm'"
+    ),
+    72: r"s_nop count 16 outside \[0, 15\]",
+    73: (
+        r"wave 0: producer columns \(0, 16\) differ from consumer rows \(0, 32\) "
+        r"\(grids \(1, 4\) -> \(2, 2\)\)"
+    ),
+    74: r"an XOR view takes no run-time shift \(ring slots\)",
+    75: r"DMA slab rows must be whole 16-byte chunks",
+    76: r"transpose-read column origin 2 is not a multiple of 4",
+    77: r"backward operand dtype must be fp16 or bf16, got 'fp32'",
+    78: r"the tr16 reader reads K-outer tiles only",
+    79: r"K step operands do not match the block geometry",
+    80: r"lead wait states 17 outside \[0, 16\]",
+    81: r"slice 2 outside the 2 slices of K=64",
+}
+
+
 _RT = "rt"
 _ELEM = {"fp16": F16, "f16": F16, "bf16": BF16}
 

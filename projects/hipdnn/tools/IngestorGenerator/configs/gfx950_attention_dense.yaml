@@ -191,6 +191,8 @@ reduction:
       - {name: pv_loop_order, unset_resolves_by: resolved_pv_loop_order}
       - {name: causal_diag_split}
       - {name: o_store_width}
+      - {name: scalar_dma_offset}
+      - {name: scalar_mask_key}
     ignored: []
   aot_budget_per_arch: 1000
 packs:

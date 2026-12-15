@@ -50,7 +50,6 @@ directly, or from a torch-like tensor with :meth:`TensorMeta.of`).
 
 from __future__ import annotations
 
-import os
 import struct
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
@@ -417,9 +416,15 @@ def check_attn_dense_bwd_tensors(
 
 
 def _build_dense(spec, *, arch):
-    """The dense family's main kernel (per-arch builder, imported lazily)."""
+    """The dense family's main kernel (per-arch builder, imported lazily).
+
+    Raises ``ValueError`` for a target outside the dense family's, before the
+    import that would otherwise fail with ``ModuleNotFoundError``."""
     import importlib
 
+    from kernels.common.attention_dense_bwd_spec import check_dense_bwd_arch
+
+    check_dense_bwd_arch(arch)
     mod = importlib.import_module(f"kernels.{arch}.attention_dense_bwd")
     return mod.build_attention_dense_bwd(spec, arch=arch)
 
@@ -463,22 +468,16 @@ _PROCESS_CACHE: dict = {}
 
 
 def _flavor() -> str:
-    flavor = os.environ.get("ROCKE_LLVM_FLAVOR")
-    if flavor:
-        return flavor
-    from rocke.core.lower_llvm import _detect_llvm_flavor
+    from kernels.common.attention_bwd_cache import compile_flavor
 
-    return _detect_llvm_flavor()
+    return compile_flavor()
 
 
 def _comgr_version() -> str:
-    try:
-        from rocke.runtime.comgr import resolved_lib_rocm_version
+    """The loaded compiler's llvm-project commit, for the in-process key."""
+    from kernels.common.attention_bwd_cache import compiler_commit
 
-        v = resolved_lib_rocm_version()
-    except Exception:  # noqa: BLE001 - recorded as unknown in the cache key
-        v = None
-    return "unknown" if v is None else f"{v[0]}.{v[1]}"
+    return compiler_commit()
 
 
 def _code_object(step, plan, disk):

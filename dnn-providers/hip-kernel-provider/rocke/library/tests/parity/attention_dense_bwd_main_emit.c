@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "parity_stdio.h"
 #include "rocke/instance_attention_bwd.h"
 #include "rocke/instance_attention_bwd_aux.h"
 #include "rocke/instance_attention_dense_bwd_spec.h"
@@ -817,6 +818,7 @@ static int build_config(int idx,
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

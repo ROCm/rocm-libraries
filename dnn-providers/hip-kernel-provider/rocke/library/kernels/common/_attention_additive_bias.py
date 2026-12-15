@@ -8,9 +8,9 @@ The fp32 bias is read at element
 a stride of 0 broadcasts that dimension), where ``q_head`` is the query head.
 It is added to the log2-domain score: after any softcap in the tiled kernels
 (``softcap(QK * scale) + bias``), before the mask in the dense kernel. The
-tiled 2D and 3D builders are mirrored by
-instance_attention_additive_bias_internal.h in the C++ engine; the dense
-builders are Python only, and the C++ lowerer lowers the IR they emit.
+device side used by the tiled 2D and 3D builders and the gfx950 dense builder is
+mirrored by instance_attention_additive_bias_internal.h in the C++ engine; the
+gfx942 dense builder is Python only, and the C++ lowerer lowers the IR it emits.
 
 Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 :func:`additive_bias_row` computes a query row's base index once, and
@@ -290,15 +290,20 @@ def add_additive_bias(
     )
 
 
-def check_additive_bias_tensor(bias: Any, device: Any | None) -> None:
+def check_additive_bias_tensor(bias: Any, device: int | None) -> None:
     """Raise ``ValueError`` unless ``bias`` is fp32 and on ``device``, the launch's
-    Q device (``None`` skips the device check: host-only tests have no Q)."""
-    if str(bias.dtype) != "torch.float32":
-        raise ValueError(f"additive_bias must be float32, got {bias.dtype}")
-    if device is not None and bias.device != device:
+    Q device as :func:`rocke.runtime.device_array.array_info` reports it (``None``
+    skips the device check: host-only tests have no Q). ``bias`` is anything
+    ``array_info`` describes."""
+    from rocke.runtime.device_array import array_info
+
+    info = array_info(bias)
+    if info.dtype != "fp32":
+        raise ValueError(f"additive_bias must be float32, got {info.dtype}")
+    if device is not None and info.device != device:
         raise ValueError(
             f"additive_bias must be on the same device as q, got "
-            f"{bias.device} vs {device}"
+            f"{info.device} vs {device}"
         )
 
 
@@ -313,13 +318,13 @@ def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
             "bias addressing (< 2**31, i.e. 8 GiB of f32); broadcast a dimension "
             "(stride 0) or split the launch"
         )
-    avail = bias.untyped_storage().nbytes() // bias.element_size() - int(
-        bias.storage_offset()
-    )
+    from rocke.runtime.device_array import array_info
+
+    avail = array_info(bias).backed_elements
     if max_idx >= avail:
         raise ValueError(
-            f"additive_bias strides reach element {max_idx} but the tensor only "
-            f"backs {avail} elements from its storage offset"
+            f"additive_bias strides reach element {max_idx} but the array only "
+            f"backs {avail} elements from its start"
         )
 
 
@@ -344,8 +349,11 @@ def additive_bias_strides(
     ``attention_unified._validate_additive_bias`` instead, through the same two
     checks.
     """
+    from rocke.runtime.device_array import array_info
+
     check_additive_bias_tensor(bias, device)
-    shape = tuple(int(n) for n in bias.shape)
+    info = array_info(bias)
+    shape = info.shape
     if len(shape) != 4:
         raise ValueError(
             f"additive_bias must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}"
@@ -365,15 +373,15 @@ def additive_bias_strides(
         raise ValueError(
             f"additive_bias key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
         )
-    # A single-key axis is never stepped along, so its torch stride is meaningless.
-    if seqlen_kv > 1 and int(bias.stride(3)) != 1:
+    # A single-key axis is never stepped along, so its stride is meaningless.
+    if seqlen_kv > 1 and info.strides[3] != 1:
         raise ValueError(
             "additive_bias must be contiguous along Skv (stride(3) == 1), "
-            f"got strides {tuple(bias.stride())}"
+            f"got strides {info.strides}"
         )
-    strides = tuple(0 if shape[a] == 1 else int(bias.stride(a)) for a in range(3))
-    # Each stride is an i32 kernarg; on a full axis max_idx >= stride (torch strides
-    # are never negative), so the reach check also bounds every stride.
+    strides = tuple(0 if shape[a] == 1 else info.strides[a] for a in range(3))
+    # Each stride is an i32 kernarg; on a full axis max_idx >= stride (array
+    # strides are never negative), so the reach check also bounds every stride.
     max_idx = (
         (batch - 1) * strides[0]
         + (num_query_heads - 1) * strides[1]

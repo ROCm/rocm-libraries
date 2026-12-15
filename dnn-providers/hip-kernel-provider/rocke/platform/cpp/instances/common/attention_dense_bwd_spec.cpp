@@ -237,16 +237,10 @@ Items body_knob_items(const rocke_attn_bwd_spec_t& k, Strs* unknown)
 /* repr() of the body_knobs tuple. */
 std::string knobs_repr(const Items& items)
 {
-    std::string r = "(";
-    for(size_t i = 0; i < items.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(items[i].first) + ", " + items[i].second + ")";
-    }
-    if(items.size() == 1)
-        r += ",";
-    return r + ")";
+    std::vector<std::string> reprs;
+    for(const auto& item : items)
+        reprs.push_back(py_tuple_of_reprs({py_repr(item.first), item.second}));
+    return py_tuple_of_reprs(reprs);
 }
 
 void band_of(const rocke_attn_bwd_dense_spec_t& s, int* left, int* right, bool* br)
@@ -373,7 +367,7 @@ rocke_attn_bwd_spec_t dense_validate(const rocke_attn_bwd_dense_spec_t& spec,
      * rocke_attn_bwd_dense_spec_init, or used without it (a misspelled
      * persist_decode would otherwise build as kv_tile_major). */
     dense_spec_init(spec);
-    dense_check_in("arch", arch.c_str(), DENSE_BWD_ARCHS);
+    check_dense_bwd_arch(arch.c_str());
     if(spec.arch_class != NULL && arch != spec.arch_class)
         throw ckc::ValueError(class_name(spec) + " is a " + spec.arch_class + " spec, not " + arch);
     /* the general main kernel's recorded resource failures are of another
@@ -470,23 +464,13 @@ void dense_check_in(const std::string& name,
     throw ckc::ValueError(name + "=" + py_repr(value) + " not in " + py_tuple(allowed));
 }
 
-std::string salted_kernel_name(const std::string& base,
-                               std::vector<std::pair<std::string, std::string>> salted)
+void check_dense_bwd_arch(const char* arch)
 {
-    std::stable_sort(salted.begin(), salted.end(), [](const auto& a, const auto& b) {
-        return a.first < b.first;
-    });
-    if(salted.empty())
-        return base;
-    std::string r = "[";
-    for(size_t i = 0; i < salted.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(salted[i].first) + ", " + salted[i].second + ")";
-    }
-    r += "]";
-    return base + "_" + sha1_hex(r).substr(0, 10);
+    for(const std::string& a : DENSE_BWD_ARCHS)
+        if(arch != NULL && a == arch)
+            return;
+    throw ckc::ValueError("dense attention backward failed - arch=" + py_repr(arch)
+                          + ", expected one of " + py_tuple(DENSE_BWD_ARCHS));
 }
 
 std::string dense_mask_token(int left, int right, bool bottom_right)
@@ -540,7 +524,7 @@ rocke_attn_bwd_spec_t dense_body_spec(const rocke_attn_bwd_dense_spec_t& s)
 void dense_spec_init(const rocke_attn_bwd_dense_spec_t& s)
 {
     if(s.arch_class != NULL)
-        dense_check_in("arch", s.arch_class, DENSE_BWD_ARCHS);
+        check_dense_bwd_arch(s.arch_class);
     const std::pair<const char*, int> positive[4] = {{"seqlen_q", s.seqlen_q},
                                                      {"seqlen_kv", s.seqlen_kv},
                                                      {"num_query_heads", s.num_query_heads},

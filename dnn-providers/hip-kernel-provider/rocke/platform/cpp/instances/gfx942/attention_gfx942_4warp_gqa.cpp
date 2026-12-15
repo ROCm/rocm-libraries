@@ -387,7 +387,7 @@ static const char* fwg_name(rocke_ir_builder_t* b, const char* prefix, int idx)
     return rocke_arena_strdup(&b->arena, buf);
 }
 
-/* The production paged ABI (_attn_signature), then the unused qq_bias_stride_0
+/* The production paged ABI (_attn_signature), then the unused qq_bias_stride0
  * and the RUNTIME_KERNARG_FIELDS kernargs. Writes C, Q, K, V, BT, KL, CUQ, scale,
  * num_seqs, block_table_stride, num_query_heads, num_kv_heads, sliding_window
  * into out[0..12]. */
@@ -444,7 +444,7 @@ static void fwg_params(rocke_ir_builder_t* b, const rocke_type_t* dtype, rocke_v
     out[9] = rocke_b_param(b, "block_table_stride", rocke_i32(), NULL);
     /* Unused here; declared so every later param sits where the shared 2D
      * launch signature packs it. */
-    rocke_b_param(b, "qq_bias_stride_0", rocke_i32(), NULL);
+    rocke_b_param(b, "qq_bias_stride0", rocke_i32(), NULL);
     out[10] = rocke_b_param(b, "num_query_heads", rocke_i32(), NULL);
     out[11] = rocke_b_param(b, "num_kv_heads", rocke_i32(), NULL);
     out[12] = rocke_b_param(b, "sliding_window", rocke_i32(), NULL);

@@ -16,6 +16,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -261,9 +262,9 @@ namespace
 
     TEST(PersistentExecutionPolicyTest, NonPersistentAssignmentsDoNotActivateSchedulingOrDataParallelArgsV1)
     {
-        for(auto assignment : {WorkAssignment::StaticGrid,
-                               WorkAssignment::DynamicWorkQueue,
-                               WorkAssignment::Hybrid})
+        for(auto assignment : {StreamK::WorkAssignment::StaticGrid,
+                               StreamK::WorkAssignment::DynamicWorkQueue,
+                               StreamK::WorkAssignment::Hybrid})
         {
             ContractionSolution solution;
             solution.sizeMapping.workAssignment = assignment;
@@ -288,6 +289,7 @@ namespace
         ObjectMap     internalArgs;
         ObjectMap     problem;
         ObjectMap     custom;
+        ObjectMap     solutionExtras;
 
 #ifdef TENSILE_YAML
         template <typename T>
@@ -375,6 +377,8 @@ namespace
                                     {"internalArgsSupport", object(internalArgs)},
                                     {"customKernel", object(custom)},
                                     {"problemType", object(problem)}};
+            for(const auto& [key, value] : solutionExtras)
+                fields[key] = value;
             ObjectMap        library{{"solutions", object(std::vector<ObjectMap>{fields})},
                                      {"library",
                                       object(ObjectMap{{"type", object(std::string("Single"))},
@@ -748,6 +752,24 @@ namespace
         }
     }
 
+    // Prebuilt metadata written before SolutionUID existed has no solutionUid key.
+    TEST_F(PersistentExecutionPolicySerializationTest, MissingSolutionUidDefaultsToZero)
+    {
+        canonical(policies[0]);
+        EXPECT_EQ(readSolution()->solutionUid, 0u);
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, SolutionUidKeepsFullWidth)
+    {
+        canonical(policies[0]);
+        for(uint64_t uid : {uint64_t{1}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()})
+        {
+            SCOPED_TRACE(uid);
+            solutionExtras["solutionUid"] = object(uid);
+            EXPECT_EQ(readSolution()->solutionUid, uid);
+        }
+    }
+
     TEST_F(PersistentExecutionPolicySerializationTest, OccupancyProbeRoundTrips)
     {
         canonical(policies[4]);
@@ -838,6 +860,31 @@ namespace
             invalid.args.push_back({CustomArgType::address, CustomArgSemantic::Synchronizer});
             custom = output(invalid);
             EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, DynamicCapabilitiesRoundTripAndDefaultToFalse)
+    {
+        using Support = ContractionSolution::InternalArgsSupport;
+        struct Capability
+        {
+            char const* key;
+            bool Support::* member;
+        };
+        for(auto const& c : {Capability{"arrivalFixup", &Support::arrivalFixup},
+                             Capability{"dynamicUnevenParts", &Support::dynamicUnevenParts}})
+        {
+            SCOPED_TRACE(c.key);
+            canonical(policies[4]);
+            internalArgs[c.key] = object(true);
+            auto loaded         = readSolution();
+            EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
+            internalArgs = output(loaded->internalArgsSupport);
+            EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
+
+            // Older logic files omit the field: off.
+            internalArgs.erase(c.key);
+            EXPECT_FALSE(readSolution()->internalArgsSupport.*c.member);
         }
     }
 

@@ -11,95 +11,97 @@ not a tile multiple, the last tile covers keys and rows past the sequence.
 
 Q: the rows past the sequence are never stored, but their loads must stay inside Q. An over-read
 only faults when it leaves Q's allocation and the pages behind it are unmapped. That is only
-reliable if Q is the first allocation of a fresh process and ends exactly at its segment's end, so
-every case runs in its own spawned process (``_paged_kv_tail.spawn_results``), which also keeps a
-fault from poisoning the other cases' HIP context. A one-token decode sequence reads 127 Q rows past
-its token without the Q clamp.
+reliable if Q is the first allocation of a fresh process and ends exactly at its allocation's end,
+so every case runs in its own spawned process (``_paged_kv_tail.spawn_results``), which also keeps
+a fault from poisoning the other cases' HIP context. A one-token decode sequence reads 127 Q rows
+past its token without the Q clamp.
 
 K/V: each sequence is surrounded with hostile cache data (``_paged_kv_tail.poison``): its
 block-table entries past its own blocks point to a block far outside the cache ("far", the
 default: a read faults) or to a NaN block, with NaN in its last block's unused slots ("nan").
-Output is checked against an fp32 reference. The structural CPU twins are
-``TestLeanBodyBoundsReads`` and ``TestD128BodyBoundsReads`` in
-``test_d256_gfx942_fast_routing.py``.
+Output is checked against an FP64 numpy paged reference; the launches run on ``rocke.runtime``
+device arrays. The structural CPU twins are ``TestLeanBodyBoundsReads`` and
+``TestD128BodyBoundsReads`` in ``test_d256_gfx942_fast_routing.py``.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
-import os
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from kernels.common import attention_unified as au
+from rocke.runtime.device_array import DeviceArray
+from rocke.runtime.hip_module import get_device_num_cus
+from rocke.tests.gpu import current_device_arch_in
 
-from _gpu_gate import requires_gpu
-from _paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
+from ._attention_paged_reference import (
+    decode_half,
+    encode_half,
+    paged_attention_reference,
+    round_to_half,
+)
+from ._attention_tiled_launch import launch_unified
+from ._paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
 
 pytestmark = pytest.mark.gpu
 
 _4WARP_SPEC = "gfx942_u2d_gfx942_4warp_nw1_mw32_t64_llvm"
 
-
-requires_gfx942_gpu = requires_gpu("gfx942")
-
-# Seen by the process that imports this module: in a case's process, ``results``' allocator
-# settings must already be there, since importing a module can initialize the GPU.
-_ALLOC_CONF_AT_IMPORT = os.environ.get("PYTORCH_HIP_ALLOC_CONF")
+# Q's allocation: its own, at least 12 MiB, rounded up to 2 MiB, so it ends on an allocation
+# boundary with no other allocation of this process right behind it.
+_TAIL_MIN_BYTES = 12 << 20
+_TAIL_ALIGN_BYTES = 2 << 20
 
 
-def _tail_buffer(numel, dtype):
-    """Empty tensor of ``numel`` elements at the end of its own allocation (>= 10 MiB gets its own
-    segment, rounded up to 2 MiB). Allocate it before anything else."""
-    import torch
-
-    esize = torch.empty((), dtype=dtype).element_size()
-    seg = max(12 << 20, (numel * esize + (2 << 20) - 1) // (2 << 20) * (2 << 20))
-    buf = torch.empty(seg // esize, dtype=dtype, device="cuda")
-    return buf[buf.numel() - numel :]
+def _tail_array(values, dtype: str) -> DeviceArray:
+    """``values`` (float32, exact in ``dtype``) as a device array at the very end of its own
+    allocation. Allocate it before anything else in the process."""
+    host = encode_half(values, dtype)
+    span = (
+        -(-max(_TAIL_MIN_BYTES, host.nbytes) // _TAIL_ALIGN_BYTES) * _TAIL_ALIGN_BYTES
+    )
+    buffer = np.zeros(span // host.itemsize, host.dtype)
+    buffer[buffer.size - host.size :] = host.reshape(-1)
+    return DeviceArray(buffer, dtype).view(host.shape, offset=buffer.size - host.size)
 
 
 def _paged_inputs(c):
-    """Random Q (at the end of its allocation) and K/V, each sequence's own blocks in a poisoned
-    block table, sequence lengths, and a NaN-filled output."""
-    import torch
-
-    tdt = {"bf16": torch.bfloat16, "fp16": torch.float16}[c["dt"]]
-    seqs, hq, hkv, d, bs = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"]
+    """Q at the end of its allocation (made first), random K/V (float32 values exact in the
+    dtype), each sequence's own blocks in a poisoned block table, and the sequence lengths.
+    """
+    seqs, hq, hkv, d, bs, dt = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"], c["dt"]
+    rng = np.random.default_rng(c["seed"])
     total_q = sum(s for s, _ in seqs)
-    q = _tail_buffer(total_q * hq * d, tdt).view(total_q, hq, d)
-    torch.manual_seed(c["seed"])  # also seeds own_blocks' permutation
-    q.copy_(torch.randn(total_q, hq, d, device="cuda", dtype=tdt))
+    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
+    q_device = _tail_array(q, dt)
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
     nblocks = sum(pages) + 3
-    kc = torch.randn(nblocks, bs, hkv, d, device="cuda", dtype=tdt)
-    vc = torch.randn(nblocks, bs, hkv, d, device="cuda", dtype=tdt)
-    bt = own_blocks(kv_lens, bs, nblocks)
-    bt = poison(kc, vc, bt, kv_lens, bs, c["poison"])
-    cu = torch.tensor(
-        [0] + [s for s, _ in seqs], dtype=torch.int32, device="cuda"
-    ).cumsum(0, dtype=torch.int32)
-    kl = torch.tensor(kv_lens, dtype=torch.int32, device="cuda")
+    kc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
+    vc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
+    bt = own_blocks(kv_lens, bs, nblocks, rng)
+    k_store, v_store = encode_half(kc, dt), encode_half(vc, dt)
+    poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
     return SimpleNamespace(
         q=q,
+        q_device=q_device,
         k=kc,
         v=vc,
+        k_device=DeviceArray(k_store, dt),
+        v_device=DeviceArray(v_store, dt),
         bt=bt,
-        cu=cu,
-        kl=kl,
+        bt_device=DeviceArray(poisoned),
         pages=pages,
         nblocks=nblocks,
-        out=torch.full_like(q, float("nan")),
+        dtype=dt,
     )
 
 
-def _launch_production(x, seqs, hq, hkv, d, bs, dt, window):
-    """Launch through the production route; return the name of the kernel that ran (the case runs
-    in a fresh process, so the kernel caches hold only what it launched)."""
-    import torch
-
-    problem = au.UnifiedAttentionProblem(
+def _problem(x, seqs, hq, hkv, d, bs, window):
+    return au.UnifiedAttentionProblem(
         total_q=sum(s for s, _ in seqs),
         num_seqs=len(seqs),
         num_query_heads=hq,
@@ -108,37 +110,41 @@ def _launch_production(x, seqs, hq, hkv, d, bs, dt, window):
         block_size=bs,
         max_seqlen_q=max(s for s, _ in seqs),
         max_seqlen_k=max(k for _, k in seqs),
-        dtype=dt,
+        dtype=x.dtype,
         sliding_window=window,
-        num_cus=torch.cuda.get_device_properties(0).multi_processor_count,
+        num_cus=get_device_num_cus(),
         num_kv_blocks=x.nblocks,
     )
+
+
+def _launch_production(x, seqs, hq, hkv, d, bs, window):
+    """Launch through the production route; return O and the name of the kernel that ran (the
+    case runs in a fresh process, so the kernel caches hold only what it launched)."""
+    problem = _problem(x, seqs, hq, hkv, d, bs, window)
     assert (
         au._gfx942_4warp_route(problem, "gfx942") is not None
     ), "case must exercise a 4-warp body"
-    au.run_unified_attention_torch(
-        problem=problem,
-        q=x.q,
-        k=x.k,
-        v=x.v,
-        out=x.out,
-        cu_seqlens_q=x.cu,
-        seqused_k=x.kl,
-        softmax_scale=1.0 / math.sqrt(d),
-        block_table=x.bt,
-        softcap=0.0,
+    out = launch_unified(
+        problem,
+        x.q_device,
+        x.k_device,
+        x.v_device,
+        x.bt_device,
+        1.0 / math.sqrt(d),
+        q_lens=[s for s, _ in seqs],
+        kv_lens=[k for _, k in seqs],
         backend="auto",
     )
     names = {name for _, name in au._ATTN_TILED_CACHE.values()}
     assert (
         len(names) == 1 and not au._ATTN_3D_TILED_CACHE
     ), f"2D {names}, 3D {au._ATTN_3D_TILED_CACHE}"
-    return names.pop()
+    return out, names.pop()
 
 
-def _launch_pinned(x, seqs, hq, hkv, d, bs, dt, window):
+def _launch_pinned(x, seqs, hq, hkv, d, bs, window):
     """Launch the 4-warp tuning spec through the dispatcher (the only way to reach
-    a 4-warp body on decode); return the kernel name it builds."""
+    a 4-warp body on decode); return O and the kernel name it builds."""
     from dispatch.attention import AttentionRequest, dispatch_attention
 
     assert len({s for s, _ in seqs}) == 1, "pinned cases use one query length"
@@ -154,72 +160,62 @@ def _launch_pinned(x, seqs, hq, hkv, d, bs, dt, window):
             arch="gfx942",
             mask_type=2,
             sliding_window=window,
-            dtype=dt,
+            dtype=x.dtype,
             kv_block_size=bs,
             algorithm="unified_tuning",
             spec_id=_4WARP_SPEC,
         )
     )
+    out = DeviceArray(encode_half(np.full(x.q.shape, np.nan), x.dtype), x.dtype)
     tensors = {
-        "q": x.q,
-        "out": x.out,
-        "k": x.k,
-        "v": x.v,
-        "cu_seqlens_q": x.cu,
-        "seqused_k": x.kl,
-        "block_table": x.bt,
+        "q": x.q_device,
+        "out": out,
+        "k": x.k_device,
+        "v": x.v_device,
+        "cu_seqlens_q": DeviceArray(
+            np.array([0, *itertools.accumulate(s for s, _ in seqs)], np.int32)
+        ),
+        "seqused_k": DeviceArray(np.array([k for _, k in seqs], np.int32)),
+        "block_table": x.bt_device,
     }
     result.bind_torch(tensors).launch()
-    return result.build().name
+    return decode_half(out.values(), x.dtype), result.build().name
 
 
-def _max_abs_vs_reference(x, seqs, hq, hkv, d, window):
-    """max |out - ref| over all sequences against an fp32 SDPA reference with the
-    bottom-right causal (and sliding-window) mask; asserts the output is finite."""
-    import torch
-    import torch.nn.functional as F
-
-    rep = hq // hkv
-    st = 0
+def _max_abs_vs_reference(out, x, seqs, d, window):
+    """max |out - ref| over all sequences against the FP64 paged reference with
+    the bottom-right causal (and sliding-window) mask, read from each sequence's
+    own blocks; asserts the output is finite."""
     worst = 0.0
-    for i, (sq, skv) in enumerate(seqs):
-        idx = x.bt[i, : x.pages[i]].long()
-        k = x.k[idx].reshape(-1, hkv, d)[:skv].float().permute(1, 0, 2)
-        v = x.v[idx].reshape(-1, hkv, d)[:skv].float().permute(1, 0, 2)
-        k = k.repeat_interleave(rep, 0)
-        v = v.repeat_interleave(rep, 0)
-        qs = x.q[st : st + sq].float().permute(1, 0, 2)
-        ii = torch.arange(sq, device="cuda").view(sq, 1) + (skv - sq)
-        jj = torch.arange(skv, device="cuda").view(1, skv)
-        keep = jj <= ii
-        if window:
-            keep &= ii - jj < window
-        mask = torch.where(keep, 0.0, float("-inf"))
-        ref = F.scaled_dot_product_attention(
-            qs, k, v, attn_mask=mask, scale=1.0 / math.sqrt(d)
-        ).permute(1, 0, 2)
-        o = x.out[st : st + sq].float()
-        assert torch.isfinite(o).all(), f"seq {i}: non-finite output"
-        worst = max(worst, (o - ref).abs().max().item())
-        st += sq
+    starts = itertools.accumulate([0, *(s for s, _ in seqs)])
+    for i, ((sq, skv), st) in enumerate(zip(seqs, starts)):
+        ref = paged_attention_reference(
+            x.q[st : st + sq],
+            x.k,
+            x.v,
+            skv,
+            x.bt[i, : x.pages[i]],
+            1.0 / math.sqrt(d),
+            sliding_window=window,
+        )
+        o = out[st : st + sq]
+        assert np.isfinite(o).all(), f"seq {i}: non-finite output"
+        worst = max(worst, float(np.abs(o - ref).max()))
     return worst
 
 
 def _run(c):
-    """Launch one case (in its own process); return (max_abs vs the fp32 reference, kernel name,
-    allocator settings at import)."""
-    import torch
-
+    """Launch one case (in its own process); return (max_abs vs the FP64 reference, kernel
+    name). An out-of-bounds read surfaces as a HIP error in the launch's copy back."""
     x = _paged_inputs(c)
     launch = _launch_pinned if c["pinned"] else _launch_production
     args = (c["seqs"], c["hq"], c["hkv"], c["d"])
-    name = launch(x, *args, c["bs"], c["dt"], c["window"])
-    torch.cuda.synchronize()  # an out-of-bounds read surfaces here as a HIP error
-    return _max_abs_vs_reference(x, *args, c["window"]), name, _ALLOC_CONF_AT_IMPORT
+    out, name = launch(x, *args, c["bs"], c["window"])
+    return _max_abs_vs_reference(out, x, c["seqs"], c["d"], c["window"]), name
 
 
 def _case(id, seqs, hq, hkv, d, bs, suffix, **kw):
-    c = dict(dt="bf16", window=0, pinned=False, poison="far", seed=0)
+    c = {"dt": "bf16", "window": 0, "pinned": False, "poison": "far", "seed": 0}
     c.update(kw, id=id, seqs=seqs, hq=hq, hkv=hkv, d=d, bs=bs, suffix=suffix)
     return c
 
@@ -303,50 +299,62 @@ D128_DECODE_PINNED = [
     _case("b4_kv_far", [(1, 232)] * 4, 16, 2, 128, 16, "_4wgqa", pinned=True),
 ]
 
+# Rough gfx942 CI seconds of the two 64-sequence decode cases; the others take
+# about a second. The CI shards and their workers share these heavy keys
+# (rocke.tests.ctest_shard).
+_DECODE_PINNED_SHARD_COSTS = {"h64_4": 8, "h32_8_w128": 9}
 
-def _without_expandable_segments(conf):
-    # Q's allocation must end at its segment's end; expandable segments (off by default, but the
-    # caller's environment may turn them on) map more memory behind it, and the over-read would
-    # no longer fault.
-    keep = [
-        o
-        for o in (conf or "").split(",")
-        if o and not o.startswith("expandable_segments")
+
+def _decode_pinned_params() -> list:
+    """``D128_DECODE_PINNED`` as parameters, each heavy case with its shard cost.
+    A cost for a case id the list does not have (a renamed case) is refused, so
+    a cost cannot silently drop."""
+    case_ids = {case["id"] for case in D128_DECODE_PINNED}
+    unknown = sorted(set(_DECODE_PINNED_SHARD_COSTS) - case_ids)
+    if unknown:
+        raise ValueError(
+            f"_decode_pinned_params failed - _DECODE_PINNED_SHARD_COSTS ids={unknown}, "
+            "expected ids of D128_DECODE_PINNED"
+        )
+    return [
+        pytest.param(
+            case,
+            id=case["id"],
+            marks=(
+                [pytest.mark.rocke_shard_cost(_DECODE_PINNED_SHARD_COSTS[case["id"]])]
+                if case["id"] in _DECODE_PINNED_SHARD_COSTS
+                else []
+            ),
+        )
+        for case in D128_DECODE_PINNED
     ]
-    return ",".join(keep + ["expandable_segments:False"])
 
 
 @pytest.fixture(scope="module")
 def results(request):
-    """Start each selected case in its own fresh process up front; the tests collect the results."""
-    env = {
-        name: _without_expandable_segments(os.environ.get(name))
-        for name in ("PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF")
-    }
-    yield from spawn_selected(request, _run, env)
+    """Start each selected case in its own fresh process up front, on a gfx942 device; the tests
+    collect the results."""
+    current_device_arch_in(("gfx942",), "the gfx942 4-warp bounds check")
+    yield from spawn_selected(request, _run)
 
 
 def _check(results, case):
-    worst, name, alloc_conf = result(results, case["id"])
-    assert (alloc_conf or "").endswith("expandable_segments:False"), alloc_conf
+    worst, name = result(results, case["id"])
     assert name.endswith(case["suffix"]), name
     assert worst <= TOL
 
 
-@requires_gfx942_gpu
 @pytest.mark.parametrize("case", LEAN, ids=lambda c: c["id"])
 def test_lean_body_reads_in_bounds(case, results):
     _check(results, case)
 
 
-@requires_gfx942_gpu
 @pytest.mark.parametrize("case", D128_SWA, ids=lambda c: c["id"])
 def test_d128_swa_reads_in_bounds(case, results):
     _check(results, case)
 
 
-@requires_gfx942_gpu
-@pytest.mark.parametrize("case", D128_DECODE_PINNED, ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", _decode_pinned_params())
 def test_d128_decode_pinned_reads_in_bounds(case, results):
     _check(results, case)
 

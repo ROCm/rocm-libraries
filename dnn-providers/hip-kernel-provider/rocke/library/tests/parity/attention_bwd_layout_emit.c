@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "parity_stdio.h"
 #include "rocke/arch_target.h"
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.instances.common._attention_bwd_caps.h"
@@ -189,6 +190,9 @@ static std::vector<std::string> configs()
         out.push_back(std::string("plan|") + p[0] + "|" + p[1] + "|" + p[2]);
     out.push_back("abi|0");
     out.push_back("access|0");
+    /* Appended configs: new entries go last so the recorded configs keep their
+     * indices (the native goldens are positional). */
+    out.push_back("writer|3");
     return out;
 }
 
@@ -753,6 +757,22 @@ static Lines dump_writer(int group)
         }
         return lines;
     }
+    if(group == 3)
+    {
+        /* default_xt_writer refuses a thread count or element size it would divide by */
+        const int cases[][4] = {{64, 64, 0, 2}, {64, 64, -64, 2}, {64, 64, 256, 0}};
+        for(const auto& c : cases)
+            attempt(lines,
+                    "default " + I(c[0]) + "," + I(c[1]) + "," + I(c[2]) + ",eb" + I(c[3]),
+                    [&](Err* er) {
+                        rocke_attn_bwd_xt_writer_t w;
+                        if(rocke_attn_bwd_default_xt_writer(&w, c[0], c[1], c[2], c[3], 16, er)
+                           != ROCKE_OK)
+                            return std::string();
+                        return I(w.vec_d);
+                    });
+        return lines;
+    }
     std::vector<int> threads
         = group == 1 ? std::vector<int>{64, 128, 256, 512} : std::vector<int>{32, 96, 1024};
     for(int seq : {16, 32, 64, 128, 192, 256})
@@ -1235,6 +1255,7 @@ static Lines dump(const std::string& config)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll]\n", argv[0]);

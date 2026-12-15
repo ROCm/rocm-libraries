@@ -28,8 +28,7 @@ from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 
 sys.path.insert(0, str(HKP / "descriptor-packaging/tools"))
 import general_bwd_corpus as GC  # noqa: E402
-
-NUM_CUS = {"gfx942": 304, "gfx950": 256}
+from general_bwd_constants import FULL_CUS  # noqa: E402
 
 
 class Stub:
@@ -60,7 +59,7 @@ def tensors(cell):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("arch", choices=sorted(NUM_CUS))
+    ap.add_argument("arch", choices=sorted(FULL_CUS))
     ap.add_argument("out")
     ap.add_argument("--max-elems", type=int, default=1 << 28)
     args = ap.parse_args()
@@ -98,13 +97,13 @@ def main() -> None:
                         continue
                     seen.add(key)
                     req = ra.request_for_cell(cell, tensors(cell), scale=cell.d**-0.5)
-                    req = dataclasses.replace(req, num_cus=NUM_CUS[args.arch])
+                    req = dataclasses.replace(req, num_cus=FULL_CUS[args.arch])
                     code, _detail, plan = H.engine_verdict(req, args.arch)
                     verdicts[code] += 1
                     if plan is None:
                         continue
                     graph = GC.normalize(H.to_hipdnn_graph(req))
-                    back = H.from_hipdnn_graph(graph, num_cus=NUM_CUS[args.arch])
+                    back = H.from_hipdnn_graph(graph, num_cus=FULL_CUS[args.arch])
                     if H.engine_verdict(back, args.arch)[0] != "OK":
                         verdicts["roundtrip_declined"] += 1
                         continue

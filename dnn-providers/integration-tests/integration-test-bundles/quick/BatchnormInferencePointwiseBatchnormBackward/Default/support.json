@@ -96,6 +96,17 @@
             "linux"
           ]
         }
+      },
+      {
+        "cases": [
+          "1_3_14_14_fp16_nchw_rlo0p1_norhi",
+          "1_3_14_14_fp32_nchw_rlo0p1_norhi"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
       }
     ]
   },

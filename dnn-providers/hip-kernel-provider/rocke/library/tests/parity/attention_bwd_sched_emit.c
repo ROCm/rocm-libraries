@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_ring.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_sched.h"
 
@@ -2169,6 +2170,7 @@ static Lines dump(const std::string& kind, const std::string& arch_s, const Fiel
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll]\n", argv[0]);

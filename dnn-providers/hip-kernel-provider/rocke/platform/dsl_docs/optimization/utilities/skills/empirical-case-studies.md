@@ -1,6 +1,6 @@
 # Empirical Case Studies - GPU Kernel Optimization
 
-Real-world empirical data from kernel optimization experiments on AMD MI350X/MI355X (gfx950) hardware.
+Real-world empirical data from kernel optimization experiments on gfx950 hardware.
 
 ## Purpose
 
@@ -119,11 +119,11 @@ else:  # 96KB ≤ LDS < 128KB
 
 ### Architecture-Specific LDS Capacities
 
-| Architecture | GPU | LDS per CU | Notes |
-|--------------|-----|------------|-------|
-| gfx90a | MI210 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx940 | MI300 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx950 | MI350X/MI355X | 160 KB | Abundant LDS - padding swizzle often wins |
+| Architecture | LDS per CU | Notes |
+|--------------|------------|-------|
+| gfx90a | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx940 / gfx942 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx950 | 160 KB | Abundant LDS - padding swizzle often wins |
 
 ### Performance Trade-offs by Architecture
 
@@ -158,9 +158,9 @@ the guidance is not merely "manual hints don't help" — on gfx950 the hints a k
 transcribes from a reference can actively hurt. See **Case Study 7**. Lever:
 `TraitSpec.emit_sched_hints` (default `None` = arch-resolved, hints OFF on gfx950).
 
-### Opcode-Specific Conflict Behavior (gfx950/MI350X)
+### Opcode-Specific Conflict Behavior (gfx950)
 
-From empirical LDS studies on MI350X:
+From empirical LDS studies on gfx950:
 
 **Conflict periods by opcode:**
 - `ds_read_b64`, `ds_read_b128`: **64-dword conflict period**
@@ -178,9 +178,9 @@ From empirical LDS studies on MI350X:
 
 **Critical asymmetry**: Swizzle layouts tuned for reads may not protect the write path. Read and write conflict behavior on the same LDS region can differ and may need separate swizzle strategies.
 
-**For deeper analysis**, see companion documents:
-- **LDS_a.md**: "Four Things to Know About LDS Bank Conflicts on MI350X"
-- **LDS_b.md**: "Empirically Characterizing LDS Bank Conflicts on AMD MI350X"
+**For deeper analysis**, see two out-of-tree articles on gfx950 LDS bank
+conflicts: one on four of their properties, one that characterizes them
+empirically.
 
 ---
 
@@ -302,7 +302,7 @@ neutral/negative on this kernel).
 | compv4 directives removed       | 0.854    | 67.8%    |
 
 Generality: +2.3% fp16, +2.1% bf16 (0.846→0.864), +1.9–2.5% on rectangular shapes.
-Works on the default comgr path (no hipcc).
+Works on the default comgr path (no amdclang++).
 
 ### Why (measured mechanism)
 
@@ -408,13 +408,14 @@ alias information, so the scheduler could not move reads past each other on its 
 
 Emit every QK K operand read before the first QK MFMA (both engines). LLVM then batches the
 reads under one wait in every variant, D64 decode recovers, and D128 and D256 are
-unchanged. Against the staging branch, with the page copies on the shared `PagedKVCopies`
-helper, register use moved for several dispatched specs but occupancy for none: LDS already
-limits the one-warp decode specs to under one wave per SIMD, and the prefill specs to one.
-The largest move is D64 decode at page size 64 on i32, which runs out of VGPRs and spills to
-AGPRs (D64 page size 32 on i32 also grows); several D128 and D256 i64 specs stop spilling.
-Both D64 i32 specs still run faster than on staging. The PR description's resource table
-lists every spec.
+unchanged. Moving the page copies onto the shared `PagedKVCopies` helper moved register use
+for several dispatched specs but occupancy for none: LDS already limits the one-warp decode
+specs to under one wave per SIMD, and the prefill specs to one. The largest move is D64
+decode at page size 64 on i32, which runs out of VGPRs and spills to AGPRs (D64 page size 32
+on i32 also grows); several D128 and D256 i64 specs stop spilling. Both D64 i32 specs still
+run faster than before the per-page copies. To re-measure a spec's registers, spills and
+occupancy, follow the occupancy step of [ISA inspection](isa-inspection-rocke.md) on its
+compiled code object.
 
 ### Lesson
 

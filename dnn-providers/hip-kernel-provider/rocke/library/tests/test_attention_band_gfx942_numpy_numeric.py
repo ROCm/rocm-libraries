@@ -42,10 +42,10 @@ import pytest
 from kernels.common import attention_unified as au
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, sdpa_reference
+from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
 from rocke.tests.arch_marks import arch_specific
 
-from ._attention_device_array import DeviceArray
 
 _ARCH = get_device_arch()
 pytestmark = [
@@ -60,13 +60,6 @@ _GFX942_ONLY = arch_specific(
 )
 # Wild block index after the last block-table row: a read past the row faults.
 _WILD_BLOCK = 100_000_000
-
-
-@pytest.fixture(scope="module")
-def rt():
-    from rocke.runtime.hip_module import Runtime
-
-    return Runtime()
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +225,7 @@ def _paged_inputs(problem, seqs, *, seed=0, wild_tail=False):
     }
 
 
-def _launch_unified(rt, problem, inp, path, *, tuning_spec=None, **features):
+def _launch_unified(problem, inp, path, *, tuning_spec=None, **features):
     """Launch ``problem`` on ``_paged_inputs``; returns the output as fp32.
 
     ``features`` are the launcher's optional score inputs (``softcap``,
@@ -243,32 +236,34 @@ def _launch_unified(rt, problem, inp, path, *, tuning_spec=None, **features):
     seqs = len(kv_lens)
     for name in ("sinks", "alibi_slopes", "qq_bias"):
         if features.get(name) is not None:
-            features[name] = DeviceArray(rt, features[name])
+            features[name] = DeviceArray(features[name])
     features.setdefault("softcap", 0.0)
-    out = DeviceArray(rt, _encode(np.full(inp["q"].shape, np.nan), problem.dtype))
+    out = DeviceArray(
+        _encode(np.full(inp["q"].shape, np.nan), problem.dtype), problem.dtype
+    )
     au.run_unified_attention_torch(
         problem=problem,
-        q=DeviceArray(rt, q_bits),
-        k=DeviceArray(rt, k_bits),
-        v=DeviceArray(rt, v_bits),
+        q=DeviceArray(q_bits, problem.dtype),
+        k=DeviceArray(k_bits, problem.dtype),
+        v=DeviceArray(v_bits, problem.dtype),
         out=out,
         cu_seqlens_q=DeviceArray(
-            rt, np.array([0, *itertools.accumulate(inp["q_lens"])], dtype=np.int32)
+            np.array([0, *itertools.accumulate(inp["q_lens"])], dtype=np.int32)
         ),
-        seqused_k=DeviceArray(rt, np.array(kv_lens, dtype=np.int32)),
+        seqused_k=DeviceArray(np.array(kv_lens, dtype=np.int32)),
         softmax_scale=1.0 / math.sqrt(problem.head_size),
-        block_table=DeviceArray(rt, table, shape=(seqs, table.shape[1])),
+        block_table=DeviceArray(table, shape=(seqs, table.shape[1])),
         backend="tiled" if path == "2d" else "3d",
         tuning_spec=tuning_spec,
         **features,
     )
-    return _decode(out.read(), problem.dtype)
+    return _decode(out.values(), problem.dtype)
 
 
-def _run_unified(rt, problem, seqs, path, *, seed=0, wild_tail=False, tuning_spec=None):
+def _run_unified(problem, seqs, path, *, seed=0, wild_tail=False, tuning_spec=None):
     """Launch ``problem`` on random paged inputs; returns (got, want, empty)."""
     inp = _paged_inputs(problem, seqs, seed=seed, wild_tail=wild_tail)
-    got = _launch_unified(rt, problem, inp, path, tuning_spec=tuning_spec)
+    got = _launch_unified(problem, inp, path, tuning_spec=tuning_spec)
     want, empty = _reference(
         inp["q"],
         inp["k"],
@@ -284,7 +279,7 @@ def _run_unified(rt, problem, seqs, path, *, seed=0, wild_tail=False, tuning_spe
 
 @_GFX942_ONLY
 @pytest.mark.parametrize("seqs,top_left,window,right,dtype,path", _UNIFIED_ROWS)
-def test_unified_band_matches_numpy(rt, seqs, top_left, window, right, dtype, path):
+def test_unified_band_matches_numpy(seqs, top_left, window, right, dtype, path):
     problem = _problem(
         seqs,
         dtype,
@@ -299,12 +294,12 @@ def test_unified_band_matches_numpy(rt, seqs, top_left, window, right, dtype, pa
     )
     ok, why = supports(problem, "gfx942")
     assert ok, f"{path} rejected the band: {why}"
-    got, want, empty = _run_unified(rt, problem, seqs, path)
+    got, want, empty = _run_unified(problem, seqs, path)
     _check(got, want, empty, dtype, f"{path}/{dtype}")
 
 
 @_GFX942_ONLY
-def test_d128_swa_4warp_top_left_reads_only_its_blocks(rt):
+def test_d128_swa_4warp_top_left_reads_only_its_blocks():
     """The 4-warp D128 sliding-window body, top-left. ``kv_len = 100`` is not a
     multiple of its 32-key tile, and ``q_len > kv_len`` rows reach the last tile,
     whose tail keys map to block-table entry 7 of a 7-entry row unless the page
@@ -321,7 +316,7 @@ def test_d128_swa_4warp_top_left_reads_only_its_blocks(rt):
         right_bound=0,
     )
     assert au._d128_gfx942_swa_fast(problem, "gfx942"), "left the 4-warp SWA body"
-    got, want, empty = _run_unified(rt, problem, seqs, "2d", wild_tail=True)
+    got, want, empty = _run_unified(problem, seqs, "2d", wild_tail=True)
     _check(got, want, empty, "fp16", "d128_swa_4warp")
 
 
@@ -346,7 +341,7 @@ _FOUR_WARP_CASES = [
     "seqs,head_size,dtype,window,gate",
     [pytest.param(*c[1:], id=c[0]) for c in _FOUR_WARP_CASES],
 )
-def test_four_warp_top_left_matches_numpy(rt, seqs, head_size, dtype, window, gate):
+def test_four_warp_top_left_matches_numpy(seqs, head_size, dtype, window, gate):
     problem = _problem(
         seqs,
         dtype,
@@ -358,7 +353,7 @@ def test_four_warp_top_left_matches_numpy(rt, seqs, head_size, dtype, window, ga
         right_bound=0,
     )
     assert getattr(au, gate)(problem, "gfx942"), f"left the 4-warp body ({gate})"
-    got, want, empty = _run_unified(rt, problem, seqs, "2d")
+    got, want, empty = _run_unified(problem, seqs, "2d")
     if window:
         assert empty.any(), "case meant to have empty rows has none"
     _check(got, want, empty, dtype, gate)
@@ -445,7 +440,7 @@ _FLASH_CASES = [
     [pytest.param(*c[1:], id=c[0]) for c in _FLASH_CASES],
 )
 def test_flash_prefill_band_matches_numpy(
-    rt, dtype, heads, kv_heads, head_size, window, top_left, right, gate, tags
+    dtype, heads, kv_heads, head_size, window, top_left, right, gate, tags
 ):
     problem = _problem(
         _LONG,
@@ -458,7 +453,7 @@ def test_flash_prefill_band_matches_numpy(
         right_bound=right,
     )
     spec = _assert_route(problem, "2d", gate, (*tags, _mask_tag(top_left, right)))
-    got, want, empty = _run_unified(rt, problem, _LONG, "2d")
+    got, want, empty = _run_unified(problem, _LONG, "2d")
     _check(got, want, empty, dtype, spec.kernel_name())
 
 
@@ -479,7 +474,7 @@ _PHASE_SPLIT_MASKS = {
     "window,top_left,right",
     [pytest.param(*m, id=k) for k, m in _PHASE_SPLIT_MASKS.items()],
 )
-def test_flash_causal_mask_phase_split_matches_numpy(rt, window, top_left, right):
+def test_flash_causal_mask_phase_split_matches_numpy(window, top_left, right):
     from dataclasses import replace
 
     from dispatch.attention.common import AttentionTuningSpec
@@ -509,7 +504,7 @@ def test_flash_causal_mask_phase_split_matches_numpy(rt, window, top_left, right
         tuning_id="band_phase_split",
         kernel_spec=spec,
     )
-    got, want, empty = _run_unified(rt, problem, _LONG, "2d", tuning_spec=pinned)
+    got, want, empty = _run_unified(problem, _LONG, "2d", tuning_spec=pinned)
     _check(got, want, empty, "fp16", spec.kernel_name())
 
 
@@ -540,9 +535,7 @@ _D256_CASES = [
     "seqs,block_size,top_left,right,path,gate,tags",
     [pytest.param(*c[1:], id=c[0]) for c in _D256_CASES],
 )
-def test_d256_band_matches_numpy(
-    rt, seqs, block_size, top_left, right, path, gate, tags
-):
+def test_d256_band_matches_numpy(seqs, block_size, top_left, right, path, gate, tags):
     problem = _problem(
         seqs,
         "bf16",
@@ -552,7 +545,7 @@ def test_d256_band_matches_numpy(
         right_bound=right,
     )
     spec = _assert_route(problem, path, gate, (*tags, _mask_tag(top_left, right)))
-    got, want, empty = _run_unified(rt, problem, seqs, path)
+    got, want, empty = _run_unified(problem, seqs, path)
     _check(got, want, empty, "bf16", spec.kernel_name())
 
 
@@ -711,7 +704,6 @@ _SCORE_CASES = [
     [pytest.param(*c[1:], id=c[0]) for c in _SCORE_CASES],
 )
 def test_score_features_band_matches_numpy(
-    rt,
     seqs,
     dtype,
     heads,
@@ -756,7 +748,7 @@ def test_score_features_band_matches_numpy(
         qq = rng.standard_normal((max(max(q_lens), qq_stride), qq_stride))
         host["qq_bias"] = launch["qq_bias"] = qq.astype(np.float32)
         launch["qq_bias_stride_0"] = qq_stride
-    got = _launch_unified(rt, problem, inp, path, **launch)
+    got = _launch_unified(problem, inp, path, **launch)
     band = dict(top_left=top_left, window=0, right=right)
     args = (inp["q"], inp["k"], inp["v"], q_lens, inp["kv_lens"])
     want, empty = _score_reference(*args, **band, **host)
@@ -1000,7 +992,7 @@ def _dense_request(sq, skv, window, right, top_left, dtype, head_size, emit_lse)
     "sq,skv,window,right,top_left,tags,dtype,head_size,emit_lse,grid", _DENSE_ROWS
 )
 def test_dense_band_matches_numpy(
-    rt, sq, skv, window, right, top_left, tags, dtype, head_size, emit_lse, grid
+    sq, skv, window, right, top_left, tags, dtype, head_size, emit_lse, grid
 ):
     from dispatch.attention import dispatch_attention
     from dispatch.attention.gfx942_dense import ingestor_base_spec
@@ -1022,20 +1014,19 @@ def test_dense_band_matches_numpy(
     q_bits, q = _rounded(rng.standard_normal((b, sq, _DENSE_HQ, D)), dtype)
     k_bits, k = _rounded(rng.standard_normal((b, skv, _DENSE_HKV, D)), dtype)
     v_bits, v = _rounded(rng.standard_normal((b, skv, _DENSE_HKV, D)), dtype)
-    out = DeviceArray(rt, _encode(np.full(q.shape, np.nan), dtype))
+    out = DeviceArray(_encode(np.full(q.shape, np.nan), dtype), dtype)
     lse_host = np.full((b, _DENSE_HQ, sq, 1), np.nan, dtype=np.float32)
-    lse = DeviceArray(rt, lse_host) if emit_lse else None
+    lse = DeviceArray(lse_host) if emit_lse else None
     run_attention_dense_torch(
         spec=spec,
-        q=DeviceArray(rt, q_bits),
-        k=DeviceArray(rt, k_bits),
-        v=DeviceArray(rt, v_bits),
+        q=DeviceArray(q_bits, dtype),
+        k=DeviceArray(k_bits, dtype),
+        v=DeviceArray(v_bits, dtype),
         out=out,
         scale=1.0 / math.sqrt(D),
         lse=lse,
-        workspace_allocator=lambda shape: DeviceArray(rt, np.zeros(shape, np.float32)),
     )
-    got = _decode(out.read(), dtype)
+    got = _decode(out.values(), dtype)
     # The oracle's dense layout is [B, H, S, D]; the kernel's is [B, S, H, D].
     bhsd = (0, 2, 1, 3)
     want, want_lse, empty = _reference(
@@ -1053,7 +1044,7 @@ def test_dense_band_matches_numpy(
     for i in range(b):
         _check(got[i], want[i], empty[i], dtype, f"{spec.kernel_name()} batch {i}")
     if emit_lse:
-        got_lse = lse.read()[..., 0]
+        got_lse = lse.values()[..., 0]
         keyless = np.isneginf(want_lse)
         assert np.array_equal(np.isneginf(got_lse), keyless), "LSE -inf rows differ"
         live = ~keyless

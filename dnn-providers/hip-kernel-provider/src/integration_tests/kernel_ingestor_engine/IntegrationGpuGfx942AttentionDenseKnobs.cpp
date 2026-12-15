@@ -131,19 +131,20 @@ constexpr int64_t NARROW_WINDOW = 256;
 constexpr const char* SAVE_LOAD_CASE = "Shape_WindowTopLeftCrossLength";
 
 /// The same case binding the stats output: its plan saves the stats uid and restores the
-/// 11-argument kernel.
+/// kernel that takes the LSE pointer.
 constexpr const char* SAVE_LOAD_LSE_CASE = "Shape_WindowTopLeftCrossLength_Lse";
 
 /// A persistent case (bt_hkv_minor, GQA 40/8, B 3, W = 480 work items over 304 CTAs) and
-/// its LSE twin: the plan saves the grid and restores the 14- and 15-argument kernels with
-/// the fast-division pairs recomputed.
+/// its LSE twin: the plan saves the grid and restores the persistent kernels, without and
+/// with the LSE pointer, with the fast-division pairs recomputed.
 constexpr const char* SAVE_LOAD_PERSISTENT_CASE = "Persist_Gqa40x8WNotAMultipleOfNp";
 constexpr const char* SAVE_LOAD_PERSISTENT_LSE_CASE = "Persist_Gqa40x8WNotAMultipleOfNp_Lse";
 
 /// Bias cases (B = 2 or 3, Hq > 1 and Sq != Skv so no axis stride can stand for another), and
 /// their LSE twins: a full [B, Hq, Sq, Skv] bias on a GQA graph, and a [B, 1, Sq, Skv] bias
 /// whose head axis broadcasts through a stride of 0 between two nonzero strides. The plan
-/// saves the bias uid and its strides and restores the 14-argument kernel (15 with the LSE).
+/// saves the bias uid and its strides and restores the bias kernel (with the LSE pointer in
+/// the LSE twins).
 constexpr const char* SAVE_LOAD_BIAS_CASE = "Bias_D64_Bf16Causal_Full_CrossLength";
 constexpr const char* SAVE_LOAD_BIAS_LSE_CASE = "Bias_D64_Bf16Causal_Full_CrossLength_Lse";
 constexpr const char* SAVE_LOAD_BROADCAST_BIAS_CASE = "Bias_D128_Fp16NoMask_PerBatch";
@@ -849,41 +850,6 @@ bool carriesKeyAndDefaulted(const hipdnn_plugin_sdk::ingestor::KernelDescriptor&
     return detail::carriesKey(kernel, key) && carriedDefaulted(kernel) == defaulted;
 }
 
-/// The id of the one kernel this engine serves that carries @p key and the DEFAULTED_FIELDS
-/// @p defaulted, as the selection line spells it, or nullopt (with a recorded failure) when
-/// that is not exactly one. detail::onlyServedKernelCarrying with fields a record may omit.
-std::optional<std::string> onlyServedKernelCarryingDefaulted(const detail::MetadataKey& key,
-                                                             const DefaultedValues& defaulted)
-{
-    const auto runtimeDir = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    if(runtimeDir.empty())
-    {
-        ADD_FAILURE() << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set, so there are no production "
-                         "descriptors to read the expected kernel id from";
-        return std::nullopt;
-    }
-
-    std::vector<std::string> ids;
-    detail::forEachServedKernel(
-        ENGINE,
-        [&key, &defaulted, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-            if(carriesKeyAndDefaulted(kernel, key, defaulted))
-            {
-                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
-            }
-        });
-
-    if(ids.size() != 1)
-    {
-        ADD_FAILURE() << ids.size() << " " << ENGINE.name << " kernel(s) for " << ENGINE.arch
-                      << " carry " << detail::describeKey(key) << " and "
-                      << describeDefaulted(defaulted) << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
-                      << runtimeDir << "'; exactly one must";
-        return std::nullopt;
-    }
-    return ids.front();
-}
-
 /// The id of the one kernel this engine's gfx942 packs carry for @p shape's semantic fields
 /// (its bias and band included), @p tile, @p grid and, when given, @p levers, as the selection line
 /// spells it, or nullopt (with a recorded failure) when that is not exactly one. A bias cell
@@ -922,7 +888,13 @@ std::optional<std::string> expectedKernelId(const GraphShape& shape,
                        {"use_exp2_fast", levers->useExp2Fast},
                    });
     }
-    return onlyServedKernelCarryingDefaulted(key, catalogDefaulted(shape));
+    const DefaultedValues defaulted = catalogDefaulted(shape);
+    return detail::onlyServedKernelMatching(
+        ENGINE,
+        [&key, &defaulted](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            return carriesKeyAndDefaulted(kernel, key, defaulted);
+        },
+        detail::describeKey(key) + " and " + describeDefaulted(defaulted));
 }
 
 /// The metadata fields a kernel serving @p shape must carry, whatever its tile, grid and levers.
@@ -1600,8 +1572,8 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresPlanOnlyInAFreshHandl
     roundTripInAFreshHandle(SaveForm::PLAN_ONLY, SAVE_LOAD_CASE);
 }
 
-// The saved stats uid selects the 11-argument kernel on load, and the loaded plan writes the
-// LSE to the same output.
+// The saved stats uid selects the kernel that takes the LSE pointer on load, and the loaded
+// plan writes the LSE to the same output.
 TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAnLseGraphAndPlanInAFreshHandle)
 {
     roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, SAVE_LOAD_LSE_CASE);
@@ -1630,8 +1602,8 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAPersistentLsePlanInA
     roundTripInAFreshHandle(SaveForm::PLAN_ONLY, SAVE_LOAD_PERSISTENT_LSE_CASE);
 }
 
-// A bias plan saves the bias uid and its strides, and restores the 14-argument kernel (the
-// bias pointer and its batch, head and query strides after the plain arguments): a loaded
+// A bias plan saves the bias uid and its strides, and restores the bias kernel (the bias
+// pointer and its batch, head and query strides before the launch-time strides): a loaded
 // plan that dropped the bias, or read the stride of another axis, fails the comparison.
 TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresABiasGraphAndPlanInAFreshHandle)
 {
@@ -1643,8 +1615,8 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresABiasPlanOnlyInAFresh
     roundTripInAFreshHandle(SaveForm::PLAN_ONLY, SAVE_LOAD_BIAS_CASE);
 }
 
-// The bias and the stats output together: the plan saves both uids and restores the
-// 15-argument kernel.
+// The bias and the stats output together: the plan saves both uids and restores the bias
+// kernel that takes the LSE pointer.
 TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresABiasLsePlanInAFreshHandle)
 {
     roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, SAVE_LOAD_BIAS_LSE_CASE);

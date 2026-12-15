@@ -8,14 +8,16 @@ inputs -- covering the selectors and gate predicates that route a problem
 into the correct kernel variant.  No GPU, no subprocess, no rocke_engine .so
 required.
 
-Primary motivation: an earlier change altered routing without a test, by
-removing the bias-exclusion guard from Python ``_enable_combo_2d``. These tests
-encode the expected routing decisions so that kind of change is caught
-immediately on any developer machine.
+These tests encode the expected routing decisions so a selector change that
+moves a cohort onto another kernel is caught on any developer machine. The C++
+twin (``attention_unified_selectors.cpp``) must make the same decisions;
+``test_selector_cpp_parity.py`` and ``test_attention_selector_cpp_parity.py``
+compare the two engines through the ``rocke_engine`` binding on grids that
+include the biased combo cohort below.
 
-Bias admission is deliberate: biased combo-geometry problems ride the transposed
-combo path (without the mask-once / mask-limit sub-flags), and the C++ selectors
-in attention_unified_selectors.cpp now do the same.
+Biased combo geometry (ALiBi, QQ bias or softcap) rides the combo: the transposed
+softmax body applies the bias per score. Only the no-window VALU sub-flags that
+cannot fold it (mask-once, mask-limit) turn off.
 """
 
 from __future__ import annotations
@@ -135,7 +137,7 @@ def _combo_prob(**overrides) -> UnifiedAttentionProblem:
 class TestEnableCombo2d(unittest.TestCase):
     """_enable_combo_2d fires for the gfx950 d64/b32/GQA-8/S>256 cohort: bf16
     (sinks or not), or fp16 only when use_sinks (the fp16 widening was measured
-    on sink prefill)."""
+    on sink prefill). ALiBi, QQ bias and softcap ride the combo."""
 
     def _gate(self, problem: UnifiedAttentionProblem, arch: str = "gfx950") -> bool:
         with _patch_arch(arch):
@@ -144,13 +146,13 @@ class TestEnableCombo2d(unittest.TestCase):
     def test_canonical_combo_fires(self):
         self.assertTrue(self._gate(_combo_prob()))
 
-    def test_qq_bias_admits_combo(self):
+    def test_qq_bias_keeps_combo(self):
         self.assertTrue(self._gate(_combo_prob(use_qq_bias=True)))
 
-    def test_alibi_admits_combo(self):
+    def test_alibi_keeps_combo(self):
         self.assertTrue(self._gate(_combo_prob(use_alibi=True)))
 
-    def test_softcap_admits_combo(self):
+    def test_softcap_keeps_combo(self):
         self.assertTrue(self._gate(_combo_prob(softcap=50.0)))
 
     def test_fp16_no_sinks_blocks_combo(self):
@@ -194,25 +196,28 @@ class TestCombo2dRouting(unittest.TestCase):
         self.assertTrue(s["use_transposed_half_local_pv"])
         self.assertTrue(s["use_transposed_scalar_state"])
 
-    def test_qq_bias_combo_gets_fast_paged_kv(self):
-        """Bias keeps the combo stack, including the fast paged-KV descriptor,
-        but drops the mask-once / mask-limit sub-flags."""
-        s = _spec(_combo_prob(use_qq_bias=True))
-        self.assertTrue(s["use_fast_paged_kv_desc"])
+    def _assert_biased_combo(self, problem: UnifiedAttentionProblem):
+        """The transposed stack and the fast paged-KV descriptor stay on; the
+        mask sub-flags, which cannot fold a per-score bias, turn off."""
+        s = _spec(problem)
+        for flag in (
+            "use_transposed_qk_32x32",
+            "use_transposed_half_local_pv",
+            "use_transposed_scalar_state",
+            "use_fast_paged_kv_desc",
+        ):
+            self.assertTrue(s[flag], flag)
         self.assertFalse(s["use_transposed_mask_once"])
         self.assertFalse(s["use_transposed_mask_limit"])
 
-    def test_alibi_combo_gets_fast_paged_kv(self):
-        s = _spec(_combo_prob(use_alibi=True))
-        self.assertTrue(s["use_fast_paged_kv_desc"])
-        self.assertFalse(s["use_transposed_mask_once"])
-        self.assertFalse(s["use_transposed_mask_limit"])
+    def test_qq_bias_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(use_qq_bias=True))
 
-    def test_softcap_combo_gets_fast_paged_kv(self):
-        s = _spec(_combo_prob(softcap=50.0))
-        self.assertTrue(s["use_fast_paged_kv_desc"])
-        self.assertFalse(s["use_transposed_mask_once"])
-        self.assertFalse(s["use_transposed_mask_limit"])
+    def test_alibi_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(use_alibi=True))
+
+    def test_softcap_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(softcap=50.0))
 
     def test_combo_no_sw_gets_fast_paged_kv(self):
         s = _spec(_combo_prob())
@@ -224,7 +229,7 @@ class TestCombo2dRouting(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Bias x geometry cohort matrix (covers the bias-guard class of divergence)
+# Bias x geometry cohort matrix
 # ---------------------------------------------------------------------------
 
 
@@ -238,7 +243,7 @@ class TestBiasGeometryCohorts(unittest.TestCase):
     def test_canonical_combo(self):
         self.assertTrue(self._fast_kv(_combo_prob()))
 
-    # ---- biased combo cohort: bias is admitted ----
+    # ---- biased combo keeps the fast paged-KV descriptor ----
     def test_qq_bias_keeps_fast_paged_kv(self):
         self.assertTrue(self._fast_kv(_combo_prob(use_qq_bias=True)))
 
@@ -248,10 +253,10 @@ class TestBiasGeometryCohorts(unittest.TestCase):
     def test_softcap_keeps_fast_paged_kv(self):
         self.assertTrue(self._fast_kv(_combo_prob(softcap=50.0)))
 
-    def test_alibi_and_qq_bias_keep_combo(self):
+    def test_alibi_and_qq_bias_keep_fast_paged_kv(self):
         self.assertTrue(self._fast_kv(_combo_prob(use_alibi=True, use_qq_bias=True)))
 
-    # ---- geometry boundaries (not affected by bias) ----
+    # ---- geometry boundaries ----
     def test_seqlen_at_boundary_no_combo(self):
         self.assertFalse(self._fast_kv(_combo_prob(max_seqlen_q=256)))
 
@@ -809,6 +814,9 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_conflict_free_v_store",
         }
     )
+    # Loader flags with no I64_KV_ADDR branch whose spec refuses
+    # use_i64_kv_addr, so no i64 kernel selects them and nothing needs capping.
+    _I64_REFUSED_KV_FLAGS = frozenset({"use_k_hbm_direct"})
     _NO_KV_ADDRESS_FLAGS = frozenset(
         {
             # Masking, bias and softmax state.
@@ -857,11 +865,15 @@ class TestKvAddrLimit(unittest.TestCase):
 
     def test_every_tiled_flag_is_classified_for_kv_addressing(self):
         # A new loader flag must be placed before it ships: one with no
-        # I64_KV_ADDR branch goes in _I32_ONLY_KV_LOADERS, or an i64 spec that
-        # selects it reads wrong data past the i32 range with no cap.
+        # I64_KV_ADDR branch goes in _I32_ONLY_KV_LOADERS (capped at launch),
+        # or in _I64_REFUSED_KV_FLAGS if its spec refuses use_i64_kv_addr
+        # (test_gfx942_k_hbm_direct_q_staging.py checks the refusal);
+        # otherwise an i64 spec that selects it reads wrong data past the i32
+        # range with no cap.
         classes = (
             frozenset(_au._I32_ONLY_KV_LOADERS),
             self._I64_SAFE_KV_FLAGS,
+            self._I64_REFUSED_KV_FLAGS,
             self._NO_KV_ADDRESS_FLAGS,
         )
         for spec_cls in (Gfx942TiledSpec, Gfx950TiledSpec):
@@ -879,7 +891,8 @@ class TestKvAddrLimit(unittest.TestCase):
                         1,
                         f"{f.name}: classify it in exactly one of "
                         "_I32_ONLY_KV_LOADERS (no I64_KV_ADDR branch), "
-                        "_I64_SAFE_KV_FLAGS or _NO_KV_ADDRESS_FLAGS",
+                        "_I64_SAFE_KV_FLAGS, _I64_REFUSED_KV_FLAGS or "
+                        "_NO_KV_ADDRESS_FLAGS",
                     )
 
     def test_i32_only_loader_caps_an_i64_spec(self):
@@ -887,7 +900,6 @@ class TestKvAddrLimit(unittest.TestCase):
         expected = {
             "use_conflict_free_v": 2**31,
             "use_v_hbm_direct": 2**31,
-            "use_k_hbm_direct": 0x7FFF0000,
             "use_fp8_mfma_pv": 0x7FFF0000,
         }
         self.assertEqual(set(expected), set(_au._I32_ONLY_KV_LOADERS))
@@ -900,11 +912,11 @@ class TestKvAddrLimit(unittest.TestCase):
                 )
         # Several loaders: the tightest one bounds the kernel and names the cause.
         both = SimpleNamespace(
-            use_i64_kv_addr=True, use_conflict_free_v=True, use_k_hbm_direct=True
+            use_i64_kv_addr=True, use_conflict_free_v=True, use_fp8_mfma_pv=True
         )
         self.assertEqual(
             _au._spec_kv_addr_limit(p, both),
-            _au._KvAddrLimit(0x7FFF0000, "use_k_hbm_direct"),
+            _au._KvAddrLimit(0x7FFF0000, "use_fp8_mfma_pv"),
         )
         self.assertIsNone(
             _au._spec_kv_addr_limit(p, SimpleNamespace(use_i64_kv_addr=True))
@@ -1216,10 +1228,12 @@ class _RouteGuardCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _run(self, problem: UnifiedAttentionProblem, num_blocks: int, **kw) -> None:
+    def _run(
+        self, problem: UnifiedAttentionProblem, num_blocks: int, q=None, **kw
+    ) -> None:
         return _au.run_unified_attention_torch(
             problem=problem,
-            q=None,
+            q=q,
             k=_kv_cache(num_blocks, problem),
             v=None,
             out=None,
@@ -1230,6 +1244,12 @@ class _RouteGuardCase(unittest.TestCase):
             softcap=0.0,
             **kw,
         )
+
+
+class _TorchTensor:
+    """Only its type's module is read: the runner treats it as a torch tensor."""
+
+    __module__ = "torch"
 
 
 class TestProductionRouteGuard(_RouteGuardCase):
@@ -1336,8 +1356,9 @@ class TestGfx942RouteGuard(_RouteGuardCase):
         ), mock.patch.dict(
             _au._2D_GRAPHS, clear=True
         ):
+            # Graph replay serves torch tensors only, so Q is typed as one.
             with self.assertRaisesRegex(ValueError, "below the cache's block count"):
-                self._run(p, _BUG_BLOCKS, backend="tiled")
+                self._run(p, _BUG_BLOCKS, q=_TorchTensor(), backend="tiled")
         self.assertEqual(len(raised), 1, "the graph path did not run the guard")
         self.launcher.assert_not_called()
 

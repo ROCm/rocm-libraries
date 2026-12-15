@@ -50,6 +50,8 @@ namespace TensileLite
     constexpr uint32_t FUSED_A2A_DRAIN_RECV = 1u;
     constexpr uint32_t FUSED_A2A_DRAIN_SEND = 2u;
 
+    constexpr size_t FUSED_A2A_TAIL_COPY_BYTES = 65536;
+
     // One group per peer: flag base, buffer base, then the queue pointers.
     // Order is the contract with SdmaRingEmitter.py FUSED_A2A_PEER_FIELDS.
     enum FusedA2APeerSlot : size_t
@@ -146,5 +148,12 @@ namespace TensileLite
         if(myRank < peers.size()
            && reinterpret_cast<uintptr_t>(peers[myRank][FUSED_A2A_SLOT_BUF_PTR]) % 128 != 0)
             throw std::runtime_error("[fused-a2a] A2AGemm requires a 128-byte aligned a2aBuf.");
+    }
+
+    inline void checkGemmA2AGsu(uint32_t gsu)
+    {
+        if(gsu != 1)
+            throw std::runtime_error("[fused-a2a] GemmA2A requires GSU 1; got " + std::to_string(gsu)
+                                     + ".");
     }
 } // namespace TensileLite

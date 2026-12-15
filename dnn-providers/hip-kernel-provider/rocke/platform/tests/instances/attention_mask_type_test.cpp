@@ -108,8 +108,9 @@ static void test_band_mask_op_counts(void)
         CHECK((ok == NULL) == (rb < 0));
         CHECK(num_ops(&b) - n == (rb < 0 ? 0 : 1 + extra));
 
+        rocke_value_t* row_ok = rocke_b_cmp_le(&b, x, z);
         n = num_ops(&b);
-        CHECK(rocke_attn_band_mask_row_mask(&m, x, ok, y) != NULL);
+        CHECK(rocke_attn_band_mask_row_mask(&m, row_ok, ok, row_ok) != NULL);
         CHECK(num_ops(&b) - n == (ok == NULL ? 1 : 2));
 
         n = num_ops(&b);

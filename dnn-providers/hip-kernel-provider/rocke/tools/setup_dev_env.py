@@ -5,26 +5,32 @@
 
 CI compiles rocKE kernels with the COMGR -- and so the LLVM -- of the TheRock
 revision pinned as ``therock-ref`` in ``.github/actions/ci-env/action.yml``. A
-dev box usually compiles with something else: the system ``/opt/rocm`` COMGR,
-or torch's bundled COMGR once ``import torch`` has run (rocKE then has to use
-torch's copy, because two COMGRs in one process can abort LLVM).
+dev box usually compiles with something else, such as the system ``/opt/rocm``
+COMGR, whose LLVM is not CI's.
 
-This script makes the venv's single COMGR the CI one:
+This script builds a venv whose COMGR is the CI one. Like CI's test
+environment, it holds ROCm and rocKE's test dependencies, and no torch:
 
 1. read ``therock-ref`` from this checkout and ask GitHub which llvm-project
    commit that TheRock revision pins (``compiler/amd-llvm``);
-2. find the newest ROCm nightly whose ``rocm-sdk-core`` wheel was built from
-   that same LLVM commit (its ``share/therock/therock_manifest.json`` says so);
-3. install ROCm, ROCm torch and the torch device wheel for this GPU, all from
-   that one nightly, into a checkout-independent base venv
+2. on the package index CI installs ROCm from (the ``--index-url`` of the
+   ``rocm[...]`` installs in ``.github/workflows/hipdnn-superbuild-ci.yml``),
+   find the newest ROCm nightly whose ``rocm-sdk-core`` wheel was built from
+   that same LLVM commit (its ``share/therock/therock_manifest.json`` says so)
+   and that has the device wheel for this GPU's arch;
+3. install ROCm from that one nightly and that index only
+   (``rocm[libraries,device-<arch>]``, plus ``devel`` on Windows) into a
+   checkout-independent base venv
    ``<root>/<gfx arch>-<llvm commit[:8]>-<cpXY>/base``; then give this checkout
    its own small venv beside it (``<checkout dir>-<hash>``) that sees the
    base's packages and editable-installs rocKE and its test dependencies, so
    several worktrees share one base without fighting over one editable install;
-4. pin rocKE to the COMGR and HIP runtime it resolves next to that torch
-   (``ROCKE_COMGR_LIB`` / ``ROCKE_HIP_LIB``) for every process that runs the
-   venv's Python, activated or not; ``deactivate`` restores the previous values;
-5. verify, in the venv, that torch and rocKE load that COMGR and see the GPU.
+4. pin rocKE to that ROCm's COMGR and HIP runtime, as TheRock's own
+   ``rocm_sdk.find_libraries`` locates them (``ROCKE_COMGR_LIB`` /
+   ``ROCKE_HIP_LIB``), for every process that runs the venv's Python,
+   activated or not; ``deactivate`` restores the previous values;
+5. verify, in the venv, that rocKE loads that COMGR, can read its LLVM
+   version, and sees the GPU.
 
 Usage -- stdout carries only the venv path, progress goes to stderr::
 
@@ -35,7 +41,7 @@ Usage -- stdout carries only the venv path, progress goes to stderr::
     & "$venv\\Scripts\\Activate.ps1"
 
 Run it on the machine that has the GPU (inside the Slurm job, not on a login
-node): the device wheels are per GPU arch. Re-running is cheap: complete venvs
+node): the device wheel is per GPU arch. Re-running is cheap: complete venvs
 for the same arch and LLVM are verified and reused, never rebuilt, so a new
 nightly with the same LLVM does not churn them. A CI pin with a different LLVM
 gets new venvs beside the old ones, so jobs still running on the old ones are
@@ -43,9 +49,9 @@ untouched. Concurrent runs (job arrays) serialize on a lock file. If no
 nightly was built with CI's LLVM the script fails rather than install a near
 match.
 
-Environment: ``ROCKE_VENV_ROOT`` (default ``~/rocke-venvs``) is where venvs
-live; a base venv is large, so point it at shared storage with room when the
-home quota is small. GITHUB_TOKEN (or GH_TOKEN) lifts the anonymous GitHub API
+``--venv-root`` (default ``~/rocke-venvs``) is where venvs live; a base venv
+is large, so point it at shared storage with room when the home quota is
+small. GITHUB_TOKEN (or GH_TOKEN) lifts the anonymous GitHub API
 rate limit; the TheRock -> LLVM answer is cached under ``<root>/.cache``.
 """
 
@@ -76,10 +82,8 @@ from dataclasses import asdict, dataclass
 from email.message import Message
 from pathlib import Path
 
-NIGHTLY_INDEX = "https://nightly.repo.amd.com/rocm/whl-next/"
-PYPI_INDEX = "https://pypi.org/simple"
 THEROCK_API = "https://api.github.com/repos/ROCm/TheRock"
-VENV_ROOT = Path(os.environ.get("ROCKE_VENV_ROOT") or Path.home() / "rocke-venvs")
+DEFAULT_VENV_ROOT = Path.home() / "rocke-venvs"
 # How far back to look for a nightly built with CI's LLVM. TheRock bumps LLVM
 # every few days, so a pin older than this has no nightly worth matching.
 MAX_NIGHTLIES = 60
@@ -89,7 +93,11 @@ PTH = "rocke_setup_env.pth"
 BASE_PTH = "rocke_setup_base.pth"
 HOOK_BEGIN = "# >>> rocke setup_dev_env >>>"
 HOOK_END = "# <<< rocke setup_dev_env <<<"
-STAMP_SCHEMA = 1
+# 2: the base holds ROCm only (schema 1 bases also held torch).
+STAMP_SCHEMA = 2
+# The environment variable that pins each runtime library, and the TheRock
+# shortname ``rocm_sdk.find_libraries`` locates it by.
+RUNTIME_PINS = {"ROCKE_COMGR_LIB": "amd_comgr", "ROCKE_HIP_LIB": "amdhip64"}
 
 SCRIPT = Path(__file__).resolve()
 ROCKE = SCRIPT.parents[1]  # tools -> rocke
@@ -112,43 +120,76 @@ def log(message: str) -> None:
 
 
 CI_ENV = ".github/actions/ci-env/action.yml"
+# The workflow whose ROCm install the rocKE CI tests run on; its pip
+# ``--index-url`` for ``rocm[...]`` is the one home of the nightly index.
+CI_WORKFLOW = ".github/workflows/hipdnn-superbuild-ci.yml"
 
 
-def read_ci_env(start: Path) -> tuple[Path, str]:
-    """(checkout root, committed ``ci-env/action.yml`` text) of the checkout holding ``start``.
+def read_ci_files(start: Path) -> tuple[Path, str, str]:
+    """(checkout root, committed ``CI_ENV`` text, committed ``CI_WORKFLOW`` text)
+    of the checkout holding ``start``.
 
     Read from git HEAD rather than the work tree: sparse checkouts of
     rocm-libraries (e.g. only ``dnn-providers``) do not have ``.github`` on disk.
     """
+
+    def git(directory: Path | str, *arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(directory), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
     try:
-        top = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()  # fmt: skip
-        text = subprocess.run(
-            ["git", "-C", top, "show", f"HEAD:{CI_ENV}"],
-            capture_output=True, text=True, check=True,
-        ).stdout  # fmt: skip
+        top = git(start, "rev-parse", "--show-toplevel").strip()
+        texts = [git(top, "show", f"HEAD:{path}") for path in (CI_ENV, CI_WORKFLOW)]
     except (OSError, subprocess.CalledProcessError) as exc:
         raise SetupError(
-            f"cannot read {CI_ENV} from the git checkout holding {start} ({exc}); "
-            "run this script from a rocm-libraries checkout"
+            f"cannot read {CI_ENV} and {CI_WORKFLOW} from the git checkout holding "
+            f"{start} ({exc}); run this script from a rocm-libraries checkout"
         ) from exc
-    return Path(top), text
+    return Path(top), texts[0], texts[1]
+
+
+_ROCM_INSTALL_INDEX = re.compile(
+    r"""--index-url\s+["']?(https://[^"'\s]+?)/?["']?\s+["']?rocm\["""
+)
+
+
+def parse_rocm_index(workflow_yml: str) -> str:
+    """The package index (ending in ``/``) CI's workflow installs ``rocm[...]`` from.
+
+    Only that index is used, as in CI: a second one could serve a same-named
+    package built with another compiler.
+    """
+    urls = set(_ROCM_INSTALL_INDEX.findall(workflow_yml))
+    if len(urls) != 1:
+        raise SetupError(
+            f"expected one --index-url for the rocm[...] installs in {CI_WORKFLOW}, "
+            f"found {sorted(urls) or 'none'}"
+        )
+    return urls.pop() + "/"
 
 
 def parse_therock_ref(action_yml: str) -> str:
-    """The 40-hex ``therock-ref`` value from ``ci-env/action.yml`` text."""
-    match = re.search(
-        r"^\s*therock-ref:\s*$.*?^\s*value:\s*[\"']?([0-9a-f]{40})",
-        action_yml,
-        re.MULTILINE | re.DOTALL,
-    )
-    if not match:
-        raise SetupError(
-            "could not find a 40-hex therock-ref value in ci-env/action.yml"
-        )
-    return match.group(1)
+    """The 40-hex ``therock-ref`` value from ``ci-env/action.yml`` text: the
+    ``value`` line inside the ``therock-ref`` key's block, which ends at the next
+    line indented no deeper than the key."""
+    lines = action_yml.splitlines()
+    for index, line in enumerate(lines):
+        key = re.match(r"^(\s*)therock-ref:\s*$", line)
+        if not key:
+            continue
+        for inner in lines[index + 1 :]:
+            if not inner.strip():
+                continue
+            if len(inner) - len(inner.lstrip()) <= len(key.group(1)):
+                break
+            value = re.match(r"^\s*value:\s*[\"']?([0-9a-f]{40})\b", inner)
+            if value:
+                return value.group(1)
+    raise SetupError("could not find a 40-hex therock-ref value in ci-env/action.yml")
 
 
 def _fetch(
@@ -228,7 +269,6 @@ _WHEEL = re.compile(
     r"^(?P<dist>[A-Za-z0-9_.]+)-(?P<ver>[^-]+)-(?P<py>[^-]+)-(?P<abi>[^-]+)-(?P<plat>[^-]+)\.whl$"
 )
 _NIGHTLY = re.compile(r"^(\d+)\.(\d+)\.(\d+)a(\d{8})$")
-_TORCH = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:a(\d+))?\+rocm(.+)$")
 
 
 def wheel_platform() -> str:
@@ -243,12 +283,12 @@ def python_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
 
 
-def index_wheels(project: str) -> list[re.Match[str]]:
-    """Parsed wheel filenames listed on the nightly index page of ``project``."""
+def index_wheels(index: str, project: str) -> list[re.Match[str]]:
+    """Parsed wheel filenames listed on the ``index`` page of ``project``."""
     try:
-        _, body = http_get(f"{NIGHTLY_INDEX}{project}/")
+        _, body = http_get(f"{index}{project}/")
     except urllib.error.HTTPError as exc:
-        raise SetupError(f"nightly index has no {project!r} ({exc.code})") from exc
+        raise SetupError(f"{index} has no {project!r} ({exc.code})") from exc
     names = (
         urllib.parse.unquote(href.split("#", 1)[0].rsplit("/", 1)[-1])
         for href in re.findall(r'href="([^"]+)"', body.decode("utf-8", "replace"))
@@ -262,23 +302,13 @@ def nightly_key(version: str) -> tuple[int, ...] | None:
     return tuple(map(int, m.groups())) if m else None
 
 
-def torch_key(version: str) -> tuple[int, int, int, int, int]:
-    """Sort key of a ``2.16.0a0+rocm...`` torch version; a release outranks its alphas."""
-    m = _TORCH.match(version)
-    if not m:
-        return (-1, -1, -1, -1, -1)
-    major, minor, patch, alpha, _ = m.groups()
-    return (int(major), int(minor), int(patch), 0 if alpha else 1, int(alpha or 0))
-
-
-def pick_torch(
-    nightly: str, torch_versions: set[str], device_versions: set[str]
-) -> str | None:
-    """Highest torch version built for ``nightly`` that also has the device wheel."""
-    built = [
-        v for v in torch_versions & device_versions if v.endswith(f"+rocm{nightly}")
-    ]
-    return max(built, key=torch_key) if built else None
+def nightly_versions(index: str, project: str, plat: str) -> set[str]:
+    """Nightly versions with a ``plat`` wheel on the ``index`` page of ``project``."""
+    return {
+        m["ver"]
+        for m in index_wheels(index, project)
+        if m["plat"] == plat and nightly_key(m["ver"])
+    }
 
 
 def _range(url: str, first: int, last: int) -> bytes:
@@ -360,13 +390,11 @@ def _zip64_sizes(extra: bytes, csize: int, usize: int, offset: int) -> tuple[int
     return csize, offset
 
 
-def nightly_llvm(version: str, plat: str, cache: dict) -> str:
+def nightly_llvm(index: str, version: str, plat: str, cache: dict) -> str:
     """The llvm-project commit the ``version`` nightly was built from."""
     key = f"{plat}/{version}"
     if key not in cache:
-        url = (
-            f"{NIGHTLY_INDEX}rocm-sdk-core/rocm_sdk_core-{version}-py3-none-{plat}.whl"
-        )
+        url = f"{index}rocm-sdk-core/rocm_sdk_core-{version}-py3-none-{plat}.whl"
         manifest = json.loads(read_wheel_member(url, MANIFEST))
         llvm = next(
             (
@@ -386,48 +414,44 @@ def nightly_llvm(version: str, plat: str, cache: dict) -> str:
 class Resolution:
     therock_ref: str
     llvm: str
+    index: str
     nightly: str
-    torch: str
     arch: str
     platform: str
     python: str
 
 
-def resolve_nightly(therock_ref: str, llvm: str, arch: str, cache: dict) -> Resolution:
-    """Newest nightly built with ``llvm`` that has torch for this arch and Python."""
-    plat, py = wheel_platform(), python_tag()
+def resolve_nightly(
+    therock_ref: str, llvm: str, arch: str, index: str, cache: dict
+) -> Resolution:
+    """Newest nightly on ``index`` built with ``llvm`` that has the device wheel
+    for ``arch``.
+
+    A nightly without that device wheel is skipped before its manifest is read,
+    so it costs no download.
+    """
+    plat = wheel_platform()
     nightlies = sorted(
-        {
-            m["ver"]
-            for m in index_wheels("rocm-sdk-core")
-            if m["plat"] == plat and nightly_key(m["ver"])
-        },
-        key=nightly_key,
-        reverse=True,
+        nightly_versions(index, "rocm-sdk-core", plat), key=nightly_key, reverse=True
     )[:MAX_NIGHTLIES]
-    torch_versions = {
-        m["ver"] for m in index_wheels("torch") if (m["py"], m["plat"]) == (py, plat)
-    }
-    device_versions = {
-        m["ver"]
-        for m in index_wheels(f"amd-torch-device-{arch}")
-        if (m["py"], m["plat"]) == (py, plat)
-    }
+    with_device = nightly_versions(index, f"rocm-sdk-device-{arch}", plat)
     seen: list[str] = []
     for nightly in nightlies:
-        built_with = nightly_llvm(nightly, plat, cache["nightly_llvm"])
-        if built_with != llvm:
-            seen.append(f"{nightly} (LLVM {built_with[:8]})")
+        if nightly not in with_device:
+            seen.append(f"{nightly} (no {arch} device wheel)")
             continue
-        torch = pick_torch(nightly, torch_versions, device_versions)
-        if torch:
-            return Resolution(therock_ref, llvm, nightly, torch, arch, plat, py)
-        seen.append(f"{nightly} (LLVM matches, but no torch for {arch}/{py}/{plat})")
+        built_with = nightly_llvm(index, nightly, plat, cache["nightly_llvm"])
+        if built_with == llvm:
+            return Resolution(
+                therock_ref, llvm, index, nightly, arch, plat, python_tag()
+            )
+        seen.append(f"{nightly} (LLVM {built_with[:8]})")
     newest = "; ".join(seen[:6]) or "none listed"
     raise SetupError(
         f"no nightly in the newest {len(nightlies)} was built with CI's LLVM "
-        f"{llvm[:8]} (TheRock {therock_ref[:8]}) and has torch for {arch}/{py}/{plat}. "
-        f"Newest nightlies: {newest}. Refusing to install a different compiler."
+        f"{llvm[:8]} (TheRock {therock_ref[:8]}) and has the {arch} device wheel "
+        f"for {plat}. Newest nightlies: {newest}. Refusing to install a different "
+        "compiler."
     )
 
 
@@ -468,6 +492,9 @@ def stdout_to_stderr() -> Iterator[None]:
 
 def _arch_from_hip() -> set[str]:
     """gfx targets reported by the installed HIP runtime (the driver's, on Windows)."""
+    # The script runs before rocKE is installed, so it cannot import the
+    # package; it loads rocKE's one ctypes layout of hipDeviceProp_t by path
+    # rather than keep a second copy of it.
     spec = importlib.util.spec_from_file_location(
         "_rocke_hip_device_properties",
         PLATFORM_PKG / "python" / "rocke" / "runtime" / "_hip_device_properties.py",
@@ -536,37 +563,29 @@ def run(cmd: list[str | Path]) -> None:
         raise SetupError(f"command failed (exit {rc}): {cmd[0]} ... {cmd[-1]}")
 
 
-def venv_query(venv: Path, code: str, *, clean_env: bool = False) -> dict:
-    """Run ``code`` in the venv's Python; it must print one JSON object last.
-
-    ``clean_env`` drops any ``ROCKE_COMGR_LIB`` / ``ROCKE_HIP_LIB`` from the
-    caller's environment, so the answer reflects the venv alone.
-    """
-    env = None
-    if clean_env:
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("ROCKE_COMGR_LIB", "ROCKE_HIP_LIB")
-        }
+def venv_query(venv: Path, code: str) -> dict:
+    """Run ``code`` in the venv's Python; it must print one JSON object last."""
     proc = subprocess.run(
         [str(venv_python(venv)), "-c", code],
         capture_output=True,
         text=True,
         check=False,
-        env=env,
     )
     if proc.returncode:
         raise SetupError(f"venv check failed:\n{proc.stderr.strip()[-2000:]}")
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-# The runtime files to pin come from rocKE itself (one home for the wheel
-# layout): what it resolves next to the venv's imported torch.
+# The runtime files to pin come from TheRock's rocm_sdk, the one home of its
+# wheel layout: the files it finds for each shortname of RUNTIME_PINS, in order.
 _RUNTIME_LIBS = """
-import json, sysconfig, torch
-from rocke.runtime.runtime_coexistence import torch_runtime_libs
-print(json.dumps({**torch_runtime_libs(), "site": sysconfig.get_paths()["purelib"]}))
+import json, sysconfig
+import rocm_sdk
+libs = rocm_sdk.find_libraries(*{shortnames!r})
+print(json.dumps({{
+    "libs": [str(path) for path in libs],
+    "site": sysconfig.get_paths()["purelib"],
+}}))
 """
 
 _SITE = """
@@ -575,15 +594,13 @@ print(json.dumps({"site": sysconfig.get_paths()["purelib"]}))
 """
 
 _VERIFY = """
-import json, os, torch
-from rocke.runtime import comgr
+import json
+from rocke.runtime import comgr, hip_module
 info = comgr.loaded_compiler_info()
-n = torch.cuda.device_count()
 print(json.dumps({
     "comgr": comgr.resolved_lib_path(),
     "llvm": ".".join(map(str, info.llvm_version)) if info and info.llvm_version else None,
-    "torch": torch.__version__,
-    "gpus": [torch.cuda.get_device_properties(i).gcnArchName for i in range(n)],
+    "gpus": [hip_module.get_device_arch(i) for i in range(hip_module.get_device_count())],
 }))
 """
 
@@ -603,15 +620,11 @@ def require_path_room(venv: Path, res: Resolution) -> None:
                 return
     except OSError:
         pass
-    torch = res.torch.replace("+", "%2B")
     wheels = [
         f"rocm-sdk-{p}/rocm_sdk_{p.replace('-', '_')}-{res.nightly}-py3-none-{res.platform}.whl"
         for p in ("core", "libraries", "devel", f"device-{res.arch}")
-    ] + [
-        f"{p}/{p.replace('-', '_')}-{torch}-{res.python}-{res.python}-{res.platform}.whl"
-        for p in ("torch", f"amd-torch-device-{res.arch}")
     ]
-    deepest = max(longest_member(NIGHTLY_INDEX + w) for w in wheels)
+    deepest = max(longest_member(res.index + w) for w in wheels)
     site = venv / "Lib" / "site-packages"
     if len(str(site)) + 1 + deepest <= 259:
         return
@@ -620,12 +633,12 @@ def require_path_room(venv: Path, res: Resolution) -> None:
         f"characters) does not fit under {site}. Either enable long paths from an "
         "Administrator PowerShell (projects/hipdnn/scripts/windows/windows_build_setup.ps1, "
         "or only Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem "
-        "LongPathsEnabled 1), or set a shorter ROCKE_VENV_ROOT such as C:\\rv"
+        "LongPathsEnabled 1), or pass a shorter --venv-root such as C:\\rv"
     )
 
 
 def install_base(venv: Path, res: Resolution) -> None:
-    """Checkout-independent venv with ROCm + torch from the one nightly ``res`` names."""
+    """Checkout-independent venv with ROCm from the one nightly ``res`` names."""
     require_path_room(venv, res)
     run([sys.executable, "-m", "venv", venv])
     py = venv_python(venv)
@@ -638,10 +651,8 @@ def install_base(venv: Path, res: Resolution) -> None:
     run(
         [
             py, "-m", "pip", "install", "--no-cache-dir",
-            "--index-url", NIGHTLY_INDEX, "--extra-index-url", PYPI_INDEX,
+            "--index-url", res.index,
             f"rocm[{','.join(extras)}]=={res.nightly}",
-            f"torch=={res.torch}",
-            f"amd-torch-device-{res.arch}=={res.torch}",
         ]
     )  # fmt: skip
 
@@ -649,7 +660,7 @@ def install_base(venv: Path, res: Resolution) -> None:
 def make_overlay(venv: Path, base: Path) -> None:
     """Per-checkout venv that sees ``base``'s packages and editable-installs rocKE.
 
-    The ROCm/torch install is large and checkout-independent; rocKE is an
+    The ROCm install is large and checkout-independent; rocKE is an
     editable install of one checkout. Splitting them lets several worktrees share
     one base without re-pointing each other's editable install.
     """
@@ -682,15 +693,19 @@ def make_overlay(venv: Path, base: Path) -> None:
 
 def pin_runtime(venv: Path, checkout: Path, therock_ref: str) -> dict[str, str]:
     """Point rocKE at the venv's COMGR/HIP for every process and every activation."""
-    libs = venv_query(venv, _RUNTIME_LIBS, clean_env=True)
-    if not libs.get("amd_comgr") or not libs.get("amdhip64"):
-        raise SetupError(f"torch in {venv} loads no ROCm COMGR/HIP runtime: {libs}")
-    env = {"ROCKE_COMGR_LIB": libs["amd_comgr"], "ROCKE_HIP_LIB": libs["amdhip64"]}
+    shortnames = tuple(RUNTIME_PINS.values())
+    found = venv_query(venv, _RUNTIME_LIBS.format(shortnames=shortnames))
+    if len(found["libs"]) != len(shortnames):
+        raise SetupError(
+            f"rocm_sdk in {venv} found {found['libs']} for the runtime libraries "
+            f"{', '.join(shortnames)}; reinstall the venv's ROCm (remove {venv.parent})"
+        )
+    env = dict(zip(RUNTIME_PINS, found["libs"]))
     # A .pth line starting with "import" runs at interpreter start, so the pin
     # holds for VS Code, Slurm and subprocesses that never source activate. An
     # explicit value in the environment still wins (verify() catches a stale one).
     sets = "; ".join(f"os.environ.setdefault({k!r}, {v!r})" for k, v in env.items())
-    (Path(libs["site"]) / PTH).write_text(f"import os; {sets}\n", encoding="utf-8")
+    (Path(found["site"]) / PTH).write_text(f"import os; {sets}\n", encoding="utf-8")
     scripts = venv / ("Scripts" if IS_WINDOWS else "bin")
     # bash needs LF (a CRLF activate stops parsing at the hook in Git Bash);
     # writing it as LF also repairs one an earlier run converted.
@@ -796,7 +811,9 @@ def _write_hook(script: Path, lines: list[str], *, newline: str | None = None) -
 
 
 def verify(venv: Path, env: dict[str, str], arch: str) -> dict:
-    """torch and rocKE load the pinned COMGR and see the GPU, in the venv."""
+    """rocKE loads the pinned COMGR, reads its LLVM version and sees the GPU, in
+    the venv. Runs with the caller's environment, so a stale explicit
+    ``ROCKE_COMGR_LIB`` (which wins over the venv's pin) fails here."""
     found = venv_query(venv, _VERIFY)
     comgr = found["comgr"]
     if not comgr or not os.path.samefile(comgr, env["ROCKE_COMGR_LIB"]):
@@ -805,8 +822,8 @@ def verify(venv: Path, env: dict[str, str], arch: str) -> dict:
         )
     if not found["llvm"]:
         raise SetupError(f"could not read the LLVM version of {comgr}")
-    if not any(g.split(":", 1)[0] == arch for g in found["gpus"]):
-        raise SetupError(f"torch sees GPUs {found['gpus']}, expected {arch}")
+    if arch not in found["gpus"]:
+        raise SetupError(f"rocKE sees GPUs {found['gpus']}, expected {arch}")
     return found
 
 
@@ -861,11 +878,14 @@ def save_cache(path: Path, cache: dict) -> None:
     os.replace(tmp, path)
 
 
-def setup() -> Path:
-    checkout, ci_env_text = read_ci_env(ROCKE)
+def setup(venv_root: Path) -> Path:
+    """Build or reuse the CI-matched venv of this checkout under ``venv_root``;
+    return its path."""
+    checkout, ci_env_text, ci_workflow_text = read_ci_files(ROCKE)
     therock_ref = parse_therock_ref(ci_env_text)
+    index = parse_rocm_index(ci_workflow_text)
     arch = detect_arch()
-    cache_path = VENV_ROOT / ".cache" / "resolve.json"
+    cache_path = venv_root / ".cache" / "resolve.json"
     cache = load_cache(cache_path)
     llvm = cache["therock_llvm"].get(therock_ref)
     if llvm is None:
@@ -873,19 +893,17 @@ def setup() -> Path:
         save_cache(cache_path, cache)
     log(f"CI pin: TheRock {therock_ref[:8]} -> LLVM {llvm[:8]}; GPU arch {arch}")
 
-    group = VENV_ROOT / venv_group(arch, llvm)
+    group = venv_root / venv_group(arch, llvm)
     base = group / "base"
     venv = group / checkout_venv_name(checkout)
-    with file_lock(VENV_ROOT / f".{group.name}.lock"):
+    with file_lock(venv_root / f".{group.name}.lock"):
         stamp = claim_venv(base)
         if stamp is not None:
-            log(f"reusing {base} (nightly {stamp['nightly']}, torch {stamp['torch']})")
+            log(f"reusing {base} (nightly {stamp['nightly']})")
         else:
-            res = resolve_nightly(therock_ref, llvm, arch, cache)
+            res = resolve_nightly(therock_ref, llvm, arch, index, cache)
             save_cache(cache_path, cache)
-            log(
-                f"nightly {res.nightly} was built with LLVM {llvm[:8]}; torch {res.torch}"
-            )
+            log(f"nightly {res.nightly} was built with LLVM {llvm[:8]}")
             install_base(base, res)
             stamp = {**asdict(res), "schema": STAMP_SCHEMA}
             write_stamp(base, stamp)
@@ -900,7 +918,7 @@ def setup() -> Path:
         found = verify(venv, env, arch)
     log(
         f"ready: COMGR {found['comgr']} (LLVM {found['llvm']}, commit {llvm[:8]}), "
-        f"torch {found['torch']}, GPU {', '.join(found['gpus'])}"
+        f"GPU {', '.join(found['gpus'])}"
     )
     return venv
 
@@ -908,7 +926,8 @@ def setup() -> Path:
 def venv_group(arch: str, llvm: str) -> str:
     """Directory shared by every venv for one GPU arch, CI LLVM and Python.
 
-    The Python is part of the key: wheels are per Python version, so a run
+    The Python is part of the key: a venv runs one interpreter, and its
+    dependencies (numpy among them) are built per Python version, so a run
     under another interpreter gets its own venvs instead of an existing one.
     """
     # Short on purpose: without Windows long paths every wheel file must fit
@@ -958,11 +977,18 @@ def write_stamp(venv: Path, stamp: dict) -> None:
 
 
 def main() -> int:
-    argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    ).parse_args()
+    )
+    parser.add_argument(
+        "--venv-root",
+        type=Path,
+        default=DEFAULT_VENV_ROOT,
+        help=f"where the venvs live (default {DEFAULT_VENV_ROOT})",
+    )
+    args = parser.parse_args()
     try:
-        venv = setup()
+        venv = setup(args.venv_root)
     except SetupError as exc:
         log(f"FAILED: {exc}")
         return 1

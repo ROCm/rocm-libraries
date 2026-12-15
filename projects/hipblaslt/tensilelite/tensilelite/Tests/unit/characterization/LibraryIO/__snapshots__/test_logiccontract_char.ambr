@@ -78,6 +78,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -92,7 +93,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -194,7 +195,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -343,6 +343,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -357,7 +358,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -459,7 +460,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -596,6 +596,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -610,7 +611,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -712,7 +713,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -864,6 +864,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -878,7 +879,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -980,7 +981,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1149,6 +1149,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -1163,7 +1164,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1265,7 +1266,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1414,6 +1414,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -1428,7 +1429,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1530,7 +1531,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1693,6 +1693,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -1707,7 +1708,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1809,7 +1810,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1961,6 +1961,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -1975,7 +1976,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2077,7 +2078,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2229,6 +2229,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -2243,7 +2244,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2345,7 +2346,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2485,6 +2485,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -2499,7 +2500,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2601,7 +2602,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2753,6 +2753,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -2767,7 +2768,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2869,7 +2870,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -3020,6 +3020,7 @@
       'MIArchVgpr': False,
       'MXLoadInst': 'Auto',
       'MXScaleFormat': 'Auto',
+      'MXScaleVgprInterleaveExtraVgpr': False,
       'MagicDivAlg': 2,
       'MatrixInstruction': list([
       ]),
@@ -3034,7 +3035,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -3136,7 +3137,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([

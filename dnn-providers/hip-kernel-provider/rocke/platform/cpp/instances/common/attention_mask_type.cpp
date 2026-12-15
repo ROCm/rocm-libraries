@@ -1,13 +1,26 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /*
- * C port of the forward attention band helpers in
+ * C port of the forward attention band helpers and the band range check in
  * library/kernels/common/attention_mask_type.py. See
  * rocke/helper_rocke.instances.common.attention_mask_type.h for the symbol map.
  */
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 
 #include <stdio.h>
+
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_band_bound_below_i32_far, rocke_is_sliding_window_below_i32_far */
+
+bool rocke_is_unified_band_below_i32_far(int sliding_window,
+                                         int right_bound,
+                                         char* reason,
+                                         size_t cap)
+{
+    if(!rocke_is_band_bound_below_i32_far(
+           "right_bound", right_bound, "-1 for unbounded", reason, cap))
+        return false;
+    return rocke_is_sliding_window_below_i32_far(sliding_window, reason, cap);
+}
 
 bool rocke_attn_check_right_bound(
     int right_bound, bool use_alibi, bool use_qq_bias, char* reason, size_t reason_cap)
@@ -31,6 +44,21 @@ bool rocke_attn_check_right_bound(
         return false;
     }
     return true;
+}
+
+bool rocke_attn_check_band(int right_bound,
+                           int sliding_window,
+                           bool use_alibi,
+                           bool use_qq_bias,
+                           char* reason,
+                           size_t reason_cap)
+{
+    if(right_bound < -1)
+        return rocke_attn_check_right_bound(
+            right_bound, use_alibi, use_qq_bias, reason, reason_cap);
+    if(!rocke_is_unified_band_below_i32_far(sliding_window, right_bound, reason, reason_cap))
+        return false;
+    return rocke_attn_check_right_bound(right_bound, use_alibi, use_qq_bias, reason, reason_cap);
 }
 
 const char* rocke_attn_right_bound_tag(int right_bound, char* buf, size_t cap)

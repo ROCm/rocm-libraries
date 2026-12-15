@@ -8,7 +8,9 @@ and persistent bodies and the gfx950 grid, KV-segment, persistent and wide-DMA
 bodies read them (``body_serves_strides`` True); the gfx950 ``gqa_pair`` orders,
 ragged and varlen specs, the gfx942 KDB/VPF pipeline and the additive-bias bodies of
 both do not, so their runners launch packed ``[B, S, H, D]`` tensors only. These tests
-drive the runners with duck-typed tensors and a recording launcher, and pin that:
+drive the runners with host-only views (the strides, base address and device the
+admission reads, and the ``array_info`` the bias, sinks and LSE checks read) and a
+recording launcher, and pin that:
 
 * on a body that does not serve strides, a view that is not packed is refused
   with a ``ValueError`` BEFORE anything is built or compiled; a misaligned base
@@ -19,22 +21,18 @@ drive the runners with duck-typed tensors and a recording launcher, and pin that
 * packed views, and objects without ``.stride()`` (the raw addresses the SDPA
   replay passes), reach the launcher with the 12 stride values of the packed layout;
   a bias launch refuses raw addresses, since it checks the bias against q's device,
-  and a sinks launch refuses a raw q, since it checks the sinks against q's dtype.
+  and a sinks launch refuses a raw q, since it checks the sinks against q's dtype:
+  ``array_info`` describes neither, so each raises its ``TypeError``.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import re
 from types import SimpleNamespace
 
-import pytest
-
 import kernels.common.attention_unified as au
-from dispatch.attention import (
-    AttentionRequest,
-    attention_tuning_spec,
-    tuning_spec_with_knobs,
-)
+import pytest
 from kernels.common._attention_dense_strides import (
     DENSE_STRIDE_NAMES,
     DENSE_STRIDE_TENSORS,
@@ -43,9 +41,15 @@ from kernels.common._attention_dense_strides import (
     dense_strides_admit,
     packed_launch_strides,
 )
-from kernels.common.attention_dense_spec import OCP_FP8_KV_DTYPE
 from kernels.gfx942 import attention_dense as k942
 from kernels.gfx950 import attention_dense as k950
+from rocke.runtime.device_array import ArrayInfo, strided_extent
+
+from dispatch.attention import (
+    AttentionRequest,
+    attention_tuning_spec,
+    tuning_spec_with_knobs,
+)
 
 _MODULES = {"gfx942": k942, "gfx950": k950}
 # arm -> (arch, candidate spec_id, knobs applied on top of the candidate default)
@@ -125,16 +129,29 @@ def _spec(arm: str, *, batch: int = 2):
 
 
 class _View:
-    """Duck-typed tensor: the shape, element strides, base address and device that
-    the runner's checks read, and nothing else."""
+    """Host-only view: the shape, element strides and base address the stride
+    admission reads, and the ``info()`` (a ``DescribedArray``) the runner's array
+    checks read, on device 0, and nothing else."""
 
-    is_cuda = True
-    device = "cuda:0"
-
-    def __init__(self, shape, strides, ptr):
+    def __init__(self, shape, strides, ptr, dtype="fp16"):
         self.shape = tuple(shape)
         self._strides = tuple(strides)
         self._ptr = ptr
+        self.dtype = dtype
+
+    def info(self):
+        return ArrayInfo(
+            shape=self.shape,
+            strides=self._strides,
+            dtype=self.dtype,
+            element_size=4 if self.dtype == "fp32" else 1 if "fp8" in self.dtype else 2,
+            data_ptr=self._ptr,
+            device=0,
+            backed_elements=strided_extent(self.shape, self._strides),
+        )
+
+    def values(self):
+        raise AssertionError("a host-only view holds no values")
 
     def stride(self, dim=None):
         return self._strides if dim is None else self._strides[dim]
@@ -146,7 +163,7 @@ class _View:
         return self._strides == _contiguous(self.shape)
 
     def with_ptr(self, ptr):
-        return _View(self.shape, self._strides, ptr)
+        return _View(self.shape, self._strides, ptr, self.dtype)
 
 
 def _contiguous(shape):
@@ -166,7 +183,7 @@ def _shapes(spec):
 
 def _packed_views(spec):
     return {
-        t: _View(shape, _contiguous(shape), _ADDRESSES[t])
+        t: _View(shape, _contiguous(shape), _ADDRESSES[t], spec.dtype)
         for t, shape in _shapes(spec).items()
     }
 
@@ -175,46 +192,48 @@ def _bhsd_view(view):
     """``view``'s ``[B, S, H, D]`` shape over a ``[B, H, S, D]`` buffer at its
     address (``permute(0, 2, 1, 3)``)."""
     _, s, h, d = view.shape
-    return _View(view.shape, (h * s * d, d, s * d, 1), view.data_ptr())
+    return _View(view.shape, (h * s * d, d, s * d, 1), view.data_ptr(), view.dtype)
 
 
-class _Bias(_View):
-    """Duck-typed fp32 additive bias ``[1, 1, 1, Skv]``: what the runner's bias
-    checks read on top of a view."""
-
-    dtype = "torch.float32"
-
-    def __init__(self, seqlen_kv):
-        super().__init__(
-            (1, 1, 1, seqlen_kv),
-            (seqlen_kv, seqlen_kv, seqlen_kv, 1),
-            _ADDRESSES["bias"],
+def _packed_only_refusal(spec, tensor, view):
+    """The whole refusal of ``view`` (``[B, S, H, D]`` dims) as ``tensor`` on a body
+    that reads packed storage only, as a pattern: its (batch, head, token) strides
+    against the packed ones."""
+    batch, token, head, _ = view.stride()
+    packed = packed_launch_strides(spec)
+    want = tuple(
+        packed[f"stride_{tensor}_{axis}"] for axis in ("batch", "head", "token")
+    )
+    return (
+        "^"
+        + re.escape(
+            f"dense attention launch failed - {tensor} (batch, head, token) "
+            f"strides={(batch, head, token)}, expected the packed {want}: this kernel "
+            "reads packed [B, S, H, D] only"
         )
+        + "$"
+    )
 
-    def element_size(self):
-        return 4
 
-    def storage_offset(self):
-        return 0
-
-    def untyped_storage(self):
-        return SimpleNamespace(nbytes=lambda: 4 * self.shape[-1])
+def _bias(seqlen_kv):
+    """Host-only fp32 additive bias ``[1, 1, 1, Skv]``."""
+    return _View(
+        (1, 1, 1, seqlen_kv),
+        (seqlen_kv, seqlen_kv, seqlen_kv, 1),
+        _ADDRESSES["bias"],
+        "fp32",
+    )
 
 
 def _sinks(spec):
-    """Duck-typed per-query-head sink logits ``[Hq]``: what the sinks checks read."""
-    return SimpleNamespace(
-        shape=(spec.num_query_heads,),
-        dtype="torch.float16",
-        is_contiguous=lambda: True,
-        is_cuda=True,
-    )
+    """Host-only per-query-head sink logits ``[Hq]`` in q's dtype."""
+    return _View((spec.num_query_heads,), (1,), _ADDRESSES["bias"] + 0x8000, spec.dtype)
 
 
 def _run(module, spec, views):
     """Launch through the runner, with a bias for a bias spec and sinks for a
     sinks spec."""
-    bias = _Bias(spec.seqlen_kv) if spec.use_additive_bias else None
+    bias = _bias(spec.seqlen_kv) if spec.use_additive_bias else None
     return module.run_attention_dense_torch(
         spec=spec,
         q=views["q"],
@@ -295,7 +314,7 @@ def test_a_gqa_pair_persistent_order_stays_packed_only(arm, order, monkeypatch):
     _forbid_build(monkeypatch, k950)
     views = _packed_views(spec)
     views["k"] = _bhsd_view(views["k"])
-    with pytest.raises(ValueError, match=r"k is not packed"):
+    with pytest.raises(ValueError, match=_packed_only_refusal(spec, "k", views["k"])):
         _run(k950, spec, views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
     _run(k950, spec, _packed_views(spec))
@@ -320,7 +339,7 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     def run(views):
         # The runner holds K and V to the OCP fp8 dtype before anything else.
         for name in ("k", "v"):
-            views[name].dtype = OCP_FP8_KV_DTYPE
+            views[name].dtype = "fp8e4m3"
         return k950.run_attention_dense_torch(
             spec=spec,
             q=views["q"],
@@ -336,7 +355,7 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     with pytest.raises(
-        ValueError, match=rf"{tensor} is not packed.*reads packed \[B, S, H, D\] only"
+        ValueError, match=_packed_only_refusal(spec, tensor, views[tensor])
     ):
         run(views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
@@ -425,9 +444,11 @@ def test_a_gfx950_spec_with_per_sequence_or_partial_extents_stays_packed_only(
             (spec.head_size * 2 * spec.num_query_heads, spec.head_size * 2, 1),
             _ADDRESSES["q"],
         )
+        refusal = "q is not packed: a varlen or paged body reads contiguous storage"
     else:
         views["q"] = _bhsd_view(views["q"])
-    with pytest.raises(ValueError, match=r"q is not packed"):
+        refusal = _packed_only_refusal(spec, "q", views["q"])
+    with pytest.raises(ValueError, match=refusal):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
 
 
@@ -483,7 +504,9 @@ def test_a_view_that_is_not_packed_is_refused_before_any_compile(
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     assert not views[tensor].is_contiguous()
-    with pytest.raises(ValueError, match=rf"{tensor} is not packed"):
+    with pytest.raises(
+        ValueError, match=_packed_only_refusal(spec, tensor, views[tensor])
+    ):
         _run(module, spec, views)
 
 
@@ -541,38 +564,39 @@ def test_objects_without_strides_are_taken_as_packed(arm, batch, monkeypatch):
     }
 
 
+# array_info's refusal of a raw address: what failed, the bad value, what it expects.
+_RAW_ADDRESS_REFUSAL = (
+    r"array_info failed - array=int, expected a rocke\.runtime\.DeviceArray"
+)
+
+
 @pytest.mark.parametrize("use_sinks", [False, True])
 @pytest.mark.parametrize("arm", _BIAS_ARMS)
 def test_a_bias_launch_refuses_raw_addresses_before_any_compile(
     arm, use_sinks, monkeypatch
 ):
     """A bias launch checks the bias against q's device, and a raw address (the
-    SDPA replay's form) has none: the runner refuses it with a ``ValueError`` that
-    names what is missing, before anything is built or compiled, and before the
-    sinks checks read q's dtype when the launch has sinks too. The same launch
-    with views goes through (the packed-views test above)."""
+    SDPA replay's form) has none: ``array_info`` refuses it with its ``TypeError``,
+    before anything is built or compiled. The same launch with views goes through
+    (the packed-views test above)."""
     spec = dataclasses.replace(_spec(arm), use_sinks=use_sinks)
     module = _MODULES[_ARMS[arm][0]]
     _forbid_build(monkeypatch, module)
     addresses = {t: _ADDRESSES[t] for t in DENSE_STRIDE_TENSORS}
-    with pytest.raises(
-        ValueError, match=r"use_additive_bias=True requires q with a device.*got int"
-    ):
+    with pytest.raises(TypeError, match=_RAW_ADDRESS_REFUSAL):
         _run(module, spec, addresses)
 
 
 @pytest.mark.parametrize("arm", ["gfx950-grid", "gfx942-grid", "gfx942-persistent"])
 def test_a_sinks_launch_refuses_a_raw_q_before_any_compile(arm, monkeypatch):
     """The sinks are checked against q's dtype, which a raw address does not have:
-    the runner refuses it with a ``ValueError`` that names what is missing, before
-    anything is built or compiled."""
+    ``array_info`` refuses it with its ``TypeError``, before anything is built or
+    compiled."""
     spec = dataclasses.replace(_spec(arm), use_sinks=True)
     module = _MODULES[_ARMS[arm][0]]
     _forbid_build(monkeypatch, module)
     addresses = {t: _ADDRESSES[t] for t in DENSE_STRIDE_TENSORS}
-    with pytest.raises(
-        ValueError, match=r"use_sinks=True requires q with a dtype.*got int"
-    ):
+    with pytest.raises(TypeError, match=_RAW_ADDRESS_REFUSAL):
         _run(module, spec, addresses)
 
 
@@ -645,3 +669,62 @@ def test_the_kv_segment_body_reads_strided_q_but_writes_packed_o(arm, monkeypatc
     )
     assert got == _admitted_strides(spec, views)
     assert got["stride_q_head"] != packed_launch_strides(spec)["stride_q_head"]
+
+
+def _o_end(views):
+    """One byte past the last byte of the packed O view."""
+    o = views["o"].info()
+    return o.byte_span()[1]
+
+
+def _run_with(module, spec, views, *, bias=None, sinks=None):
+    """Launch through the runner with the given bias and sinks views."""
+    return module.run_attention_dense_torch(
+        spec=spec,
+        q=views["q"],
+        k=views["k"],
+        v=views["v"],
+        out=views["o"],
+        scale=_SCALE,
+        additive_bias=bias,
+        sinks=sinks,
+    )
+
+
+@pytest.mark.parametrize("arm", _BIAS_ARMS)
+def test_a_bias_launch_refuses_an_output_that_shares_the_bias_memory(arm, monkeypatch):
+    """The kernels write O while other workgroups still read the bias, so an O whose
+    bytes meet the bias's is refused before anything is built, LSE on or off. A bias
+    on the byte after O's last one launches."""
+    spec = _spec(arm)
+    assert not spec.emit_lse
+    module = _MODULES[_ARMS[arm][0]]
+    views = _packed_views(spec)
+    inside = _bias(spec.seqlen_kv).with_ptr(views["o"].data_ptr() + 0x1000)
+    _forbid_build(monkeypatch, module)
+    with pytest.raises(ValueError, match=r"out overlaps additive_bias - out bytes"):
+        _run_with(module, spec, views, bias=inside)
+    launches, _ = _record_launches(monkeypatch, module, spec)
+    after = _bias(spec.seqlen_kv).with_ptr(_o_end(views))
+    _run_with(module, spec, views, bias=after)
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("arm", ["gfx950-grid", "gfx942-grid", "gfx942-persistent"])
+def test_a_sinks_launch_refuses_an_output_that_shares_the_sinks_memory(
+    arm, monkeypatch
+):
+    """The sink logits are read while O is written: an O over them is refused
+    before anything is built; sinks on the byte after O's last one launch."""
+    spec = dataclasses.replace(_spec(arm), use_sinks=True)
+    module = _MODULES[_ARMS[arm][0]]
+    views = _packed_views(spec)
+    sinks = _sinks(spec)
+    _forbid_build(monkeypatch, module)
+    with pytest.raises(ValueError, match=r"out overlaps sinks - out bytes"):
+        _run_with(
+            module, spec, views, sinks=sinks.with_ptr(views["o"].data_ptr() + 0x40)
+        )
+    launches, _ = _record_launches(monkeypatch, module, spec)
+    _run_with(module, spec, views, sinks=sinks.with_ptr(_o_end(views)))
+    assert len(launches) == 1

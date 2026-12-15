@@ -36,7 +36,9 @@
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionDenseLaunchValues.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseLaunchValues.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -685,97 +687,86 @@ inline constexpr uint32_t POINTER_BYTES = 8;
 
 inline constexpr uint32_t SCALAR_BYTES = 4;
 
-/// The ten arguments attention_dense_signature declares before any optional group: the four
-/// pointers, scale and the five shape values. Every kernel built before the strides took
-/// exactly these.
-inline std::vector<KernelArgument> pythonShapeAbi()
+/// The argument list @p arch's attention_dense_signature declares for the runtime-shape grid
+/// form, under the names it gives them (generated from rocKE: RockeKernelSignatures.hpp):
+/// the four pointers, scale, the five shape values, then the twelve stride arguments.
+inline std::vector<KernelArgument> pythonAbi(const AttentionDenseTestArch& arch)
 {
-    return {KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "q_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "k_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "v_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "o_ptr"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "scale"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "batch"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_q"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_kv"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_query_heads"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_kv_heads"}};
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense");
 }
 
-/// The twelve i32 strides attention_dense_signature declares last of all: for Q, K, V and O
-/// in turn, the batch, head and token stride. Spelled out rather than taken from the pack's
-/// DENSE_STRIDE_NAMES, so a rename or reorder on one side fails here.
-inline std::vector<KernelArgument> pythonStrideAbi()
+/// The emit_lse form: lse_ptr, the FP32 stats output, before the strides.
+inline std::vector<KernelArgument> pythonLseAbi(const AttentionDenseTestArch& arch)
 {
-    std::vector<KernelArgument> strides;
-    for(const char* tensor : {"q", "k", "v", "o"})
-    {
-        for(const char* axis : {"batch", "head", "token"})
-        {
-            strides.push_back(KernelArgument{
-                BY_VALUE_KIND, SCALAR_BYTES, 0, std::string("stride_") + tensor + "_" + axis});
-        }
-    }
-    return strides;
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.lse");
 }
 
-/// @p signature with the twelve strides appended, the way the builder declares them last.
-inline std::vector<KernelArgument> withStrides(std::vector<KernelArgument> signature)
+/// The use_additive_bias form: the bias tail (kernels/common/_attention_additive_bias.py)
+/// before the strides. A bias kernel's body addresses packed tensors, but it declares the
+/// strides all the same, so one argument list serves the plain and the bias kernels.
+inline std::vector<KernelArgument> pythonBiasAbi(const AttentionDenseTestArch& arch)
 {
-    const auto strides = pythonStrideAbi();
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.bias");
+}
+
+/// The emit_lse form of a bias kernel: lse_ptr, the bias tail, then the strides.
+inline std::vector<KernelArgument> pythonLseBiasAbi(const AttentionDenseTestArch& arch)
+{
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.lse.bias");
+}
+
+/// How many stride arguments every dense form ends with: a batch, head and token stride
+/// for each of Q, K, V and O.
+inline constexpr std::size_t DENSE_STRIDE_COUNT = 12;
+
+/// How many arguments every dense form starts with: the four pointers, scale and the five
+/// shape values. Every kernel built before the strides took exactly these.
+inline constexpr std::size_t DENSE_SHAPE_COUNT = 10;
+
+/// The twelve stride arguments @p arch's grid form ends with.
+inline std::vector<KernelArgument> pythonStrideAbi(const AttentionDenseTestArch& arch)
+{
+    const auto abi = pythonAbi(arch);
+    return {abi.end() - static_cast<std::ptrdiff_t>(DENSE_STRIDE_COUNT), abi.end()};
+}
+
+/// @p signature without its trailing strides: the form a kernel built before them takes.
+inline std::vector<KernelArgument> withoutStrides(std::vector<KernelArgument> signature)
+{
+    signature.resize(signature.size() - DENSE_STRIDE_COUNT);
+    return signature;
+}
+
+/// @p signature with @p arch's twelve strides appended, the way the builder declares them last.
+inline std::vector<KernelArgument> withStrides(const AttentionDenseTestArch& arch,
+                                               std::vector<KernelArgument> signature)
+{
+    const auto strides = pythonStrideAbi(arch);
     signature.insert(signature.end(), strides.begin(), strides.end());
     return signature;
 }
 
-/// The argument list attention_dense_signature declares, under the names it gives them: the
-/// ten shape arguments, then the twelve strides.
-inline std::vector<KernelArgument> pythonAbi()
+/// The ten shape arguments of the grid form, without the strides.
+inline std::vector<KernelArgument> pythonShapeAbi(const AttentionDenseTestArch& arch)
 {
-    return withStrides(pythonShapeAbi());
+    return withoutStrides(pythonAbi(arch));
 }
 
-/// The ten shape arguments then lse_ptr, the FP32 stats output: the emit_lse form before
-/// anything is appended after it.
-inline std::vector<KernelArgument> pythonLseShapeAbi()
+/// The ten shape arguments then lse_ptr: the emit_lse form before the strides.
+inline std::vector<KernelArgument> pythonLseShapeAbi(const AttentionDenseTestArch& arch)
 {
-    auto signature = pythonShapeAbi();
-    signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+    return withoutStrides(pythonLseAbi(arch));
+}
+
+/// @p signature with @p arch's bias tail appended: the arguments the bias form adds between
+/// the shape values and the strides.
+inline std::vector<KernelArgument> withBiasTail(const AttentionDenseTestArch& arch,
+                                                std::vector<KernelArgument> signature)
+{
+    const auto bias = withoutStrides(pythonBiasAbi(arch));
+    signature.insert(
+        signature.end(), bias.begin() + static_cast<std::ptrdiff_t>(DENSE_SHAPE_COUNT), bias.end());
     return signature;
-}
-
-/// The emit_lse form: the same ten arguments, then lse_ptr, the FP32 stats output, then the
-/// twelve strides.
-inline std::vector<KernelArgument> pythonLseAbi()
-{
-    return withStrides(pythonLseShapeAbi());
-}
-
-/// @p signature with the four arguments kernels/common/_attention_additive_bias.py appends
-/// to a use_additive_bias kernel. They come before the twelve strides, which stay last.
-inline std::vector<KernelArgument> withBiasTail(std::vector<KernelArgument> signature)
-{
-    signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "additive_bias_ptr"});
-    for(const char* name :
-        {"additive_bias_batch_stride", "additive_bias_head_stride", "additive_bias_sq_stride"})
-    {
-        signature.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, name});
-    }
-    return signature;
-}
-
-/// The use_additive_bias form: the ten arguments, the four of the bias tail, then the twelve
-/// strides. A bias kernel's body addresses packed tensors, but it declares the strides all the
-/// same, so one argument list serves the plain and the bias kernels.
-inline std::vector<KernelArgument> pythonBiasAbi()
-{
-    return withStrides(withBiasTail(pythonShapeAbi()));
-}
-
-/// The emit_lse form of a bias kernel (gfx942): the ten arguments, lse_ptr, the bias tail,
-/// then the twelve strides.
-inline std::vector<KernelArgument> pythonLseBiasAbi()
-{
-    return withStrides(withBiasTail(pythonLseShapeAbi()));
 }
 
 /// A KPACK descriptor for @p arch's engine recording @p signature, carrying the completed
@@ -802,8 +793,8 @@ inline KernelDefinition kpackKernel(const AttentionDenseTestArch& arch,
     kernel.source.tocKey = "toc#0";
     kernel.source.symbol = "attention_dense";
     kernel.source.signature = signature;
-    kernel.originDirectory = "/nonexistent";
-    kernel.treeRoot = "/nonexistent";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     kernel.metadata = completedAttentionDenseMetadata(arch, HEAD_SIZE, blockM, blockN);
     return kernel;
 }

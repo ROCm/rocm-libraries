@@ -1,20 +1,25 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The CI-matched venv setup script: pin parsing, nightly choice, venv reuse
-and the activate hooks, without network or GPU."""
+"""The CI-matched venv setup script: pin parsing, nightly choice, venv reuse,
+the runtime pin and the activate hooks, without network or GPU."""
 
 from __future__ import annotations
 
 import importlib.util
 import io
 import json
+import os
+import random
 import shutil
+import struct
 import subprocess
 import sys
 import zipfile
+from email.message import Message
 from pathlib import Path
 
 import pytest
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 
 def _script_path() -> Path:
@@ -26,7 +31,10 @@ def _script_path() -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    pytest.skip("top-level setup_dev_env.py is absent from this platform-only tree")
+    skip_until(
+        SOURCE_TREE,
+        reason="top-level setup_dev_env.py is absent from this platform-only tree",
+    )
 
 
 @pytest.fixture(scope="module")
@@ -44,20 +52,84 @@ def sde():
 PIN = "11621df52cb7e5790ab7a37515098cde8faed4ab"
 LLVM = "6c98155189a4bcf6924a1a36196388e61794309b"
 OTHER_LLVM = "f1eda33bf9000000000000000000000000000000"
+INDEX = "https://packages.example.invalid/rocm/whl/"
 
 
 def test_parse_therock_ref_reads_the_value_under_its_key(sde):
+    # Another 40-hex pin comes first, so only a match keyed on therock-ref passes.
+    text = (
+        "outputs:\n"
+        "  kpack-ref:\n"
+        '    value: "a022846cf553c2b135410a5168f97705f1b9c6ac"\n'
+        "  therock-ref:\n"
+        '    description: "TheRock commit hash to use"\n'
+        f'    value: "{PIN}" # 2026-11-17\n'
+    )
+    assert sde.parse_therock_ref(text) == PIN
+    with pytest.raises(sde.SetupError, match="could not find a 40-hex therock-ref"):
+        sde.parse_therock_ref("outputs:\n  kpack-ref:\n    value: x\n")
+
+
+def test_parse_therock_ref_stops_at_the_next_key(sde):
+    """A therock-ref key with no value of its own does not take the next key's."""
     text = (
         "outputs:\n"
         "  therock-ref:\n"
         '    description: "TheRock commit hash to use"\n'
-        f'    value: "{PIN}" # 2026-11-17\n'
         "  kpack-ref:\n"
-        '    value: "a022846cf553c2b135410a5168f97705f1b9c6ac"\n'
+        f'    value: "{PIN}"\n'
     )
-    assert sde.parse_therock_ref(text) == PIN
-    with pytest.raises(sde.SetupError):
-        sde.parse_therock_ref("outputs:\n  kpack-ref:\n    value: x\n")
+    with pytest.raises(sde.SetupError, match="could not find a 40-hex therock-ref"):
+        sde.parse_therock_ref(text)
+
+
+def _workflow(*install_lines: str) -> str:
+    """CI workflow text with one install step per line of ``install_lines``."""
+    steps = "".join(
+        f"      - name: Install ROCm wheels\n        run: |\n          {line}\n"
+        for line in install_lines
+    )
+    return f"jobs:\n  build:\n    steps:\n{steps}"
+
+
+def test_parse_rocm_index_reads_the_index_of_the_rocm_installs(sde):
+    text = _workflow(
+        f'pip install --index-url "{INDEX}" "rocm[libraries,devel,device-$T]"',
+        f'"$PY" -m pip install --index-url {INDEX.rstrip("/")} rocm[libraries]',
+        '"$PY" -m pip install --upgrade -r requirements.txt',
+    )
+    assert sde.parse_rocm_index(text) == INDEX
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ['"$PY" -m pip install --upgrade -r requirements.txt'],
+        [
+            f'pip install --index-url "{INDEX}" "rocm[libraries]"',
+            'pip install --index-url "https://other.example.invalid/" "rocm[devel]"',
+        ],
+    ],
+    ids=["none", "two"],
+)
+def test_parse_rocm_index_refuses_anything_but_one_index(sde, lines):
+    with pytest.raises(sde.SetupError, match="expected one --index-url"):
+        sde.parse_rocm_index(_workflow(*lines))
+
+
+@pytest.mark.parametrize("argv, expected", [([], None), (["--venv-root", "x"], "x")])
+def test_venv_root_comes_from_the_command_line(sde, monkeypatch, argv, expected):
+    """The venvs live under --venv-root, by default ~/rocke-venvs; nothing in the
+    environment moves them."""
+    roots = []
+    monkeypatch.setenv("ROCKE_VENV_ROOT", "ignored")
+    monkeypatch.setattr(
+        sde, "setup", lambda venv_root: roots.append(venv_root) or venv_root
+    )
+    monkeypatch.setattr(sys, "argv", ["setup_dev_env.py", *argv])
+    assert sde.main() == 0
+    assert roots == [Path(expected) if expected else sde.DEFAULT_VENV_ROOT]
+    assert sde.DEFAULT_VENV_ROOT == Path.home() / "rocke-venvs"
 
 
 def test_venv_group_differs_per_python(sde, monkeypatch):
@@ -68,12 +140,13 @@ def test_venv_group_differs_per_python(sde, monkeypatch):
     assert cp312 == "gfx942-6c981551-cp312"
 
 
-def _stamped_venv(sde, root: Path, python: str) -> Path:
+def _stamped_venv(sde, root: Path, python: str, schema: int | None = None) -> Path:
     venv = root / "venv"
     exe = sde.venv_python(venv)
     exe.parent.mkdir(parents=True)
     exe.write_text("")
-    sde.write_stamp(venv, {"schema": sde.STAMP_SCHEMA, "python": python})
+    stamp_schema = sde.STAMP_SCHEMA if schema is None else schema
+    sde.write_stamp(venv, {"schema": stamp_schema, "python": python})
     return venv
 
 
@@ -93,7 +166,16 @@ def test_claim_venv_never_deletes_a_venv_stamped_for_another_python(sde, tmp_pat
     # A shared base built by another interpreter belongs to other checkouts and
     # running jobs; a run that cannot use it must leave it alone.
     venv = _stamped_venv(sde, tmp_path, "cp399")
-    with pytest.raises(sde.SetupError):
+    with pytest.raises(sde.SetupError, match="another setup"):
+        sde.claim_venv(venv)
+    assert (venv / sde.STAMP).is_file()
+
+
+def test_claim_venv_refuses_and_keeps_a_base_of_an_older_schema(sde, tmp_path):
+    # An older setup's base (schema 1 also installed other packages) is not
+    # this setup's environment; it is reported and left for its users.
+    venv = _stamped_venv(sde, tmp_path, sde.python_tag(), schema=1)
+    with pytest.raises(sde.SetupError, match="stamp 1"):
         sde.claim_venv(venv)
     assert (venv / sde.STAMP).is_file()
 
@@ -157,9 +239,102 @@ def test_bash_hook_restores_previous_values_on_deactivate(sde, tmp_path):
     ]
 
 
-def test_zip64_extra_supplies_large_size_and_offset(sde):
-    import struct
+# ---------------------------------------------------------------------------
+# The runtime pin. A real venv (no pip) holds a rocm_sdk package with TheRock's
+# find_libraries contract: the library path of each shortname it knows, in
+# order, skipping the ones it has none for.
+# ---------------------------------------------------------------------------
 
+_ROCM_SDK = """
+from pathlib import Path
+
+_LIBRARIES = {libraries!r}
+
+
+def find_libraries(*shortnames):
+    return [Path(_LIBRARIES[name]) for name in shortnames if name in _LIBRARIES]
+"""
+
+
+def _venv_with_rocm_sdk(sde, root: Path, libraries: dict[str, str]) -> Path:
+    venv = root / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True
+    )
+    package = Path(sde.venv_query(venv, sde._SITE)["site"]) / "rocm_sdk"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        _ROCM_SDK.format(libraries=libraries), encoding="utf-8"
+    )
+    return venv
+
+
+def _runtime_files(root: Path) -> dict[str, str]:
+    """A COMGR and a HIP runtime file, keyed by TheRock shortname."""
+    lib = root / "lib"
+    lib.mkdir()
+    files = {
+        "amd_comgr": lib / "libamd_comgr.so.3",
+        "amdhip64": lib / "libamdhip64.so.7",
+    }
+    for path in files.values():
+        path.write_bytes(b"")
+    return {name: str(path) for name, path in files.items()}
+
+
+def _environment_seen_by(sde, venv: Path, **explicit: str) -> dict[str, str | None]:
+    """The two pin variables as a process of ``venv``'s Python sees them, started
+    without activation and with only ``explicit`` of them set by the caller."""
+    env = {k: v for k, v in os.environ.items() if k not in sde.RUNTIME_PINS}
+    env.update(explicit)
+    code = (
+        "import json, os; "
+        f"print(json.dumps({{k: os.environ.get(k) for k in {list(sde.RUNTIME_PINS)!r}}}))"
+    )
+    out = subprocess.run(
+        [str(sde.venv_python(venv)), "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    ).stdout
+    return json.loads(out)
+
+
+def test_pin_runtime_pins_what_rocm_sdk_finds_for_every_venv_process(sde, tmp_path):
+    files = _runtime_files(tmp_path)
+    venv = _venv_with_rocm_sdk(sde, tmp_path, files)
+    env = sde.pin_runtime(venv, tmp_path, PIN)
+    assert env == {
+        "ROCKE_COMGR_LIB": files["amd_comgr"],
+        "ROCKE_HIP_LIB": files["amdhip64"],
+    }
+    # Every process of the venv's Python carries the pin, activated or not ...
+    assert _environment_seen_by(sde, venv) == env
+    # ... and a value the caller sets explicitly still wins.
+    explicit = _environment_seen_by(sde, venv, ROCKE_COMGR_LIB="/explicit/comgr.so")
+    assert explicit == {**env, "ROCKE_COMGR_LIB": "/explicit/comgr.so"}
+    activate = venv / ("Scripts" if sys.platform == "win32" else "bin") / "activate"
+    hook = activate.read_text(encoding="utf-8")
+    assert sde.HOOK_BEGIN in hook
+    assert files["amd_comgr"] in hook and files["amdhip64"] in hook
+
+
+def test_pin_runtime_refuses_a_rocm_without_both_runtime_libraries(sde, tmp_path):
+    files = _runtime_files(tmp_path)
+    venv = _venv_with_rocm_sdk(sde, tmp_path, {"amd_comgr": files["amd_comgr"]})
+    with pytest.raises(sde.SetupError, match="runtime libraries amd_comgr, amdhip64"):
+        sde.pin_runtime(venv, tmp_path, PIN)
+    site = Path(sde.venv_query(venv, sde._SITE)["site"])
+    assert not (site / sde.PTH).exists()
+
+
+# ---------------------------------------------------------------------------
+# Remote wheels and the nightly choice
+# ---------------------------------------------------------------------------
+
+
+def test_zip64_extra_supplies_large_size_and_offset(sde):
     extra = struct.pack("<HHQQQ", 1, 24, 2**33, 2**32 + 5, 2**34)
     assert sde._zip64_sizes(extra, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF) == (
         2**32 + 5,
@@ -167,36 +342,31 @@ def test_zip64_extra_supplies_large_size_and_offset(sde):
     )
 
 
-def test_pick_torch_takes_the_newest_build_with_a_device_wheel(sde):
-    nightly = "10.3.0a20261118"
-    torch = {f"2.15.0+rocm{nightly}", f"2.16.0a0+rocm{nightly}", "2.17.0+rocm9.9.9"}
-    device = {f"2.15.0+rocm{nightly}", f"2.16.0a0+rocm{nightly}"}
-    assert sde.pick_torch(nightly, torch, device) == f"2.16.0a0+rocm{nightly}"
-    assert sde.pick_torch(nightly, torch, set()) is None
-    assert sde.torch_key("2.16.0+rocmX") > sde.torch_key("2.16.0a0+rocmX")
-
-
-def _fake_index(sde, monkeypatch, plat, py, arch, nightlies, torch_nightlies):
-    def wheel(dist, ver, tags):
-        return sde._WHEEL.match(f"{dist}-{ver}-{tags}-{plat}.whl")
+def _fake_index(sde, monkeypatch, plat, arch, nightlies, device_nightlies):
+    def wheel(dist, ver):
+        return sde._WHEEL.match(f"{dist}-{ver}-py3-none-{plat}.whl")
 
     pages = {
-        "rocm-sdk-core": [wheel("rocm_sdk_core", v, "py3-none") for v in nightlies],
-        "torch": [
-            wheel("torch", f"2.16.0a0+rocm{v}", f"{py}-{py}") for v in torch_nightlies
-        ],
-        f"amd-torch-device-{arch}": [
-            wheel(f"amd_torch_device_{arch}", f"2.16.0a0+rocm{v}", f"{py}-{py}")
-            for v in torch_nightlies
+        (INDEX, "rocm-sdk-core"): [wheel("rocm_sdk_core", v) for v in nightlies],
+        (INDEX, f"rocm-sdk-device-{arch}"): [
+            wheel(f"rocm_sdk_device_{arch}", v) for v in device_nightlies
         ],
     }
-    monkeypatch.setattr(sde, "index_wheels", lambda project: pages[project])
+    monkeypatch.setattr(sde, "index_wheels", lambda *page: pages[page])
+
+
+def _refuse_network(sde, monkeypatch):
+    def urlopen(request, timeout=None):
+        raise AssertionError(f"unexpected download of {request.full_url}")
+
+    monkeypatch.setattr(sde.urllib.request, "urlopen", urlopen)
 
 
 def test_resolve_nightly_picks_the_newest_build_of_ci_llvm(sde, monkeypatch):
-    plat, py = sde.wheel_platform(), sde.python_tag()
+    plat = sde.wheel_platform()
     nightlies = ["10.3.0a20261117", "10.3.0a20261118", "10.3.0a20261119"]
-    _fake_index(sde, monkeypatch, plat, py, "gfx942", nightlies, nightlies)
+    _fake_index(sde, monkeypatch, plat, "gfx942", nightlies, nightlies)
+    _refuse_network(sde, monkeypatch)
     cache = {
         "nightly_llvm": {
             f"{plat}/10.3.0a20261117": LLVM,
@@ -204,27 +374,47 @@ def test_resolve_nightly_picks_the_newest_build_of_ci_llvm(sde, monkeypatch):
             f"{plat}/10.3.0a20261119": OTHER_LLVM,
         }
     }
-    res = sde.resolve_nightly(PIN, LLVM, "gfx942", cache)
-    assert (res.nightly, res.torch) == (
+    res = sde.resolve_nightly(PIN, LLVM, "gfx942", INDEX, cache)
+    assert (res.nightly, res.index, res.arch, res.python) == (
         "10.3.0a20261118",
-        "2.16.0a0+rocm10.3.0a20261118",
+        INDEX,
+        "gfx942",
+        sde.python_tag(),
+    )
+
+
+def test_resolve_nightly_skips_a_nightly_without_the_arch_device_wheel(
+    sde, monkeypatch
+):
+    # The newer nightly has no gfx942 device wheel: it is passed over without
+    # reading its manifest (its LLVM is not cached, and downloads fail here).
+    plat = sde.wheel_platform()
+    nightlies = ["10.3.0a20261117", "10.3.0a20261118"]
+    _fake_index(sde, monkeypatch, plat, "gfx942", nightlies, ["10.3.0a20261117"])
+    _refuse_network(sde, monkeypatch)
+    cache = {"nightly_llvm": {f"{plat}/10.3.0a20261117": LLVM}}
+    assert sde.resolve_nightly(PIN, LLVM, "gfx942", INDEX, cache).nightly == (
+        "10.3.0a20261117"
     )
 
 
 def test_resolve_nightly_refuses_a_different_compiler(sde, monkeypatch):
-    plat, py = sde.wheel_platform(), sde.python_tag()
-    _fake_index(sde, monkeypatch, plat, py, "gfx942", ["10.3.0a20261119"], [])
+    plat = sde.wheel_platform()
+    nightlies = ["10.3.0a20261118", "10.3.0a20261119"]
+    _fake_index(sde, monkeypatch, plat, "gfx942", nightlies, ["10.3.0a20261119"])
+    _refuse_network(sde, monkeypatch)
     cache = {"nightly_llvm": {f"{plat}/10.3.0a20261119": OTHER_LLVM}}
-    with pytest.raises(sde.SetupError, match="Refusing"):
-        sde.resolve_nightly(PIN, LLVM, "gfx942", cache)
+    with pytest.raises(sde.SetupError, match="Refusing") as refused:
+        sde.resolve_nightly(PIN, LLVM, "gfx942", INDEX, cache)
+    message = str(refused.value)
+    assert "10.3.0a20261119 (LLVM f1eda33b)" in message
+    assert "10.3.0a20261118 (no gfx942 device wheel)" in message
 
 
 class _Response:
     """Just enough of an ``http.client.HTTPResponse`` for ``_fetch``."""
 
     def __init__(self, status: int, body: bytes, size: int):
-        from email.message import Message
-
         self.status, self._body, self.reads = status, body, 0
         self.headers = Message()
         self.headers["Content-Length"] = str(size)
@@ -265,18 +455,30 @@ def _serve(sde, monkeypatch, blob: bytes, honor_range: bool = True, status=None)
 
 
 def _wheel(sde, manifest: dict) -> bytes:
+    """A wheel whose bulk (an incompressible, stored library) dwarfs the manifest
+    and the 64 KiB tail the reader fetches to find the central directory."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("_rocm_sdk_core/lib/big.so", b"\0" * 100_000)
+        library = random.Random(0).randbytes(512 * 1024)
+        zf.writestr(
+            "_rocm_sdk_core/lib/big.so", library, compress_type=zipfile.ZIP_STORED
+        )
         zf.writestr(sde.MANIFEST, json.dumps(manifest))
     return buf.getvalue()
 
 
 def test_read_wheel_member_extracts_one_file_by_byte_ranges(sde, monkeypatch):
     manifest = {"submodules": [{"submodule_name": "llvm-project", "pin_sha": LLVM}]}
-    _serve(sde, monkeypatch, _wheel(sde, manifest))
+    blob = _wheel(sde, manifest)
+    responses = _serve(sde, monkeypatch, blob)
     cache: dict = {}
-    assert sde.nightly_llvm("10.3.0a20261118", "linux_x86_64", cache) == LLVM
+    assert sde.nightly_llvm(INDEX, "10.3.0a20261118", "linux_x86_64", cache) == LLVM
+    # Byte ranges: a small part of the wheel crosses the wire ...
+    assert sum(len(response._body) for response in responses) < len(blob) // 4
+    # ... and a nightly read once is answered from the cache afterwards.
+    reads = len(responses)
+    assert sde.nightly_llvm(INDEX, "10.3.0a20261118", "linux_x86_64", cache) == LLVM
+    assert len(responses) == reads
     assert sde.longest_member("https://example/x.whl") == len(sde.MANIFEST)
 
 
@@ -296,4 +498,4 @@ def test_an_http_error_on_a_wheel_is_a_setup_error(sde, monkeypatch):
 def test_a_manifest_without_llvm_is_a_setup_error(sde, monkeypatch):
     _serve(sde, monkeypatch, _wheel(sde, {"submodules": []}))
     with pytest.raises(sde.SetupError, match="llvm-project"):
-        sde.nightly_llvm("10.3.0a20261118", "linux_x86_64", {})
+        sde.nightly_llvm(INDEX, "10.3.0a20261118", "linux_x86_64", {})

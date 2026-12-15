@@ -14,7 +14,17 @@ copy actually present, and the flag not already forwarded.
 
 from __future__ import annotations
 
+import pytest
+
 from . import run_all
+
+
+@pytest.fixture(autouse=True)
+def no_inherited_pytest_options(monkeypatch):
+    """``run_all.main`` forwards ``PYTEST_ADDOPTS`` to the pytest processes it
+    starts, and the forwarded arguments below are pinned exactly, so options in
+    this run's environment (a CI step that adds ``--durations``) stay out."""
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
 
 
 def test_adds_neither_flag_without_either_copy(monkeypatch):

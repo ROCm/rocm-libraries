@@ -56,6 +56,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rocke.core.golden_file import rerecord_hint
 
 from kernels.common import _attention_dense_strides as ds
 from kernels.common._attention_dense_strides import (
@@ -97,6 +98,8 @@ VECTORS = next(
     _ROOT / "platform" / "tests" / "golden" / "attention_dense_stride_vectors.json",
 )
 
+# This golden's name in the golden index, printed in its re-record command.
+GOLDEN_NAME = "attention_dense_stride_vectors"
 TENSORS = ("q", "k", "v", "o")
 
 # The constants of the rules, written out here and pinned against the module by
@@ -782,9 +785,9 @@ def _hand_canonical(case: dict) -> list[int]:
 def _stale(path: str, test: str) -> str:
     """The message of a vectors file that the table no longer renders."""
     return (
-        f"{path} is not what the case table of {test} renders. If the table or the "
-        f"rules changed on purpose, run `python {test} --regenerate`, review the diff "
-        "and mirror the change in the C++ twin of dense_strides_admit."
+        f"{path} is not what the case table of {test} renders. A change to the "
+        "table or the rules on purpose is mirrored in the C++ twin of "
+        "dense_strides_admit.\n" + rerecord_hint(GOLDEN_NAME)
     )
 
 
@@ -1238,13 +1241,31 @@ def test_launch_a_batch_of_one_canonicalizes_the_unused_stride():
 def test_launch_bhsd_views_need_a_body_that_serves_strides():
     spec = _launch_spec()
     views = _views(P0, _bhsd_view)
-    with pytest.raises(ValueError, match="not packed"):
+    packed = ds.packed_launch_strides(spec)
+
+    def refusal(tensor):
+        """The whole refusal of ``tensor``'s BHSD view on a packed-only body."""
+        got, want = (
+            tuple(strides[f"stride_{tensor}_{axis}"] for axis in ds.DENSE_STRIDE_AXES)
+            for strides in (_P0_BHSD, packed)
+        )
+        return (
+            "^"
+            + re.escape(
+                f"dense attention launch failed - {tensor} (batch, head, token) "
+                f"strides={got}, expected the packed {want}: this kernel reads packed "
+                "[B, S, H, D] only"
+            )
+            + "$"
+        )
+
+    with pytest.raises(ValueError, match=refusal("q")):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
     got = admit_dense_launch_strides(spec, **views, serves_strides=True)
     assert got == _P0_BHSD
     # One BHSD view is enough to refuse a body that reads packed storage only.
     one = _views(P0, k=_bhsd_view(P0, "k", _BASES["k"]))
-    with pytest.raises(ValueError, match="k is not packed"):
+    with pytest.raises(ValueError, match=refusal("k")):
         admit_dense_launch_strides(spec, **one, serves_strides=False)
 
 
@@ -1421,7 +1442,7 @@ def test_launch_refuses_an_o_inside_the_fused_qkv_buffer():
     B, Hq, S, D = _dims(P0, "o")
     carved = _View((B, S, Hq, D), qkv["q"].stride(), qkv["v"].data_ptr())
     for o in (qkv["q"], carved):
-        with pytest.raises(ValueError, match="o overlaps q:"):
+        with pytest.raises(ValueError, match="o overlaps q - "):
             admit_dense_launch_strides(spec, **qkv, o=o, serves_strides=True)
 
 
@@ -1432,7 +1453,7 @@ def test_launch_refuses_an_o_that_shares_bytes_with_an_input(serves):
     spec = _launch_spec()
     for t in ("q", "k", "v"):
         views = _views(P0, o=_bshd_view(P0, "o", _BASES[t]))
-        with pytest.raises(ValueError, match=f"o overlaps {t}:"):
+        with pytest.raises(ValueError, match=f"o overlaps {t} - "):
             admit_dense_launch_strides(spec, **views, serves_strides=serves)
     # Q is 2*64*8*128 elements of 2 bytes: bytes [base, base + 0x40000).
     q_end = _BASES["q"] + 2 * 64 * 8 * 128 * _ELEM_BYTES
@@ -1441,11 +1462,11 @@ def test_launch_refuses_an_o_that_shares_bytes_with_an_input(serves):
     got = admit_dense_launch_strides(spec, **touching, serves_strides=serves)
     assert got == _P0_BSHD
     inside = _views(P0, o=_bshd_view(P0, "o", q_end - 16))
-    with pytest.raises(ValueError, match="o overlaps q:"):
+    with pytest.raises(ValueError, match="o overlaps q - "):
         admit_dense_launch_strides(spec, **inside, serves_strides=serves)
     # Raw addresses are spanned as packed tensors.
     raw = dict(_BASES, o=_BASES["k"] + 0x100)
-    with pytest.raises(ValueError, match="o overlaps k:"):
+    with pytest.raises(ValueError, match="o overlaps k - "):
         admit_dense_launch_strides(spec, **raw, serves_strides=serves)
 
 
@@ -1453,7 +1474,7 @@ def test_launch_refuses_an_o_that_shares_bytes_with_an_input(serves):
 def test_launch_varlen_and_paged_refuse_an_o_over_an_input(flag):
     spec = _launch_spec(**{flag: True})
     views = _views(P0, o=_bshd_view(P0, "o", _BASES["v"]))
-    with pytest.raises(ValueError, match="o overlaps v:"):
+    with pytest.raises(ValueError, match="o overlaps v - "):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
 
 

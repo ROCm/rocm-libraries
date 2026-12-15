@@ -7,7 +7,7 @@ This is the gfx942 sibling of ``instances/gfx950/attention_tiled_3d.py``. The
 *structure* (split-KV segment kernel + online-softmax reduce) is identical to
 the gfx950 version; only the three gfx950-only ISA spots are swapped for the
 gfx942-legal forms that the 2D gfx942 kernel
-(``instances/gfx942_mi300/attention_tiled_2d.py``) already validates:
+(``kernels/gfx942/attention_tiled_2d.py``) already validates:
 
   * **QK MFMA**: gfx942 has no wide-K ``mfma_f32_16x16x32`` f16/bf16 atom, so
     the QK matmul uses the narrow ``16x16x16`` atom with a K-step of 16
@@ -46,7 +46,6 @@ from kernels.common._attention_strided_kv import (
     strided_kv_resource,
 )
 from kernels.common._lse_store import emit_lse_field, reduce_lse_store
-from kernels.common._spec_checks import require_bool
 from kernels.common.attention_mask_type import (
     BandMask,
     band_mask_type,
@@ -87,6 +86,8 @@ from rocke.helpers.attention import (
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.distribution import make_static_tile_distribution
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     embed,
@@ -213,6 +214,13 @@ class UnifiedAttention3DTiledSpec:
     right_bound: int = 0
 
     def __post_init__(self):
+        # Every flag changes the kernel or its ABI: a truthy non-bool such as
+        # "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
+        # The window literal (dist < sliding_window) is i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
@@ -225,11 +233,15 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(
                 "strided KV requires fp16/bf16 async loads without paged i64 addressing"
             )
-        require_bool("causal_top_left", self.causal_top_left)
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window terms.
+        # Relies on KV lengths < I32_FAR (unchecked).
         check_right_bound(
             self.right_bound,
             use_alibi=self.use_alibi,
             use_qq_bias=self.use_qq_bias,
+            sliding_window=self.sliding_window,
         )
         if self.use_i64_kv_addr:
             raise NotImplementedError(
@@ -532,7 +544,7 @@ def build_unified_attention_3d_tiled(
     softcap_p = b.param("softcap", F32)
     num_seqs_p = b.param("num_seqs", I32)
     bt_stride_p = b.param("block_table_stride", I32)
-    qq_bias_stride0_p = b.param("qq_bias_stride_0", I32)
+    qq_bias_stride0_p = b.param("qq_bias_stride0", I32)
     # Shape values this body reads as kernargs (``RUNTIME_KERNARG_FIELDS``),
     # after every fixed param so the shared launch signature can append them.
     rt = {f: b.param(f, I32) for f in spec.RUNTIME_KERNARG_FIELDS}
@@ -1481,7 +1493,7 @@ class UnifiedAttentionReduceTiledSpec:
     emit_lse: bool = emit_lse_field()
 
     def __post_init__(self) -> None:
-        require_bool("emit_lse", self.emit_lse)
+        require_annotated_bool_fields(self)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
 

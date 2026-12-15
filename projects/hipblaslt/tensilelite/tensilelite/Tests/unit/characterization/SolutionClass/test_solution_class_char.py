@@ -62,24 +62,21 @@ def test_all_solutions_constructed(solutions, snapshot):
     Naming.getKernelNameMin, Naming.getSolutionNameMin, Naming.getSolutionNameFull,
     Naming.getKeyNoInternalArgs, Naming.getKernelCompileKey,
 ])
-def test_contiguous_a_layout_keeps_default_names(solution, naming, split_gsu, b_rotate):
+def test_contiguous_a_metadata_does_not_change_names(solution, naming, split_gsu, b_rotate):
     state = deepcopy(solution._state)
     state["LDSSegmentBRotate"] = b_rotate
-    assert state["WaveTileContiguousA"] is False
-    del state["WaveTileContiguousA"]
+    assert state["_WaveTileContiguousA"] is False
+    del state["_WaveTileContiguousA"]
     legacy_state = deepcopy(state)
     disabled = naming(state, split_gsu)
     assert "_WTCA" not in disabled
     assert ("_LDSSBR1" in disabled) == bool(b_rotate)
     assert state == legacy_state
 
-    state["WaveTileContiguousA"] = False
+    state["_WaveTileContiguousA"] = False
     assert naming(state, split_gsu) == disabled
-    state["WaveTileContiguousA"] = True
-    enabled = naming(state, split_gsu)
-    assert "_WTCA1" in enabled
-    assert "_WTCA0" not in enabled
-    assert enabled.replace("_WTCA1", "") == disabled
+    state["_WaveTileContiguousA"] = True
+    assert naming(state, split_gsu) == disabled
 
 
 @pytest.mark.parametrize("naming", [
@@ -93,7 +90,7 @@ def test_contiguous_a_layout_keeps_default_names(solution, naming, split_gsu, b_
 @pytest.mark.parametrize("contiguous_a", [False, True])
 def test_contiguous_a_preserves_explicit_custom_symbol(solution, naming, custom, contiguous_a):
     state = deepcopy(solution._state)
-    state.update(custom, WaveTileContiguousA=contiguous_a)
+    state.update(custom, _WaveTileContiguousA=contiguous_a)
     expected = "handwritten_kernel"
     if naming is Naming.getKeyNoInternalArgs:
         expected += state.get("codeObjectFile", "") + str(state.get("DeviceNames", ""))

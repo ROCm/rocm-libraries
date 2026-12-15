@@ -5,8 +5,9 @@
  * builders refuse, with the Python reason text, instead of crashing:
  *
  *   - a zero or non-dividing head pair, on the gfx942/gfx950 2D and 3D lowers
- *     and the gfx950 fastKV register-P lower (the kernel names carry the GQA
- *     ratio, and the shared 2D scaffold divides by num_kv_heads);
+ *     (the kernel names carry the GQA ratio, and the shared 2D scaffold divides
+ *     by num_kv_heads) and the gfx950 fastKV register-P lower, whose spec
+ *     refuses every head pair but 64/8 first, as Python's spec does;
  *   - fastKV register-P on gfx942, on its lower and its support predicate (the
  *     body is gfx950-only);
  *   - the gfx950 2D spec pairing use_staggered_iter_wait with
@@ -17,17 +18,23 @@
  *     KQ pad otherwise laid out (the fp8 refusal comes first, as in Python);
  *   - the gfx942 3D spec with use_i64_kv_addr (its loaders have no i64 path, so a
  *     spec built that way would address a cache past 2 GiB with 32 bits);
- *   - the gfx942 3D spec with a non-zero right_bound (the C builder has no band
- *     body, so it refuses rather than silently building the causal kernel; this
- *     text has no Python counterpart, as Python builds the band);
+ *   - the gfx942 3D band: in-range right bounds build, and an out-of-range one
+ *     or one combined with ALiBi is refused with Python's check_right_bound text;
  *   - the gfx942 2D spec with use_i64_kv_addr where a wave's part of a K/V copy
  *     crosses a page (the pre-loop refusal), or where a conflict-free V store
- *     load call spans pages (the cfvst loader's refusal, inside the KV loop).
+ *     load call spans pages (the cfvst loader's refusal, inside the KV loop);
+ *   - a sliding window at or past I32_FAR (2**30), on the gfx942 and gfx950 2D
+ *     and 3D lowers and the gfx950 fastKV register-P lower (the window literal
+ *     and d - sliding_window are i32), while the largest window below it still
+ *     lowers on the 2D and 3D entries;
+ *   - a right_bound at or past I32_FAR on the gfx950 2D and 3D lowers (q +
+ *     right_bound is i32), while the largest bound below it still lowers.
  *
  * The expected texts are the Python ones: kernels.common._fmha_common
- * check_head_counts and the fastKV module's _NOT_GFX950. The pytest twin,
- * test_attention_tiled_cpp_entry_guards.py, compares the two engines directly
- * where the rocke_engine binding is built.
+ * check_head_counts, the gfx950 spec's fast paged-KV rule, the fastKV module's
+ * _NOT_GFX950 and rocke.helpers.attention_band.is_band_bound_below_i32_far. The
+ * pytest twin, test_attention_tiled_cpp_entry_guards.py, compares the two
+ * engines directly where the rocke_engine binding is built.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,13 +45,20 @@
 #include "rocke/instance_gfx950_attention_tiled_2d.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_fastkv_regp.h"
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
+#include "rocke/ir.h"
 #include "rocke/lower_llvm.h"
+
+/* A named LLVM flavor, so the lowers that must succeed need no COMGR: the
+ * pre-commit hosts that run this program have no ROCm installed. */
+static const rocke_llvm_flavor_t LOWERING_FLAVOR = ROCKE_LLVM_FLAVOR_LLVM20;
 
 static const char* const NOT_POSITIVE = "num_query_heads / num_kv_heads must be > 0 (got 32, 0)";
 static const char* const NOT_DIVIDING
     = "num_query_heads (32) must be divisible by num_kv_heads (6) for GQA / MQA";
 static const char* const NOT_GFX950
     = "fastKV register-P is a gfx950 kernel; gfx942 is not supported";
+static const char* const FAST_PAGED_KV_SHAPE
+    = "use_fast_paged_kv_desc is restricted to bf16 h64kv8 HD=64 BS=32 T=64 num_warps=4";
 static const char* const STAGGERED_EARLY_V
     = "use_staggered_iter_wait does not support use_early_v_schedule";
 static const char* const GFX942_3D_I64
@@ -59,6 +73,8 @@ static const char* const KQ_PAD_STAGED_Q
     = "KQ LDS pad failed - use_q_reread=False, use_q_direct_reg=False, expected one of them "
       "True (transposed 32x32 path) or use_kq_lds_pad=False (Q staged in the padded single K "
       "slot is read unpadded)";
+static const char* const SCALAR_REDUCE_NOT_GFX950
+    = "use_scalar_reduce is only supported on gfx950 (got arch='gfx942')";
 
 typedef struct head_pair
 {
@@ -68,6 +84,30 @@ typedef struct head_pair
 } head_pair_t;
 
 static const head_pair_t BAD_PAIRS[] = {{32, 0, NOT_POSITIVE}, {32, 6, NOT_DIVIDING}};
+
+/* A band bound (a sliding window or a right bound) and the Python reason its
+ * refusal carries. */
+typedef struct band_bound_refusal
+{
+    int value;
+    const char* reason;
+} band_bound_refusal_t;
+
+static const band_bound_refusal_t FAR_WINDOWS[]
+    = {{1 << 30,
+        "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use 0 for no window, got 1073741824"},
+       {2147483647,
+        "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use 0 for no window, got 2147483647"}};
+
+static const band_bound_refusal_t FAR_RIGHT_BOUNDS[]
+    = {{1 << 30,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+       {2147483647,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"}};
 
 /* Fails unless the call was refused (non-OK, no output) with `reason` in its
  * diagnostic. Frees any output it was handed. */
@@ -112,6 +152,12 @@ static rocke_attention_tiled_2d_spec_t spec_fastkv(int num_query_heads, int num_
     rocke_attention_tiled_2d_spec_t s = spec_2d(num_query_heads, num_kv_heads);
     s.head_size = 64;
     s.block_size = 32;
+    s.num_warps = 4;
+    s.has_waves_per_eu = true;
+    s.waves_per_eu = 2;
+    s.has_tile_size = true;
+    s.tile_size = 2 * s.block_size;
+    s.block_m_per_warp = 32;
     s.use_fast_paged_kv_desc = true;
     s.use_mfma_32x32 = true;
     s.use_transposed_qk_32x32 = true;
@@ -152,38 +198,38 @@ static int check_head_counts(void)
         ll = NULL;
         err[0] = '\0';
         st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-            &s2, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx942 2D %d/%d", p->num_query_heads, p->num_kv_heads);
         failures += expect_refused(what, st, ll, err, p->reason);
 
         ll = NULL;
         err[0] = '\0';
         st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
-            &s2, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s2, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx950 2D %d/%d", p->num_query_heads, p->num_kv_heads);
         failures += expect_refused(what, st, ll, err, p->reason);
 
         ll = NULL;
         err[0] = '\0';
         st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-            &s3, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx942 3D %d/%d", p->num_query_heads, p->num_kv_heads);
         failures += expect_refused(what, st, ll, err, p->reason);
 
         ll = NULL;
         err[0] = '\0';
         st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
-            &s3, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx950 3D %d/%d", p->num_query_heads, p->num_kv_heads);
         failures += expect_refused(what, st, ll, err, p->reason);
 
         ll = NULL;
         err[0] = '\0';
         st = rocke_gfx950_attention_tiled_2d_fastkv_regp_lower_to_llvm(
-            &sf, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &sf, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(
             what, sizeof(what), "gfx950 fastKV regp %d/%d", p->num_query_heads, p->num_kv_heads);
-        failures += expect_refused(what, st, ll, err, p->reason);
+        failures += expect_refused(what, st, ll, err, FAST_PAGED_KV_SHAPE);
     }
     return failures;
 }
@@ -197,7 +243,7 @@ static int check_fastkv_arch(void)
 
     err[0] = '\0';
     const rocke_status_t st = rocke_gfx950_attention_tiled_2d_fastkv_regp_lower_to_llvm(
-        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
     failures += expect_refused("gfx950 fastKV regp lower on gfx942", st, ll, err, NOT_GFX950);
 
     /* supports_fastkv_register_p_2d(arch="gfx942") over a shape it otherwise admits. */
@@ -239,7 +285,7 @@ static int check_gfx950_staggered_early_v(void)
 
     err[0] = '\0';
     const rocke_status_t st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
-        &s, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
     return expect_refused("gfx950 2D staggered wait + early-V", st, ll, err, STAGGERED_EARLY_V);
 }
 
@@ -262,7 +308,7 @@ static int check_gfx950_kq_pad_staged_q(void)
 
     err[0] = '\0';
     const rocke_status_t st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
-        &s, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
     return expect_refused("gfx950 2D KQ pad + staged Q", st, ll, err, KQ_PAD_STAGED_Q);
 }
 
@@ -286,7 +332,7 @@ static int check_gfx950_fp8_qk_without_fp8_kv(void)
 
     err[0] = '\0';
     const rocke_status_t st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
-        &s, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
     return expect_refused("gfx950 2D fp8 QK over bf16 KV", st, ll, err, FP8_QK_NEEDS_FP8_KV);
 }
 
@@ -299,7 +345,7 @@ static int check_gfx942_3d_i64_kv_addr(void)
 
     err[0] = '\0';
     const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
     return expect_refused("gfx942 3D use_i64_kv_addr", st, ll, err, GFX942_3D_I64);
 }
 
@@ -382,7 +428,7 @@ static int check_gfx942_2d_i64_pages(void)
     s.use_i64_kv_addr = true;
     err[0] = '\0';
     rocke_status_t st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
     failures += expect_refused(
         "gfx942 2D i64 wave part across pages", st, ll, err, GFX942_2D_I64_WAVE_PAGE);
 
@@ -402,9 +448,235 @@ static int check_gfx942_2d_i64_pages(void)
     ll = NULL;
     err[0] = '\0';
     st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
     failures += expect_refused(
         "gfx942 2D i64 cfvst call across pages", st, ll, err, GFX942_2D_I64_CFVST_PAGE);
+    return failures;
+}
+
+/* Fails unless the call lowered (OK, output set). Frees the output. */
+static int expect_lowered(const char* what, rocke_status_t st, char* ll, const char* err)
+{
+    const bool lowered = st == ROCKE_OK && ll != NULL;
+    free(ll);
+    if(lowered)
+    {
+        printf("%-40s lowered\n", what);
+        return 0;
+    }
+    fprintf(stderr, "%-40s expected to lower, got status=%d err=\"%s\"\n", what, (int)st, err);
+    return 1;
+}
+
+static int check_window_cap(void)
+{
+    int failures = 0;
+    char what[64];
+    char err[512];
+    char* ll;
+    rocke_status_t st;
+    for(size_t i = 0; i < sizeof(FAR_WINDOWS) / sizeof(FAR_WINDOWS[0]); ++i)
+    {
+        const band_bound_refusal_t* w = &FAR_WINDOWS[i];
+        rocke_attention_tiled_2d_spec_t s2 = spec_2d(32, 8);
+        rocke_unified_attention_3d_tiled_spec_t s3 = spec_3d(32, 8);
+        rocke_attention_tiled_2d_spec_t sf = spec_fastkv(64, 8);
+        s2.sliding_window = w->value;
+        s3.sliding_window = w->value;
+        sf.sliding_window = w->value;
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+            &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 2D window %d", w->value);
+        failures += expect_refused(what, st, ll, err, w->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 3D window %d", w->value);
+        failures += expect_refused(what, st, ll, err, w->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
+            &s2, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx950 2D window %d", w->value);
+        failures += expect_refused(what, st, ll, err, w->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
+            &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx950 3D window %d", w->value);
+        failures += expect_refused(what, st, ll, err, w->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx950_attention_tiled_2d_fastkv_regp_lower_to_llvm(
+            &sf, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx950 fastKV regp window %d", w->value);
+        failures += expect_refused(what, st, ll, err, w->reason);
+    }
+
+    /* The largest window below the cap is a window like any other. */
+    rocke_attention_tiled_2d_spec_t s2 = spec_2d(32, 8);
+    rocke_unified_attention_3d_tiled_spec_t s3 = spec_3d(32, 8);
+    s2.sliding_window = (1 << 30) - 1;
+    s3.sliding_window = (1 << 30) - 1;
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+        &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 2D window 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+        &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 3D window 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
+        &s2, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx950 2D window 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
+        &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx950 3D window 2**30 - 1", st, ll, err);
+    return failures;
+}
+
+static int check_right_bound_cap(void)
+{
+    int failures = 0;
+    char what[64];
+    char err[512];
+    char* ll;
+    rocke_status_t st;
+    for(size_t i = 0; i < sizeof(FAR_RIGHT_BOUNDS) / sizeof(FAR_RIGHT_BOUNDS[0]); ++i)
+    {
+        const band_bound_refusal_t* r = &FAR_RIGHT_BOUNDS[i];
+        rocke_attention_tiled_2d_spec_t s2 = spec_2d(32, 8);
+        rocke_unified_attention_3d_tiled_spec_t s3 = spec_3d(32, 8);
+        s2.right_bound = r->value;
+        s3.right_bound = r->value;
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
+            &s2, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx950 2D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
+            &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx950 3D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+            &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 2D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 3D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
+    }
+
+    /* The largest bound below the cap is a right bound like any other. */
+    rocke_attention_tiled_2d_spec_t s2 = spec_2d(32, 8);
+    rocke_unified_attention_3d_tiled_spec_t s3 = spec_3d(32, 8);
+    s2.right_bound = (1 << 30) - 1;
+    s3.right_bound = (1 << 30) - 1;
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_gfx950_attention_tiled_2d_lower_to_llvm(
+        &s2, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx950 2D right_bound 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
+        &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx950 3D right_bound 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+        &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 2D right_bound 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+        &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 3D right_bound 2**30 - 1", st, ll, err);
+    return failures;
+}
+
+static rocke_unified_attention_reduce_tiled_spec_t spec_3d_reduce_scalar(void)
+{
+    rocke_unified_attention_reduce_tiled_spec_t s
+        = rocke_unified_attention_reduce_tiled_spec_default();
+    s.head_size = 128;
+    s.num_query_heads = 32;
+    s.num_kv_heads = 8;
+    s.dtype = "bf16";
+    s.num_segments = 16;
+    s.use_scalar_reduce = true;
+    return s;
+}
+
+static int check_scalar_reduce_arch(void)
+{
+    int failures = 0;
+    char err[512];
+    char* ll = NULL;
+    const rocke_unified_attention_reduce_tiled_spec_t s = spec_3d_reduce_scalar();
+
+    err[0] = '\0';
+    rocke_status_t st = rocke_build_unified_attention_reduce_tiled_gfx950_lower_to_llvm(
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_refused(
+        "gfx950 3D reduce lower on gfx942", st, ll, err, SCALAR_REDUCE_NOT_GFX950);
+
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
+        rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &s, "gfx942");
+        failures += expect_refused("gfx950 3D reduce build on gfx942",
+                                   k == NULL ? rocke_ir_builder_status(&b) : ROCKE_OK,
+                                   NULL,
+                                   rocke_ir_builder_error(&b),
+                                   SCALAR_REDUCE_NOT_GFX950);
+        rocke_ir_builder_free(&b);
+    }
+
+    err[0] = '\0';
+    st = rocke_build_unified_attention_reduce_tiled_gfx942_lower_to_llvm(
+        &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_refused(
+        "gfx942 3D reduce lower on gfx942", st, ll, err, SCALAR_REDUCE_NOT_GFX950);
+
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
+        rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx942(&b, &s, "gfx942");
+        failures += expect_refused("gfx942 3D reduce build on gfx942",
+                                   k == NULL ? rocke_ir_builder_status(&b) : ROCKE_OK,
+                                   NULL,
+                                   rocke_ir_builder_error(&b),
+                                   SCALAR_REDUCE_NOT_GFX950);
+        rocke_ir_builder_free(&b);
+    }
+
     return failures;
 }
 
@@ -413,7 +685,9 @@ int main(void)
     const int failures = check_head_counts() + check_fastkv_arch()
                          + check_gfx950_staggered_early_v() + check_gfx950_kq_pad_staged_q()
                          + check_gfx950_fp8_qk_without_fp8_kv() + check_gfx942_3d_i64_kv_addr()
-                         + check_gfx942_3d_right_bound() + check_gfx942_2d_i64_pages();
+                         + check_gfx942_3d_right_bound() + check_gfx942_2d_i64_pages()
+                         + check_scalar_reduce_arch() + check_window_cap()
+                         + check_right_bound_cap();
     if(failures != 0)
     {
         fprintf(stderr, "%d TILED ATTENTION ENTRY GUARD CHECK(S) FAILED\n", failures);
