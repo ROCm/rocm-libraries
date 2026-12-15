@@ -482,6 +482,13 @@ _CONFIGS = (
     ("scan", KdaChunkScanSpec(head_k=0), _ARCH),
     # 85: fused with head_k=0 (refused through its prep validator)
     ("fused", KdaChunkFusedSpec(head_k=0), _ARCH),
+    # ---- 86..88: non-positive head_v refused identically by the fused and scan validators ----
+    # 86: fused head_v == 0 (must equal scan atom.m * waves)
+    ("fused", KdaChunkFusedSpec(head_v=0), _ARCH),
+    # 87: scan head_v == 0 (the v slice must equal waves * scan atom m)
+    ("scan", KdaChunkScanSpec(head_v=0), _ARCH),
+    # 88: scan head_v < 0
+    ("scan", KdaChunkScanSpec(head_v=-16), _ARCH),
 )
 
 

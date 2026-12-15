@@ -6,7 +6,7 @@
  *
  * Mirrors library/tests/parity/gfx942_kda_chunkwise_emit.py index-for-index:
  *   0..17  valid prep, fused, and scan configs
- *   18..62 invalid specs exercising every reachable refusal path
+ *   18..68 invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -179,6 +179,11 @@ static int make_case(long idx, kda_case_t* c)
         SCAN(63, s->head_k = 0);
         SCAN(64, s->head_k = -16);
         SCAN(65, s->head_k = -128);
+
+        /* ---- 66..68: non-positive head_v refused identically by the fused and scan validators ---- */
+        FUSED(66, f->head_v = 0);
+        SCAN(67, s->head_v = 0);
+        SCAN(68, s->head_v = -16);
     default:
         return -1;
     }
@@ -194,7 +199,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..62> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..68> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";
