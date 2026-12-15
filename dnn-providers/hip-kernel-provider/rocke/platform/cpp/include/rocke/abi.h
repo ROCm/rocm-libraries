@@ -204,8 +204,11 @@ extern "C" {
  *     rocke_direct_depthwise_spatial_spec_t gained dot2 and
  *     rocke_direct_depthwise_dgrad_stream_spec_t gained prune_zero_slots,
  *     has_waves_per_eu and waves_per_eu at their ends, which changes their
- *     sizes. */
-#define ROCKE_ABI_VERSION 24
+ *     sizes.
+ * 25: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained dtl
+ *     at their end: the offsets of the earlier fields are unchanged, but an
+ *     old caller leaves the new one unset. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
