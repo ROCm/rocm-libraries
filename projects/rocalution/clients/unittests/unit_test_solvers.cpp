@@ -2443,6 +2443,26 @@ TYPED_TEST(solvers, bicgstab_stops_when_the_residual_is_orthogonal_to_the_shadow
     }
 }
 
+TYPED_TEST(solvers, qmrcgstab_reports_the_index_of_the_recomputed_residual)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense(2, 2, Vec<T>{0, 2, 0, 1}));
+
+    QMRCGStab<T> solver;
+    solver.SetResidualNorm(3);
+    solver.Init(0.0, 0.0, 1e8, 10);
+    set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, nullptr);
+
+    // The half-step residual (-2, 0) is in the null space of A. After updating x,
+    // the true residual (-0.4, 0.8) attains its maximum at the other index.
+    const Outcome<T> out = solve_reporting(solver, *A, {0, 1}, "omega == 0");
+    EXPECT_EQ(out.iterations, 1);
+    EXPECT_EQ(out.status, 0);
+    expect_near(out.x, Vec<T>{0, T(0.2)}, tol<T>());
+    EXPECT_NEAR(out.residual, 0.8, tol<T>());
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), 1);
+}
+
 // Jacobi is the identity on these unit diagonals
 TYPED_TEST(solvers, qmrcgstab_stops_at_a_breakdown_of_its_second_iteration)
 {
@@ -4047,6 +4067,55 @@ TEST(iteration_control, init_replaces_both_iteration_limits_together)
     EXPECT_EQ(control.GetMaximumIterations(), 5);
     EXPECT_ASSERT_DEATH(control.Init(0, 1e-6, 1e8, -1, 5), "min >= 0");
     EXPECT_ASSERT_DEATH(control.Init(0, 1e-6, 1e8, 3, 2), "min <= max");
+}
+
+TEST(iteration_control, a_new_minimum_defers_absolute_convergence_for_nonzero_residuals)
+{
+    rocalution::IterationControl control;
+    control.Verbose(0);
+    control.Init(0.5, 0, 1e8, 0, 1);
+    control.Init(0.5, 0, 1e8, 2, 5);
+    ASSERT_TRUE(control.InitResidual(0.25));
+    EXPECT_FALSE(control.CheckResidual(0.125));
+    EXPECT_EQ(control.GetSolverStatus(), 0);
+    EXPECT_TRUE(control.CheckResidual(0.0625));
+    EXPECT_EQ(control.GetIterationCount(), 2);
+    EXPECT_EQ(control.GetSolverStatus(), 1);
+
+    EXPECT_FALSE(control.InitResidual(0));
+    EXPECT_EQ(control.GetIterationCount(), 0);
+    EXPECT_EQ(control.GetSolverStatus(), 1);
+}
+
+TEST(iteration_control, unindexed_residual_checks_clear_the_previous_index)
+{
+    rocalution::IterationControl control;
+    control.Verbose(0);
+    ASSERT_TRUE(control.InitResidual(4, 1));
+    EXPECT_FALSE(control.CheckResidualNoCount(3));
+    EXPECT_EQ(control.GetAmaxResidualIndex(), -1);
+    EXPECT_EQ(control.GetIterationCount(), 0);
+    EXPECT_FALSE(control.CheckResidual(2, 3));
+    EXPECT_EQ(control.GetAmaxResidualIndex(), 3);
+    EXPECT_FALSE(control.CheckResidual(1));
+    EXPECT_EQ(control.GetAmaxResidualIndex(), -1);
+    EXPECT_EQ(control.GetIterationCount(), 2);
+}
+
+TEST(iteration_control, status_omits_the_relative_value_for_an_exact_initial_guess)
+{
+    rocalution::IterationControl control;
+    control.Verbose(0);
+    control.Init(0, 0, 1e8, 0);
+    ASSERT_FALSE(control.InitResidual(0));
+    const std::string exact = logged([&] { control.PrintStatus(); });
+    EXPECT_NE(exact.find("ABSOLUTE criteria"), std::string::npos);
+    EXPECT_EQ(exact.find("rel val="), std::string::npos);
+
+    ASSERT_FALSE(control.InitResidual(1));
+    const std::string limited = logged([&] { control.PrintStatus(); });
+    EXPECT_NE(limited.find("MAX ITER criteria"), std::string::npos);
+    EXPECT_NE(limited.find("rel val=1"), std::string::npos);
 }
 
 TEST(iteration_control, non_finite_values_are_reported_and_stop_the_iteration)

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -86,16 +86,15 @@ namespace rocalution
         ROCALUTION_EXPORT
         void Clear(void);
 
-        // Check the residual (this count also the number of iterations)
+        // Count an iteration and check the residual, clearing any previous index
         ROCALUTION_EXPORT
         bool CheckResidual(double res);
 
-        // Check the residual and index value for the inf norm
-        // (this count also the number of iterations)
+        // Count an iteration and check the residual and its infinity-norm index
         ROCALUTION_EXPORT
         bool CheckResidual(double res, int64_t index);
 
-        // Check the residual (without counting the number of iterations)
+        // Check the residual without counting an iteration, clearing any previous index
         ROCALUTION_EXPORT
         bool CheckResidualNoCount(double res);
 
