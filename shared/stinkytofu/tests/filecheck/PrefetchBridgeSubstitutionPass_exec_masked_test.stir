@@ -1,0 +1,117 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --CFGBuilderPass --PrefetchBridgeSubstitutionPass --print-output
+#
+# A prefetch issued while EXEC is narrowed is never made the bridge.
+#
+# The bridge works because a flat_* takes a ticket in both the LDS and the TEX order
+# FIFOs, so InsertWaitAluPass can treat it as a synchronization point and drop the
+# vm_vsrc waits it covers. That model has no notion of EXEC. A flat_prefetch_b8 that
+# runs with no active lanes (a padded, runtime-disabled prefetch slot guarded by
+# `s_mov_b32 exec_lo, <mask>`) is not a sync point on hardware, so the waits dropped on
+# its account leave an LDS read address overwritten while an older read is still using
+# it (wrong GEMM results, intermittent, in the last B tile of the even waves).
+#
+# A group whose last prefetch (the would-be anchor) is inside a narrowed-EXEC window is
+# declined as a whole: the consumer keeps its normal wait and the prefetch stays a
+# global_prefetch_b8. Groups outside such a window are unaffected.
+
+#--- The anchor is under a narrowed EXEC. 11 ds_loads reach the consumer, which is enough
+#--- for an unmasked anchor (see PrefetchBridgeSubstitutionPass_test.stir), so only the
+#--- EXEC window stops the rewrite.
+# CHECK-LABEL: @declines_exec_masked_anchor
+# CHECK-NOT: flat_prefetch_b8
+# CHECK: "st.global_prefetch_b8"(v[0:1], off)
+# CHECK: "st.global_prefetch_b8"(v[2:3], off)
+# CHECK-NOT: flat_prefetch_b8
+st.func @declines_exec_masked_anchor() {
+^entry:
+  "st.global_prefetch_b8"(v[0:1], off) { issueCycles = 1, latencyCycles = 1 }
+  exec_lo0 = "st.s_mov_b32"(vcc_lo0) { issueCycles = 1, latencyCycles = 2 }
+  "st.global_prefetch_b8"(v[2:3], off) { issueCycles = 1, latencyCycles = 1 }
+  exec_lo0 = "st.s_mov_b32"(-1) { issueCycles = 1, latencyCycles = 2 }
+  v20 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v21 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v22 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v23 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v24 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v25 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v26 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v27 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v28 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v29 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v30 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v0 = "st.v_mov_b32"(v41) { issueCycles = 1, latencyCycles = 1 }
+  v2 = "st.v_mov_b32"(v41) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The same shape with the EXEC window closed before the prefetch: the window must not
+#--- leak past its closing `exec = -1`, so this group is anchored as usual.
+# CHECK-LABEL: @anchors_after_exec_window_closes
+# CHECK: "st.global_prefetch_b8"(v[0:1], off)
+# CHECK: "st.flat_prefetch_b8"(v[2:3])
+st.func @anchors_after_exec_window_closes() {
+^entry:
+  exec_lo0 = "st.s_mov_b32"(vcc_lo0) { issueCycles = 1, latencyCycles = 2 }
+  v50 = "st.v_mov_b32"(0) { issueCycles = 1, latencyCycles = 2 }
+  exec_lo0 = "st.s_mov_b32"(-1) { issueCycles = 1, latencyCycles = 2 }
+  "st.global_prefetch_b8"(v[0:1], off) { issueCycles = 1, latencyCycles = 1 }
+  "st.global_prefetch_b8"(v[2:3], off) { issueCycles = 1, latencyCycles = 1 }
+  v20 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v21 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v22 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v23 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v24 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v25 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v26 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v27 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v28 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v29 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v30 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v0 = "st.v_mov_b32"(v41) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Two groups, separated by the overwrite of v0 (which closes the first). The first is
+#--- unmasked and is anchored on its last prefetch; the second has its last prefetch under
+#--- a narrowed EXEC and is declined as a whole, so its unmasked first member is not
+#--- rewritten either (the anchor must be the last prefetch of the group).
+# CHECK-LABEL: @masked_group_does_not_block_unmasked_group
+# CHECK: "st.global_prefetch_b8"(v[0:1], off)
+# CHECK: "st.flat_prefetch_b8"(v[2:3])
+# CHECK: "st.global_prefetch_b8"(v[4:5], off)
+# CHECK: "st.global_prefetch_b8"(v[6:7], off)
+# CHECK-NOT: flat_prefetch_b8
+st.func @masked_group_does_not_block_unmasked_group() {
+^entry:
+  "st.global_prefetch_b8"(v[0:1], off) { issueCycles = 1, latencyCycles = 1 }
+  "st.global_prefetch_b8"(v[2:3], off) { issueCycles = 1, latencyCycles = 1 }
+  v20 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v21 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v22 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v23 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v24 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v25 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v26 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v27 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v28 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v29 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v30 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v0 = "st.v_mov_b32"(v41) { issueCycles = 1, latencyCycles = 1 }
+  "st.global_prefetch_b8"(v[4:5], off) { issueCycles = 1, latencyCycles = 1 }
+  exec_lo0 = "st.s_mov_b32"(vcc_lo0) { issueCycles = 1, latencyCycles = 2 }
+  "st.global_prefetch_b8"(v[6:7], off) { issueCycles = 1, latencyCycles = 1 }
+  exec_lo0 = "st.s_mov_b32"(-1) { issueCycles = 1, latencyCycles = 2 }
+  v50 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v21 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v22 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v23 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v24 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v25 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v26 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v27 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v28 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v29 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v30 = "st.ds_load_b32"(v40) { issueCycles = 1, latencyCycles = 1 }
+  v4 = "st.v_mov_b32"(v41) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
