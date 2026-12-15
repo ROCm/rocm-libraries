@@ -1826,6 +1826,10 @@ class StreamK(TileProcessingStrategy):
                 writer.sgprPool.checkIn(sCtaIdx)
 
         module.add(skStoreLabel)
+        if mxopt.enabled(kernel, 'last-arrival-splitk') and mxopt.last_arrival_splitk.last_arrival_splitk_gate(kernel):
+            module = mxopt.last_arrival_splitk.last_arrival_splitk_store_branches(writer, kernel, module)
+        elif mxopt.enabled(kernel, 'last-arrival-splitk') and mxopt.last_arrival_splitk.last_arrival_splitk_n32_gate(kernel):
+            module = mxopt.last_arrival_splitk.last_arrival_splitk_store_branches(writer, kernel, module, one_wave=True)
 
         return module
 
