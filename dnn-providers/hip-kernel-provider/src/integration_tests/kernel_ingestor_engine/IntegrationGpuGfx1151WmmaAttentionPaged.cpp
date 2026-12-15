@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -49,7 +50,9 @@ using namespace hipdnn_frontend::graph;
  *        against hipDNN's CPU SDPA reference (CpuFpReferenceSdpa, double compute), and one
  *        plan captured into a HIP graph and replayed with different sequence lengths, block
  *        ids and data; with and without attention sinks (sink_token [1, Hq, 1, 1], FLOAT as
- *        hipDNN takes it, or in the I/O data type, upcast exactly to the reference's).
+ *        hipDNN takes it, or in the I/O data type, upcast exactly to the reference's), and
+ *        with an additive bias (attn_mask [B|1, Hq|1, Sq|1, max_seq_len_kv], FLOAT or in
+ *        the I/O data type, each leading axis full or broadcast).
  *
  * Every graph carries seq_len_q and seq_len_kv (hipDNN's paged contract). Unused cache
  * slots and padding are NaN, so a read of anything outside the used page-table entries or
@@ -82,6 +85,7 @@ constexpr int64_t SEQ_LEN_Q_UID = 8;
 constexpr int64_t Q_OFFSET_UID = 9;
 constexpr int64_t SINK_UID = 10;
 constexpr int64_t PAGE_TABLE_V_UID = 11;
+constexpr int64_t BIAS_UID = 12;
 
 constexpr uint16_t NAN_BITS = 0xFFFF; // a NaN in both FP16 and BF16
 constexpr int32_t UNUSED_BLOCK = std::numeric_limits<int32_t>::max();
@@ -92,6 +96,14 @@ enum class QueryForm
     DENSE, // uniform decode: [B, Hq, q_len, D], seq_len_q = q_len for every sequence
     DENSE_SEQ_LEN_Q, // dense Q whose live rows per sequence are seq_len_q, padding after
     RAGGED // ragged Q / O through token-unit offsets, live rows seq_len_q
+};
+
+/// An additive bias (attn_mask): none, FLOAT, or in the I/O data type.
+enum class Bias
+{
+    NONE,
+    F32,
+    Q
 };
 
 struct PagedCase
@@ -122,6 +134,10 @@ struct PagedCase
     bool paddedV = false;
     // With sinks: sink_token is FLOAT (hipDNN's form) rather than in the I/O data type.
     bool floatSink = false;
+    // An additive bias [B|1, Hq|1, Sq|1, max_seq_len_kv]; biasFull says which of the
+    // leading axes are full (the others broadcast, extent 1).
+    Bias bias = Bias::NONE;
+    std::array<bool, 3> biasFull{true, true, true};
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -174,6 +190,32 @@ Geometry geometryOf(const PagedCase& paged)
     return g;
 }
 
+/// The bias's dims: [B|1, Hq|1, Sq|1, max_seq_len_kv] (the graph's max_seq_len_kv is the
+/// keys one table row maps).
+std::vector<int64_t> biasDimsOf(const PagedCase& paged, const Geometry& g)
+{
+    return {paged.biasFull[0] ? g.batch : 1,
+            paged.biasFull[1] ? paged.queryHeads : 1,
+            paged.biasFull[2] ? g.queryRows : 1,
+            g.maxBlocksPerSeq * paged.pageSize};
+}
+
+/// Packed strides of @p dims.
+std::vector<int64_t> packedStridesOf(const std::vector<int64_t>& dims)
+{
+    std::vector<int64_t> strides(dims.size(), 1);
+    for(size_t i = dims.size() - 1; i > 0; --i)
+    {
+        strides[i - 1] = strides[i] * dims[i];
+    }
+    return strides;
+}
+
+int64_t elementsOf(const std::vector<int64_t>& dims)
+{
+    return std::accumulate(dims.begin(), dims.end(), int64_t{1}, std::multiplies<>());
+}
+
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 
@@ -202,6 +244,8 @@ struct Batch
     std::vector<int32_t> pageTableV; // [B, M], separate V table only
     std::vector<uint16_t> sinks; // [Hq], Q-dtype attention sinks only
     std::vector<float> floatSinks; // [Hq], FLOAT attention sinks only
+    std::vector<float> floatBias; // biasDimsOf, packed; FLOAT bias only
+    std::vector<uint16_t> bias; // biasDimsOf, packed; I/O-dtype bias only
 };
 
 class PagedProblem
@@ -337,6 +381,26 @@ public:
                 batch.floatSinks[h] = logit;
             }
         }
+        if(_case.bias != Bias::NONE)
+        {
+            const auto n = static_cast<size_t>(elementsOf(biasDimsOf(_case, _g)));
+            if(_case.bias == Bias::F32)
+            {
+                batch.floatBias.resize(n);
+                for(auto& value : batch.floatBias)
+                {
+                    value = 2.0F * uniform(rng);
+                }
+            }
+            else
+            {
+                batch.bias.resize(n);
+                for(auto& value : batch.bias)
+                {
+                    value = toBits(2.0F * uniform(rng), dt);
+                }
+            }
+        }
         return batch;
     }
 
@@ -433,6 +497,28 @@ private:
                     std::vector<int64_t>{0, h, 0, 0});
             }
             options.setSink(&sink);
+        }
+        // The bias upcasts exactly to the reference's double mask, broadcast on its
+        // extent-1 axes.
+        const auto biasDims = biasDimsOf(_case, _g);
+        Tensor<double> mask(biasDims);
+        if(_case.bias != Bias::NONE)
+        {
+            const auto n = static_cast<size_t>(elementsOf(biasDims));
+            for(size_t i = 0; i < n; ++i)
+            {
+                std::vector<int64_t> at(4);
+                auto rest = static_cast<int64_t>(i);
+                for(size_t axis = 4; axis-- > 0;)
+                {
+                    at[axis] = rest % biasDims[axis];
+                    rest /= biasDims[axis];
+                }
+                mask.setHostValue(_case.bias == Bias::F32 ? static_cast<double>(batch.floatBias[i])
+                                                          : fromBits(batch.bias[i], _case.dataType),
+                                  at);
+            }
+            options.setMask(&mask);
         }
         CpuFpReferenceSdpa::forward<T, T, T, double, double>(q, k, v, o, options);
 
@@ -590,6 +676,15 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
     if(paged.leftBound >= 0)
     {
         attributes.set_diagonal_band_left_bound(paged.leftBound);
+    }
+    if(paged.bias != Bias::NONE)
+    {
+        const auto dims = biasDimsOf(paged, g);
+        attributes.set_bias(makeTensor(BIAS_UID,
+                                       "attn_mask",
+                                       paged.bias == Bias::F32 ? DataType::FLOAT : paged.dataType,
+                                       dims,
+                                       packedStridesOf(dims)));
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
@@ -872,6 +967,57 @@ std::vector<PagedCase> pagedCases()
             cases.push_back(floatCase);
         }
     }
+    // An additive bias on authored cases: each query form, page size and bias kind, and
+    // the bias's broadcast forms ({B, Hq, Sq} full or extent 1).
+    struct BiasVariant
+    {
+        const char* base;
+        const char* name;
+        Bias bias;
+        std::array<bool, 3> full;
+    };
+    const std::vector<BiasVariant> biasVariants{
+        {"decode_bf16_d128_p16_gqa",
+         "bias_f32_decode_bf16_d128_p16_gqa",
+         Bias::F32,
+         {true, true, true}},
+        {"specdecode_fp16_d64_p32_window",
+         "bias_q_specdecode_fp16_d64_p32_window_one_row",
+         Bias::Q,
+         {false, false, false}},
+        {"denseq_seqlenq_bf16_d80_p16_lse",
+         "bias_q_denseq_seqlenq_bf16_d80_p16_lse_per_batch",
+         Bias::Q,
+         {true, false, false}},
+        {"ragged_bf16_d128_p16_mixed",
+         "bias_f32_ragged_bf16_d128_p16_mixed_per_head_row",
+         Bias::F32,
+         {false, true, true}},
+        {"ragged_fp16_d64_p64_window",
+         "bias_q_ragged_fp16_d64_p64_window",
+         Bias::Q,
+         {true, true, true}},
+        {"ragged_bf16_d256_p16",
+         "bias_f32_ragged_bf16_d256_p16_per_batch_row",
+         Bias::F32,
+         {true, false, true}},
+    };
+    for(const auto& variant : biasVariants)
+    {
+        const auto base = std::find_if(cases.begin(), cases.end(), [&](const PagedCase& c) {
+            return std::string(c.name) == variant.base;
+        });
+        if(base == cases.end())
+        {
+            ADD_FAILURE() << "no authored case " << variant.base;
+            continue;
+        }
+        PagedCase biasCase = *base;
+        biasCase.name = variant.name;
+        biasCase.bias = variant.bias;
+        biasCase.biasFull = variant.full;
+        cases.push_back(biasCase);
+    }
     return cases;
 }
 
@@ -951,6 +1097,10 @@ struct DeviceInputs
         , offsets(static_cast<size_t>(g.batch + 1) * sizeof(int32_t))
         , sinks(static_cast<size_t>(paged.queryHeads)
                 * (paged.floatSink ? sizeof(float) : sizeof(uint16_t)))
+        , bias(paged.bias == Bias::NONE
+                   ? 16
+                   : static_cast<size_t>(elementsOf(biasDimsOf(paged, g)))
+                         * (paged.bias == Bias::F32 ? sizeof(float) : sizeof(uint16_t)))
     {
         auto* cache = static_cast<char*>(k.buffer.get());
         // V is K's buffer at +D elements in the interleaved cache.
@@ -979,6 +1129,10 @@ struct DeviceInputs
         if(paged.sinks)
         {
             variantPack[SINK_UID] = sinks.buffer.get();
+        }
+        if(paged.bias != Bias::NONE)
+        {
+            variantPack[BIAS_UID] = bias.buffer.get();
         }
     }
 
@@ -1018,6 +1172,14 @@ struct DeviceInputs
         {
             sinks.buffer.upload(batch.sinks);
         }
+        if(paged.bias == Bias::F32)
+        {
+            bias.buffer.upload(batch.floatBias);
+        }
+        else if(paged.bias == Bias::Q)
+        {
+            bias.buffer.upload(batch.bias);
+        }
         ASSERT_EQ(hipMemset(o.buffer.get(), 0xFF, o.size), hipSuccess);
         ASSERT_EQ(hipMemset(lse.buffer.get(), 0xFF, lse.size), hipSuccess);
     }
@@ -1033,6 +1195,7 @@ struct DeviceInputs
     Sized seqLenQ;
     Sized offsets;
     Sized sinks;
+    Sized bias;
     std::unordered_map<int64_t, void*> variantPack;
 };
 

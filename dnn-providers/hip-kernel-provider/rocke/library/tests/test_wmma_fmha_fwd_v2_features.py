@@ -269,6 +269,38 @@ CASES = {
     "qq_ninf_tile_d64": dict(
         B=1, Sq=40, Sk=64, dq=64, flags="q", qq=(40, 64, 0), ninf=(32, "inf")
     ),
+    # hipDNN's paged graph with an additive bias (attn_mask): the shipped paged
+    # bias objects' query forms (dense Q with seqused_q "du", ragged Q with
+    # seqused_q "u"), each page size, both bias kinds and the broadcast forms,
+    # padding rows past each sequence's live count, GQA and windows.
+    "bias_f32_denseq_used_paged16_gqa": dict(
+        layout="paged", ps=16, lens_q=(1, 3, 0, 2), gaps=(3, 1, 4, 2),
+        lens_k=(40, 90, 0, 33), Hq=8, Hkv=2, dq=128, mask="causal", br=1, wr=0,
+        flags="du", bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_used_paged32_window_d64": dict(
+        layout="paged", ps=32, lens_q=(5, 0, 40, 1), gaps=(3, 2, 0, 7),
+        lens_k=(21, 0, 301, 51), Hq=8, Hkv=1, dq=64, mask="causal", br=1,
+        wl=63, wr=0, flags="u", bias=("q", (1, 0, 1, 1)),
+    ),
+    "bias_f32_used_paged64_head_bcast_d96": dict(
+        layout="paged", ps=64, lens_q=(30, 70), lens_k=(150, 70), dq=96,
+        flags="u", bias=("f32", (0, 1, 0, 1)),
+    ),
+    "bias_q_denseq_used_paged16_pair_d256": dict(
+        layout="paged", ps=16, lens_q=(2, 1), gaps=(0, 1), lens_k=(71, 5),
+        Hq=4, Hkv=2, dq=256, mask="causal", br=1, wr=0, flags="du",
+        bias=("q", (1, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged32_topleft_d128": dict(
+        layout="paged", ps=32, lens_q=(64, 3), lens_k=(64, 200), dq=128,
+        mask="causal", br=0, wr=0, flags="u", bias=("f32", (1, 0, 0, 1)),
+    ),
+    # A -inf bias over the first key tile of a paged sequence.
+    "bias_f32_ninf_used_paged16_d64": dict(
+        layout="paged", ps=16, lens_q=(40, 9), lens_k=(64, 80), dq=64, flags="u",
+        bias=("f32", (0, 0, 0, 1)), ninf=(32, "inf"),
+    ),
 }  # fmt: skip
 
 _K_SCALE, _V_SCALE = 0.3, 0.7
