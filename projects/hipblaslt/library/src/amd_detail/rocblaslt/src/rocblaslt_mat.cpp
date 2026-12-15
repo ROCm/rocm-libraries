@@ -120,6 +120,11 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     if(isValid != rocblaslt_status_continue)
         return isValid;
 
+    if(auto status = validateMxInputTypes(
+           *handle, type_a, type_b, matmul_descr->scaleAType, matmul_descr->scaleBType);
+       status != rocblaslt_status_success)
+        return status;
+
     // Internal assign
     hipblasOperation_t opA           = matmul_descr->op_A;
     hipblasOperation_t opB           = matmul_descr->op_B;
@@ -363,11 +368,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     problem.fused_a2a_rank      = handle->device_comm_rank;
     problem.fused_a2a_peer_flag = handle->device_comm_peer_flags;
     problem.fused_a2a_direct    = handle->device_comm_direct;
-
-    if(auto status = validateMxInputTypes(
-           *handle, problem.a_type, problem.b_type, problem.scaleAType, problem.scaleBType);
-       status != rocblaslt_status_success)
-        return status;
 
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;

@@ -1044,6 +1044,7 @@ namespace
             EXPECT_TRUE(
                 std::all_of(output.begin(), output.end(), [](uint16_t v) { return v == 0x5800; }));
 
+            // Without MX, gfx950 already reports no FNUZ algorithm.
             EXPECT_EQ(heuristic(desc, fnuz, fnuz, rejected, count), HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(count, 0);
 
