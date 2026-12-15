@@ -217,7 +217,9 @@ namespace rocalution
         */
         ROCALUTION_EXPORT
         virtual ValueType Asum(void) const;
-        /** \brief Compute maximum absolute value component of vector */
+        /** \brief Store the maximum component modulus in \p value and return its first
+         * zero-based global index. For an empty vector, store zero and return -1.
+         */
         ROCALUTION_EXPORT
         virtual int64_t Amax(ValueType& value) const;
         /** \brief Perform pointwise multiplication of vector */
