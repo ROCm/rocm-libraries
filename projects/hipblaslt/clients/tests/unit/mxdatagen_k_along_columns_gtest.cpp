@@ -132,6 +132,13 @@ namespace
         EXPECT_EQ(output, natural);
         client::copyMxScalesForDevice(mx, Plan::natural({2, 2}), output);
         EXPECT_EQ(output, (std::array{std::byte{1}, std::byte{3}, std::byte{2}, std::byte{4}}));
+
+        // A view can have the right shape and byte count but a different logical order.
+        mx.scales = mx.scales.permute(hn::Permutation{1, 0});
+        EXPECT_THROW(client::copyMxScalesForDevice(mx, Plan::natural({2, 2}), output),
+                     std::invalid_argument);
+        EXPECT_THROW(client::copyMxScalesForDevice(mx, std::nullopt, output),
+                     std::invalid_argument);
     }
 
     TEST(HostUnitMXDataGenKAlongColumns, smoke_RejectsInvalidOrientationBeforeWriting)
