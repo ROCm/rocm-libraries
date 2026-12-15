@@ -8,6 +8,7 @@ target_sources(hipblaslt-clients-common
         "${CMAKE_CURRENT_SOURCE_DIR}/utility.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/efficiency_monitor.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/DataInitialization.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/MatmulReference.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/MatmulValidation.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/MatmulPreparation.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/DeviceHpl.cpp"

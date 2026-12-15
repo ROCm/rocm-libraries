@@ -26,30 +26,6 @@ namespace hipblaslt::hostnumerics
     using roc::hostnumerics::ScalarType;
     using roc::hostnumerics::Tensor;
 
-    ReferenceProduct referenceProduct(size_t               k,
-                                      std::complex<double> alpha,
-                                      std::complex<double> beta,
-                                      bool                 unitOutputScale,
-                                      ScalarType           outputType)
-    {
-        if(k == 0 || alpha == 0.0)
-            return ReferenceProduct::Zero;
-        if(alpha == 1.0 && beta == 0.0 && unitOutputScale && outputType != ScalarType::Int8)
-            return ReferenceProduct::Final;
-        return ReferenceProduct::NeedsEpilogue;
-    }
-
-    size_t referenceWorkspaceBytes(
-        ReferenceProduct product, size_t m, size_t n, size_t k, ScalarType accumulatorType)
-    {
-        if(m == 0 || n == 0)
-            return 0;
-        const size_t output        = m * n;
-        const size_t blasStaging   = product == ReferenceProduct::Zero ? 0 : m * k + k * n + output;
-        const size_t epilogueInput = product == ReferenceProduct::Final ? 0 : output;
-        return (blasStaging + epilogueInput) * (scalarTypeInfo(accumulatorType).storageBits / 8);
-    }
-
     namespace
     {
         struct ComparisonEvidence
