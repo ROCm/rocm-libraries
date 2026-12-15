@@ -111,10 +111,11 @@ pytest tests/test_pr_merge_sync_patches.py -v
 Each test file puts `.github/scripts/` on `sys.path` itself, so `pytest .`
 works locally without any extra setup.
 
-The `pre-commit` workflow runs the three mirror test modules whenever a pull
-request changes the mirror scripts, their tests and fixtures, repository
-configuration, dependencies, or either mirror workflow. Run the same scoped
-suite locally before pushing so failures do not wait for CI.
+On pull-request and push events, the `pre-commit` workflow runs the three mirror
+test modules whenever a change touches the mirror scripts, their tests,
+repository configuration, dependencies, either mirror workflow, or
+`pre-commit.yml` itself. Run the same scoped suite locally before pushing so
+failures do not wait for CI.
 
 ### Test conventions
 

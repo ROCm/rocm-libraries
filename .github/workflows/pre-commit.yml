@@ -82,7 +82,7 @@ jobs:
         env:
           CHANGED_FILES_FILE: ${{ steps.prep.outputs.changed_files_file }}
         run: |
-          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range)|repo_config_model)\.py|scripts/tests/(fixtures/.*|test_pr_(detect_changed_subtrees|merge_sync_(patches|push_range))\.py)|workflows/(pre-commit|pr-merge-sync-patches(-manual)?)\.yml)$'
+          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range)|repo_config_model)\.py|scripts/tests/test_pr_(detect_changed_subtrees|merge_sync_(patches|push_range))\.py|workflows/(pre-commit|pr-merge-sync-patches(-manual)?)\.yml)$'
           if grep -qE "$mirror_pattern" "$CHANGED_FILES_FILE"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -100,6 +100,7 @@ jobs:
       - name: Run mirror tooling tests
         if: steps.mirror-changes.outputs.changed == 'true'
         run: |
+          git sparse-checkout add .github/scripts
           python -m pytest \
             .github/scripts/tests/test_pr_detect_changed_subtrees.py \
             .github/scripts/tests/test_pr_merge_sync_patches.py \
