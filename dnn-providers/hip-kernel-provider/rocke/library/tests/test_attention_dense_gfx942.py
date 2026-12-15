@@ -1634,6 +1634,11 @@ _QKLA_SCOPE_MESSAGE = (
         ({"lds_num_buffers": 1}, _QKLA_PIPELINE_MESSAGE),
         ({"v_reg_prefetch": False}, _QKLA_PIPELINE_MESSAGE),
         ({"causal_diag_split": False}, _QKLA_PIPELINE_MESSAGE),
+        (
+            {"waves_per_eu": 3},
+            "qk_lookahead fills the 64 KiB LDS with 8 waves (2 waves/SIMD on gfx942), "
+            "so waves_per_eu=3 exceeds the hardware cap",
+        ),
         ({"lds_row_pad": 4}, _QKLA_LDS_MESSAGE),
         ({"use_v_swizzle": False}, _QKLA_PIPELINE_MESSAGE),
         # V^T row 128 keeps the swizzle legal; only the v_row_pad=0 clause refuses
@@ -1666,6 +1671,7 @@ _QKLA_SCOPE_MESSAGE = (
         "no_kdb",
         "no_vpf",
         "no_diag_split",
+        "wpe3",
         "row_pad4",
         "no_swizzle",
         "v_row_pad64",

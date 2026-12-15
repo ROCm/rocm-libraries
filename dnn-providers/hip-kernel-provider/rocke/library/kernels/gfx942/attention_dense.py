@@ -1586,6 +1586,11 @@ def supports_attention_dense(
             "qk_lookahead needs lds_row_pad=0 and v_row_pad=0: its two K and two "
             "V^T slots fill the 64 KiB LDS"
         )
+    if spec.qk_lookahead and spec.waves_per_eu > 2:
+        return False, (
+            f"qk_lookahead fills the 64 KiB LDS with 8 waves (2 waves/SIMD on "
+            f"gfx942), so waves_per_eu={spec.waves_per_eu} exceeds the hardware cap"
+        )
     if spec.qk_lookahead and (
         spec.iglp or spec.pv_priority or spec.pv_sched_fence_mask is not None
     ):
