@@ -55,11 +55,13 @@ class _StubWriter:
     """Minimal writer: capability map for find() + defineSgpr/undefineSgpr sinks."""
 
     def __init__(self, has_tdm=True, tdm_inst=3):
+        from rocisa.label import LabelManager
         self.states = SimpleNamespace(
             asmCaps={"HasTDM": has_tdm},
             archCaps={},
             kernel={"TDMInst": tdm_inst},
         )
+        self.labels = LabelManager()
         self.defined = []
         self.undefined = []
 

@@ -53,7 +53,10 @@ BenchmarkProblems:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
         - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 1, 4, 1, 4]
+          # LSU2 (LocalSplitU=2, from N): MIWaveGroup [1,2], MIWaveTile [1,8]
+          - [16, 16, 128, 1, 1, 1, 8, 1, 2]
+          #- [16, 16, 128, 1, 1, 1, 4, 1, 4]  # LSU1
+        - WorkGroup: [[16, 16, 2]]
         - DepthU: [256]
         - HalfPLR: [0]
         - TDMInst: [3]
