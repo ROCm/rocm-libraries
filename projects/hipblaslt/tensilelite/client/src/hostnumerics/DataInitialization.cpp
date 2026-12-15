@@ -488,10 +488,7 @@ namespace TensileLite::Client
                                           true,
                                           {seed, 0});
         // Natural MX scale coordinates reverse the operand's dimension order.
-        const auto scales = generated.scales.shareStorageWithLayout(roc::hostnumerics::Layout(
-            roc::hostnumerics::Shape{generated.scales.shape()[1], generated.scales.shape()[0]},
-            {generated.scales.layout().stride(1), generated.scales.layout().stride(0)},
-            0));
+        const auto scales = generated.scales.permute(roc::hostnumerics::Permutation{1, 0});
         initializeStorageWithHostNumerics(scales.type(),
                                           scaleType,
                                           scaleInitialization,

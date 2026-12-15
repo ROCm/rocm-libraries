@@ -3188,22 +3188,16 @@ void testing_matmul_with_bias(const Arguments&                                  
                         = buffer.tensor(hipblaslt::hostnumerics::scalarType(matrix.apiType),
                                         hostInputLayout(matrix));
                     std::vector<Tensor> result;
-                    for(size_t batch = 0; batch < size_t(problem.batchCount); ++batch)
-                        result.push_back(input.shareStorageWithLayout(
-                            Layout(Shape{size_t(matrix.rows()), size_t(matrix.columns())},
-                                   {input.layout().stride(0), input.layout().stride(1)},
-                                   input.layout().offset()
-                                       + ptrdiff_t(batch) * input.layout().stride(2))));
+                    result.reserve(input.shape()[2]);
+                    for(size_t batch = 0; batch < input.shape()[2]; ++batch)
+                        result.push_back(input.select(2, batch));
                     return result;
                 };
                 const auto transpose
                     = [](std::vector<Tensor>& inputs, hipblasOperation_t operation) {
                           if(operation != HIPBLAS_OP_N)
                               for(auto& input : inputs)
-                                  input = input.shareStorageWithLayout(
-                                      Layout(Shape{input.shape()[1], input.shape()[0]},
-                                             {input.layout().stride(1), input.layout().stride(0)},
-                                             input.layout().offset()));
+                                  input = input.permute(Permutation{1, 0});
                       };
                 freivaldsA[i] = isBlockScaling(arg.scaleA) || isW4A16Scaling(arg.scaleA)
                                     ? refA[i]
@@ -5281,10 +5275,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     = [](const roc::hostnumerics::Tensor& tensor, hipblasOperation_t operation) {
                           if(operation == HIPBLAS_OP_N)
                               return tensor;
-                          return tensor.shareStorageWithLayout(roc::hostnumerics::Layout(
-                              roc::hostnumerics::Shape{tensor.shape()[1], tensor.shape()[0]},
-                              {tensor.layout().stride(1), tensor.layout().stride(0)},
-                              tensor.layout().offset()));
+                          return tensor.permute(roc::hostnumerics::Permutation{1, 0});
                       };
 
                 const auto aLayout = problem.a.logicalBatchLayout(
