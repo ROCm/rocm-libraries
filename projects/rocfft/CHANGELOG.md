@@ -42,6 +42,9 @@ Documentation for rocFFT is available at
 * Fixed `rocfft_plan_create` failures when the same SPIR-V module was given as both the load and the
   store JIT callback, for transforms that run the load and store callbacks in the same kernel.
 * Fixed `rocfft_plan_create` hanging for extremely large transform lengths that require the Bluestein algorithm.
+* Fixed `rocfft_plan_create` accepting lengths, batch, strides or distances for which the size in bytes of an input
+  or output buffer (or of a field brick's buffer) cannot be represented. It now returns
+  `rocfft_status_invalid_arg_value`.
 
 ### Known issues
 
