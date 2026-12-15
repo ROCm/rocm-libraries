@@ -120,7 +120,7 @@ BatchnormLaunchGeometry computeFwdInfGeometry(const std::vector<int64_t>& dims,
     {
         h = dims[2];
         w = dims[3];
-        wStride = strides[3];
+        wStride = (w > 1) ? strides[3] : (h > 1 ? strides[2] : strides[3]);
     }
     else if(dims.size() == 5)
     {
@@ -128,7 +128,8 @@ BatchnormLaunchGeometry computeFwdInfGeometry(const std::vector<int64_t>& dims,
         const auto d = dims[2];
         h = d * dims[3];
         w = dims[4];
-        wStride = strides[4];
+        wStride
+            = (w > 1) ? strides[4] : (dims[3] > 1 ? strides[3] : (d > 1 ? strides[2] : strides[4]));
     }
     geometry.hw = h * w;
     geometry.hwStride = wStride;

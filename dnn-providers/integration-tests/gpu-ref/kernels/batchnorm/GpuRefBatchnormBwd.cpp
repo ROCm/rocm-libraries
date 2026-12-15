@@ -10,31 +10,53 @@
 
 using namespace gpu_ref;
 
-// rsqrt for each compute type. float and double use the runtime's rsqrt exactly as before;
-// a _Float16 or __bf16 argument is ambiguous between its float and double overloads, so those
-// two go through float.
-__device__ inline double batchnormRsqrt(double x)
+namespace gpu_ref::detail
 {
-    return rsqrt(x);
+
+template <typename T>
+struct BatchnormAccumType
+{
+    using Type = T;
+};
+
+template <>
+struct BatchnormAccumType<float>
+{
+    using Type = double;
+};
+
+template <>
+struct BatchnormAccumType<double>
+{
+    using Type = double;
+};
+
+__forceinline__ __device__ double exactSqrt(double x)
+{
+    return ::sqrt(x);
 }
 
-__device__ inline float batchnormRsqrt(float x)
+__forceinline__ __device__ float exactSqrt(float x)
 {
-    return rsqrt(x);
+    return sqrtf(x);
 }
 
-__device__ inline _Float16 batchnormRsqrt(_Float16 x)
+__forceinline__ __device__ _Float16 exactSqrt(_Float16 x)
 {
-    return static_cast<_Float16>(rsqrtf(static_cast<float>(x)));
+    return static_cast<_Float16>(sqrtf(static_cast<float>(x)));
 }
 
-__device__ inline __bf16 batchnormRsqrt(__bf16 x)
+__forceinline__ __device__ __bf16 exactSqrt(__bf16 x)
 {
-    return static_cast<__bf16>(rsqrtf(static_cast<float>(x)));
+    return static_cast<__bf16>(sqrtf(static_cast<float>(x)));
 }
+
+} // namespace gpu_ref::detail
 
 extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
 {
+    using AccumType = typename gpu_ref::detail::BatchnormAccumType<COMPUTE_TYPE>::Type;
+
     auto* dy = static_cast<const GRAD_OUTPUT_TYPE*>(args.dy);
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* scale = static_cast<const SCALE_BIAS_TYPE*>(args.scale);
@@ -50,85 +72,103 @@ extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
     const long long lid = static_cast<long long>(threadIdx.x);
     const long long nhw = args.n * args.hw;
     const long long chw = args.c * args.hw;
-    const COMPUTE_TYPE invNhw = static_cast<COMPUTE_TYPE>(1.0) / static_cast<COMPUTE_TYPE>(nhw);
+    const AccumType invNhw = static_cast<AccumType>(1.0) / static_cast<AccumType>(nhw);
 
-    __shared__ COMPUTE_TYPE reduceA[localSize];
-    __shared__ COMPUTE_TYPE reduceB[localSize];
+    __shared__ AccumType lclMean[localSize];
+    __shared__ AccumType lclM2[localSize];
+    __shared__ long long lclCount[localSize];
+    __shared__ AccumType reduceA[localSize];
+    __shared__ AccumType reduceB[localSize];
 
-    COMPUTE_TYPE channelMean;
-    COMPUTE_TYPE channelInvVariance;
+    AccumType channelMean;
+    AccumType channelInvVariance;
     if(savedMean == nullptr || savedInvVariance == nullptr)
     {
-        // Compute the channel mean
-        COMPUTE_TYPE sum = static_cast<COMPUTE_TYPE>(0);
+        // Per-thread online Welford over the N*H*W elements
+        AccumType threadMean = static_cast<AccumType>(0);
+        AccumType threadM2 = static_cast<AccumType>(0);
+        long long threadCount = 0;
+
         for(long long i = lid; i < nhw; i += localSize)
         {
             const long long nidx = i / args.hw;
             const long long hwidx = i - nidx * args.hw;
             const long long index = isChannelLastLayout ? nidx * chw + hwidx * args.c + channel
                                                         : nidx * chw + channel * args.hw + hwidx;
-            const COMPUTE_TYPE xValue = toAccum(input[index]);
-            sum = sum + xValue;
+            const AccumType xValue = static_cast<AccumType>(toAccum(input[index]));
+            ++threadCount;
+            const AccumType delta = xValue - threadMean;
+            threadMean = threadMean + delta / static_cast<AccumType>(threadCount);
+            const AccumType delta2 = xValue - threadMean;
+            threadM2 = threadM2 + delta * delta2;
         }
 
-        reduceA[lid] = sum;
+        lclMean[lid] = threadMean;
+        lclM2[lid] = threadM2;
+        lclCount[lid] = threadCount;
         __syncthreads();
+
+        // Shared-memory tree reduction via Chan's parallel Welford merge
         for(long long offset = localSize >> 1; offset > 0; offset >>= 1)
         {
             if(lid < offset)
             {
-                reduceA[lid] = reduceA[lid] + reduceA[lid + offset];
+                const long long countA = lclCount[lid];
+                const long long countB = lclCount[lid + offset];
+                if(countB > 0)
+                {
+                    if(countA == 0)
+                    {
+                        lclMean[lid] = lclMean[lid + offset];
+                        lclM2[lid] = lclM2[lid + offset];
+                        lclCount[lid] = countB;
+                    }
+                    else
+                    {
+                        const long long total = countA + countB;
+                        const AccumType delta = lclMean[lid + offset] - lclMean[lid];
+                        const AccumType countRatio
+                            = static_cast<AccumType>(countB) / static_cast<AccumType>(total);
+                        lclMean[lid] = lclMean[lid] + delta * countRatio;
+                        lclM2[lid]
+                            = lclM2[lid] + lclM2[lid + offset]
+                              + delta * delta * (static_cast<AccumType>(countA) * countRatio);
+                        lclCount[lid] = total;
+                    }
+                }
             }
             __syncthreads();
         }
 
-        channelMean = reduceA[0] * invNhw;
-
-        // Compute variance from deviations from the mean to avoid cancellation
-        COMPUTE_TYPE varianceSum = static_cast<COMPUTE_TYPE>(0);
-        for(long long i = lid; i < nhw; i += localSize)
+        channelMean = lclMean[0];
+        AccumType variance = lclM2[0] * invNhw;
+        if(variance < static_cast<AccumType>(0))
         {
-            const long long nidx = i / args.hw;
-            const long long hwidx = i - nidx * args.hw;
-            const long long index = isChannelLastLayout ? nidx * chw + hwidx * args.c + channel
-                                                        : nidx * chw + channel * args.hw + hwidx;
-            const COMPUTE_TYPE deviation = toAccum(input[index]) - channelMean;
-            varianceSum = varianceSum + deviation * deviation;
+            variance = static_cast<AccumType>(0);
         }
-
-        reduceB[lid] = varianceSum;
-        __syncthreads();
-        for(long long offset = localSize >> 1; offset > 0; offset >>= 1)
-        {
-            if(lid < offset)
-            {
-                reduceB[lid] = reduceB[lid] + reduceB[lid + offset];
-            }
-            __syncthreads();
-        }
-
-        const COMPUTE_TYPE variance = reduceB[0] * invNhw;
-        channelInvVariance = batchnormRsqrt(variance + toAccum(args.epsilon));
+        channelInvVariance
+            = static_cast<AccumType>(1.0)
+              / gpu_ref::detail::exactSqrt(variance + safeConvert<AccumType>(args.epsilon));
     }
     else
     {
-        channelMean = toAccum(savedMean[channel]);
-        channelInvVariance = toAccum(savedInvVariance[channel]);
+        channelMean = static_cast<AccumType>(toAccum(savedMean[channel]));
+        channelInvVariance = static_cast<AccumType>(toAccum(savedInvVariance[channel]));
     }
     __syncthreads();
 
-    // Accumulate the per-channel scale and bias gradients
-    COMPUTE_TYPE dotProduct = static_cast<COMPUTE_TYPE>(0);
-    COMPUTE_TYPE sumDy = static_cast<COMPUTE_TYPE>(0);
+    // Accumulate the per-channel scale and bias gradients in AccumType
+    AccumType dotProduct = static_cast<AccumType>(0);
+    AccumType sumDy = static_cast<AccumType>(0);
     for(long long i = lid; i < nhw; i += localSize)
     {
         const long long nidx = i / args.hw;
         const long long hwidx = i - nidx * args.hw;
         const long long index = isChannelLastLayout ? nidx * chw + hwidx * args.c + channel
                                                     : nidx * chw + channel * args.hw + hwidx;
-        const COMPUTE_TYPE xValue = toAccum(input[index]);
-        const COMPUTE_TYPE dyValue = toAccum(dy[index]);
-        const COMPUTE_TYPE xHat = (xValue - channelMean) * channelInvVariance;
+        const AccumType xValue = static_cast<AccumType>(toAccum(input[index]));
+        const AccumType dyValue = static_cast<AccumType>(toAccum(dy[index]));
+        const AccumType xHat = (xValue - channelMean) * channelInvVariance;
         dotProduct = dotProduct + xHat * dyValue;
         sumDy = sumDy + dyValue;
     }
@@ -146,17 +186,17 @@ extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
         __syncthreads();
     }
 
-    const COMPUTE_TYPE channelScale = toAccum(scale[channel]);
-    const COMPUTE_TYPE meanDyXhat = reduceA[0] * invNhw;
-    const COMPUTE_TYPE meanDy = reduceB[0] * invNhw;
-    const COMPUTE_TYPE scalarCoefficient = channelScale * channelInvVariance;
+    const AccumType channelScale = static_cast<AccumType>(toAccum(scale[channel]));
+    const AccumType meanDyXhat = reduceA[0] * invNhw;
+    const AccumType meanDy = reduceB[0] * invNhw;
+    const AccumType scalarCoefficient = channelScale * channelInvVariance;
 
     // Store the reduced affine gradients once per channel
     if(lid == 0)
     {
         SCALE_BIAS_TYPE* tag = nullptr;
-        dscale[channel] = fromAccum(reduceA[0], tag);
-        dbias[channel] = fromAccum(reduceB[0], tag);
+        dscale[channel] = fromAccum(static_cast<COMPUTE_TYPE>(reduceA[0]), tag);
+        dbias[channel] = fromAccum(static_cast<COMPUTE_TYPE>(reduceB[0]), tag);
     }
 
     // Compute the input gradient for each element from the channel reductions
@@ -167,10 +207,10 @@ extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
         const long long hwidx = i - nidx * args.hw;
         const long long index = isChannelLastLayout ? nidx * chw + hwidx * args.c + channel
                                                     : nidx * chw + channel * args.hw + hwidx;
-        const COMPUTE_TYPE xValue = toAccum(input[index]);
-        const COMPUTE_TYPE dyValue = toAccum(dy[index]);
-        const COMPUTE_TYPE xHat = (xValue - channelMean) * channelInvVariance;
-        const COMPUTE_TYPE dxValue = (dyValue - meanDy - xHat * meanDyXhat) * scalarCoefficient;
-        dx[index] = fromAccum(dxValue, tag);
+        const AccumType xValue = static_cast<AccumType>(toAccum(input[index]));
+        const AccumType dyValue = static_cast<AccumType>(toAccum(dy[index]));
+        const AccumType xHat = (xValue - channelMean) * channelInvVariance;
+        const AccumType dxValue = (dyValue - meanDy - xHat * meanDyXhat) * scalarCoefficient;
+        dx[index] = fromAccum(static_cast<COMPUTE_TYPE>(dxValue), tag);
     }
 }

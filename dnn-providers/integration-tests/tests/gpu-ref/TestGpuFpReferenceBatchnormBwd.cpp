@@ -228,4 +228,101 @@ TEST(TestGpuBatchnormBwdRefValidation, RejectsNonPackedInput)
                  std::invalid_argument);
 }
 
+TEST(TestGpuBatchnormBwdRefWelford, LargeOffsetMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t kChannels = 2;
+    constexpr int64_t kSpatial = 32;
+    const std::vector<int64_t> dims = {1, kChannels, kSpatial, kSpatial};
+    const std::vector<int64_t> affineDims = {1, kChannels, 1, 1};
+
+    Tensor<float> dy(dims);
+    Tensor<float> x(dims);
+    Tensor<float> scale(affineDims);
+    Tensor<float> dxCpu(dims);
+    Tensor<float> dxGpu(dims);
+    Tensor<float> dscaleCpu(affineDims);
+    Tensor<float> dscaleGpu(affineDims);
+    Tensor<float> dbiasCpu(affineDims);
+    Tensor<float> dbiasGpu(affineDims);
+
+    for(int64_t c = 0; c < kChannels; ++c)
+    {
+        const float offset = (c == 0) ? 1e5f : -1e5f;
+        scale.setHostValue((c == 0) ? 1.25f : 0.75f, 0, c, 0, 0);
+
+        for(int64_t h = 0; h < kSpatial; ++h)
+        {
+            for(int64_t w = 0; w < kSpatial; ++w)
+            {
+                const int64_t idx = (h * kSpatial) + w;
+                const float delta = (c == 0) ? static_cast<float>((idx % 13) - 6) * 0.1f
+                                             : static_cast<float>((idx % 9) - 4) * 0.15f;
+                const float dyVal = static_cast<float>((idx % 7) - 3) * 0.1f;
+                x.setHostValue(offset + delta, 0, c, h, w);
+                dy.setHostValue(dyVal, 0, c, h, w);
+            }
+        }
+    }
+
+    dy.memory().hostData();
+    x.memory().hostData();
+    scale.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    CpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, nullptr, nullptr, EPSILON);
+    GpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, nullptr, nullptr, EPSILON);
+
+    assertAllClose(dxCpu, dxGpu, getToleranceBackward<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, getToleranceBackward<float>());
+    assertAllClose(dbiasCpu, dbiasGpu, getToleranceBackward<float>());
+}
+
+TEST(TestGpuBatchnormBwdRefWelford, LargeChannelExtentMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t kExtent = 1024;
+    const std::vector<int64_t> dims = {1, 1, kExtent, kExtent};
+    const std::vector<int64_t> affineDims = {1, 1, 1, 1};
+
+    Tensor<float> dy(dims);
+    Tensor<float> x(dims);
+    Tensor<float> scale(affineDims);
+    Tensor<float> dxCpu(dims);
+    Tensor<float> dxGpu(dims);
+    Tensor<float> dscaleCpu(affineDims);
+    Tensor<float> dscaleGpu(affineDims);
+    Tensor<float> dbiasCpu(affineDims);
+    Tensor<float> dbiasGpu(affineDims);
+
+    for(int64_t h = 0; h < kExtent; ++h)
+    {
+        for(int64_t w = 0; w < kExtent; ++w)
+        {
+            const int64_t idx = (h * kExtent) + w;
+            x.setHostValue(10.0f + static_cast<float>((idx % 17) - 8) * 0.01f, 0, 0, h, w);
+            dy.setHostValue(static_cast<float>((idx % 11) - 5) * 0.05f, 0, 0, h, w);
+        }
+    }
+    scale.setHostValue(1.5f, 0, 0, 0, 0);
+
+    dy.memory().hostData();
+    x.memory().hostData();
+    scale.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    CpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, nullptr, nullptr, EPSILON);
+    GpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, nullptr, nullptr, EPSILON);
+
+    assertAllClose(dxCpu, dxGpu, getToleranceBackward<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, getToleranceBackward<float>());
+    assertAllClose(dbiasCpu, dbiasGpu, getToleranceBackward<float>());
+}
+
 } // namespace

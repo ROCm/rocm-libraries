@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "GpuBatchnormDeviceTensor.hpp"
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -144,11 +145,9 @@ public:
                 _params.dataTypes());
 
         const auto epsilonValue
-            = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
-                _params.epsilonTensor, variantPack, "Epsilon");
+            = resolveDoubleScalarOperand(_params.epsilonTensor, variantPack, "Epsilon");
         const auto momentumValue
-            = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
-                _params.momentumTensor, variantPack, "Momentum");
+            = resolveDoubleScalarOperand(_params.momentumTensor, variantPack, "Momentum");
 
         const auto meanTensor = optionalBatchnormDeviceTensor(variantPack, _params.meanTensor);
         const auto invVarianceTensor
@@ -238,12 +237,10 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->momentum_tensor_uid().value());
 
-        std::vector<int64_t> operandUids = {nodeAttributes->x_tensor_uid(),
-                                            nodeAttributes->scale_tensor_uid(),
-                                            nodeAttributes->bias_tensor_uid(),
-                                            nodeAttributes->y_tensor_uid(),
-                                            nodeAttributes->epsilon_tensor_uid(),
-                                            nodeAttributes->momentum_tensor_uid().value()};
+        std::vector<int64_t> nonScalarOperandUids = {nodeAttributes->x_tensor_uid(),
+                                                     nodeAttributes->scale_tensor_uid(),
+                                                     nodeAttributes->bias_tensor_uid(),
+                                                     nodeAttributes->y_tensor_uid()};
 
         // Every optional tensor the node names must be in the graph; the shared rule checks
         // their data types below.
@@ -259,7 +256,7 @@ public:
             if(optionalUid.has_value())
             {
                 CHECK_TENSOR_EXISTS(tensorMap, optionalUid.value());
-                operandUids.push_back(optionalUid.value());
+                nonScalarOperandUids.push_back(optionalUid.value());
             }
         }
 
@@ -270,7 +267,16 @@ public:
             return false;
         }
 
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        CHECK_NO_RAGGED_TENSORS(tensorMap);
+
+        if(!isApplicableScalarOperand(tensorMap.at(nodeAttributes->epsilon_tensor_uid()))
+           || !isApplicableScalarOperand(
+               tensorMap.at(nodeAttributes->momentum_tensor_uid().value())))
+        {
+            return false;
+        }
+
+        return !anyNonScalarOperandIsPassByValue(tensorMap, nonScalarOperandUids);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

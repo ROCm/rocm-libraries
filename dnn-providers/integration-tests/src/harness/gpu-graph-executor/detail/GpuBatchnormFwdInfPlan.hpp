@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "GpuBatchnormDeviceTensor.hpp"
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -113,13 +114,15 @@ public:
             return false;
         }
 
-        return !anyOperandIsRuntimePassByValue(tensorMap,
-                                               {nodeAttributes->x_tensor_uid(),
-                                                nodeAttributes->scale_tensor_uid(),
-                                                nodeAttributes->bias_tensor_uid(),
-                                                nodeAttributes->mean_tensor_uid(),
-                                                nodeAttributes->inv_variance_tensor_uid(),
-                                                nodeAttributes->y_tensor_uid()});
+        CHECK_NO_RAGGED_TENSORS(tensorMap);
+
+        return !anyNonScalarOperandIsPassByValue(tensorMap,
+                                                 {nodeAttributes->x_tensor_uid(),
+                                                  nodeAttributes->scale_tensor_uid(),
+                                                  nodeAttributes->bias_tensor_uid(),
+                                                  nodeAttributes->mean_tensor_uid(),
+                                                  nodeAttributes->inv_variance_tensor_uid(),
+                                                  nodeAttributes->y_tensor_uid()});
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
