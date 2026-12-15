@@ -304,7 +304,11 @@ rocke-attention-spec run examples/train_step.json --check --iters 20  # GPU
 
 Every command takes one spec or a spec-list file (each entry is handled) and
 `--json`. Exit status: 0 = every spec validates / is served / passes, 1 = one is
-declined or fails `--check`, 2 = an invalid file.
+declined, cannot run yet, has no block for `run --direction`, or fails
+`--check`, 2 = an invalid file (including a duplicate key or a top level that
+is not an object). `run` launches on the local GPU only: a `--arch` or
+`target.arch` other than the device's is refused (exit 1); `explain` answers for
+any arch.
 
 ```python
 from dispatch.attention_spec.run import run
@@ -317,30 +321,46 @@ results["fwd"].outputs["out"]                      # numpy, logical layout
 
 `run(spec, tensors)` takes **logical** host arrays (numpy) by name, in the
 shapes the spec describes, and packs them into whatever the selected kernel
-reads (token-major Q, a paged K/V cache with an identity block table, the
-backward's strided views); missing inputs are random (`seed`, else
-`inputs.seed`):
+reads (token-major Q, a paged K/V cache, the backward's strided views); missing
+inputs are random (`seed`, else `inputs.seed`). A name the run does not read (a
+typo, `sinks` on a spec without sinks, a backward input on a forward run) is a
+`ValueError`. `Dqk` is `head_dim.qk` and `Dv` is `head_dim.v`:
 
-| Name | Dense (`bshd`; `bhsd` swaps S and H) | Varlen |
-|---|---|---|
-| `q`, `out` | `[B, Sq, Hq, D]` | `[Tq, Hq, D]` |
-| `k`, `v` | `[B, Skv, Hkv, D]` (paged too) | `[Tkv, Hkv, D]` |
-| `lse` | `[B, Hq, Sq]` | `[Tq, Hq]` |
-| `sinks` | `[Hq]` | `[Hq]` |
-| `do`, `dq` / `dk` / `dv` | like `out`, `q` / `k` / `v` | |
+| Name | Dense `bshd` | Dense `bhsd` | Varlen |
+|---|---|---|---|
+| `q`, `dq` | `[B, Sq, Hq, Dqk]` | `[B, Hq, Sq, Dqk]` | `[Tq, Hq, Dqk]` |
+| `k`, `dk` | `[B, Skv, Hkv, Dqk]` | `[B, Hkv, Skv, Dqk]` | `[Tkv, Hkv, Dqk]` |
+| `v`, `dv` | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
+| `out`, `do` | `[B, Sq, Hq, Dv]` | `[B, Hq, Sq, Dv]` | `[Tq, Hq, Dv]` |
+| `lse` | `[B, Hq, Sq]` | `[B, Hq, Sq]` | `[Tq, Hq]` |
+| `sinks` | `[Hq]` | `[Hq]` | `[Hq]` |
+
+A paged spec takes the same logical K / V; `run` writes them into a cache
+through a shuffled block table with a spare column (not hipDNN's identity
+table), so `--check` also covers the kernel's table indirection.
 
 Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the
-forward's own O and LSE. `--check` tolerances: bf16 3e-2, fp16 5e-3, FP8 K/V
-1e-1 (forward); bf16 6e-2, fp16 1e-2 (backward), max-abs.
+forward's own O and LSE. `--check` passes an output when, over the reference's
+finite cells, `max|got - ref| <= atol + rtol * g * max|ref|` with
+`g = max(1, sqrt(max_kv / 1024))`: the norm-relative bound and values of the
+hipDNN backward tests (`tests/sdpa/bwd_cases.py`, `TOLERANCE_BWD`), for both
+directions: bf16 atol 1e-3, rtol 2.5e-2; fp16 atol 1e-4, rtol 4e-3; FP8 K/V
+forward atol 1e-3, rtol 1e-1. An empty row's `-inf` LSE must come back as
+`-inf`. `DirectionRun.tolerance` holds each output's bound.
 
 `run` launches the forward through the same route production uses (unified
-2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; the RDNA WMMA
-kernels; dense kernels when `expert` pins one) and the general backward. Not run
-yet, with a `NotImplementedError` naming the field (`explain` still answers):
-`alibi`, `bias`, `packed_qkv` and explicit strides, paged backward, FNUZ FP8 K/V
-(gfx942; `DeviceArray` has no FNUZ element type yet) and the gfx1250 WMMA and
-strided-decode candidates.
+2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned
+unified kernels when `expert` pins one) and the general backward. A unified
+launch that takes the scalar fallback reports `path="scalar"` and
+`fallback=True`. On split-KV, `run` prepares the execution once and reuses its
+workspace across timed launches, so its time leaves out the per-launch
+workspace allocation hipDNN's SDPA binding still pays. Not run yet, with a
+`NotRunnable` (a `NotImplementedError`) naming the field (`explain` still
+answers): `alibi`, `bias`, `packed_qkv` and explicit strides, paged backward,
+FNUZ FP8 K/V (gfx942; `DeviceArray` has no FNUZ element type yet), the RDNA
+WMMA kernels (their packing has not run on RDNA hardware yet) and the gfx1250
+WMMA and strided-decode candidates.
 
 ## Why was my spec declined?
 
@@ -350,14 +370,19 @@ The usual causes:
 
 | Reason contains | Meaning | What to do |
 |---|---|---|
-| `dropout: ...`, `layout: packed_qkv ...` | No forward kernel has the feature. | Drop it, or run backward only. |
+| `layout: NOT_YET_IMPLEMENTED: no forward kernel reads a packed QKV tensor` | No forward kernel reads `packed_qkv`. | Use `bshd` / `bhsd`, or run backward only. |
+| `dropout: NOT_YET_IMPLEMENTED` (forward), `DROPOUT: NOT_YET_IMPLEMENTED` (backward) | No kernel implements dropout, in either direction. | Drop it. |
 | `cannot serve features ['softcap']` (or `alibi`, `attn_bias`) on gfx942 / gfx950 / gfx1250 | The production unified kernels do not implement it. | RDNA serves it; otherwise none does yet. |
+| `mask: ... computes left=None right=0 bottom_right for the spec's full attention` | The arch's unified kernels are causal only (gfx942, gfx1250). | Use a causal mask, or pin the dense kernel the `opt-in` reason names (gfx942). |
 | `hdim_q=... not in ...` | No kernel is built for that head size. | See the head-size rows in `FEATURES.md`. |
 | `kv_block_size=... not in ...` | The page size is not one the paged kernels take. | Use a page size the kernels list (16 is the default). |
-| `target.arch: ... has no forward kernel` / `... no backward kernel` | No kernel is registered for that arch and direction. | The message lists the arches that have one. |
 | `opt-in: pin algorithm=... and spec_id=...` | A tuning kernel that serves only when `expert` pins it. | Ignore it, or pin it in `expert` to benchmark that kernel. |
 | `not representable as a spec: ...` | A hipDNN graph field the spec cannot hold (`from_hipdnn`'s `unsupported`). | The field is named; hipDNN's own route may still serve it. |
-| `target.arch: required to tailor without a device` | No arch given and no device. | Pass `--arch` or set `target.arch`. |
+
+Not a decline: `target.arch: required to tailor without a device` is a
+`SpecError` (no arch given and no device; pass `--arch` or set `target.arch`).
+`explain` exits 2 for it, `run` exits 1 (as for a device whose
+arch is not the target's).
 
 ## Changing the format
 
@@ -365,4 +390,6 @@ A new field needs: the dataclass field and its validation in `spec.py`, the
 property in `schema_v1.json`, a row in the tables above, its tailoring, a row in
 `features.py` (then regenerate `FEATURES.md`), and a test.
 `tests/dispatch/attention_spec/test_spec.py` fails if `spec.py` and the schema
-disagree on the field names; `test_features.py` fails if `FEATURES.md` is stale.
+disagree on the field names; `test_features.py` fails if `FEATURES.md` lacks a
+row or column of `features.py`; `test_readme.py` fails if a "Reason contains"
+cell above stops matching what `explain` says.

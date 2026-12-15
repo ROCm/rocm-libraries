@@ -49,6 +49,21 @@ class TestLoadSpecs:
         with pytest.raises(cli.SpecError, match="invalid JSON"):
             cli.load_specs(path)
 
+    def test_a_duplicate_key_is_a_spec_error(self, tmp_path):
+        path = tmp_path / "dup.json"
+        path.write_text(SINGLE[0].read_text().replace("{", '{"dtype": "fp16", ', 1))
+        with pytest.raises(cli.SpecError, match="dtype"):
+            cli.load_specs(path)
+        assert cli.main(["validate", str(path)]) == cli.EXIT_INVALID
+
+    @pytest.mark.parametrize("text", ["[1, 2]", '"examples/train_step.json"'])
+    def test_a_top_level_that_is_not_an_object_exits_2(self, tmp_path, text):
+        path = tmp_path / "top.json"
+        path.write_text(text)
+        with pytest.raises(cli.SpecError, match="must be a JSON object"):
+            cli.load_specs(path)
+        assert cli.main(["validate", str(path)]) == cli.EXIT_INVALID
+
 
 class TestValidate:
     def test_every_example_validates(self, capsys):
@@ -128,6 +143,8 @@ class TestUsage:
 
     def test_the_console_script_is_declared(self):
         pyproject = Path(cli.__file__).parents[2] / "pyproject.toml"
+        if not pyproject.is_file():
+            pytest.skip("an installed tree has no pyproject.toml")
         assert (
             'rocke-attention-spec = "dispatch.attention_spec.cli:main"'
             in pyproject.read_text()

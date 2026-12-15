@@ -123,11 +123,26 @@ class TestPagedCache:
         cache, table = R.paged_cache(s, k, "k", page)
         return s, k, cache, table
 
-    def test_shapes_and_identity_table(self):
+    # Uneven page counts at page 4: sequence 0 owns 1 page, sequence 1 owns 3,
+    # and the table has 3 + 1 columns, so both rows have unused slots.
+    UNEVEN = {"varlen": {"seq_lens_q": [1, 2], "seq_lens_kv": [1, 9]}}
+
+    def test_shapes(self):
         _s, _k, cache, table = self._cache()
-        assert cache.shape == (2 * 3, 16, 2, 64)
-        assert table.tolist() == [[0, 1, 2], [3, 4, 5]]
+        # 3 + 3 owned pages, one zero page, one spare page per sequence.
+        assert cache.shape == (3 + 3 + 1 + 2, 16, 2, 64)
+        assert table.shape == (2, 3 + 1)
         assert table.dtype == np.int32
+
+    def test_the_table_is_not_the_identity(self):
+        _s, _k, _cache, table = self._cache()
+        owned = table[:, :3]
+        assert owned.ravel().tolist() != list(range(6))
+        assert len(set(owned.ravel().tolist())) == 6
+
+    def test_the_row_stride_is_not_the_page_count(self):
+        _s, _k, _cache, table = self._cache()
+        assert table.shape[1] > -(-40 // 16)
 
     def test_rows_land_in_their_pages(self):
         _s, k, cache, table = self._cache()
@@ -136,25 +151,52 @@ class TestPagedCache:
 
     def test_the_tail_past_each_sequence_is_zero(self):
         _s, _k, cache, table = self._cache()
-        assert not cache[table[0, -1], 40 - 32 :].any()
+        assert not cache[table[0, 2], 40 - 32 :].any()
+
+    def test_unused_slots_name_the_zero_page(self):
+        s, _k, cache, table = self._cache(page=4, **self.UNEVEN)
+        _table, zero_page, _n = R.block_table(s, 4)
+        assert table[0, 1:].tolist() == [zero_page] * 3
+        assert table[1, 3:].tolist() == [zero_page]
+        assert not cache[zero_page].any()
+
+    def test_every_slot_is_an_in_range_page(self):
+        _s, _k, cache, table = self._cache(page=4, **self.UNEVEN)
+        assert ((table >= 0) & (table < cache.shape[0])).all()
+
+    def test_pages_no_slot_names_hold_the_sentinel(self):
+        _s, _k, cache, table = self._cache(page=4, **self.UNEVEN)
+        spare = sorted(set(range(cache.shape[0])) - set(table.ravel().tolist()))
+        assert len(spare) == 2
+        assert (cache[spare] == R.SPARE_PAGE_VALUE).all()
+
+    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3"])
+    def test_the_cache_encodes_in_every_kv_type(self, dtype):
+        _s, _k, cache, _table = self._cache(page=4, **self.UNEVEN)
+        R._encode(cache, dtype)
 
     def test_varlen_sequences_page_their_own_rows(self):
-        _s, k, cache, table = self._cache(
-            page=4, varlen={"seq_lens_q": [2, 3], "seq_lens_kv": [5, 6]}
-        )
-        assert table.shape == (2, 2)
-        assert np.array_equal(cache[table[1, 1], 1], k[5 + 5])
+        _s, k, cache, table = self._cache(page=4, **self.UNEVEN)
+        assert np.array_equal(cache[table[1, 2], 0], k[1 + 8])
+        assert np.array_equal(cache[table[0, 0], 0], k[0])
+        assert not cache[table[0, 0], 1:].any()
 
 
 class _HostArray:
-    """A host stand-in :class:`rocke.runtime.device_array.DescribedArray` for a
-    :class:`run.Buffer`: the validators read its ``info()``."""
+    """A stand-in :class:`rocke.runtime.device_array.DescribedArray` for a
+    :class:`run.Buffer`, on a pretend device 0 so the device checks pass: the
+    validators read its ``info()`` and ``values()``. Each gets its own
+    non-overlapping pretend address (the LSE check refuses aliasing)."""
+
+    _next_ptr = 1 << 20
 
     def __init__(self, buf):
         self._buf = buf
+        self._ptr = _HostArray._next_ptr
+        _HostArray._next_ptr += (buf.host.nbytes // 256 + 2) * 256
 
     def info(self):
-        return self._buf.info()
+        return self._buf.info(data_ptr=self._ptr, device=0)
 
     def values(self):
         return self._buf.host
@@ -182,19 +224,58 @@ class TestForwardBuffers:
         ids=["dense", "varlen", "paged_lse", "fp8"],
     )
     def test_unified_buffers_pass_the_structural_gate(self, over):
-        from dispatch.attention.bindings import validate_tuning_attention_tensors
+        """The unified route's own checks accept every buffer: shapes, dtypes,
+        strides and the table / length contents, and the LSE contract."""
+        problem, arrays = self._unified(over)
+        self._validate(problem, arrays)
 
+    def _unified(self, over):
         spec = _spec(**over)
         req, s, logical = self._bufs(spec, "gfx950")
         bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
         problem = R._unified_problem(req, sum(s.lens_q))
-        # Every shape / dtype / layout check passes; only the device check
-        # (host stand-ins) is left to fail.
-        with pytest.raises(ValueError, match="HIP/CUDA device"):
-            validate_tuning_attention_tensors(
-                problem, {n: _HostArray(b) for n, b in bufs.items()},
-                validate_contents=False,
-            )  # fmt: skip
+        return problem, {n: _HostArray(b) for n, b in bufs.items()}
+
+    @staticmethod
+    def _validate(problem, arrays):
+        from dispatch.attention.bindings import validate_tuning_attention_tensors
+        from kernels.common._lse_store import validate_unified_lse
+
+        validate_tuning_attention_tensors(problem, arrays, validate_contents=True)
+        validate_unified_lse(
+            problem,
+            arrays.get("lse"),
+            **{n: arrays[n] for n in ("q", "k", "v", "out")},
+            cu_seqlens_q=arrays["cu_seqlens_q"],
+            seqused_k=arrays["seqused_k"],
+            block_table=arrays["block_table"],
+            sinks=arrays.get("sinks"),
+        )
+
+    PAGED = {"kv_cache": {"paged": True, "page_size": 16}, "fwd": {"lse": True}}
+
+    @pytest.mark.parametrize(
+        "name, values, error",
+        [
+            ("block_table", lambda t: np.where(t == t[0, 0], 999, t), "outside"),
+            ("seqused_k", lambda u: u + 1, "outside"),
+            ("block_table", lambda t: np.ascontiguousarray(t[:, :1]), "entries"),
+        ],
+        ids=["table_entry_out_of_range", "kv_len_past_max", "table_too_narrow"],
+    )
+    def test_the_gate_rejects_a_broken_index_buffer(self, name, values, error):
+        """The negative side of the gate above: it reads the table and lengths."""
+        problem, arrays = self._unified(self.PAGED)
+        buf = arrays[name]._buf
+        arrays[name] = _HostArray(R.Buffer(values(buf.host).astype(np.int32), "i32"))
+        with pytest.raises(ValueError, match=error):
+            self._validate(problem, arrays)
+
+    def test_the_gate_rejects_a_wrong_shape_lse(self):
+        problem, arrays = self._unified(self.PAGED)
+        arrays["lse"] = _HostArray(R._zeros((3, 4, 1), "fp32"))
+        with pytest.raises(ValueError, match="lse"):
+            self._validate(problem, arrays)
 
     def test_unified_varlen_lengths(self):
         spec = _spec(varlen={"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]})
@@ -291,7 +372,7 @@ class TestForwardBuffers:
         for over in ({"kv_cache": {"paged": True}}, {"layout": "bhsd"}):
             spec = _spec(**over)
             req, s, logical = self._bufs(spec, "gfx950")
-            with pytest.raises(NotImplementedError, match="dense kernels"):
+            with pytest.raises(R.NotRunnable, match="dense kernels"):
                 R.fwd_buffers("dense", spec, s, req, logical)
 
     def test_rdna_token_lse_unpacks_from_head_major(self):
@@ -324,13 +405,14 @@ class TestFwdAbiChoice:
         r = self._result("attention_gfx950_dense_grid", "dense", spec)
         assert R._fwd_abi(r) == "dense"
 
-    def test_rdna(self):
+    def test_rdna_is_not_run_until_verified_on_hardware(self):
         r = self._result("attention_rdna_wmma_decode", "wmma", SimpleNamespace())
-        assert R._fwd_abi(r) == "rdna"
+        with pytest.raises(R.NotRunnable, match="RDNA hardware"):
+            R._fwd_abi(r)
 
     def test_anything_else_is_not_run_yet(self):
         r = self._result("attention_gfx1250_wmma", "wmma", SimpleNamespace())
-        with pytest.raises(NotImplementedError, match="attention_gfx1250_wmma"):
+        with pytest.raises(R.NotRunnable, match="attention_gfx1250_wmma"):
             R._fwd_abi(r)
 
 
@@ -394,6 +476,29 @@ class TestBackwardBuffers:
         assert bufs["offsets_q"].host.tolist() == [0, 3 * 4 * 64, 8 * 4 * 64]
         assert bufs["offsets_kv"].host.tolist() == [0, 7 * 2 * 64, 16 * 2 * 64]
 
+    def test_an_i32_offset_past_2_31_is_refused(self):
+        # Hkv 8, D 128: two 2^20-token sequences end at element 2^31.
+        with pytest.raises(ValueError, match="offsets_kv.*do not fit i32"):
+            R._ints([0, 2**30, 2**31], "i32", name="offsets_kv")
+
+    def test_a_wrong_shape_out_or_lse_is_refused(self):
+        spec = load_spec(dict(BASE, batch=2, seq_len={"q": 24}, bwd={}))
+        tailored = tailor(spec, arch="gfx950")["bwd"]
+        s = R.logical_shapes(spec)
+        given = {"out": np.zeros((1, 2)), "lse": np.zeros(s.shape("lse"))}
+        with pytest.raises(ValueError, match=r"tensors\['out'\]"):
+            R._run_bwd(tailored, s, given, None, seed=0, iters=0, warmup=0, batches=1)
+
+
+class TestIndexBuffers:
+    def test_an_index_buffer_must_hold_its_width(self):
+        with pytest.raises(ValueError, match="i32 buffer: holds int64"):
+            R._encode(np.arange(4, dtype=np.int64), "i32")
+
+    def test_ints_builds_the_width_it_names(self):
+        assert R._ints([1, 2], "i64").host.dtype == np.int64
+        assert R._ints([1, 2]).host.dtype == np.int32
+
 
 class TestReferenceBand:
     @pytest.mark.parametrize(
@@ -446,24 +551,44 @@ class TestMaxAbsError:
     def test_a_nan_output_fails(self):
         assert R.max_abs_error(np.array([np.nan]), np.array([1.0])) == float("inf")
 
+    @pytest.mark.parametrize("got", [np.nan, np.inf])
+    def test_nan_or_plus_inf_for_an_empty_row_fails(self, got):
+        assert R.max_abs_error(np.array([got, 1.0]), np.array([-np.inf, 1.0])) == (
+            float("inf")
+        )
+
 
 class TestNotRunnable:
     @pytest.mark.parametrize(
         "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
     )
     def test_features_without_inputs_raise(self, over, field):
-        with pytest.raises(NotImplementedError, match=field):
+        with pytest.raises(R.NotRunnable, match=field):
             R._not_runnable(_spec(**over))
+
+    def test_not_runnable_is_a_not_implemented_error(self):
+        assert issubclass(R.NotRunnable, NotImplementedError)
 
 
 class TestTolerance:
     def test_fp8_kv_is_looser(self):
         fp8 = _spec(fp8={"kv": True}, kv_cache={"paged": True})
-        assert R.default_tolerance(fp8, "fwd") > R.default_tolerance(_spec(), "fwd")
+        assert (
+            R.default_tolerance(fp8, "fwd")[1] > R.default_tolerance(_spec(), "fwd")[1]
+        )
 
-    def test_backward_is_looser_than_forward(self):
-        spec = load_spec(dict(BASE, batch=1, seq_len={"q": 8}, bwd={}))
-        assert R.default_tolerance(spec, "bwd") > R.default_tolerance(spec, "fwd")
+    def test_the_bound_scales_with_the_reference(self):
+        tol = (1e-3, 2.5e-2)
+        assert R.tolerance_bound(np.array([0.1]), tol, 512) == pytest.approx(
+            1e-3 + 2.5e-3
+        )
+        assert R.tolerance_bound(np.array([-np.inf, 10.0]), tol, 512) == (
+            pytest.approx(1e-3 + 0.25)
+        )
+
+    def test_the_bound_grows_with_the_kv_length(self):
+        tol = (0.0, 1e-2)
+        assert R.tolerance_bound(np.array([1.0]), tol, 4096) == pytest.approx(2e-2)
 
 
 def test_dense_varlen_needs_a_varlen_kernel_spec():
@@ -478,8 +603,8 @@ def test_dense_varlen_needs_a_varlen_kernel_spec():
 
 class TestUnifiedRouteLaunch:
     """The production unified route reuses one prepared split-KV execution
-    across timed launches (as production callers and the decode benchmark do),
-    and launches per call on the other paths."""
+    across timed launches (as strided_decode and the decode benchmarks do), and
+    launches per call on the other paths; it reports the path it takes."""
 
     def _launch(self, monkeypatch, path):
         import kernels.common.attention_unified as au
@@ -509,9 +634,10 @@ class TestUnifiedRouteLaunch:
         arrays = dict.fromkeys(
             ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
         )
-        launch, close = R._unified_route_launch(
+        launch, close, launched = R._unified_route_launch(
             request, R.logical_shapes(spec), arrays, {"softmax_scale": 0.125}
         )
+        assert launched == path
         for _ in range(3):
             launch()
         if close is not None:
