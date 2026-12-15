@@ -166,6 +166,35 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
     return staging;
 }
 
+/// The NCHW store width of a label-carried implicit-GEMM instance whose @p instanceId is a
+/// rocKE label with the "onchw<v>" token (convolution_implicit_label.py OUTPUT_NCHW): its
+/// kernel stores the convolution's output NCHW, @c v consecutive H*W elements of one
+/// channel per store, with the base instance's kernel arguments. 0 for any other id.
+inline int64_t labelOutNchw(std::string_view instanceId)
+{
+    constexpr std::string_view TOKEN = "-onchw";
+    const auto at = instanceId.find(TOKEN);
+    if(at == std::string_view::npos)
+    {
+        return 0;
+    }
+    int64_t width = 0;
+    auto pos = at + TOKEN.size();
+    for(; pos < instanceId.size() && instanceId[pos] >= '0' && instanceId[pos] <= '9'; ++pos)
+    {
+        width = width * 10 + (instanceId[pos] - '0');
+        if(width > 8)
+        {
+            return 0;
+        }
+    }
+    if(pos == at + TOKEN.size() || pos >= instanceId.size() || instanceId[pos] != '-')
+    {
+        return 0;
+    }
+    return width == 1 || width == 2 || width == 4 || width == 8 ? width : 0;
+}
+
 using contract::Shape;
 namespace prep = hkp_conv_nchw_prep;
 

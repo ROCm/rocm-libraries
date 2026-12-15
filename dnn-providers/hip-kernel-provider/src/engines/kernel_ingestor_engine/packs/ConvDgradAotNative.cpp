@@ -697,8 +697,10 @@ struct AotPrepared
 {
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
-    /// A flex kernel with onchw (the stride-1 dgrad as a forward over dY): it stores dX
-    /// NCHW, so it runs on the graph's dX in place of an NHWC copy (1; 0 otherwise).
+    /// A kernel that stores dX NCHW, so it runs on the graph's dX in place of an NHWC copy
+    /// (0 otherwise): 1 for a flex kernel with onchw (the stride-1 dgrad as a forward over
+    /// dY), the store width (conv_nchw::labelOutNchw) for a label-carried implicit-GEMM
+    /// instance with onchw<v>.
     int64_t outNchw = 0;
     std::optional<conv_flex::Instance> flex = std::nullopt;
     std::optional<direct_label::Instance> label = std::nullopt;
@@ -733,7 +735,12 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
                            std::nullopt,
                            directLabelInstance(kernel, target)};
     }
-    return AotPrepared{dtype == nullptr ? std::string() : *dtype, aotInstance(kernel, target)};
+    const auto* id = KernelMetadata{kernel}.stringField("instance_id");
+    return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                       aotInstance(kernel, target),
+                       id != nullptr && id->rfind("dgrad-implicit_gemm-", 0) == 0
+                           ? conv_nchw::labelOutNchw(*id)
+                           : 0};
 }
 
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
@@ -1093,6 +1100,16 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
            || matched.problem.strideW != 1))
     {
         // an NCHW-store flex kernel serves an NCHW dX only (its plan is the forward over dY)
+        return std::nullopt;
+    }
+    // An NCHW-output implicit-GEMM instance serves an NCHW dX at stride 1 (GEMM-M is then
+    // (n, hi, wi) itself) whose H*W its store width divides, as an implicit-GEMM launch only.
+    if(outNchw > 0 && !prepared.flex
+       && (!prepared.instance || prepared.instance->family != dgrad::KernelFamily::IMPLICIT_GEMM
+           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
+           || matched.problem.strideW != 1
+           || (matched.problem.hi * matched.problem.wi) % outNchw != 0))
+    {
         return std::nullopt;
     }
     auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, flipNhwc);
