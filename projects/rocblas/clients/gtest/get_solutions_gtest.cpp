@@ -32,7 +32,6 @@
 #include <cctype>
 #include <cstring>
 #include <type_traits>
-#include <vector>
 
 namespace
 {
