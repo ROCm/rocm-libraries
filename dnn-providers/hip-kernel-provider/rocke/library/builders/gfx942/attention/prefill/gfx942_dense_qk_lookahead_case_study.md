@@ -11,7 +11,9 @@ kernel for bf16 D128 causal attention on the persistent grid:
 
 Both are off by default. No shipped default or candidate changes. `qk_lookahead` builds on K LDS double buffering and V register prefetch
 from the [CFVST / KDB / VPF case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md),
-and needs both on. It runs only on `xcd_local`; `xcd_local` is legal on its own.
+and needs both on. The kernel accepts it on every gfx942 persistent decode;
+dispatch offers it only on `xcd_local`, the pairing measured here.
+`xcd_local` is legal on its own.
 
 Measured scope: gfx942 (304 CUs), BF16, D128, causal prefill, Hq 32, Hkv 8 and
 16, B 1 and 16, S 1024 to 16384. The `qk_lookahead` pin is compared with the
@@ -502,8 +504,12 @@ The optimization-specific eligibility conditions:
   `v_row_pad=0` and its V swizzle. It rejects sliding window, `window_wave_skip`, attention sinks, LSE
   output, paged KV, `kv_segments > 1`, `iglp`, `pv_priority` and
   `pv_sched_fence_mask`.
-- **QK lookahead needs `xcd_local`:** a `qk_lookahead` spec whose resolved
-  `persist_decode` is not `xcd_local` is rejected.
+- **QK lookahead on `xcd_local` (dispatch only):** the kernel accepts
+  `qk_lookahead` on every persistent decode, since each feeds the same
+  work-item body. Dispatch (`_gfx942_dense_pairing` in
+  `library/dispatch/attention/dense_rules.py`) refuses a `gfx942_dense` pin or
+  sweep point with `qk_lookahead` on any decode but `xcd_local`, the measured
+  pairing.
 - **`o_store_width`:** any value other than the default 4 is rejected with
   `qk_lookahead`, because it stores O through LDS and does not read
   `o_store_width`.

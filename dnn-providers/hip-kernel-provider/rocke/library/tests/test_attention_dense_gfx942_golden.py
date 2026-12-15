@@ -24,8 +24,8 @@ diagonal split, D64, the bias geometry the dispatch factory builds, and both loa
 widths: each pinned explicitly where the policy picks the other); every other case is a
 bias-off kernel, so they also pin that the bias code emits nothing with the bias off.
 The opt-in ``qk_lookahead`` body is pinned on the gfx942-only ``xcd_local`` decode (the
-only one it runs on) at Hkv 8 and 16, and ``xcd_local`` is
-also pinned on the default body.
+one dispatch offers it on), with its plain-exp2 and k_major variants, and ``xcd_local``
+is also pinned on the default body.
 
 Both D64 K-LDS layouts are pinned so drift on either is caught:
   * ``default_d64_*``  -- specs built DIRECTLY with ``lds_k_group_pad=0``: the UNPADDED

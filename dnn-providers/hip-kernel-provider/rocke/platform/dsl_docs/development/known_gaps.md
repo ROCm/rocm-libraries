@@ -327,11 +327,12 @@ cross-engine parity test and the representative golden above.
 - **`qk_lookahead=True` scope clauses on `gfx942`:** `supports_attention_dense()`
   in `library/kernels/gfx942/attention_dense.py` restricts `qk_lookahead` via
   `NOT_YET_IMPLEMENTED` gates to BF16 D128 top-left causal attention on the
-  persistent grid with `block_m=256`, `block_n=64`, `lds_num_buffers=2`,
-  `v_reg_prefetch=True`, `causal_diag_split=True`, `lds_row_pad=0`, CFVST with
-  `v_row_pad=0` and V swizzle, `persist_decode="xcd_local"`, and no LSE,
+  persistent grid (any persistent decode) with `block_m=256`, `block_n=64`,
+  `lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True`,
+  `lds_row_pad=0`, CFVST with `v_row_pad=0` and V swizzle, and no LSE,
   additive bias, sliding window, sinks, paged KV, `kv_segments > 1`, `iglp`,
-  `pv_priority`, or `pv_sched_fence_mask`.
+  `pv_priority`, or `pv_sched_fence_mask`. Dispatch offers it only with
+  `persist_decode="xcd_local"` (a measured pairing, not a kernel limit).
 
 ## 8. Tiling primitives — Python-only authoring layer
 

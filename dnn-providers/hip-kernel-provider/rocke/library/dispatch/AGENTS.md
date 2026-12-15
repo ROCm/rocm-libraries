@@ -254,11 +254,14 @@ full-space-only combination with its recorded knob dictionary.
 under the current tile's softmax, one LDS barrier per tile). It needs BF16 D128
 top-left causal on the persistent grid with `block_m=256`, `block_n=64`,
 `lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True`,
-`lds_row_pad=0`, the CFVST V path with its swizzle and
-`persist_decode="xcd_local"`. It refuses windows, sinks, LSE, paging, KV
-segments, iglp and the PV priority/fence knobs (`NOT_YET_IMPLEMENTED:` in the
-kernel's validator), and it rejects a non-default `o_store_width`, because it
-stores O through LDS and never reads that field. Setting it does not turn the
+`lds_row_pad=0` and the CFVST V path with its swizzle. It refuses windows, sinks,
+LSE, paging, KV segments, iglp and the PV priority/fence knobs
+(`NOT_YET_IMPLEMENTED:` in the kernel's validator), and it rejects a non-default
+`o_store_width`, because it stores O through LDS and never reads that field. The
+kernel accepts it on every persistent decode; dispatch offers it only with
+`persist_decode="xcd_local"`, the measured pairing (`_gfx942_dense_pairing` in
+`dense_rules.py`, applied in `DenseSpace.validate`, so a sweep point or pin on
+another decode is refused there). Setting it does not turn the
 prerequisites on. It has no candidate of its own and the `gfx942_dense`
 defaults are unchanged. Like the triple combination above, it is more than the
 one prerequisite a production point pairs, so it is reached through an
@@ -275,8 +278,9 @@ as kernel params, through the `nqb`, `num_query_heads` and `gqa` fast-division
 pairs. It is in the shared `PERSIST_DECODES` and the C++ spec port's decode
 table; gfx950's `supported_persist_decodes` leaves it out. Its IR (with
 and without `qk_lookahead`) is in the gfx942 golden and the C++/Python
-byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The restriction is one-way: `qk_lookahead` requires `xcd_local`, and
-`xcd_local` is legal without `qk_lookahead`.
+byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The pairing is
+one-way: dispatch offers `qk_lookahead` only with `xcd_local`, and `xcd_local`
+is legal without `qk_lookahead`.
 
 **Tuning-id migration for `gfx942_dense`.** Adding the defaulted field
 `v_reg_prefetch` changes the defaults fingerprint in `config_key`, so every
