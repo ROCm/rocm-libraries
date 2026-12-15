@@ -593,7 +593,8 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   CFVST V path (use_cfvst resolved on) with v_row_pad=0 and the V swizzle,
     #   and the default o_store_width; no window, sinks, LSE, paging, KV segments,
     #   iglp or PV priority/fence. Off by default. Dispatch offers it only on the
-    #   xcd_local decode, the measured pairing (dispatch/attention/dense_rules.py).
+    #   xcd_local decode, the measured configuration
+    #   (dispatch/attention/dense_rules.py).
     qk_lookahead: bool = field(default=False, kw_only=True)
 
     @classmethod

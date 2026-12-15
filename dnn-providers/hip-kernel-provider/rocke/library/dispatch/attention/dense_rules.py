@@ -84,12 +84,13 @@ def _gfx942_order_per_problem(spec) -> bool:
 
 def _gfx942_dense_pairing(spec) -> Optional[str]:
     """Why dispatch does not offer ``spec``, a kernel the gfx942 gate accepts:
-    qk_lookahead is offered only on the xcd_local decode, the pairing it was
-    measured on. The body runs on every persistent decode."""
+    qk_lookahead is offered only on the xcd_local decode, the measured
+    configuration (it was not measured on another decode). The body runs on every
+    persistent decode."""
     if spec.qk_lookahead and spec.resolved_persist_decode != "xcd_local":
         return (
             "dispatch offers qk_lookahead only with persist_decode='xcd_local' "
-            f"(its measured pairing), got {spec.persist_decode!r}"
+            f"(the measured configuration), got {spec.persist_decode!r}"
         )
     return None
 
@@ -108,8 +109,8 @@ class _DenseTuningArch:
     such as ``gqa_pair`` is exact for one tile. ``production_crossed`` axes
     get a full one-knob-at-a-time production pass at each of their values
     instead of being one more single knob. ``pairing`` refuses a kernel the
-    arch's gate accepts but dispatch does not offer (a measured preference, not
-    a legality rule).
+    arch's gate accepts but dispatch does not offer (the measured configuration,
+    not a legality rule).
     """
 
     scope: Mapping[str, Callable[[object], bool]]
