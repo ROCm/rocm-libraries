@@ -491,24 +491,28 @@ body is a small gain (1.036× geomean, 0.997× to 1.101× across the 12 shapes).
 | 16 | 8192 | 8 | 1.011× (1.010–1.011) | 0.577× (0.576–0.577) | 2.281× (2.281–2.285) | 0.583× (0.582–0.583) | 1.331× (1.328–1.331) |
 | **geomean** | | | **1.036×** | **0.508×** | **2.586×** | **0.526×** | **1.360×** |
 
-Provenance for this run: measured on gfx942 (304 CUs) via
-`rocke-gpu` with LLVM flavor `llvm23`. All three seed runs recorded commit
-`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and their recorded source file
-hashes were checked against that commit. All 288 correctness checks per seed
-passed. The AITER arms were not re-run (the earlier table above stays as
-measured earlier). The gate/dispatch change after
-`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` does not alter emitted IR (goldens
-unchanged).
+Provenance for this run: measured on gfx942 (304 CUs) via `rocke-gpu` in a
+frozen non-Git workspace with `--allow-dirty` and
+`--frozen-source-head fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (head asserted
+by the launcher; LLVM flavor `llvm23`, input scale `1.0`). A host script
+compared every recorded `source_sha256` entry across all three seed runs (9
+files per seed) against `git show fa3a4e422801c05a68a1a46e4f597d3cdadd1c32:<path>`;
+all matched. All 288 correctness checks per seed passed. The AITER arms were not
+re-run (the earlier table above stays as measured earlier). The gate/dispatch
+change after `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` does not alter emitted
+IR (goldens unchanged).
 
 ### Step-0 re-timing at this head
 
 The nine historical Step-0 winners from the Step-0 table above were
 reconstructed from their published kernel names (every kernel name reproduced
 exactly on this tree) and re-timed alongside the `gfx942_dense` default and
-`qk_lookahead` in the same run on gfx942 (304 CUs) at commit
-`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (3 runs each, LLVM flavor `llvm23`;
-emitted IR is unchanged by the subsequent gate/dispatch change). This is a
-re-timing of those nine reconstructed historical configurations, not a re-search
+`qk_lookahead` in the same run on gfx942 (304 CUs) from a frozen `rocke-gpu`
+workspace snapped from commit `bca00273ca26efc41dbe22525be757448cadc336` (3 runs
+each, LLVM flavor `llvm23`, unit-scale `N(0, 1)` bf16 inputs; emitted IR is
+identical to `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` and the PR head, goldens
+unchanged). This is a re-timing of those nine reconstructed historical
+configurations, not a re-search
 of the best existing configurations on the current tree, so the result does not
 rule out better existing settings. Across these nine shapes, `qk_lookahead`
 averaged 19.7% faster than those nine re-timed configurations (14.2% to 26.1%
@@ -642,14 +646,24 @@ Harness:
    is the ratio of two medians. Three independent processes ran, with seeds 942,
    943 and 944, and were combined with `--combine`.
 
-Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
-Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
-sources, and all three runs record the same hashes. LLVM flavor `llvm23`. The
-current-head ablation chain and Step-0 re-timing tables above were measured on
-gfx942 (304 CUs) at commit `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (with
-emitted IR unchanged by the subsequent gate/dispatch change). For the earlier
-AITER comparison table, the recorded hashes below are of an earlier pre-squash
-branch revision of the kernel and spec sources (not preserved as a standalone
+Provenance. The earlier tables (the earlier AITER comparison and the Step-0
+lever sweep) were measured on a clean Git checkout (on a Git tree, the harness
+refuses a dirty checkout unless `--allow-dirty` is passed). Each run records the
+SHA-256 of the kernel, spec, decode, dispatch and harness sources, and all three
+seed runs record the same hashes (LLVM flavor `llvm23`). The current-head
+three-seed ablation chain above was measured on gfx942 (304 CUs) from a frozen
+non-Git workspace run with `--allow-dirty` and
+`--frozen-source-head fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (head asserted
+by the launcher); a host script checked every recorded `source_sha256` entry (9
+files per seed) against the git blobs of
+`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and all matched. The current-head
+Step-0 re-timing (`dense_step0_lever_sweep.py compare`) ran in a frozen
+`rocke-gpu` workspace snapped from commit
+`bca00273ca26efc41dbe22525be757448cadc336` (the subsequent gate/dispatch change
+between `fa3a4e42` and `bca00273` does not alter emitted IR, goldens unchanged).
+For the earlier AITER comparison table, the recorded hashes below are of an
+earlier pre-squash branch revision of the kernel and spec sources (not preserved
+as a standalone
 commit after a squash merge; identified by the file SHA-256 values below). In
 that text the `xcd_local` layout
 was fixed at 8 XCDs, 304 CTAs and Hq 32, and the kv head came from a select on
