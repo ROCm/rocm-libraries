@@ -61,6 +61,10 @@ TEST(AmdGpuMxLayoutTutorial, PlanAndCopyGfx950Scales) {
         for (size_t kBlock = 0; kBlock < 3; ++kBlock)
             expected[4 * row + 64 * kBlock] = natural[3 * row + kBlock];
     EXPECT_EQ(physical, expected);
+
+    // If K blocks are stored first, adapt the plan instead of transposing the bytes.
+    const std::vector<uint8_t> blocksFirst{1, 11, 2, 12, 3, 13};
+    EXPECT_EQ(copyScales(blocksFirst, plan.withTransposedInput()), expected);
 }
 
 // With complete 128 x 4 tiles, the first eight bytes come from rows spaced
@@ -124,6 +128,31 @@ TEST(MxScaleStoragePlanTest, Tile128x4RequiresWholeTilesEvenForEmptyShapes) {
         EXPECT_TRUE(
             copyMxScaleStorageToPhysicalLayout(nullptr, 0, MxScaleStoragePlan::tile128x4(shape))
                 .empty());
+}
+
+TEST(MxScaleStoragePlanTest, TransposingInputPreservesPhysicalOrderAndIsReversible) {
+    for (const auto& plan :
+         {MxScaleStoragePlan::natural({3, 3}), MxScaleStoragePlan::tile32x8({50, 13}),
+          MxScaleStoragePlan::tile128x4({256, 8}), MxScaleStoragePlan::tile128x4({0, 4}),
+          MxScaleStoragePlan::fastDimensionTiles({1, 5}, 4),
+          MxScaleStoragePlan::fastDimensionTiles({7, 0}, 8)}) {
+        const auto [rows, blocks] = plan.naturalShape();
+        SCOPED_TRACE(::testing::PrintToString(plan.naturalShape()));
+        const auto transposed = plan.withTransposedInput();
+        EXPECT_EQ(transposed.naturalShape(), (std::array<size_t, 2>{blocks, rows}));
+        const auto scales = numberedScales(plan.naturalByteCount());
+        std::vector<uint8_t> blocksFirst(scales.size());
+        for (size_t row = 0; row < rows; ++row)
+            for (size_t block = 0; block < blocks; ++block)
+                blocksFirst[block * rows + row] = scales[row * blocks + block];
+        EXPECT_EQ(copyScales(blocksFirst, transposed), copyScales(scales, plan));
+
+        const auto restored = transposed.withTransposedInput();
+        EXPECT_EQ(restored.naturalShape(), plan.naturalShape());
+        EXPECT_EQ(restored.transform().paddedShape(), plan.transform().paddedShape());
+        EXPECT_EQ(restored.transform().reshapedShape(), plan.transform().reshapedShape());
+        EXPECT_EQ(restored.transform().order(), plan.transform().order());
+    }
 }
 
 // ============================================================================

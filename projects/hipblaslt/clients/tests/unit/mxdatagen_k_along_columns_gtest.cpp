@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace
@@ -131,5 +132,21 @@ namespace
         EXPECT_EQ(output, natural);
         client::copyMxScalesForDevice(mx, Plan::natural({2, 2}), output);
         EXPECT_EQ(output, (std::array{std::byte{1}, std::byte{3}, std::byte{2}, std::byte{4}}));
+    }
+
+    TEST(HostUnitMXDataGenKAlongColumns, smoke_RejectsInvalidOrientationBeforeWriting)
+    {
+        auto mx = hn::MxTensor::allocate(
+            {3, 64}, hn::ScalarType::Float8E4M3, hn::ScalarType::E8M0, 3, 1, 32);
+        const auto             plan = Plan::tile32x8({2, 3});
+        std::vector<std::byte> output(plan.physicalByteCount(), std::byte{0xff});
+        // The stored shape [2, 3] matches this plan only for block axis 0.
+        EXPECT_THROW(client::copyMxScalesForDevice(mx, plan, output), std::invalid_argument);
+        mx.blockAxis = 2;
+        EXPECT_THROW(client::copyMxScalesForDevice(mx, plan, output), std::invalid_argument);
+        mx.blockAxis = 0;
+        mx.scales    = hn::Tensor(hn::ScalarType::Float16, hn::Shape{2, 3});
+        EXPECT_THROW(client::copyMxScalesForDevice(mx, plan, output), std::invalid_argument);
+        EXPECT_TRUE(std::ranges::all_of(output, [](std::byte b) { return b == std::byte{0xff}; }));
     }
 }

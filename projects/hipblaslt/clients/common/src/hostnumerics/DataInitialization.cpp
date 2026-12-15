@@ -723,6 +723,10 @@ namespace hipblaslt::hostnumerics
         std::span<std::byte>                                                          output)
     {
         const auto source = generated.scales.rawEncodedBackingStorage();
+        if(generated.blockAxis > 1)
+            throw std::invalid_argument("hipBLASLt MX block axis must be 0 or 1.");
+        if(source.size() != generated.scales.shape().elementCount())
+            throw std::invalid_argument("hipBLASLt MX scales require one byte per scale.");
         if(output.size() != (kMajorPlan ? kMajorPlan->physicalByteCount() : source.size()))
             throw std::invalid_argument("hipBLASLt MX scale output has the wrong size.");
         if(!kMajorPlan)
@@ -731,16 +735,18 @@ namespace hipblaslt::hostnumerics
             return;
         }
 
-        auto scales = generated.scales;
+        const auto copy = [&](const auto& plan) {
+            if(generated.scales.shape() != plan.transform().naturalShape())
+                throw std::invalid_argument("hipBLASLt MX scale shape does not match its plan.");
+            if(source.size() != output.size())
+                std::ranges::fill(output, std::byte{0});
+            roc::hostnumerics::copyWithReshapePermutation<std::byte>(
+                source, output, plan.transform());
+        };
         if(generated.blockAxis == 1)
-            scales = scales.copyWithPermutedDimensions(roc::hostnumerics::Permutation{1, 0});
-        const auto& transform = kMajorPlan->transform();
-        if(scales.shape() != transform.naturalShape())
-            throw std::invalid_argument("hipBLASLt MX scale shape does not match its plan.");
-        if(kMajorPlan->naturalByteCount() != output.size())
-            std::ranges::fill(output, std::byte{0});
-        roc::hostnumerics::copyWithReshapePermutation<std::byte>(
-            scales.rawEncodedBackingStorage(), output, transform);
+            copy(kMajorPlan->withTransposedInput());
+        else
+            copy(*kMajorPlan);
     }
 
     GenerationRecipe initializationRecipe(ScalarType               type,
