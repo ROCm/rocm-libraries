@@ -118,10 +118,10 @@ def run_prep(
         )
         tile = num_tiles * spec.tile.chunk
         check_device_numel(
-            q=(q, tile * spec.head_k),
-            k=(k, tile * spec.head_k),
-            g=(g, tile * spec.head_k),
-            beta=(beta, tile),
+            q=(q, tile * spec.head_k, spec.dtype),
+            k=(k, tile * spec.head_k, spec.dtype),
+            g=(g, tile * spec.head_k, "fp32"),
+            beta=(beta, tile, "fp32"),
         )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(

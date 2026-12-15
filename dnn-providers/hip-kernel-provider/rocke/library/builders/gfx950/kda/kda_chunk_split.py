@@ -190,10 +190,10 @@ def run_scan(
     )
     C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
     check_device_numel(
-        v=(v, nt * C * DV),
-        o=(o, nt * C * DV),
-        ht=(ht, bh * DV * DK),
-        h0=(h0, bh * DV * DK),
+        v=(v, nt * C * DV, spec.dtype),
+        o=(o, nt * C * DV, spec.dtype),
+        ht=(ht, bh * DV * DK, "fp32"),
+        h0=(h0, bh * DV * DK, "fp32"),
     )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(

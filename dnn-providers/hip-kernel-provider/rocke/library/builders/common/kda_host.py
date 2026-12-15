@@ -127,19 +127,68 @@ def check_host_inputs(**want: tuple) -> None:
             )
 
 
+_DEVICE_DTYPE_CANON = {
+    "bf16": ("bf16", 2),
+    "bfloat16": ("bf16", 2),
+    "torch.bfloat16": ("bf16", 2),
+    "uint16": ("bf16", 2),
+    "u16": ("bf16", 2),
+    "fp16": ("fp16", 2),
+    "f16": ("fp16", 2),
+    "float16": ("fp16", 2),
+    "torch.float16": ("fp16", 2),
+    "fp32": ("fp32", 4),
+    "f32": ("fp32", 4),
+    "float32": ("fp32", 4),
+    "torch.float32": ("fp32", 4),
+}
+
+
+def _canon_device_dtype(dt) -> tuple[str, int]:
+    key = str(np.dtype(dt) if isinstance(dt, type) else dt).lower()
+    if key in _DEVICE_DTYPE_CANON:
+        return _DEVICE_DTYPE_CANON[key]
+    return key, 0
+
+
 def check_device_numel(**want: tuple) -> None:
-    """Raise if a device array ``name=(array, numel)`` holds fewer than the
-    ``numel`` elements the kernel addresses from the spec and launch extents
-    (``array=None``: not passed, skipped). See :func:`check_host_inputs`."""
-    for name, (arr, numel) in want.items():
+    """Raise if a device array ``name=(array, numel[, dtype])`` has the wrong
+    element dtype, fewer than ``numel`` elements, or fewer bytes than the kernel
+    addresses from the spec and launch extents (``array=None``: not passed,
+    skipped). See :func:`check_host_inputs`."""
+    for name, spec_entry in want.items():
+        if len(spec_entry) == 3:
+            arr, numel, want_dtype = spec_entry
+        else:
+            arr, numel = spec_entry
+            want_dtype = None
         if arr is None:
             continue
+        if want_dtype is not None:
+            want_canon, elem_bytes = _canon_device_dtype(want_dtype)
+            got_raw = getattr(arr, "dtype", None)
+            got_canon, _ = _canon_device_dtype(got_raw)
+            if got_canon != want_canon:
+                raise ValueError(
+                    f"{name} dtype {got_raw!r} != {want_canon!r}; the kernel "
+                    "would reinterpret these bytes"
+                )
+        else:
+            elem_bytes = 0
         got = int(np.prod(arr.shape, dtype=np.int64))
         if got < numel:
             raise ValueError(
                 f"{name} holds {got} elements but the launch addresses {numel}; "
                 "the kernel would read or write past its end"
             )
+        if elem_bytes > 0 and hasattr(arr, "nbytes"):
+            need_bytes = numel * elem_bytes
+            if int(arr.nbytes) < need_bytes:
+                raise ValueError(
+                    f"{name} holds {int(arr.nbytes)} bytes but the launch "
+                    f"addresses {need_bytes} bytes; the kernel would read or "
+                    "write past its end"
+                )
 
 
 def check_dense_inputs(

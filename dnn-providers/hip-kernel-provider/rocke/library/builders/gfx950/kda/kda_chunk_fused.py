@@ -98,14 +98,14 @@ def run_fused(spec, q, k, g, beta, v, o, ht, scale, bh, nc, h0=None, stream=0):
     )
     C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
     check_device_numel(
-        q=(q, nt * C * DK),
-        k=(k, nt * C * DK),
-        g=(g, nt * C * DK),
-        beta=(beta, nt * C),
-        v=(v, nt * C * DV),
-        o=(o, nt * C * DV),
-        ht=(ht, bh * DV * DK),
-        h0=(h0, bh * DV * DK),
+        q=(q, nt * C * DK, spec.dtype),
+        k=(k, nt * C * DK, spec.dtype),
+        g=(g, nt * C * DK, "fp32"),
+        beta=(beta, nt * C, "fp32"),
+        v=(v, nt * C * DV, spec.dtype),
+        o=(o, nt * C * DV, spec.dtype),
+        ht=(ht, bh * DV * DK, "fp32"),
+        h0=(h0, bh * DV * DK, "fp32"),
     )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(

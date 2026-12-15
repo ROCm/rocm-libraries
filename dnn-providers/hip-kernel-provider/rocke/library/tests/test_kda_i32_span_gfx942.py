@@ -211,6 +211,88 @@ def test_fused_launch_refuses_a_device_array_smaller_than_the_spec():
         )
 
 
+def test_direct_device_launches_refuse_wrong_dtype():
+    """A same-numel bf16 DeviceArray passed where the kernel reads/writes f32
+    (g, beta, ht, h0) has half the required bytes; direct run_* entry points
+    must refuse wrong dtypes before launching."""
+    fused = KdaChunkFusedSpec()
+    c, dk, dv = fused.tile.chunk, fused.head_k, fused.head_v
+    with pytest.raises(ValueError, match="g dtype"):
+        kda_chunk_fused.run_fused(
+            fused,
+            None,
+            None,
+            _stub((1, c * dk), "bf16"),
+            None,
+            None,
+            None,
+            None,
+            1.0,
+            bh=1,
+            nc=1,
+        )
+    with pytest.raises(ValueError, match="beta dtype"):
+        kda_chunk_fused.run_fused(
+            fused,
+            None,
+            None,
+            None,
+            _stub((1, c), "bf16"),
+            None,
+            None,
+            None,
+            1.0,
+            bh=1,
+            nc=1,
+        )
+    with pytest.raises(ValueError, match="ht dtype"):
+        kda_chunk_fused.run_fused(
+            fused,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            _stub((1, dv * dk), "bf16"),
+            1.0,
+            bh=1,
+            nc=1,
+        )
+    prep = KdaChunkPrepSpec()
+    with pytest.raises(ValueError, match="g dtype"):
+        kda_chunk_prep.run_prep(
+            prep,
+            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            None,
+            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            None,
+            None,
+            1.0,
+        )
+    scan = KdaChunkScanSpec()
+    with pytest.raises(ValueError, match="ht dtype"):
+        kda_chunk_split.run_scan(
+            scan,
+            None,
+            None,
+            None,
+            _stub((1, scan.head_v * scan.head_k), "bf16"),
+            bh=1,
+            nc=1,
+        )
+    with pytest.raises(ValueError, match="v dtype"):
+        kda_chunk_split.run_scan(
+            scan,
+            None,
+            _stub((1, scan.tile.chunk * scan.head_v), "fp32"),
+            None,
+            None,
+            bh=1,
+            nc=1,
+        )
+
+
 def _manifest(spec, logical_head_v=128):
     return {
         "chunk": spec.tile.chunk,
