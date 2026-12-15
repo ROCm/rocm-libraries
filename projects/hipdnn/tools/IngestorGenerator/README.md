@@ -1412,10 +1412,10 @@ is byte-identical to a generator without slots (`tests/test_slots.py` pins it ag
 
 ### Reducing a slotted engine
 
-`variant_reduce.py` reduces a slotted selection per slot. A slot's rankings are the `v:3` slot
+`variant_reduce.py` reduces a slotted selection per slot. A slot's rankings are the `v:5` slot
 records of the sweep's winner shards, keyed by graph, device and slot; its floor, coverage,
 noise floor and ε use that slot's kernels and the `reduction.fields` its own `kmd_fields`
-declare. Its `v:3` program lines are validated against the selection's slots (exit 2 in
+declare. Its `v:5` program lines are validated against the selection's slots (exit 2 in
 an unslotted sweep, or for a pick naming an unknown slot) and never ranked. A slot's cells lead with the pack, so
 a slot's packs (its discriminators) are floored apart. Pass `--kdp` once per pack; each KDP
 pairs with the pack whose kernel names it holds.
@@ -1426,8 +1426,8 @@ pairs with the pack whose kernel names it holds.
   slot with no chosen rule keeps all its kernels. The applied rules' loss is checked per
   slot: it bounds each slot with the other slots at their reference picks, not the whole
   program, so the final full-corpus sweep stays the program-level check.
-- **Sweep.** A slotted selection needs slot records (`v:3`) and an unslotted one whole-graph
-  records (`v:2`); the other kind is exit 2. A timing phase with no records for a slot is exit 3.
+- **Sweep.** A slotted selection needs slot records (`v:5`) and an unslotted one whole-graph
+  records (`v:4`); the other kind is exit 2. A timing phase with no records for a slot is exit 3.
 - **Output.** One selection with every pack kept, each filtered to its slot's kept kernels;
   `slot`, `arch`, `discriminator`, `default` markers and `reduction:` are preserved, so
   `generate.py` consumes it unchanged.
