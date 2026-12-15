@@ -48,9 +48,13 @@ int main(int argc, char** argv) {
                                  GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 1,
                                  LastDimensionFastest{}));
 
-            Tensor converted = source.copyConvertedTo(ScalarType::Float32, destinationLayout);
+            Tensor converted =
+                source.copyConvertedTo(ScalarType::Float32, destinationLayout,
+                                       {IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap});
             const double seconds = bestSeconds([&] {
-                converted = source.copyConvertedTo(ScalarType::Float32, destinationLayout);
+                converted = source.copyConvertedTo(
+                    ScalarType::Float32, destinationLayout,
+                    {IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap});
             });
             if (converted.shape() != shape) return 1;
 
