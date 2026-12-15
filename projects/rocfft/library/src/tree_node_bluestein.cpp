@@ -20,6 +20,7 @@
 
 #include "tree_node_bluestein.h"
 #include "../../shared/arithmetic.h"
+#include "../../shared/precision_type.h"
 #include "function_pool.h"
 #include "kernel_launch.h"
 #include "node_factory.h"
@@ -79,6 +80,17 @@ void BluesteinNode::ConstructBlueParams()
     // things besides FFTs, so keep radices simple to reduce VGPR usage.
     const bool   useSingleKernel = BluesteinSingleNode::SizeFits(pool, length[0], precision);
     const size_t paddedLength    = FindBlue(pool, length[0], precision, useSingleKernel);
+
+    // Bluestein buffers hold up to (2 + number of 1D transforms) * paddedLength complex elements
+    // This check guards against wrapping: it knowingly avoids product() and such unsafe helpers
+    size_t maxTransforms
+        = std::numeric_limits<size_t>::max() / complex_type_size(precision) / paddedLength;
+    maxTransforms = maxTransforms < 2 ? 0 : maxTransforms - 2;
+    maxTransforms /= batch;
+    for(size_t index = 1; index < length.size(); index++)
+        maxTransforms /= length[index];
+    if(maxTransforms == 0)
+        throw std::runtime_error("Transform is too large for Bluestein");
 
     BluesteinType type = BluesteinType::BT_SINGLE_KERNEL;
     if(!useSingleKernel)

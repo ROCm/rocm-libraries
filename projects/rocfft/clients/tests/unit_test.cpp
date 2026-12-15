@@ -325,8 +325,13 @@ TEST(rocfft_UnitTest, huge_length_or_batch)
                                             {2, {root, root, 1}, 1},
                                             {1, {root, 1, 1}, root}};
 
-        // a Bluestein length that can be addressed, but exceeds any device memory by far
-        const size_t bluestein_length = max / 4096 + 2;
+        // Bluestein cases with representable I/O buffer sizes (for some types), yet far too large
+        const struct
+        {
+            size_t length;
+            size_t number_of_transforms;
+        } huge_bluestein_sizes[]
+            = {{max / 4096 + 2, 1}, {max / 16 + 2, 1}, {max / 8 + 2, 1}, {37, top_bit / 256}};
 
         for(const auto transform_type : trans_type_range_full)
         {
@@ -357,16 +362,19 @@ TEST(rocfft_UnitTest, huge_length_or_batch)
                             << " " << lengths[2] << ", batch " << number_of_transforms;
                     }
 
-                    rocfft_plan_wrapper_t plan;
-                    EXPECT_NE(plan.alloc_with_err(plan_placement,
-                                                  plan_type,
-                                                  plan_precision,
-                                                  1,
-                                                  &bluestein_length,
-                                                  1,
-                                                  nullptr),
-                              rocfft_status_success)
-                        << "length " << bluestein_length;
+                    for(const auto& [length, number_of_transforms] : huge_bluestein_sizes)
+                    {
+                        rocfft_plan_wrapper_t plan;
+                        EXPECT_NE(plan.alloc_with_err(plan_placement,
+                                                      plan_type,
+                                                      plan_precision,
+                                                      1,
+                                                      &length,
+                                                      number_of_transforms,
+                                                      nullptr),
+                                  rocfft_status_success)
+                            << "length " << length << ", batch " << number_of_transforms;
+                    }
                 }
             }
         }
@@ -433,8 +441,7 @@ struct LocalCleanup
     std::function<void()> f;
 };
 
-// TODO: move the rocFFT RAII wrappers out of hipFFT's library details into shared/ and use them
-// across tests instead of LocalCleanup
+// TODO: use the rocFFT RAII wrappers of shared/ across tests instead of LocalCleanup
 TEST(rocfft_UnitTest, planar_with_field_on_other_side)
 {
     // planar array types are rejected if a field is set on either side
