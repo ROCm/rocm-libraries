@@ -60,10 +60,15 @@ def _dt(dtype: str) -> str:
 class RouteTr8Spec:
     dtype: str = "fp16"
     edge: bool = False
+    # unal: any channel count / map size. True: element-wise predicated 2-byte moves
+    # (small tensors); "usv": channels % 8 == 0, any map size: whole 8 x 8 blocks with
+    # 16-byte loads at 2-byte alignment, the row-end block element-wise ("us" = always
+    # element-wise loads)
+    unal: object = False
     name: str = "conv_nchw_route_tr8"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, (self.unal if isinstance(self.unal, str) else "u") if self.unal else ("e" if self.edge else ""), "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def tiles(B: int, C: int, S: int) -> int:
@@ -139,11 +144,11 @@ def build_route_tr8(spec: RouteTr8Spec, arch: str = "gfx950") -> KernelDef:
         b.global_store_vN(z, b.mul(g, ci(8)), b.zero_vec(et, 8), 8, align=16)
     tile = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     with b.scf_if(b.cmp_lt(tile, tiles)):
-        _emit_tr8_tile(b, et, x, y, tile, C, S, b.mod(tid, ci(64)), spec.edge)
+        _emit_tr8_tile(b, et, x, y, tile, C, S, b.mod(tid, ci(64)), spec.edge or spec.unal, spec.unal)
     return b.kernel
 
 
-def _emit_tr8_tile(b, et, x, y, tile, C, S, lane, edge: bool = False) -> None:
+def _emit_tr8_tile(b, et, x, y, tile, C, S, lane, edge: bool = False, unal: bool = False) -> None:
     """One wave: the 64 x 64 (c, s) tile ``tile`` of ``x [B][C][S]`` into
     ``y [B][S][C]``; lane ``(lc, ls)`` = 8 rows x 8 columns. ``edge``: the
     last tile along ``c`` / ``s`` may be partial (``C % 8 == S % 8 == 0``;
@@ -173,7 +178,59 @@ def _emit_tr8_tile(b, et, x, y, tile, C, S, lane, edge: bool = False) -> None:
             col = b.vec_pack([b.vec_extract(rows[i], j) for i in range(8)], et)
             b.global_store_vN(y, b.add(dst, b.mul(ci(j), C)) if j else dst, col, 8, align=16)
 
-    if edge:
+    def body_unal():
+        # any C / S: element-wise predicated 2-byte loads and stores (small tensors)
+        base = b.mul(bb, b.mul(C, S))
+        for i in range(8):
+            c = b.add(c0, ci(i)) if i else c0
+            for j in range(8):
+                sj = b.add(s0, ci(j)) if j else s0
+                ok = b.land(b.cmp_lt(c, C), b.cmp_lt(sj, S))
+                with b.scf_if(ok):
+                    v = b.global_load(x, b.add(base, b.add(b.mul(c, S), sj)), et, align=2)
+                    b.global_store(y, b.add(base, b.add(b.mul(sj, C), c)), v, align=2)
+
+    def body_us():
+        # S unaligned, C % 8 == 0: clamped 2-byte loads along s, 16-byte stores along c
+        base = b.mul(bb, b.mul(C, S))
+        cols = []
+        for j in range(8):
+            sj = b.add(s0, ci(j)) if j else s0
+            okj = b.cmp_lt(sj, S)
+            vals = []
+            for i in range(8):
+                c = b.add(c0, ci(i)) if i else c0
+                ok = b.land(okj, b.cmp_lt(c, C))
+                idx = b.select(ok, b.add(base, b.add(b.mul(c, S), sj)), ci(0))
+                vals.append(b.global_load(x, idx, et, align=2))
+            cols.append((sj, okj, b.vec_pack(vals, et)))
+        for sj, okj, col in cols:
+            with b.scf_if(b.land(okj, b.cmp_lt(c0, C))):
+                b.global_store_vN(y, b.add(base, b.add(b.mul(sj, C), c0)), col, 8, align=16)
+
+    def body_usv():
+        # S unaligned, C % 8 == 0, large maps: whole 8-column blocks use 16-byte loads at 2-byte
+        # alignment (unaligned global access), the row-end block the clamped element path
+        full = b.land(b.cmp_lt(c0, C), b.cmp_le(b.add(s0, ci(8)), S))
+        with b.scf_if(full):
+            base = b.mul(bb, b.mul(C, S))
+            src = b.add(b.add(base, b.mul(c0, S)), s0)
+            rows = [b.global_load_vN(x, b.add(src, b.mul(ci(i), S)) if i else src, et, 8, align=2)
+                    for i in range(8)]
+            dst = b.add(b.add(base, b.mul(s0, C)), c0)
+            for j in range(8):
+                col = b.vec_pack([b.vec_extract(rows[i], j) for i in range(8)], et)
+                b.global_store_vN(y, b.add(dst, b.mul(ci(j), C)) if j else dst, col, 8, align=16)
+        with b.scf_if(b.land(b.cmp_lt(c0, C), b.cmp_gt(b.add(s0, ci(8)), S))):
+            body_us()
+
+    if unal == "usv":
+        body_usv()
+    elif unal == "us":
+        body_us()
+    elif unal:
+        body_unal()
+    elif edge:
         with b.scf_if(b.land(b.cmp_lt(c0, C), b.cmp_lt(s0, S))):
             body()
     else:
@@ -188,10 +245,15 @@ class RouteTr8x2Spec:
 
     dtype: str = "fp16"
     edge: bool = False
+    # unal: any channel count / map size. True: element-wise predicated 2-byte moves
+    # (small tensors); "usv": channels % 8 == 0, any map size: whole 8 x 8 blocks with
+    # 16-byte loads at 2-byte alignment, the row-end block element-wise ("us" = always
+    # element-wise loads)
+    unal: object = False
     name: str = "conv_nchw_route_tr8x2"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, (self.unal if isinstance(self.unal, str) else "u") if self.unal else ("e" if self.edge else ""), "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def grid(tiles1: int, tiles2: int, z_elems: int = 0) -> Tuple[int, int, int]:
@@ -249,10 +311,10 @@ def build_route_tr8x2(spec: RouteTr8x2Spec, arch: str = "gfx950") -> KernelDef:
     tile = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     lane = b.mod(tid, ci(64))
     with b.scf_if(b.cmp_lt(tile, t1)):
-        _emit_tr8_tile(b, et, x1, y1, tile, C1, S1, lane, spec.edge)
+        _emit_tr8_tile(b, et, x1, y1, tile, C1, S1, lane, spec.edge or spec.unal, spec.unal)
     tile2 = b.sub(tile, t1)
     with b.scf_if(b.land(b.cmp_ge(tile2, ci(0)), b.cmp_lt(tile2, t2))):
-        _emit_tr8_tile(b, et, x2, y2, tile2, C2, S2, lane, spec.edge)
+        _emit_tr8_tile(b, et, x2, y2, tile2, C2, S2, lane, spec.edge or spec.unal, spec.unal)
     return b.kernel
 
 
@@ -357,10 +419,12 @@ class RouteTr8WtSpec:
     dtype: str = "bf16"
     YX: int = 9
     edge: bool = False
+    unal: object = False
     name: str = "conv_nchw_route_tr8wt"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, f"yx{self.YX}", "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, f"yx{self.YX}", (self.unal if isinstance(self.unal, str) else "u") if self.unal else ("e" if self.edge else ""),
+                                "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def grid(tiles: int, K: int, C: int) -> Tuple[int, int, int]:
@@ -409,7 +473,7 @@ def build_route_tr8wt(spec: RouteTr8WtSpec, arch: str = "gfx950") -> KernelDef:
     wave = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     lane = b.mod(tid, ci(64))
     with b.scf_if(b.cmp_lt(wave, tiles)):
-        _emit_tr8_tile(b, et, x, y, wave, C, S, lane, spec.edge)
+        _emit_tr8_tile(b, et, x, y, wave, C, S, lane, spec.edge or spec.unal, spec.unal)
     g2 = b.add(b.mul(b.sub(wave, tiles), ci(64)), lane)
     with b.scf_if(b.land(b.cmp_ge(g2, ci(0)), b.cmp_lt(g2, nw))):
         _emit_wt_block(b, et, A, B, g2, Cw, spec.YX, False)
