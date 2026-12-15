@@ -58,7 +58,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import ClassVar, List, Tuple
 
-from rocke.core.ir import F32, IRBuilder, KernelDef, Value
+from rocke.core.ir import F32, I32, IRBuilder, KernelDef, Value, VectorType
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
@@ -74,6 +74,7 @@ _OOB_BASE = 0x7F000000
 _V = 4  # fp32 elements of one 16-byte LDS read
 _MAX_TAPS = 128  # taps held in registers per thread
 _MAX_ACC = 64  # accumulators per thread
+_D2_VW = 8  # halves per staging vector of the dot2 path (16 bytes)
 
 
 def _pow2_ceil(x: int) -> int:
@@ -121,6 +122,10 @@ class DirectNchwDwFwdSpec:
     planes: int = 4
     wave_size: int = 64
     waves_per_eu: int = 0
+    # Opt-in packed path (see _build_dot2_body): the window is staged as
+    # 16-bit pairs with whole-vector loads and the taps are accumulated two
+    # at a time with v_dot2c_f32_{f16,bf16}.
+    dot2: bool = False
 
     # The depthwise dgrad subclass flips this (gather index math, dY window).
     dgrad: ClassVar[bool] = False
@@ -213,7 +218,49 @@ class DirectNchwDwFwdSpec:
 
     @property
     def lds_bytes(self) -> int:
+        if self.dot2:
+            return 2 * self.d2_lds_x_halves + 4 * self.lds_w_elems
         return 4 * (self.lds_x_elems + self.lds_w_elems)
+
+    # ---- dot2 path (16-bit window, see _build_dot2_body) ---------------------
+
+    @property
+    def d2_sh(self) -> int:
+        """Columns between the 8-aligned image column the staged window
+        starts at and the tile's first window column (a build-time constant:
+        the tile origin advances in multiples of 8 columns)."""
+        p = self.problem
+        if self.dgrad:
+            return self.win_x0 % _D2_VW
+        return (-p.PAD_W) % _D2_VW
+
+    @property
+    def d2_rw(self) -> int:
+        """Halves per LDS read of a thread's row segment (8 or 4)."""
+        return 8 if self.x_col_step % 8 == 0 else 4
+
+    @property
+    def d2_r0(self) -> int:
+        return self.d2_sh % self.d2_rw
+
+    @property
+    def d2_reads(self) -> int:
+        """LDS reads per window row: the segment plus the zero-tap partner."""
+        return ceil_div(self.d2_r0 + self.seg + 1, self.d2_rw)
+
+    @property
+    def d2_stage_w(self) -> int:
+        """Staged halves per window row (whole 8-column vectors)."""
+        return ceil_div(self.d2_sh + self.win_w + 1, _D2_VW) * _D2_VW
+
+    @property
+    def d2_row_stride(self) -> int:
+        return _d2_row_stride(self)
+
+    @property
+    def d2_lds_x_halves(self) -> int:
+        # + slack for the last row's over-read and one 16-byte dump slot.
+        return self.row_tasks * self.d2_row_stride + 2 * _D2_VW + 8
 
     @property
     def acc_vgprs(self) -> int:
@@ -258,6 +305,7 @@ class DirectNchwDwFwdSpec:
             f"pl{self.planes}",
             f"wpe{self.waves_per_eu}" if self.waves_per_eu else "",
             "bf16" if p.dtype == "bf16" else "",
+            "d2" if self.dot2 else "",
         )
 
     def validate(self) -> None:
@@ -297,6 +345,12 @@ class DirectNchwDwFwdSpec:
             raise ValueError(f"{self.taps} taps exceed {_MAX_TAPS} registers")
         if self.acc_vgprs > _MAX_ACC:
             raise ValueError(f"{self.acc_vgprs} accumulators exceed {_MAX_ACC}")
+        if self.dot2:
+            step = self.tile_w // self.S if self.dgrad else self.tile_w * self.S
+            if step % _D2_VW:
+                raise ValueError("dot2: the tile origin must advance by 8 columns")
+            if self.x_col_step % 4:
+                raise ValueError("dot2: thread column step must be a multiple of 4")
         eb = 2
         big = max(
             eb * p.N * p.total_c * p.H * p.W,
@@ -366,6 +420,47 @@ def _row_stride_cached(key) -> int:
 
 def _row_stride(spec: DirectNchwDwFwdSpec) -> int:
     return _row_stride_cached(spec)
+
+
+def _d2_read_ways(spec: DirectNchwDwFwdSpec, rs: int) -> int:
+    """Worst bank-conflict degree of the dot2 path's first segment read
+    (ds_read_b64 / b128 of 16-bit pairs) at row stride ``rs`` halves:
+    distinct dwords per bank within a 32-lane (b64) or 16-lane (b128)
+    phase."""
+    tpp, tpr = spec.threads_per_plane, spec.threads_per_row
+    rw = spec.d2_rw
+    phase = 32 if rw == 4 else 16
+    off = spec.d2_sh - spec.d2_r0
+    worst = 1
+    for w in range(spec.n_waves):
+        banks = {}
+        for lane in range(spec.wave_size):
+            tid = w * spec.wave_size + lane
+            pl, rem = divmod(tid, tpp)
+            ty, tx = divmod(rem, tpr)
+            e = (
+                (pl * spec.win_h + ty * spec.x_row_step) * rs
+                + tx * spec.x_col_step
+                + off
+            )
+            for d in range(rw // 2):
+                dw = e // 2 + d
+                banks.setdefault((lane // phase, dw % 64), set()).add(dw)
+        worst = max(worst, max(len(v) for v in banks.values()))
+    return worst
+
+
+@lru_cache(maxsize=None)
+def _d2_row_stride(spec) -> int:
+    tpr, xcs = spec.threads_per_row, spec.x_col_step
+    need = (tpr - 1) * xcs + spec.d2_sh - spec.d2_r0 + spec.d2_reads * spec.d2_rw
+    base = ceil_div(max(spec.d2_stage_w, need), _D2_VW) * _D2_VW
+    best = None
+    for rs in range(base, base + 128, _D2_VW):
+        k = (_d2_read_ways(spec, rs), rs)
+        if best is None or k < best:
+            best = k
+    return best[1]
 
 
 def read_conflict_ways(spec: DirectNchwDwFwdSpec) -> int:
@@ -493,7 +588,12 @@ def build_direct_conv_nchw_dw_fwd(
     y_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
     NC = b.mul(params["p_N"], C)
 
-    X_lds = b.smem_alloc(F32, [1, spec.lds_x_elems], name_hint="lds_x")
+    if spec.dot2:
+        X_lds = b.smem_alloc(
+            _io_type(dtype), [1, spec.d2_lds_x_halves], name_hint="lds_x"
+        )
+    else:
+        X_lds = b.smem_alloc(F32, [1, spec.lds_x_elems], name_hint="lds_x")
     W_lds = b.smem_alloc(F32, [1, spec.lds_w_elems], name_hint="lds_w")
     x_dump = k(spec.lds_x_elems - _V)
     w_dump = k(spec.lds_w_elems - _V)
@@ -545,6 +645,31 @@ def build_direct_conv_nchw_dw_fwd(
     def plane(pj: Value):
         g = b.add(g0, pj)
         return g, lambda: b.cmp_lt(g, NC)
+
+    if spec.dot2:
+        _build_dot2_body(
+            b,
+            spec,
+            params,
+            X_lds,
+            W_lds,
+            x_rsrc,
+            y_rsrc,
+            tid,
+            iy0,
+            ix0,
+            in_H,
+            in_W,
+            out_H,
+            out_W,
+            oy0,
+            ox0,
+            g0,
+            NC,
+            plane,
+            (c0, eb, oob),
+        )
+        return b.kernel
 
     _stage_window(
         b,
@@ -636,3 +761,286 @@ def build_direct_conv_nchw_dw_fwd(
             _scalar_store(b, dtype, y_rsrc, off, c0, acc[i][jx])
 
     return b.kernel
+
+
+# ---------------------------------------------------------------------------
+# dot2 path (opt-in ``dot2=True``)
+# ---------------------------------------------------------------------------
+
+
+def _build_dot2_body(
+    b: IRBuilder,
+    spec: DirectNchwDwFwdSpec,
+    params,
+    X16: Value,
+    W_lds: Value,
+    x_rsrc: Value,
+    y_rsrc: Value,
+    tid: Value,
+    iy0: Value,
+    ix0: Value,
+    in_H: Value,
+    in_W: Value,
+    out_H: Value,
+    out_W: Value,
+    oy0: Value,
+    ox0: Value,
+    g0: Value,
+    NC: Value,
+    plane,
+    consts: Tuple[Value, Value, Value],
+) -> None:
+    """Window staging, compute and epilogue of the dot2 path.
+
+    * Staging: the window is kept as 16-bit values in LDS, from the 8-aligned
+      image column ``ix0 - d2_sh``; each row is loaded in whole vectors of 8
+      / 4 / 2 / 1 elements (the widest dividing the runtime row width, a
+      uniform branch), so every vector lies wholly inside or wholly outside
+      the image and takes one predicate (outside -> the out-of-bounds offset
+      -> zeros). Every staged column past the window is a real or zero value.
+    * Compute: a thread reads its row segment as 8- / 16-byte LDS reads,
+      forms the 16-bit pairs of adjacent columns (an aligned pair is a read
+      dword, an odd one one ``v_perm_b32``) and accumulates the taps that
+      read two adjacent columns with one ``v_dot2c_f32_*`` (a lone tap pairs
+      with a zero tap). Tap pairs are packed once per thread.
+    * Epilogue: the ``vec`` outputs of a row go out as one vector store when
+      the output width is a multiple of ``vec`` (else pairs, else scalars).
+    """
+    p = spec.problem
+    dtype = p.dtype
+    DT = _io_type(dtype)
+    PT = VectorType(DT, 2)
+    KH, KW, S = p.KH, p.KW, spec.S
+    PAD, PAD_W = p.PAD, p.PAD_W
+    RY, RX = spec.rows, spec.vec
+    T = spec.threads_per_block
+    WH, RSH, SW = spec.win_h, spec.d2_row_stride, spec.d2_stage_w
+    RT = spec.row_tasks
+    KK, WS = spec.taps, spec.w_stride
+    TPR, TPP = spec.threads_per_row, spec.threads_per_plane
+    SH, RW, R0, NR = spec.d2_sh, spec.d2_rw, spec.d2_r0, spec.d2_reads
+    DG = spec.dgrad
+    c0, eb, oob = consts
+
+    def k(v: int) -> Value:
+        return b.const_i32(v)
+
+    ix0a = b.sub(ix0, k(SH))
+    dump = k(spec.d2_lds_x_halves - 2 * _D2_VW)
+
+    # ---- window -> LDS (16-bit), whole vectors -------------------------------
+    def stage(vw: int) -> None:
+        nv = SW // vw
+        tasks = RT * nv
+        for i in range(ceil_div(tasks, T)):
+            e = b.add(tid, k(i * T)) if i else tid
+            j = b.div(e, k(nv))
+            v = b.mod(e, k(nv))
+            pj = b.div(j, k(WH))
+            r = b.mod(j, k(WH))
+            g, g_ok = plane(pj)
+            iy = b.add(iy0, r)
+            ix = b.add(ix0a, b.mul(v, k(vw)))
+            ok = b.land(g_ok(), b.land(b.cmp_ge(iy, c0), b.cmp_lt(iy, in_H)))
+            ok = b.land(ok, b.land(b.cmp_ge(ix, c0), b.cmp_lt(ix, in_W)))
+            partial = (i + 1) * T > tasks
+            if partial:
+                ok = b.land(ok, b.cmp_lt(e, k(tasks)))
+            off = b.select(
+                ok, b.mul(b.add(b.mul(b.add(b.mul(g, in_H), iy), in_W), ix), eb), oob
+            )
+            if vw == 1:
+                val = _scalar_load(b, dtype, x_rsrc, off, c0)
+            else:
+                val = b.buffer_load_vN(x_rsrc, off, c0, DT, vw)
+            idx = b.add(b.mul(j, k(RSH)), b.mul(v, k(vw)))
+            if partial:
+                idx = b.select(b.cmp_lt(e, k(tasks)), idx, dump)
+            b.smem_store_vN(X16, [c0, idx], val, vw)
+
+    def chain(widths, body, extent: Value) -> None:
+        vw = widths[0]
+        if len(widths) == 1:
+            body(vw)
+            return
+        cond = b.cmp_eq(b.mod(extent, k(vw)), c0)
+        with b.scf_if_else(cond) as (then_ctx, else_ctx):
+            with then_ctx:
+                body(vw)
+            with else_ctx:
+                chain(widths[1:], body, extent)
+
+    chain((8, 4, 2, 1), stage, in_W)
+    b.sync()
+
+    # ---- taps (fp32 in LDS) -> packed 16-bit pairs ----------------------------
+    pc = b.div(tid, k(TPP))
+    rem = b.mod(tid, k(TPP))
+    ty = b.div(rem, k(TPR))
+    tx = b.mod(rem, k(TPR))
+
+    w_base = b.mul(pc, k(WS))
+    w: List[Value] = []
+    for t in range(WS // _V):
+        v = b.smem_load_vN(W_lds, c0, b.add(w_base, k(t * _V)), dtype=F32, n=_V)
+        w += [b.vec_extract(v, q) for q in range(_V)]
+    w = w[:KK]
+    zero16 = b.cast_f32_to(b.const_f32(0.0), DT)
+    tap_pairs = {}
+
+    def tap_pair(ta: int, tb) -> Value:
+        key = (ta, tb)
+        if key not in tap_pairs:
+            lo = b.cast_f32_to(w[ta], DT)
+            hi = zero16 if tb is None else b.cast_f32_to(w[tb], DT)
+            tap_pairs[key] = b.vec_pack([lo, hi], DT)
+        return tap_pairs[key]
+
+    # ---- compute -------------------------------------------------------------
+    x_base = b.add(
+        b.mul(b.add(b.mul(pc, k(WH)), b.mul(ty, k(spec.x_row_step))), k(RSH)),
+        b.add(b.mul(tx, k(spec.x_col_step)), k(SH - R0)),
+    )
+    zero = b.const_f32(0.0)
+    acc = [[zero] * RX for _ in range(RY)]
+    # A lone tap (odd tap count per row) pairs with the lone tap of the same
+    # output one window row below when both read the same column (one
+    # v_perm_b32 per (row, column), shared by the outputs): vertical pairs
+    # start on even thread rows. Filters below 5 wide (memory bound) keep
+    # the zero-tap partner.
+    VPAIR = KW >= 5
+    prev = None  # (words, memo) of the previous thread row
+    pending = {}  # (i, jx) -> (col, tap) lone term of an even row
+
+    def row_pair(words, memo, c: int) -> Value:
+        if c not in memo:
+            q = R0 + c
+            if q % 2 == 0:
+                wd = words[q // 2]
+            else:
+                wd = b.byte_perm(words[(q + 1) // 2], words[(q - 1) // 2], 0x05040302)
+            memo[c] = b.vec_bitcast(b.vec_pack([wd], I32), PT)
+        return memo[c]
+
+    vmemo = {}
+
+    def vert_pair(lrow: int, words_lo, words_hi, c: int) -> Value:
+        key = (lrow, c)
+        if key not in vmemo:
+            q = R0 + c
+            sel = 0x05040100 if q % 2 == 0 else 0x07060302
+            wd = b.byte_perm(words_hi[q // 2], words_lo[q // 2], sel)
+            vmemo[key] = b.vec_bitcast(b.vec_pack([wd], I32), PT)
+        return vmemo[key]
+
+    for lrow in range(spec.thread_rows):
+        rb = b.add(x_base, k(lrow * RSH))
+        words: List[Value] = []
+        for t in range(NR):
+            v = b.smem_load_vN(X16, c0, b.add(rb, k(t * RW)), dtype=DT, n=RW)
+            vi = b.vec_bitcast(v, VectorType(I32, RW // 2))
+            words += [b.vec_extract(vi, q) for q in range(RW // 2)]
+        memo = {}
+        new_pending = {}
+        lone_here = {}
+        for i in range(RY):
+            if DG:
+                khs = [
+                    kh
+                    for kh in range(KH)
+                    if (i + PAD - kh) % S == 0
+                    and (i + PAD - kh) // S - spec.win_y0 == lrow
+                ]
+            else:
+                khs = [lrow - i * S] if 0 <= lrow - i * S < KH else []
+            for kh in khs:
+                for jx in range(RX):
+                    terms = []
+                    for kw in range(KW):
+                        if not DG:
+                            col = jx * S + kw
+                        elif (jx + PAD_W - kw) % S == 0:
+                            col = (jx + PAD_W - kw) // S - spec.win_x0
+                        else:
+                            continue
+                        terms.append((col, kh * KW + kw))
+                    terms.sort()
+                    a = acc[i][jx]
+                    n = 0
+                    while n < len(terms):
+                        col, ta = terms[n]
+                        if n + 1 < len(terms) and terms[n + 1][0] == col + 1:
+                            a = b.fdot2(
+                                row_pair(words, memo, col),
+                                tap_pair(ta, terms[n + 1][1]),
+                                a,
+                            )
+                            n += 2
+                        elif VPAIR:
+                            lone_here[(i, jx)] = (col, ta)
+                            n += 1
+                        else:
+                            a = b.fdot2(
+                                row_pair(words, memo, col), tap_pair(ta, None), a
+                            )
+                            n += 1
+                    acc[i][jx] = a
+        # Lone taps: pair with the pending ones of the row above, else keep
+        # (even row) or emit alone (odd row).
+        for key, (col, ta) in lone_here.items():
+            i, jx = key
+            up = pending.pop(key, None)
+            if up is not None and up[0] == col:
+                acc[i][jx] = b.fdot2(
+                    vert_pair(lrow - 1, prev[0], words, col),
+                    tap_pair(up[1], ta),
+                    acc[i][jx],
+                )
+            elif lrow % 2 == 0:
+                new_pending[key] = (col, ta)
+            else:
+                acc[i][jx] = b.fdot2(
+                    row_pair(words, memo, col), tap_pair(ta, None), acc[i][jx]
+                )
+            if up is not None and up[0] != col:
+                acc[i][jx] = b.fdot2(
+                    row_pair(prev[0], prev[1], up[0]), tap_pair(up[1], None), acc[i][jx]
+                )
+        for key, (col, ta) in pending.items():
+            i, jx = key
+            acc[i][jx] = b.fdot2(
+                row_pair(prev[0], prev[1], col), tap_pair(ta, None), acc[i][jx]
+            )
+        pending = new_pending
+        prev = (words, memo)
+    for key, (col, ta) in pending.items():
+        i, jx = key
+        acc[i][jx] = b.fdot2(
+            row_pair(prev[0], prev[1], col), tap_pair(ta, None), acc[i][jx]
+        )
+
+    # ---- epilogue: vector stores ---------------------------------------------
+    g = b.add(g0, pc)
+    gok = b.cmp_lt(g, NC)
+    y_plane = b.mul(g, b.mul(out_H, out_W))
+    oy_t = b.add(oy0, b.mul(ty, k(RY)))
+    ox_t = b.add(ox0, b.mul(tx, k(RX)))
+    outs = [[b.cast_f32_to(acc[i][jx], DT) for jx in range(RX)] for i in range(RY)]
+
+    def store(vw: int) -> None:
+        for i in range(RY):
+            oy = b.add(oy_t, k(i))
+            rok = b.land(gok, b.cmp_lt(oy, out_H))
+            y_row = b.add(y_plane, b.mul(oy, out_W))
+            for j0 in range(0, RX, vw):
+                ox = b.add(ox_t, k(j0)) if j0 else ox_t
+                ok = b.land(rok, b.cmp_lt(ox, out_W))
+                off = b.select(ok, b.mul(b.add(y_row, ox), eb), oob)
+                if vw == 1:
+                    _scalar_store(b, dtype, y_rsrc, off, c0, acc[i][j0])
+                else:
+                    b.buffer_store_vN(
+                        y_rsrc, off, c0, b.vec_pack(outs[i][j0 : j0 + vw], DT)
+                    )
+
+    chain(tuple(sorted({RX, 2, 1}, reverse=True)), store, out_W)
