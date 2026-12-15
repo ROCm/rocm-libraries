@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -284,7 +284,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         void SetTolerance(double tolerance);
 
-        /** \brief Get the convergence history */
+        /** \brief Get the convergence history, or nullptr if recording is disabled.
+         * \details The preconditioner owns the history. Clearing, rebuilding or destroying
+         * the preconditioner invalidates the returned pointer.
+         */
         ROCALUTION_EXPORT
         const double* GetConvergenceHistory(int* niter);
 

@@ -1436,6 +1436,39 @@ TYPED_TEST(preconditioners, itilu0_reports_its_convergence_history)
     EXPECT_LE(history[2 * niter - 1], history[niter]);
 }
 
+TYPED_TEST(preconditioners, itilu0_rebuild_replaces_the_convergence_history)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(nonsymmetric<T>(12));
+
+    rocalution::ItILU0<Matrix<T>, Vector<T>, T> p;
+    p.SetOperator(*A);
+    p.SetAlgorithm(rocalution::SyncSplit);
+    p.SetOptions(rocalution::StoppingCriteria | rocalution::ComputeNrmResidual
+                 | rocalution::ConvergenceHistory);
+    p.Build();
+    int niter = -1;
+    ASSERT_NE(p.GetConvergenceHistory(&niter), nullptr);
+
+    // LeakSanitizer checks that both rebuild paths release the previous history.
+    p.Build();
+    ASSERT_NE(p.GetConvergenceHistory(&niter), nullptr);
+    p.ReBuildNumeric();
+    ASSERT_NE(p.GetConvergenceHistory(&niter), nullptr);
+    if(this->backend() == Backend::Accelerator)
+    {
+        ASSERT_GT(niter, 0);
+    }
+
+    // The host factorization takes no iterations and history is now disabled.
+    p.Clear();
+    A->MoveToHost();
+    p.SetOptions(0);
+    p.Build();
+    EXPECT_EQ(p.GetConvergenceHistory(&niter), nullptr);
+    EXPECT_EQ(niter, 0);
+}
+
 TYPED_TEST(preconditioners, ilut_without_dropping_is_the_complete_lu)
 {
     using T                  = typename TypeParam::value_type;
