@@ -306,8 +306,8 @@ TEST(TestAttentionDensePersistent, APersistentGridWithoutCtasIsRefused)
 }
 
 /// The goldens build every persistent grid at 304 CTAs, a multiple of the XCD count, so
-/// they never reach xcd_local's num_persistent clause.
-TEST(TestAttentionDensePersistent, XcdLocalRefusesCtasNotSplitOverXcds)
+/// they never reach xcd_local's num_persistent clause. Each clause is checked by its reason.
+TEST(TestAttentionDensePersistent, XcdLocalRefusesHeadsOrCtasNotSplitOverXcds)
 {
     AttentionDenseGrid grid;
     grid.order = AttentionDenseGridOrder::PERSISTENT;
@@ -319,10 +319,15 @@ TEST(TestAttentionDensePersistent, XcdLocalRefusesCtasNotSplitOverXcds)
     shape.numQueryHeads = 8;
     shape.numKvHeads = 8;
     shape.blockM = 256;
+    const std::string why = "xcd_local needs num_query_heads and num_persistent divisible by "
+                            "chiplet_num_xcds 8, got num_query_heads ";
     grid.numPersistent = 300;
-    EXPECT_TRUE(attention_dense::gridIllegality(grid, shape).has_value());
+    EXPECT_EQ(attention_dense::gridIllegality(grid, shape), why + "8, num_persistent 300");
     grid.numPersistent = GOLDEN_NUM_PERSISTENT;
     EXPECT_FALSE(attention_dense::gridIllegality(grid, shape).has_value());
+    shape.numQueryHeads = 12;
+    shape.numKvHeads = 4;
+    EXPECT_EQ(attention_dense::gridIllegality(grid, shape), why + "12, num_persistent 304");
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
