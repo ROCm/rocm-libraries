@@ -664,6 +664,82 @@ class TestI32IndexSpanGuard:
         with pytest.raises(ValueError, match="no span"):
             check_i32_index_span(bh=2, head_k=128, head_v=0, chunk=0)
 
+    @pytest.mark.parametrize(
+        "kwargs, text",
+        [
+            pytest.param(
+                dict(kv_group=0, head_k=128, head_v=128, chunk=32, bh=2, nc=2),
+                "kv_group must be positive, got 0",
+                id="kv_group",
+            ),
+            pytest.param(
+                dict(batch=2, tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: batch and heads go together; heads is missing",
+                id="batch-without-heads",
+            ),
+            pytest.param(
+                dict(heads=2, tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: batch and heads go together; batch is missing",
+                id="heads-without-batch",
+            ),
+            pytest.param(
+                dict(tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: tseq given without batch+heads (raw "
+                "token-major) or bh (packed tiles); the other half of the family "
+                "is missing",
+                id="tseq-without-batch-or-bh",
+            ),
+            pytest.param(
+                dict(num_tiles=2, head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: num_tiles=2 given but chunk=0; packed tiles "
+                "need chunk > 0",
+                id="num_tiles-without-chunk",
+            ),
+            pytest.param(
+                dict(nc=2, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: nc given without bh (or batch+heads); "
+                "packed tiles need the head count",
+                id="nc-without-bh",
+            ),
+            pytest.param(
+                dict(bh=2, nc=2, head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: nc=2 given but chunk=0; packed tiles need "
+                "chunk > 0",
+                id="nc-without-chunk",
+            ),
+            pytest.param(
+                dict(bh=2, head_k=128, head_v=0, chunk=32),
+                "check_i32_index_span: chunk=32 given but no packed form is "
+                "complete (need num_tiles, or bh/batch+heads with nc or tseq); "
+                "pass chunk=0 for a launch with no packed tiles",
+                id="chunk-without-a-packed-form",
+            ),
+            pytest.param(
+                dict(bh=2, tseq=10**9, head_k=128, head_v=128, chunk=0),
+                "check_i32_index_span: tseq=1000000000 given but it feeds no span; "
+                "the raw token-major family needs batch and heads as well, and the "
+                "packed form needs chunk > 0 (got chunk=0) with bh or batch+heads",
+                id="tseq-feeds-no-span",
+            ),
+            pytest.param(
+                dict(head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: no span formed; supply raw (batch, heads, "
+                "tseq), packed (num_tiles, or bh with nc/tseq, and chunk > 0) or "
+                "state (bh with head_v > 0) arguments",
+                id="no-span-formed",
+            ),
+        ],
+    )
+    def test_each_refusal_names_itself(self, kwargs, text):
+        """One case per distinct refusal, matched on its whole text: a loose match
+        let a neighbouring refusal stand in for a check that had been removed."""
+        import re
+
+        from builders.common.kda_host import check_i32_index_span
+
+        with pytest.raises(ValueError, match=f"^{re.escape(text)}$"):
+            check_i32_index_span(**kwargs)
+
     def test_raw_token_major_boundary_and_batch_wrap(self):
         from builders.common.kda_host import I32_MAX, check_i32_index_span
 
