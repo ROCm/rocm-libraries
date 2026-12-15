@@ -519,6 +519,42 @@ class ComparatorTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("cannot be shown to be current", err)
 
+    def test_all_skipped_shard_exits_77_when_allowed(self):
+        xml = suite(("A", "gtest_skipped"), ("B", "gtest_skipped"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, cmp.SKIP_RETURN_CODE)
+        self.assertIn("skipped identically under both modes", out.getvalue())
+        self.assertEqual(err.getvalue(), "")
+
+    def test_zero_reported_tests_still_fails_even_when_all_skipped_allowed(self):
+        xml = suite()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_vs_passed_still_fails_even_when_all_skipped_allowed(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suite(("A", "gtest_skipped"))),
+                self.write("enabled.xml", suite(("A", "passed"))),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("disabled=skipped enabled=passed", err.getvalue())
+
 
 GTEST_DIR = Path(__file__).resolve().parents[1] / "test" / "gtest"
 

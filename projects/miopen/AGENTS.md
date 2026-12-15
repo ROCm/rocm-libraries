@@ -177,18 +177,18 @@ python3 -m pytest script/test_check_public_abi.py script/test_check_plugin_reent
   test_check_wrapper_abi test_miopen_wrapper_libs test_run_forwarding_parity \
   test_compare_forwarding_runs test_forwarding_parity_gpu_labels test_check_wrapper_registration \
   test_check_bare_link)
-# Wrapper-ON builds, after building miopen-tests (the libraries, forwarding_failure_probe,
-# and the two test hipDNN backends, fake and reentrant). The reentrant-backend case of
-# forwarding_failure_modes skips without a GPU, and wrapper_reentry_macro needs a visible device
-# but no compute. wrapper_reentry_macro runs the miopen_gtest (or, in a discrete build,
-# test_wrapper_routing) re-entry tests with forwarding on:
+# Wrapper-ON builds, after building miopen-tests (the libraries, miopen_wrapper_gtest,
+# forwarding_failure_probe, and the two test hipDNN backends, fake and reentrant). The
+# reentrant-backend case of forwarding_failure_modes skips without a GPU, and
+# wrapper_unit_tests / wrapper_reentry_macro run miopen_wrapper_gtest (or, in a discrete build,
+# test_wrapper_routing for wrapper_reentry_macro) with a visible device:
 ctest --test-dir build --output-on-failure --no-tests=error \
-  -R '^(wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro|test_forwarding_parity_scripts)$'
+  -R '^(wrapper_unit_tests|wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro|test_forwarding_parity_scripts)$'
 # Wrapper-ON superbuild with the provider: the miopen-with-provider preset plus
 # -DMIOPEN_ENABLE_HIPDNN_WRAPPER=ON and -DROCM_LIBS_ENABLE_ROOT_CTEST=ON (the preset alone enables
 # neither, and then no plugin entry is registered). The first two need
 # no GPU; the third needs a GPU and a built test binary (test_hipdnn_reentry in the default discrete
-# build, miopen_gtest with -DMIOPEN_TEST_DISCRETE=OFF), and skips without them:
+# build, miopen_wrapper_gtest with -DMIOPEN_TEST_DISCRETE=OFF), and skips without them:
 ctest --test-dir build --output-on-failure --no-tests=error \
   -R '^miopen-provider-plugin-(abi-check|abi-check-rejects-public-plugin|reentry-guard)$'
 # A built plugin by hand (it must link libMIOpen_private and call only _impl entry points):

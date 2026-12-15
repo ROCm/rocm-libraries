@@ -43,6 +43,9 @@ PROPERTY_PREFIX = "parity_"
 
 DEVICE_PROPERTY = "forwarding_parity_device"
 
+# Matches miopen_wrapper_libs.SKIP_RETURN_CODE and CTest SKIP_RETURN_CODE 77.
+SKIP_RETURN_CODE = 77
+
 ALL_ARCHS = "all"
 OPTIONAL = "optional"
 ARCH_NAME = re.compile(r"gfx[0-9a-z]+")
@@ -210,7 +213,13 @@ def check_fresh(path, newer_than):
     return None
 
 
-def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
+def main(
+    disabled_xml,
+    enabled_xml,
+    newer_than=None,
+    known_divergences=None,
+    allow_all_skipped=False,
+):
     stale = [
         problem
         for problem in (
@@ -315,11 +324,17 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             )
 
     # Two runs that skipped everything agree perfectly and prove nothing, exactly
-    # like two runs that reported nothing at all. Both are the same failure --
-    # coverage that looks present and never ran -- so both are rejected here.
+    # like two runs that reported nothing at all. Unsharded runs reject both here.
+    # Sharded runs (--allow-all-skipped) still reject 0-reported runs, but when
+    # every test assigned to this shard was skipped identically in both modes (e.g.
+    # a shard holding only multi-GPU tests on a 1-GPU host), exit SKIP_RETURN_CODE
+    # so CTest marks the shard skipped rather than failing the whole job.
     total_a, ran_a = counts(a)
     total_b, ran_b = counts(b)
-    if not ran_a and not ran_b:
+    all_skipped_shard = (
+        allow_all_skipped and total_a > 0 and total_b > 0 and not ran_a and not ran_b
+    )
+    if not ran_a and not ran_b and not all_skipped_shard:
         problems.append(
             "neither run executed a test ({} reported by the disabled run, {} by the "
             "enabled run, all skipped) -- agreement between two runs that did nothing "
@@ -331,6 +346,13 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
         for p in problems:
             sys.stderr.write("  {}\n".format(p))
         return 1
+
+    if all_skipped_shard:
+        print(
+            "forwarding parity skipped: all {} tests assigned to this shard were "
+            "skipped identically under both modes".format(total_a)
+        )
+        return SKIP_RETURN_CODE
 
     # Said out loud, because a tolerated divergence is a gap that is still open. A run
     # carrying one that printed the ordinary success line would read as two modes that
@@ -421,6 +443,12 @@ if __name__ == "__main__":
         help="list of divergences that are known and accepted; without it every "
         "divergence fails the comparison",
     )
+    parser.add_argument(
+        "--allow-all-skipped",
+        action="store_true",
+        help="exit 77 (CTest SKIP_RETURN_CODE) instead of failing when both runs "
+        "report >=1 tests and skip all of them identically (for sharded parity)",
+    )
     args = parser.parse_args()
     sys.exit(
         main(
@@ -428,5 +456,6 @@ if __name__ == "__main__":
             args.enabled_xml,
             args.newer_than,
             args.known_divergences,
+            allow_all_skipped=args.allow_all_skipped,
         )
     )

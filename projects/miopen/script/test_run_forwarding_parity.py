@@ -433,5 +433,174 @@ class WindowsLayoutTest(unittest.TestCase):
             )
 
 
+class ShardingCacheAndFilterTest(unittest.TestCase):
+    """Cross-platform tests for sharding, lazy probe, warmed cache, and --gtest_filter."""
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tree = Path(holder.name)
+        self.bin = self.tree / "bin"
+        self.bin.mkdir()
+        (self.bin / "MIOpen.dll").touch()
+        (self.bin / "MIOpen_private.dll").touch()
+        self.gtest = self.bin / "miopen_wrapper_gtest.exe"
+        self.gtest.touch()
+        self.compare = self.bin / "compare_forwarding_runs.py"
+        self.compare.touch()
+        self.output_dir = self.tree / "reports"
+
+    def _run_with_fakes(
+        self,
+        *,
+        extra_env=None,
+        filter_flag="--filter",
+        disabled_xml='<testsuites><testsuite name="S"><testcase name="T"/></testsuite></testsuites>',
+        enabled_xml='<testsuites><testsuite name="S"><testcase name="T"/></testsuite></testsuites>',
+        list_stdout="",
+        list_returncode=0,
+        compare_returncode=0,
+    ):
+        recorded_replays = []
+        recorded_runs = []
+
+        class FakePopen:
+            def __init__(self, argv, env=None, **_kwargs):
+                mode = env["MIOPEN_HIPDNN_FORWARDING"]
+                recorded_replays.append((list(argv), dict(env)))
+                out_arg = [a for a in argv if a.startswith("--gtest_output=xml:")][0]
+                xml_path = Path(out_arg.split("xml:", 1)[1])
+                xml_path.write_text(
+                    disabled_xml if mode == "disabled" else enabled_xml,
+                    encoding="utf-8",
+                )
+                self.stderr = (
+                    io.StringIO(
+                        "[MIOpen] MIOPEN_HIPDNN_FORWARDING=enabled: redirected\n"
+                    )
+                    if mode == "enabled"
+                    else io.StringIO("")
+                )
+                self.returncode = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_run(argv, env=None, **_kwargs):
+            recorded_runs.append((list(argv), dict(env or {})))
+            if "--gtest_list_tests" in argv:
+                return subprocess.CompletedProcess(
+                    argv, list_returncode, stdout=list_stdout, stderr=""
+                )
+            return subprocess.CompletedProcess(argv, compare_returncode)
+
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "GTEST_TOTAL_SHARDS",
+                "GTEST_SHARD_INDEX",
+                "MIOPEN_CUSTOM_CACHE_DIR",
+            )
+        }
+        if extra_env:
+            base_env.update(extra_env)
+
+        argv = [
+            "--gtest",
+            str(self.gtest),
+            filter_flag,
+            "Quick*/*HipdnnShim*",
+            "--lib-dir",
+            str(self.bin),
+            "--compare",
+            str(self.compare),
+            "--output-dir",
+            str(self.output_dir),
+        ]
+        output = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, base_env, clear=True),
+            mock.patch.object(run_forwarding_parity.subprocess, "Popen", FakePopen),
+            mock.patch.object(run_forwarding_parity.subprocess, "run", fake_run),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
+            code = run_forwarding_parity.main(argv, windows=True)
+        return code, output.getvalue(), recorded_replays, recorded_runs
+
+    def test_accepts_gtest_filter_alias_and_normal_shard_skips_list_probe(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "1"},
+            filter_flag="--gtest_filter",
+        )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(replays), 2)
+        # Lazy probe: --gtest_list_tests was NOT invoked when disabled ran >= 1 test.
+        self.assertFalse(any("--gtest_list_tests" in argv for argv, _ in runs))
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--allow-all-skipped", runs[0][0])
+
+    def test_excess_shard_probes_lazily_and_skips_with_77(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "3"},
+            disabled_xml="<testsuites></testsuites>",
+            list_stdout="Quick/GPU_HipdnnShimConv_FP32.\n  Case0\n  Case1\n",
+        )
+        self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, output)
+        # Only disabled ran; enabled and compare were skipped after the lazy probe.
+        self.assertEqual(len(replays), 1)
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--gtest_list_tests", runs[0][0])
+        self.assertEqual(runs[0][1]["GTEST_TOTAL_SHARDS"], "1")
+        self.assertEqual(runs[0][1]["GTEST_SHARD_INDEX"], "0")
+
+    def test_zero_total_matching_tests_fails_after_lazy_probe(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "0"},
+            disabled_xml="<testsuites></testsuites>",
+            list_stdout="",
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("matched 0 enabled tests", output)
+        self.assertEqual(len(replays), 1)
+        self.assertEqual(len(runs), 1)
+
+    def test_all_skipped_shard_propagates_exit_77_from_comparator(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "2"},
+            compare_returncode=run_forwarding_parity.SKIP_RETURN_CODE,
+        )
+        self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, output)
+        self.assertEqual(len(replays), 2)
+        self.assertIn("--allow-all-skipped", runs[0][0])
+
+    def test_preserves_warmed_kernel_cache_while_isolating_user_db(self):
+        warm_cache = str(self.tree / "prewarmed_cache")
+        code, output, replays, _ = self._run_with_fakes(
+            extra_env={"MIOPEN_CUSTOM_CACHE_DIR": warm_cache},
+        )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(replays[0][1]["MIOPEN_CUSTOM_CACHE_DIR"], warm_cache)
+        self.assertEqual(replays[1][1]["MIOPEN_CUSTOM_CACHE_DIR"], warm_cache)
+        self.assertNotEqual(
+            replays[0][1]["MIOPEN_USER_DB_PATH"],
+            replays[1][1]["MIOPEN_USER_DB_PATH"],
+        )
+
+    def test_invalid_shard_env_fails_before_running(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "9"},
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("out-of-range gtest shard environment", output)
+        self.assertEqual(replays, [])
+        self.assertEqual(runs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

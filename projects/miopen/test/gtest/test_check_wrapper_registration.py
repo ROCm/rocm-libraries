@@ -29,11 +29,38 @@ import check_wrapper_registration as registration
 TIERS = ["quick", "standard", "comprehensive", "full"]
 GPU_LABELS = ["ex_gpu_gfx110X", "ex_gpu_gfx950"]
 CHECKS = (
+    "wrapper_unit_tests",
     "wrapper_abi_check",
     "wrapper_bare_link_check",
     "forwarding_failure_modes",
     "wrapper_reentry_macro",
 )
+
+
+def wrapper_registered(drop=(), relabel=None, gpu_labels=()):
+    """Return {entry name: labels} for the dedicated bin/MIOpenWrapper/ registration."""
+    entries = {
+        f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite": {"quick", "smoke"},
+        f"{registration.WRAPPER_PARITY_PREFIX}_standard_suite": {"standard", "pr"},
+        f"{registration.WRAPPER_PARITY_PREFIX}_comprehensive_suite": {
+            "comprehensive",
+            "nightly",
+        },
+        f"{registration.WRAPPER_PARITY_PREFIX}_full_suite": {
+            "full",
+            "weekly",
+            "all",
+            registration.PARITY_ONLY_LABEL,
+        },
+    }
+    for check in CHECKS:
+        entries[check] = set(TIERS)
+        for label in gpu_labels:
+            entries[f"{check}_{label}"] = {*TIERS, label}
+    for name in drop:
+        del entries[name]
+    entries.update(relabel or {})
+    return entries
 
 
 def registered(drop=(), relabel=None, tiers=TIERS):
@@ -283,25 +310,95 @@ class MainTest(unittest.TestCase):
         self.assertIn("wrapper_abi_check is added more than once", output)
 
 
+class WrapperProblemsTest(unittest.TestCase):
+    def test_complete_wrapper_registration_with_no_gpu_exclusions_passes(self):
+        self.assertEqual(
+            registration.wrapper_problems(wrapper_registered(), [], "wrapper"),
+            [],
+        )
+
+    def test_missing_tier_parity_suite_is_reported(self):
+        name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
+        found = registration.wrapper_problems(
+            wrapper_registered(drop=[name]), [], "wrapper"
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn(name, found[0])
+
+    def test_non_full_parity_suite_must_not_carry_forwarding_parity_label(self):
+        name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
+        found = registration.wrapper_problems(
+            wrapper_registered(
+                relabel={name: {"quick", registration.PARITY_ONLY_LABEL}}
+            ),
+            [],
+            "wrapper",
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("must not carry", found[0])
+
+    def test_full_parity_suite_must_carry_forwarding_parity_label(self):
+        name = f"{registration.WRAPPER_PARITY_PREFIX}_full_suite"
+        found = registration.wrapper_problems(
+            wrapper_registered(relabel={name: {"full"}}), [], "wrapper"
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("missing 'forwarding_parity'", found[0])
+
+    def test_unexpected_per_arch_check_entry_is_reported_when_no_wrapper_gpu_labels(
+        self,
+    ):
+        entries = wrapper_registered()
+        entries["wrapper_abi_check_ex_gpu_gfx110X"] = {*TIERS, "ex_gpu_gfx110X"}
+        found = registration.wrapper_problems(entries, [], "wrapper")
+        self.assertEqual(
+            found,
+            [
+                "wrapper: wrapper_abi_check_ex_gpu_gfx110X is registered "
+                "but no given label asks for it"
+            ],
+        )
+
+    def test_wrapper_packaged_cli_passes_and_catches_duplicates(self):
+        with tempfile.TemporaryDirectory() as holder:
+            packaged = Path(holder) / "install_wrapper_CTestTestfile.cmake"
+            packaged.write_text(as_packaged_list(wrapper_registered()))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+            self.assertEqual(code, 0, output.getvalue())
+
+            packaged.write_text(
+                as_packaged_list(wrapper_registered())
+                + f"add_test({registration.WRAPPER_PARITY_PREFIX}_quick_suite python3 x.py)\n"
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+            self.assertEqual(code, 1)
+            self.assertIn("added more than once", output.getvalue())
+
+
 class BuildTreeMainTest(unittest.TestCase):
     """The --ctest-dir half of main, with `ctest` replaced by its recorded output."""
 
-    def run_main(self, entries, returncode=0, stderr=""):
+    def run_main(self, entries, wrapper_labels=(), returncode=0, stderr=""):
         completed = mock.Mock(
             returncode=returncode, stdout=as_ctest_json(entries), stderr=stderr
         )
         output, errors = io.StringIO(), io.StringIO()
+        argv = ["--ctest-dir", "some/build"]
+        if wrapper_labels:
+            argv += ["--wrapper-labels", ";".join(wrapper_labels)]
         with mock.patch.object(
             registration.subprocess, "run", return_value=completed
         ) as run:
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                code = registration.main(
-                    ["--labels", ";".join(GPU_LABELS), "--ctest-dir", "some/build"]
-                )
+                code = registration.main(argv)
         return code, output.getvalue(), errors.getvalue(), run
 
     def test_a_complete_build_tree_exits_zero_and_asks_ctest_for_that_tree(self):
-        code, output, _, run = self.run_main(registered())
+        code, output, _, run = self.run_main(wrapper_registered())
         self.assertEqual(code, 0, output)
         self.assertEqual(
             run.call_args.args[0],
@@ -310,17 +407,17 @@ class BuildTreeMainTest(unittest.TestCase):
 
     def test_a_damaged_build_tree_exits_non_zero_and_says_why(self):
         code, output, _, _ = self.run_main(
-            registered(drop=["forwarding_failure_modes_ex_gpu_gfx950"])
+            wrapper_registered(drop=["forwarding_failure_modes"])
         )
         self.assertEqual(code, 1)
         self.assertIn(
-            "build tree: forwarding_failure_modes_ex_gpu_gfx950 is not registered",
+            "build tree: forwarding_failure_modes is not registered",
             output,
         )
 
     def test_a_ctest_failure_is_passed_on_with_its_message(self):
         code, _, errors, _ = self.run_main(
-            registered(), returncode=8, stderr="no such dir"
+            wrapper_registered(), returncode=8, stderr="no such dir"
         )
         self.assertEqual(code, 8)
         self.assertIn("no such dir", errors)

@@ -84,29 +84,27 @@ registers is checked by the runner against the binary itself.
 
 A test belongs to the hipDNN backend-swap surface if its full gtest name contains the
 token `HipdnnShim`. Every shim test carries it in its suite name, e.g.
-`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
+`INSTANTIATE_TEST_SUITE_P(Standard, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
 `TEST_F(GPU_HipdnnShimConvFwdApi_FP32, ...)`. It cannot go in an instantiation's prefix, because
-`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`. The
-shim tests use `Full` and every tier excludes `*HipdnnShim*`, so no tier runs them a third time.
+`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`.
+
+In combined builds (`MIOPEN_TEST_DISCRETE=OFF`) with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, all
+wrapper tests (`hipdnn_shim_*.cpp`, `wrapper_routing.cpp`, `hipdnn_erase_outside_lock.cpp`,
+`hipdnn_lru_cache.cpp`, `hipdnn_output_hash.cpp`, `hipdnn_reentry.cpp`, `version_api.cpp`) are
+compiled into their own lightweight binary, `miopen_wrapper_gtest`, instead of `miopen_gtest`.
+Keeping them out of `miopen_gtest` avoids monolithic startup overhead on parity replays and keeps
+`miopen_gtest` and `test_categories.yaml` free of `*HipdnnShim*` exclusions.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.
 
-Select the surface with `--gtest_filter='*HipdnnShim*'`. That filter is what the
-`forwarding_parity` ctest entries replay under `MIOPEN_HIPDNN_FORWARDING=disabled` and
-`=enabled`; a test outside the surface is never replayed, and a test inside it that is not
-reachable through public entry points makes the comparison meaningless.
-
-Two consequences of that being the only entry path, both easy to "fix" in the wrong
-direction:
-
-- **Shim-surface tests stay out of `test_categories.yaml` on purpose.** The categorized
-  quick/standard/comprehensive/full entries turn those patterns into a `--gtest_filter`, so
-  a matching pattern would register a third run of tests the parity entries already run
-  twice. Absence from that file is the design, not a gap.
-- **Excluding a shim-surface test means narrowing the parity filter,** not calling
-  `add_gtest_negative_filter`. That function feeds the shard filter, which the parity entries
-  do not use, so disabling a shim test through it looks like it worked and changes nothing.
+`wrapper_test_categories.yaml` defines the four forwarding-parity tiers (`quick`, `standard`,
+`comprehensive`, `full`) for `miopen_wrapper_gtest`: `quick` runs `Quick*/*HipdnnShim*`,
+`standard` adds `Standard*/*HipdnnShim*` and plain `GPU_HipdnnShim*` suites, `comprehensive`
+adds `Comprehensive*/*HipdnnShim*`, and `full` runs `*HipdnnShim*` (and carries the
+`forwarding_parity` label so `ctest -L forwarding_parity` replays the full surface once).
+Per-GPU or per-OS shim exclusions belong under `exclude_gpu` in `wrapper_test_categories.yaml`,
+not `add_gtest_negative_filter` or `test_categories.yaml`.
 
 `GPU_HipdnnShimConvDevice_FP32` needs two GPUs. With fewer it skips in both replays, and the
 comparison counts that as agreement, so a green parity entry on a one-GPU runner says nothing
@@ -122,8 +120,8 @@ To run it by hand:
 2. Make exactly two GPUs visible, for example `export ROCR_VISIBLE_DEVICES=0,1`.
 3. Run the cases once with forwarding enabled and once disabled:
    ```sh
-   MIOPEN_HIPDNN_FORWARDING=enabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
-   MIOPEN_HIPDNN_FORWARDING=disabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   MIOPEN_HIPDNN_FORWARDING=enabled ./bin/miopen_wrapper_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   MIOPEN_HIPDNN_FORWARDING=disabled ./bin/miopen_wrapper_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
    ```
 4. Check that both runs end with `[  PASSED  ] 2 tests.` and no `SKIPPED`. A skip means fewer
    than two GPUs were visible, and it proves nothing.
@@ -230,54 +228,37 @@ Why it is set up this way:
   whole entries, so the members of a fixture can land in different shards and fail there as
   unsatisfied. The script runs the two replays and the comparison itself, and stops before the
   comparison if a replay fails.
-- **The gtest shard variables are pinned to one shard.** A sharded CI run exports
-  `GTEST_TOTAL_SHARDS`/`GTEST_SHARD_INDEX`, and a replay that honoured them would compare only
-  one shard's slice of the shim surface, with no other entry covering the rest.
-- **One bare entry plus one per `ex_gpu_*` label.** CI selects tests by a tier label combined
-  with an architecture filter, either `-L ^ex_gpu_<arch>$` on an architecture that
-  `test_categories.yaml` declares or `-LE ex_gpu` elsewhere. No single entry survives both, so
-  exactly one of these is selected under each. `ForwardingParityGpuLabels.cmake` takes the
-  labels from the shared parser's output, so an architecture gets a parity entry exactly when
-  the parser registers an enabled test for it, and stops the configure if the parser fails.
-  `forwarding_parity` goes on the bare entry only, so `ctest -L forwarding_parity` replays the
-  surface once.
-- **Tier labels are `quick`, `standard`, `comprehensive` and `full`,** so the harness runs in
-  every tier lane. Not `ffm-quick`/`ffm-full`: those run a fixed list of patterns on a tight
-  time budget.
-- **`wrapper_abi_check`, `wrapper_bare_link_check` and `forwarding_failure_modes` get the same
-  split.** They need no GPU, but on an architecture that `test_categories.yaml` declares, the
-  runner selects `-L ^<tier>$ -L ^ex_gpu_<arch>$`, which an entry with only tier labels does
-  not match. Each therefore also has one entry per `ex_gpu_*` label, such as
-  `wrapper_abi_check_ex_gpu_gfx110X`, so TheRock's GPU jobs run them. `miopen_add_wrapper_check`
-  registers the build-tree entries and `miopen_append_installed_wrapper_check` the packaged ones.
-  Select the bare entry by name with `ctest -R '^wrapper_abi_check$'`.
-  The per-architecture entries use the same label list as the parity entries, so an architecture
-  gets them only while it has an enabled suite.
-  `check_wrapper_registration.py` fails CI when an entry is missing, mislabelled, unexpected or
-  added twice, in the build tree and the packaged list. It compares against the labels of the
-  architectures with an enabled suite, so a label whose suites are all `DISABLED` is not
-  checked. It needs the bare parity entry, so it runs only on a `MIOPEN_TEST_DISCRETE=OFF`
-  configure (a build tree also needs a GPU or a `MIOPEN_TEST_GFX*` option).
-  `test_check_wrapper_registration` covers the check itself.
+- **Dedicated CTest directory (`bin/MIOpenWrapper/CTestTestfile.cmake`).** Combined flag-ON
+  builds install the wrapper's own CTest file under `bin/MIOpenWrapper/` for TheRock's
+  `miopen-wrapper` job, populated from `wrapper_test_categories.yaml` (four tier parity
+  suites `miopen_wrapper_gtest_forwarding_parity_{quick,standard,comprehensive,full}_suite`)
+  plus the five fast wrapper checks (`wrapper_unit_tests`, `wrapper_abi_check`,
+  `wrapper_bare_link_check`, `forwarding_failure_modes`, `wrapper_reentry_macro`). Because
+  `wrapper_test_categories.yaml` owns its own `exclude_gpu` map (empty unless a shim test
+  needs a per-GPU exclusion), none of the checks need duplicated `_ex_gpu_*` entries.
+  A temporary legacy bridge in `bin/MIOpen/CTestTestfile.cmake` keeps pointing at
+  `../miopen_wrapper_gtest` during the cross-repo rollout until TheRock's `miopen-wrapper`
+  job is live.
+- **Shard-aware parity harness with lazy probing.** `run_forwarding_parity.py` honours
+  `GTEST_TOTAL_SHARDS`/`GTEST_SHARD_INDEX` (defaulting to 1 shard) without running an upfront
+  `--gtest_list_tests` pass. Only when a sharded `disabled` replay produces 0 tests does it
+  probe `--gtest_list_tests` unsharded to distinguish an excess shard (`SKIP_RETURN_CODE 77`)
+  from a broken filter (failure). When every test assigned to a shard skips identically in
+  both modes, `compare_forwarding_runs.py --allow-all-skipped` exits `77` instead of failing.
+  If `MIOPEN_CUSTOM_CACHE_DIR` is already set in the environment, the harness preserves that
+  warmed kernel cache while isolating `MIOPEN_USER_DB_PATH` per mode.
 - **In a discrete build, only the `test_hipdnn_shim_*` binaries get entries.** Any other
   binary would replay a filter that matches nothing, and the comparison rejects two empty runs.
-- **No build-tree entry without a GPU.** The shim tests are all `GPU_` tests. A CPU test for
-  the harness's own helpers goes in a file outside `hipdnn_shim_*.cpp` with no `HipdnnShim` in
-  its name, as `hipdnn_output_hash.cpp` does.
-
-The packaged test list (`bin/MIOpen/CTestTestfile.cmake`) is generated from
-`test_categories.yaml` and does not see `add_test()` calls, so the harness entries,
-`wrapper_abi_check` and `wrapper_bare_link_check` are written into it separately. Without that,
-`ctest -L forwarding_parity` on a packaged build would select nothing and pass. The packaged entries are not tied to
-`MIOPEN_NO_GPU`, which describes the build machine; packages are often built without a GPU and
-tested elsewhere. Only the single-binary build (`MIOPEN_TEST_DISCRETE=OFF`) ships them.
+- **No build-tree parity entry without a GPU.** The shim tests are all `GPU_` tests. A CPU test
+  for the harness's own helpers goes in a file outside `hipdnn_shim_*.cpp` with no `HipdnnShim`
+  in its name, as `hipdnn_output_hash.cpp` does, and runs in `wrapper_unit_tests`.
 
 With the flag on, the packaged tests' scripts, data files, `forwarding_failure_probe` and the
 fake hipDNN backend install under `bin/miopen_wrapper_tests/`, and the test list refers to
-them as `../miopen_wrapper_tests/…`. `miopen_gtest` stays in `bin/`. The files share one
-folder so that packagers can keep the fake backend, which has the real backend's file name,
-out of runtime packages with a single pattern. TheRock's `ml-libs/artifact-miopen.toml` names
-the folder; change both together.
+them as `../miopen_wrapper_tests/…`. `miopen_gtest` and `miopen_wrapper_gtest` both install in
+`bin/`. The files under `bin/miopen_wrapper_tests/` share one folder so that packagers can keep
+the fake backend, which has the real backend's file name, out of runtime packages with a single
+pattern. TheRock's `ml-libs/artifact-miopen.toml` names these paths; change both together.
 
 The packaged scripts find the two libraries from their own location
 (`script/miopen_wrapper_libs.py`). On Linux they look in the prefix's `lib*/` for one
