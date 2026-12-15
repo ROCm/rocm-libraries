@@ -4515,6 +4515,17 @@ std::tuple<bool, const char*> py_is_valid_scan_spec(const rocke_gfx950_kda_chunk
               + ") must be a multiple of 8 elements; the staging copies are ds_write_b128";
         return std::tuple<bool, const char*>{false, py::keep(e_16)};
     }
+    // Zero waves make the v-slice equality hold for head_v == 0, and the slot
+    // checks below take n_slot % block_size: refuse here, with the text of the
+    // final head_v check, rather than divide by zero.
+    if(t.block_size == 0)
+    {
+        std::string e_zero = std::string("head_v (") + py::str(spec->head_v)
+                             + ") must be positive; block_size (" + py::str(t.block_size)
+                             + ") must hold at least one wave of "
+                             + py::str(py_KdaTileSpec_wave_size(&t)) + " threads";
+        return std::tuple<bool, const char*>{false, py::keep(e_zero)};
+    }
     {
         int rows = t.chunk;
         int cols = spec->head_k;
@@ -4614,6 +4625,17 @@ std::tuple<bool, const char*> py_is_valid_scan_spec(const rocke_gfx950_kda_chunk
                            + " workgroups per CU; the split path only pays for its tile traffic if "
                              "it keeps that occupancy";
         return std::tuple<bool, const char*>{false, py::keep(e_27)};
+    }
+    // The partition equality holds for head_v == 0 with zero waves (and for a
+    // negative head_v with a negative block_size). Last, so every refusal a spec
+    // already had keeps its text; same text as the Python validator.
+    if(spec->head_v <= 0)
+    {
+        std::string e_pos = std::string("head_v (") + py::str(spec->head_v)
+                            + ") must be positive; block_size (" + py::str(t.block_size)
+                            + ") must hold at least one wave of "
+                            + py::str(py_KdaTileSpec_wave_size(&t)) + " threads";
+        return std::tuple<bool, const char*>{false, py::keep(e_pos)};
     }
     return std::tuple<bool, const char*>{true, "ok"};
 }

@@ -1078,3 +1078,28 @@ def test_spec_int_fields_refuse_bool_and_float(cls, bad, field_name):
     bridge's text, without needing the C++ engine."""
     with pytest.raises(TypeError, match=f"^{field_name} must be an int$"):
         cls(**{field_name: bad})
+
+
+@pytest.mark.parametrize("block_size", [0, 32])
+def test_scan_refuses_zero_head_v_with_zero_waves(block_size):
+    """The v-slice equality holds for head_v == 0 with zero waves: the validator
+    used to divide by the block size (block_size 0) or admit it (block_size 32).
+    It now refuses cleanly, with the text the C++ validator uses."""
+    head_v = 0
+    spec = KdaChunkScanSpec(head_v=head_v, tile=KdaTileSpec(block_size=block_size))
+    ok, why = is_valid_scan_spec(spec, arch="gfx950")
+    assert not ok
+    assert why == (
+        f"head_v ({head_v}) must be positive; block_size ({block_size}) "
+        "must hold at least one wave of 64 threads"
+    )
+    with pytest.raises(ValueError, match="must be positive; block_size"):
+        build_kda_chunk_scan(spec, arch="gfx950")
+
+
+def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
+    ok, why = is_valid_scan_spec(
+        KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), arch="gfx950"
+    )
+    assert not ok
+    assert why.startswith("v slice (128) must equal waves (0) * scan atom m")

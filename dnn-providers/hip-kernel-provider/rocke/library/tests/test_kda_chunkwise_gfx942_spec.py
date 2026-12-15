@@ -281,3 +281,30 @@ def test_lowering_annotations_resolve(fn):
     (``Optional``) only shows when something resolves the hints."""
     hints = typing.get_type_hints(fn)
     assert hints["backend"] == typing.Optional[str]
+
+
+@pytest.mark.parametrize(
+    "head_v, block_size",
+    [(0, 0), (0, 32), (-16, -64)],
+)
+def test_scan_refuses_non_positive_head_v_with_non_positive_waves(head_v, block_size):
+    """``head_v == atom.m * waves`` holds for head_v == 0 with zero waves (and for
+    a negative pair), so the equality alone admitted them and the builders then
+    divided by the block size. The validator refuses them cleanly instead."""
+    spec = KdaChunkScanSpec(head_v=head_v, tile=KdaTileSpec(block_size=block_size))
+    ok, why = is_valid_scan_spec(spec, arch="gfx942")
+    assert not ok
+    assert why == (
+        f"head_v ({head_v}) must be positive; block_size ({block_size}) "
+        "must hold at least one wave of 64 threads"
+    )
+    with pytest.raises(ValueError, match="must be positive; block_size"):
+        build_kda_chunk_scan(spec, arch="gfx942")
+
+
+def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
+    ok, why = is_valid_scan_spec(
+        KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), arch="gfx942"
+    )
+    assert not ok
+    assert why.startswith("head_v (64) must equal scan atom.m * waves (16 * 0 = 0)")

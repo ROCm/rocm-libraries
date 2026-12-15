@@ -3694,6 +3694,17 @@ std::tuple<bool, const char*> py_is_valid_scan_spec(const rocke_gfx942_kda_chunk
                            + " workgroups per CU";
         return std::tuple<bool, const char*>{false, py::keep(e_12)};
     }
+    // The partition equality holds for head_v == 0 with zero waves (and for a
+    // negative head_v with a negative block_size). Last, so every refusal a spec
+    // already had keeps its text; same text as the Python validator.
+    if(spec->head_v <= 0)
+    {
+        std::string e_pos = std::string("head_v (") + py::str(spec->head_v)
+                            + ") must be positive; block_size (" + py::str(t.block_size)
+                            + ") must hold at least one wave of "
+                            + py::str(py_KdaTileSpec_wave_size(&t)) + " threads";
+        return std::tuple<bool, const char*>{false, py::keep(e_pos)};
+    }
     return std::tuple<bool, const char*>{true, "ok"};
 }
 

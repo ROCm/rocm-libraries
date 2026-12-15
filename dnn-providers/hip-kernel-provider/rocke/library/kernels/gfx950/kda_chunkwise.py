@@ -2805,6 +2805,14 @@ def is_valid_scan_spec(
             f"padded chunk pitch ({t.chunk + t.pad_cb}) must be a multiple of 8 "
             "elements; the staging copies are ds_write_b128"
         )
+    # Zero waves make the v-slice equality hold for head_v == 0, and the slot
+    # checks below take n_slot % block_size: refuse here, with the text of the
+    # final head_v check, rather than divide by zero.
+    if t.block_size == 0:
+        return False, (
+            f"head_v ({spec.head_v}) must be positive; block_size ({t.block_size}) "
+            f"must hold at least one wave of {t.wave_size} threads"
+        )
     for rows, cols in (
         (t.chunk, spec.head_k),
         (t.chunk, t.chunk),
@@ -2846,6 +2854,14 @@ def is_valid_scan_spec(
             f"LDS request {lds} B exceeds the {budget} B budget for "
             f"{spec.min_occupancy} workgroups per CU; the split path only pays "
             "for its tile traffic if it keeps that occupancy"
+        )
+    # The partition equality holds for head_v == 0 with zero waves (and for a
+    # negative head_v with a negative block_size): no band partition means that.
+    # Last, so every refusal a spec already had keeps its text.
+    if spec.head_v <= 0:
+        return False, (
+            f"head_v ({spec.head_v}) must be positive; block_size ({t.block_size}) "
+            f"must hold at least one wave of {t.wave_size} threads"
         )
     return True, "ok"
 

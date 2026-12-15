@@ -6,7 +6,7 @@
  *
  * Mirrors library/tests/parity/gfx950_kda_chunkwise_emit.py index-for-index:
  *   0..25, 78..81 valid prep, fused, and scan configs (including all 20 golden cases)
- *   26..77, 82..88 invalid specs exercising every reachable refusal path
+ *   26..77, 82..91 invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,6 +240,11 @@ static int make_case(long idx, kda_case_t* c)
         SCAN(87, s->head_v = 0);
         SCAN(88, s->head_v = -16);
 
+        /* ---- 89..91: zero or negative waves, which satisfy the v-slice == atom.m * waves equality ---- */
+        SCAN(89, s->head_v = 0; s->tile.block_size = 0);
+        SCAN(90, s->head_v = 0; s->tile.block_size = 32);
+        SCAN(91, s->tile.block_size = 0);
+
     default:
         return -1;
     }
@@ -255,7 +260,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..88> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..91> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

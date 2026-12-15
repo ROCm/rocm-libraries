@@ -489,6 +489,13 @@ _CONFIGS = (
     ("scan", KdaChunkScanSpec(head_v=0), _ARCH),
     # 88: scan head_v < 0
     ("scan", KdaChunkScanSpec(head_v=-16), _ARCH),
+    # ---- 89..91: zero or negative waves, which satisfy the v-slice == atom.m * waves equality ----
+    # 89: scan head_v == 0 with block_size == 0 (zero waves; the equality holds)
+    ("scan", KdaChunkScanSpec(head_v=0, tile=KdaTileSpec(block_size=0)), _ARCH),
+    # 90: scan head_v == 0 with a sub-wavefront block_size (zero waves; the equality holds)
+    ("scan", KdaChunkScanSpec(head_v=0, tile=KdaTileSpec(block_size=32)), _ARCH),
+    # 91: scan default head_v with block_size == 0 (the equality refuses it as before)
+    ("scan", KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), _ARCH),
 )
 
 

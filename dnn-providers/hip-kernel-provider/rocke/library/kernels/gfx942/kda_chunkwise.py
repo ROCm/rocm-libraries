@@ -2443,6 +2443,14 @@ def is_valid_scan_spec(
             f"LDS request {lds} B exceeds the {budget} B budget for "
             f"{spec.min_occupancy} workgroups per CU"
         )
+    # The partition equality holds for head_v == 0 with zero waves (and for a
+    # negative head_v with a negative block_size): no band partition means that.
+    # Last, so every refusal a spec already had keeps its text.
+    if spec.head_v <= 0:
+        return False, (
+            f"head_v ({spec.head_v}) must be positive; block_size ({t.block_size}) "
+            f"must hold at least one wave of {t.wave_size} threads"
+        )
     return True, "ok"
 
 
