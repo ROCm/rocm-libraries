@@ -150,6 +150,65 @@ TEST(TestGpuReductionRefValidation, AcceptsRankSixSevenAndNineMatchesCpu)
     }
 }
 
+namespace
+{
+
+template <typename T>
+void runNanBoundaryParityTest()
+{
+    using hipdnn_data_sdk::types::isnan;
+
+    constexpr int64_t EXTENT = 512;
+    const std::vector<int64_t> nanIndices = {0, 33, 257, 511};
+    const std::vector<ReductionMode> modes
+        = {ReductionMode::MIN_OP, ReductionMode::MAX_OP, ReductionMode::AMAX};
+
+    for(const auto mode : modes)
+    {
+        for(const int64_t nanIdx : nanIndices)
+        {
+            Tensor<T> x({2, EXTENT});
+            Tensor<T> yCpu({2, 1});
+            Tensor<T> yGpu({2, 1});
+
+            auto* xData = x.memory().hostData();
+            for(int64_t i = 0; i < EXTENT; ++i)
+            {
+                const float v = static_cast<float>((i % 17) - 8);
+                xData[i] = static_cast<T>(v);
+                xData[EXTENT + i] = static_cast<T>(v + 1.0f);
+            }
+            // Row 0 has NaN at nanIdx; Row 1 is clean
+            xData[nanIdx] = std::numeric_limits<T>::quiet_NaN();
+            x.memory().markHostModified();
+
+            CpuFpReferenceReduction::reduce<T, T, T>(x, yCpu, mode);
+            GpuFpReferenceReduction::reduce<T, T, T>(x, yGpu, mode);
+
+            const T* cpuData = yCpu.memory().hostData();
+            const T* gpuData = yGpu.memory().hostData();
+            EXPECT_TRUE(isnan(cpuData[0])) << "CPU failed to propagate NaN for mode "
+                                           << EnumNameReductionMode(mode) << " at idx " << nanIdx;
+            EXPECT_TRUE(isnan(gpuData[0])) << "GPU failed to propagate NaN for mode "
+                                           << EnumNameReductionMode(mode) << " at idx " << nanIdx;
+            EXPECT_FALSE(isnan(cpuData[1]));
+            EXPECT_FALSE(isnan(gpuData[1]));
+            EXPECT_EQ(static_cast<float>(gpuData[1]), static_cast<float>(cpuData[1]));
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestGpuReductionRefValidation, PropagatesNanAtBoundariesMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+    runNanBoundaryParityTest<float>();
+    runNanBoundaryParityTest<double>();
+    runNanBoundaryParityTest<HalfType>();
+    runNanBoundaryParityTest<BFloat16Type>();
+}
+
 TEST(TestGpuReductionRefValidation, ThrowsOnOutputRankMismatch)
 {
     SKIP_IF_NO_DEVICES();

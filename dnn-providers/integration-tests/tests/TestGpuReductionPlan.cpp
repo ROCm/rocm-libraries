@@ -316,3 +316,50 @@ TEST(TestGpuReductionPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::invalid_argument);
 }
+
+TEST(TestGpuReductionPlanDeviceFp32, ExecutePlanRankSix)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_test_sdk::utilities::ReductionGraphSpec;
+
+    const std::vector<int64_t> xDims = {2, 3, 2, 4, 2, 3};
+    const std::vector<int64_t> yDims = {2, 1, 2, 1, 2, 1};
+    const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, xDims, yDims);
+    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuReductionPlanBuilder planBuilder;
+    ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+    hipdnn_data_sdk::utilities::Tensor<float> xTensor(xDims);
+    hipdnn_data_sdk::utilities::Tensor<float> yGpu(yDims);
+    hipdnn_data_sdk::utilities::Tensor<float> yCpu(yDims);
+
+    hipdnn_test_sdk::utilities::fillWithRandomValues(
+        xTensor, -1.0f, 1.0f, hipdnn_test_sdk::utilities::getGlobalTestSeed());
+
+    std::unordered_map<int64_t, void*> gpuVariantPack;
+    gpuVariantPack[ReductionGraphSpec::X_UID] = xTensor.rawDeviceData();
+    gpuVariantPack[ReductionGraphSpec::Y_UID] = yGpu.rawDeviceData();
+    gpuPlan->execute(gpuVariantPack);
+    yGpu.markDeviceModified();
+
+    std::unordered_map<int64_t, void*> cpuVariantPack;
+    cpuVariantPack[ReductionGraphSpec::X_UID] = xTensor.rawHostData();
+    cpuVariantPack[ReductionGraphSpec::Y_UID] = yCpu.rawHostData();
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+    cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
+    yCpu.markHostModified();
+
+    const float* gpuHost = yGpu.memory().hostData();
+    const float* cpuHost = yCpu.memory().hostData();
+    for(size_t i = 0; i < yCpu.elementCount(); ++i)
+    {
+        EXPECT_NEAR(
+            gpuHost[i], cpuHost[i], hipdnn_test_sdk::utilities::reduction::getTolerance<float>())
+            << "Mismatch at index " << i;
+    }
+}

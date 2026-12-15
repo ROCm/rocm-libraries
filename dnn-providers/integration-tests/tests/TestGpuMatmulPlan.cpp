@@ -229,6 +229,84 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForNMismatch)
     EXPECT_FALSE(isApplicableTo(dims, dims, wrongDims));
 }
 
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForZeroDim)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const auto graphBuilder = createMatmulGraph(A_UID,
+                                                B_UID,
+                                                C_UID,
+                                                {2, 0, 2},
+                                                {0, 2, 1},
+                                                {2, 2, 3},
+                                                {6, 3, 1},
+                                                {2, 0, 3},
+                                                {0, 3, 1},
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT);
+    const GraphWrapper graphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForMissingOrMismatchedStrides)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const std::vector<int64_t> dims = {2, 3, 2};
+    const std::vector<int64_t> bDims = {2, 2, 3};
+    const std::vector<int64_t> cDims = {2, 3, 3};
+    const std::vector<int64_t> aStrides = {6, 2, 1};
+    const std::vector<int64_t> bStrides = {6, 3, 1};
+    const std::vector<int64_t> cStrides = {9, 3, 1};
+
+    // Missing strides on A
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, A_UID, "a", DataType::FLOAT, nullptr, &dims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, B_UID, "b", DataType::FLOAT, &bStrides, &bDims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, C_UID, "c", DataType::FLOAT, &cStrides, &cDims));
+        const auto matmulAttrs = CreateMatmulAttributes(builder, A_UID, B_UID, C_UID);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "matmul",
+                                         DataType::FLOAT,
+                                         NodeAttributes::MatmulAttributes,
+                                         matmulAttrs.Union()));
+        builder.Finish(CreateGraphDirect(builder,
+                                         "matmul",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes));
+        const GraphWrapper wrap(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // Mismatched stride length on B
+    {
+        const auto graphBuilder = createMatmulGraph(A_UID,
+                                                    B_UID,
+                                                    C_UID,
+                                                    dims,
+                                                    aStrides,
+                                                    bDims,
+                                                    {3, 1},
+                                                    cDims,
+                                                    cStrides,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT);
+        const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
 TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForPassByValueTensors)
 {
     const std::vector<int64_t> dims = {4, 8, 2, 2};
@@ -241,6 +319,37 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForPassByValueTensors)
                                 DataType::FLOAT,
                                 DataType::FLOAT,
                                 true));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForBakedPassByValueTensors)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const std::vector<int64_t> dims = {2, 2, 2};
+    const std::vector<int64_t> strides = {4, 2, 1};
+    flatbuffers::FlatBufferBuilder builder;
+    const Float32Value bakedZero(0.0f);
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   A_UID,
+                                                   "a",
+                                                   DataType::FLOAT,
+                                                   &strides,
+                                                   &dims,
+                                                   false,
+                                                   TensorValue::Float32Value,
+                                                   builder.CreateStruct(bakedZero).Union()));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, B_UID, "b", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, C_UID, "c", DataType::FLOAT, &strides, &dims));
+    const auto matmulAttrs = CreateMatmulAttributes(builder, A_UID, B_UID, C_UID);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, matmulAttrs.Union()));
+    builder.Finish(CreateGraphDirect(
+        builder, "matmul", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+    const GraphWrapper wrap(builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
 }
 
 // ====================================================

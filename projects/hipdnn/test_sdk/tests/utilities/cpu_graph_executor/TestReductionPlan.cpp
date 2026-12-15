@@ -314,3 +314,141 @@ TEST(TestReductionPlanBuilder, PlanConstruction)
     const bool result = dynamic_cast<ReductionPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
+
+TEST(TestReductionPlanBuilder, IsApplicableAcceptsAllNineModesAndDeclinesUnsetAndInvalid)
+{
+    const ReductionPlanBuilder patient;
+    const std::vector<ReductionMode> validModes = {ReductionMode::ADD,
+                                                   ReductionMode::MUL,
+                                                   ReductionMode::MIN_OP,
+                                                   ReductionMode::MAX_OP,
+                                                   ReductionMode::AMAX,
+                                                   ReductionMode::AVG,
+                                                   ReductionMode::NORM1,
+                                                   ReductionMode::NORM2,
+                                                   ReductionMode::MUL_NO_ZEROS};
+
+    for(const auto mode : validModes)
+    {
+        const auto spec = ReductionGraphSpec::packed(mode, {2, 3, 4}, {2, 1, 4});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << EnumNameReductionMode(mode);
+    }
+
+    for(const auto invalidMode : {ReductionMode::NOT_SET, static_cast<ReductionMode>(99)})
+    {
+        const auto spec = ReductionGraphSpec::packed(invalidMode, {2, 3, 4}, {2, 1, 4});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << static_cast<int>(invalidMode);
+    }
+}
+
+TEST(TestReductionPlanBuilder, IsApplicableDeclinesInvalidShapesAndRanks)
+{
+    const ReductionPlanBuilder patient;
+
+    // Rank mismatch
+    {
+        const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3, 4}, {2, 3});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Empty dims (rank 0)
+    {
+        const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {}, {});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Zero dim
+    {
+        auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.x.dims = {0, 3, 4};
+        spec.x.strides = {12, 4, 1};
+        spec.y.dims = {0, 1, 4};
+        spec.y.strides = {4, 4, 1};
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Output dim neither xDim nor 1
+    {
+        const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 4, 4}, {2, 2, 4});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // No reduced dim (xDims == yDims)
+    {
+        const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3, 4}, {2, 3, 4});
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Missing strides
+    {
+        auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.x.strides.reset();
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Mismatched strides rank
+    {
+        auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.y.strides = {4, 1};
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestReductionPlanBuilder, IsApplicableDeclinesPassByValueOperands)
+{
+    const ReductionPlanBuilder patient;
+
+    // Runtime PBV on X
+    {
+        auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3}, {2, 1});
+        spec.x.isRuntimePassByValue = true;
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Baked PBV on Y
+    {
+        auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 3}, {2, 1});
+        spec.y.bakedValue = 1.0f;
+        const auto builder = createReductionGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestReductionPlanBuilder, IsApplicableAcceptsHighRank)
+{
+    const ReductionPlanBuilder patient;
+    const auto spec6
+        = ReductionGraphSpec::packed(ReductionMode::ADD, {2, 2, 3, 2, 2, 4}, {2, 1, 3, 1, 2, 1});
+    const auto builder6 = createReductionGraph(spec6);
+    const GraphWrapper graph6(builder6.GetBufferPointer(), builder6.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph6.getNode(0), graph6.getTensorMap()));
+
+    const auto spec9 = ReductionGraphSpec::packed(
+        ReductionMode::MAX_OP, {2, 1, 2, 2, 3, 2, 2, 2, 2}, {2, 1, 1, 2, 1, 2, 2, 1, 2});
+    const auto builder9 = createReductionGraph(spec9);
+    const GraphWrapper graph9(builder9.GetBufferPointer(), builder9.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph9.getNode(0), graph9.getTensorMap()));
+}

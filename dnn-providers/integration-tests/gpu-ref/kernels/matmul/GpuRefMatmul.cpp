@@ -57,16 +57,42 @@ extern "C" __global__ void MatmulRef(MatmulArgs args)
         auto value = toAccum(0.0f);
         for(long long k = 0; k < (matmulK + TILE_SIZE - 1) / TILE_SIZE; ++k)
         {
-            long long idxA = aBatchIdx + idxM * args.aStrides[MATMUL_BATCH_DIM_COUNT]
-                             + (TILE_SIZE * k + lidN) * args.aStrides[MATMUL_BATCH_DIM_COUNT + 1];
-            aTile[lid] = toAccum(a[idxA]);
+            if(TILE_SIZE * k + lidN < matmulK && idxM < matmulM)
+            {
+                const long long idxA = aBatchIdx + idxM * aStrides[batchRank]
+                                       + (TILE_SIZE * k + lidN) * aStrides[batchRank + 1];
+                aTile[lid] = toAccum(a[idxA]);
+            }
+            else
+            {
+                aTile[lid] = toAccum(0.0f);
+            }
+            if(TILE_SIZE * k + lidM < matmulK && idxN < matmulN)
+            {
+                const long long idxB = bBatchIdx + (TILE_SIZE * k + lidM) * bStrides[batchRank]
+                                       + idxN * bStrides[batchRank + 1];
+                bTile[lid] = toAccum(b[idxB]);
+            }
+            else
+            {
+                bTile[lid] = toAccum(0.0f);
+            }
+            __syncthreads();
+
+            for(long long i = 0; i < TILE_SIZE; ++i)
+            {
+                const long long idxATile = TILE_SIZE * lidM + i;
+                const long long idxBTile = TILE_SIZE * i + lidN;
+                value += aTile[idxATile] * bTile[idxBTile];
+            }
+            __syncthreads();
         }
 
         if(idxM < matmulM && idxN < matmulN)
         {
-            long long idxATile = TILE_SIZE * lidM + i;
-            long long idxBTile = TILE_SIZE * i + lidN;
-            value += aTile[idxATile] * bTile[idxBTile];
+            const long long idxC
+                = cBatchIdx + idxM * cStrides[batchRank] + idxN * cStrides[batchRank + 1];
+            c[idxC] = fromAccum<C_TYPE>(value);
         }
     }
 }

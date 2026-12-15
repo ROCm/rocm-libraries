@@ -107,7 +107,8 @@ public:
         auto& aAttr = *tensorMap.at(nodeAttributes->a_tensor_uid());
         auto& bAttr = *tensorMap.at(nodeAttributes->b_tensor_uid());
         auto& cAttr = *tensorMap.at(nodeAttributes->c_tensor_uid());
-        if(aAttr.dims() == nullptr || bAttr.dims() == nullptr || cAttr.dims() == nullptr)
+        if(aAttr.dims() == nullptr || aAttr.strides() == nullptr || bAttr.dims() == nullptr
+           || bAttr.strides() == nullptr || cAttr.dims() == nullptr || cAttr.strides() == nullptr)
         {
             return false;
         }

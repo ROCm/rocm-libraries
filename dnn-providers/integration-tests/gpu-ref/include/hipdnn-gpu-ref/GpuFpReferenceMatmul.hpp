@@ -96,17 +96,16 @@ public:
     {
         validateConsistentDimensions(aDims, bDims, cDims);
 
-        matmulWithDefines(
-            detail::buildMatmulDefines(aType, bType, cType, computeType, aDims.size(), TILE_SIZE),
-            aPtr,
-            aDims,
-            aStrides,
-            bPtr,
-            bDims,
-            bStrides,
-            cPtr,
-            cDims,
-            cStrides);
+        matmulWithDefines(detail::buildMatmulDefines(aType, bType, cType, computeType, TILE_SIZE),
+                          aPtr,
+                          aDims,
+                          aStrides,
+                          bPtr,
+                          bDims,
+                          bStrides,
+                          cPtr,
+                          cDims,
+                          cStrides);
     }
 
 private:

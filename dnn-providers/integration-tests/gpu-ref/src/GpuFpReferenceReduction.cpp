@@ -149,8 +149,25 @@ void GpuFpReferenceReduction::launchReduction(
         }
     }
 
-    detail::launchKernel1d(
-        kernel.function(), detail::elementCount(outputDims), BLOCK_SIZE, &args, sizeof(args));
+    if(numDims > 8)
+    {
+        extMetadata.markHostModified();
+        const long long* devPtr = extMetadata.deviceData();
+        args.extInputStrides = devPtr + (0 * numDims);
+        args.extOutputStrides = devPtr + (1 * numDims);
+        args.extOutputLogicalStrides = devPtr + (2 * numDims);
+        args.extReductionDomainAxes = devPtr + (3 * numDims);
+        args.extReductionDomainStride = devPtr + (4 * numDims);
+    }
+
+    const int64_t outputCount = detail::elementCount(outputDims);
+    if(outputCount <= 0 || reductionDomainSize <= 0)
+    {
+        throw std::invalid_argument(
+            "Reduction requires positive output and reduction domain sizes");
+    }
+
+    detail::launchKernel1d(kernel.function(), outputCount, BLOCK_SIZE, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

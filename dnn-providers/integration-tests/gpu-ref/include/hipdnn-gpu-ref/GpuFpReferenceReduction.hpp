@@ -102,11 +102,8 @@ public:
     {
         validateInput(inputDims, outputDims, mode);
 
-        auto defines = detail::buildReductionDefines(inputType,
-                                                     outputType,
-                                                     computeType,
-                                                     BLOCK_SIZE,
-                                                     static_cast<unsigned int>(inputDims.size()));
+        auto defines
+            = detail::buildReductionDefines(inputType, outputType, computeType, BLOCK_SIZE);
 
         launchReduction(
             mode, inputPtr, inputDims, inputStrides, outputPtr, outputDims, outputStrides, defines);
