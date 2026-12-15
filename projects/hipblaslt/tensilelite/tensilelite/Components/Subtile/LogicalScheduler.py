@@ -6466,7 +6466,8 @@ class LogicalScheduler:
         gfx950: a fix-up is a VALU write and needs two instructions before the
         MFMA that reads the register (gfx1250 waits otherwise), so it is
         padded first.  The pad is made in place: MAINLOOP_C0 is kept
-        (_mainloopC0Schedule) and edited again while C1 is emitted, so a region
+        (_mainloopC0Schedule) and edited again while C1 is emitted, and the
+        loops of the fused-store arms are kept in _fusedExitArms, so a region
         must stay the same object.  Kernels without group-read scales are not
         touched.
         """
@@ -6489,22 +6490,35 @@ class LogicalScheduler:
         instruction can leave a fix-up closer to its MFMA than the two slots
         a VALU write needs, and a dropped relaxed wait is one the order check
         counted on, so both are redone on what is emitted.
+
+        The regions are the modules of containers that _emitLoop named, and
+        the loops of the fused-store arms (_fusedExitArms): the loop of an
+        arm that was woven with hoisted instructions is a module of another
+        name, and _dropRedundantExitSyncs edits it like any other exit.
         """
         from .InstructionPredicates import _isCodeModule
         if not self.config.scaleGroupReadTensors:
             return
+        held = set()
+
+        def hold(region, label):
+            if id(region) not in held:
+                held.add(id(region))
+                self._padAndCheckScaleFixes(writer, region, "%s (final order)" % label)
 
         def walk(container):
             for item in container.items():
                 if not _isCodeModule(item):
                     continue
                 if getattr(item, "name", None) in self._regionLabels:
-                    self._padAndCheckScaleFixes(writer, item, "%s (final order)" % item.name)
+                    hold(item, item.name)
                 else:
                     walk(item)
 
         for container in containers:
             walk(container)
+        for label, modules in self._fusedExitArms.items():
+            hold(modules[0], label)
 
     def _followsLoopTail(self, label) -> bool:
         """The NGLL copies the exit from the loop's last body runs."""

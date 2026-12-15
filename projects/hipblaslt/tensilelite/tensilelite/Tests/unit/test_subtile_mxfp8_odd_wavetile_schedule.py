@@ -18,7 +18,8 @@ These tests pin:
     back edge;
   * that the fix-up wait state and the scale order check are applied to the
     order that is emitted, after the passes that edit a region once it has
-    been scheduled;
+    been scheduled: in the plain regions and, where a kernel has a fused
+    store (the Stream-K kernels here), in the loops of its arms;
   * that the "at least two partitions" requirement counts an odd dimension
     with the granularity the scheduler splits it at.
 """
@@ -28,7 +29,8 @@ import types
 import pytest
 
 from subtile_mxfp8_odd_test_helpers import (
-    DUAL_PERIOD as _DU128, code_lines as _code, emit as _emit, loop_region as _loop_region, solve as _solve)
+    DUAL_PERIOD as _DU128, code_lines as _code, emit as _emit, loop_region as _loop_region,
+    loop_regions as _loop_regions, solve as _solve)
 
 
 @pytest.fixture(autouse=True)
@@ -51,13 +53,26 @@ _ODD_M13 = [16, 16, 128, 1, 1, 13, 4, 1, 2]    # MT208x128 "perm" on M, read in 
 _ODD_3X5_2W = [16, 16, 128, 1, 1, 3, 5, 2, 2]  # MT96x160  "modtile" on M and N
 _EVEN = [16, 16, 128, 1, 1, 8, 4, 2, 4]        # MT256x256 (even control)
 
-_ODD_KERNELS = {"5x4": _ODD_M5_2W, "4x5": _ODD_N5_2W, "3x3": _BOTH_ODD, "13x4": _ODD_M13, "3x5": _ODD_3X5_2W}
+# name -> (MatrixInstruction, parameters on top of the dual-period path)
+_ODD_KERNELS = {"5x4": (_ODD_M5_2W, {}), "4x5": (_ODD_N5_2W, {}), "3x3": (_BOTH_ODD, {}), "13x4": (_ODD_M13, {}),
+                "3x5": (_ODD_3X5_2W, {}),
+                "5x4 Stream-K": (_ODD_M5_2W, {"StreamK": 3}), "3x3 Stream-K": (_BOTH_ODD, {"StreamK": 3})}
 
 _LOOP_REGIONS = ("MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NLL_C0", "NGLL_C1", "NLL_C1")
+# The arms that run the fused store, in a kernel that has it (PostLoopStoreInNll;
+# of the kernels above, the Stream-K ones): other schedules of the same tiles.
+_FUSED_ARMS = ("NGLL_C0_INIT", "NLL_C0_FUSED", "NGLL_C1_INIT", "NLL_C1_FUSED")
+
+
+def _fused_arms(name, src):
+    """The fused-store arms of an emitted kernel: all of them or none."""
+    arms = tuple(arm for arm in _FUSED_ARMS if arm in _loop_regions(src))
+    assert arms == (_FUSED_ARMS if "Stream-K" in name else ()), (name, arms)
+    return arms
 _FINAL = " (final order)"
 
 
-def _emit_recording(gfx950_iim, assembler, mi):
+def _emit_recording(gfx950_iim, assembler, mi, **over):
     """Emit a kernel, recording what scheduled and checked its main loop.
 
     Returns the assembly and a dict: the halfDisjoint value each _emitLoop
@@ -104,13 +119,14 @@ def _emit_recording(gfx950_iim, assembler, mi):
                           ("barriers", "checkBarriersFollowLocalReadDrain")):
             mp.setattr(ScheduleChecks, name, counting(key, getattr(ScheduleChecks, name)))
         mp.setattr(ls, "checkScaleFixOrder", recordScaleOrder)
-        src = _emit(gfx950_iim, assembler, mi, **_DU128)
+        src = _emit(gfx950_iim, assembler, mi, **dict(_DU128, **over))
     return src, seen
 
 
 @pytest.fixture(scope="module", params=sorted(_ODD_KERNELS))
 def odd_kernel(request, gp_gfx950, gfx950_iim, assembler):
-    return (request.param,) + _emit_recording(gfx950_iim, assembler, _ODD_KERNELS[request.param])
+    mi, over = _ODD_KERNELS[request.param]
+    return (request.param,) + _emit_recording(gfx950_iim, assembler, mi, **over)
 
 
 def test_odd_kernel_is_scheduled_half_disjoint(odd_kernel):
@@ -158,18 +174,29 @@ def test_scale_order_is_checked_on_the_emitted_order(odd_kernel):
     barriers are dropped once the loop and its exits are complete).  Every
     loop region is checked again after those passes, and what that check
     walks is what the kernel contains."""
-    _name, src, seen = odd_kernel
+    name, src, seen = odd_kernel
     for region in _LOOP_REGIONS:
         assert seen["scaleOrder"][region + _FINAL] == _code(_loop_region(src, region))
     assert "TAILLOOP" + _FINAL in seen["scaleOrder"]
+    # The exit passes edit the loop of a fused-store arm as well.  It may be
+    # woven with hoisted address arithmetic, which the check walks with it;
+    # what did not fit the loop's MFMA gaps follows its end marker.
+    for arm in _fused_arms(name, src):
+        emitted = _code(_loop_region(src, arm))
+        walked = seen["scaleOrder"][arm + _FINAL]
+        assert walked[:len(emitted)] == emitted, arm
+        assert not [line for line in walked[len(emitted):]
+                    if line.startswith(("v_perm_b32", "v_mfma", "ds_read", "s_waitcnt"))], arm
+    assert not [where for where in seen["scaleOrder"]
+                if where.endswith(_FINAL) and where[:-len(_FINAL)] in set(_FUSED_ARMS) - set(_fused_arms(name, src))]
 
 
 def test_no_scale_fix_closer_than_two_instructions_to_its_mfma(odd_kernel):
     """In the emitted loop regions an MFMA never reads a scale register whose
     fix-up is fewer than two instruction slots ahead of it (s_nop K counts K+1)."""
     import re
-    _name, src, _seen = odd_kernel
-    for region in _LOOP_REGIONS:
+    name, src, _seen = odd_kernel
+    for region in _LOOP_REGIONS + _fused_arms(name, src):
         since = {}
         for line in _code(_loop_region(src, region)):
             if line.startswith("v_mfma"):
@@ -320,13 +347,13 @@ def _region(order):
     return container, region
 
 
-def _final_order(container, isGfx1250=False):
+def _final_order(container, isGfx1250=False, fusedExitArms=None):
     """LogicalScheduler._holdScaleFixesInFinalOrder on a scheduler that has only what the pass reads."""
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
         config=types.SimpleNamespace(scaleGroupReadTensors=("SA",)),
         _emitter=types.SimpleNamespace(tileInfoMap={"SA": types.SimpleNamespace(scalePermSelVgpr=9)}),
-        _regionLabels={"MAINLOOP_C0"})
+        _regionLabels={"MAINLOOP_C0"}, _fusedExitArms=fusedExitArms or {})
     scheduler._padAndCheckScaleFixes = types.MethodType(LogicalScheduler._padAndCheckScaleFixes, scheduler)
     writer = types.SimpleNamespace(states=types.SimpleNamespace(
         kernelName="some_kernel", archCaps={"HasWmmaArbStallBit": isGfx1250}))
@@ -368,6 +395,53 @@ def test_final_order_refuses_a_region_whose_wait_no_longer_covers_a_scale_read()
     with pytest.raises(SSE.OddScaleSchemeError,
                        match=r"^some_kernel: MAINLOOP_C0 \(final order\): a scale fix-up comes before the read of v5"):
         _final_order(container)
+
+
+def _fused_arm(order):
+    """The loop of a fused-store arm as the kernel holds it: woven into a
+    module of another name, registered by the arm's label, followed by the store."""
+    from rocisa.code import Module
+    build = _instructions()
+    loop, store = Module("NLL_C0_FUSED_storeinit_hoistwoven"), Module("fusedStore")
+    for name in order.split():
+        loop.add(build[name]())
+    container = Module("exits")
+    container.add(loop)
+    container.add(store)
+    return container, loop, {"NLL_C0_FUSED": [loop, store]}
+
+
+def test_final_order_pads_the_loop_of_a_fused_store_arm_in_place():
+    """No module of the arm carries a region label, so the walk does not
+    find it; the pass takes the arm's loop from where the scheduler keeps it."""
+    container, loop, arms = _fused_arm("read3 read5 wait fix3 mfma3")
+    _final_order(container)
+    assert "s_nop" not in _mnemonics(loop)
+    _final_order(container, fusedExitArms=arms)
+    assert container.items()[0] is loop and arms["NLL_C0_FUSED"][0] is loop
+    assert _mnemonics(loop) == ["ds_read_b32", "ds_read_b32", "s_waitcnt", "v_perm_b32", "s_nop", "v_mfma_scale_f32_16x16x128_f8f6f4"]
+
+
+def test_final_order_refuses_a_fused_store_arm_whose_wait_no_longer_covers_a_scale_read():
+    import tensilelite.Components.Subtile.SubtileScaleEmit as SSE
+    container, _loop, arms = _fused_arm("read3 read5 wait1 fix3 data data mfma3")
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: NLL_C0_FUSED \(final order\): a scale fix-up comes before the read of v5"):
+        _final_order(container, fusedExitArms=arms)
+
+
+def test_final_order_holds_a_region_once(monkeypatch):
+    """An arm whose loop was not woven is still the region _emitLoop named:
+    reached by the walk and through the arm, it is checked once."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    checked = []
+    check = ls.checkScaleFixOrder
+    monkeypatch.setattr(ls, "checkScaleFixOrder",
+                        lambda module, selectors, where: checked.append(where) or check(module, selectors, where))
+    container, region = _region("read3 read5 wait fix3 mfma3")
+    _final_order(container, fusedExitArms={"NGLL_C0_INIT": [region]})
+    assert checked == ["some_kernel: MAINLOOP_C0 (final order)"]
+    assert _mnemonics(region).count("s_nop") == 1
 
 
 def test_final_order_skips_a_kernel_without_group_read_scales():
