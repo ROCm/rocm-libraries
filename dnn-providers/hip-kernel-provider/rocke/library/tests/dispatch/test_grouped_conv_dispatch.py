@@ -4,21 +4,22 @@
 
 ``dispatch.grouped_convolution`` registers one candidate per record of
 ``dispatch/grouped_convolution_instances/*.json`` -- shape-generic AOT
-binaries, named by their lossless labels, forward and dgrad. These tests pin
+binaries, named by their lossless labels: forward, dgrad and (gfx950) wgrad.
+These tests pin
 down that:
 
 * each registry is exactly its lists, as a set, and every instance has
   the AOT build job ``--compile-all`` makes its binary from;
-* dgrad's list file is canonical (sorted by label) and the loader refuses a
-  broken one; fwd keeps its own hand-tuned on-disk priority order instead
-  (``gc._SET_SEMANTICS_DIRECTIONS``);
+* the dgrad and wgrad list files are canonical (sorted by label) and the
+  loader refuses a broken one; fwd keeps its own hand-tuned on-disk priority
+  order instead (``gc._SET_SEMANTICS_DIRECTIONS``);
 * nothing outside the lists (another arch, another direction) dispatches;
 * the dispatcher admits a shape exactly when the AOT cache's run path would
   launch that binary on it, with the same kernels, grids, blocks, signatures,
   buffers, kernarg values and scratch -- the binaries were built and verified
   through that path;
 * pins behave, and the default-pick order is deterministic: sorted-label for
-  dgrad, on-disk file order for fwd.
+  dgrad and wgrad, on-disk file order for fwd.
 
 CPU only: nothing is compiled or launched.
 """
@@ -1238,12 +1239,51 @@ def test_a_dgrad_pin_outside_the_arch_cohort_is_refused(arch):
             )
 
 
-def test_wgrad_algorithm_pin_keeps_one_family():
-    req = _req(direction="wgrad", algorithm="direct_wgrad_tiled")
-    results = gc.dispatch_conv_grouped_all(req)
-    assert results
-    assert {r.spec.algorithm for r in results} == {"direct_wgrad_tiled"}
-    assert gc.dispatch_conv_grouped(req).spec.algorithm == "direct_wgrad_tiled"
+# A shape that reaches each gfx950 wgrad family.
+_WGRAD_FAMILY_SHAPES = {
+    "implicit_gemm": dict(),
+    "direct_wgrad_tiled": dict(),
+    "direct_wgrad_dw": dict(C=64, K=64, G=64, Hi=56, Wi=56),
+    "direct_wgrad_dw_mfma": dict(C=64, K=64, G=64, Hi=56, Wi=56),
+    "direct_wgrad_gather": dict(C=256, K=256, G=32, Hi=56, Wi=56),
+    "direct_wgrad_grouped_mfma": dict(C=256, K=256, G=32, Hi=56, Wi=56),
+    "direct_wgrad_dw_cols": dict(
+        C=3, K=3, G=3, Hi=224, Wi=224, Y=11, X=11, pad_h=5, pad_w=5
+    ),
+}
+
+
+def test_each_wgrad_family_can_be_pinned():
+    """``algorithm=`` keeps exactly the pinned family, on gfx950 only, for every
+    wgrad family gfx950 registers."""
+    families = {
+        e.identity.algorithm
+        for e in gc.registered_conv_grouped_instances(_ARCH, direction="wgrad")
+    }
+    assert families == set(_WGRAD_FAMILY_SHAPES)
+    for family, shape in sorted(_WGRAD_FAMILY_SHAPES.items()):
+        req = _req(direction="wgrad", algorithm=family, **shape)
+        results = gc.dispatch_conv_grouped_all(req)
+        assert results, family
+        assert {r.spec.algorithm for r in results} == {family}
+        assert {r.spec.identity.arch for r in results} == {_ARCH}
+        assert gc.dispatch_conv_grouped(req).spec.algorithm == family
+
+
+def test_a_wgrad_spec_id_pin_selects_it_and_is_refused_off_gfx950():
+    """A wgrad ``spec_id`` pin returns that instance; the same pin, or a family
+    pin, on an arch with no wgrad list is refused with the arch gate's reason."""
+    req = _req(direction="wgrad")
+    pinned = gc.dispatch_conv_grouped(req).spec.name
+    again = gc.dispatch_conv_grouped(dataclasses.replace(req, spec_id=pinned))
+    assert again.spec.name == pinned
+    elsewhere = dataclasses.replace(req, arch="gfx1250")
+    with pytest.raises(PinRefused):
+        gc.dispatch_conv_grouped(dataclasses.replace(elsewhere, spec_id=pinned))
+    with pytest.raises(ValueError, match="arch 'gfx1250' not in"):
+        gc.dispatch_conv_grouped(
+            dataclasses.replace(elsewhere, algorithm="direct_wgrad_tiled")
+        )
 
 
 @pytest.mark.parametrize(

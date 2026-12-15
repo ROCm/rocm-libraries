@@ -298,3 +298,72 @@ def test_held_back_families_are_not_shipped_but_stay_in_the_instance_lists(tmp_p
         for entry in json.loads(path.read_text())
     }
     assert tool.UNRANKED_DIRECT_VARIANTS <= listed
+
+
+#: The shipped gfx950 sort_kernel_catalog ranker, keyed by its UHD id: the sha256
+#: of the sorted instance ids of the catalog it was trained against (rocKE's
+#: whole wgrad catalog, 245 per dtype), and its model.bin's DVC md5 and size.
+#: Stated here, not read from the bundle, so a retrain must update this table,
+#: and a catalog edit the ranker never saw fails
+#: test_the_shipped_ranker_has_seen_every_shipped_kernel.
+_TRAINED_RANKERS = {
+    "b1a72829-8c1b-4fac-b589-1d22870c1c9a": {
+        "catalog_ids_sha256": (
+            "8e62ae1e5e8b6a2c3ebd3cff140b74b9aa4fd54e5ffa79cda18bb651869b817c"
+        ),
+        "model_md5": "bf83e65750a84263eb2722e03621cf89",
+        "model_size": 645296,
+    },
+}
+
+
+def _bound_ranker():
+    ued = json.loads((_BUNDLE / "gfx950_conv_wgrad_aot.ued.json").read_text())
+    (uhd_id,) = ued["sort_kernel_catalog"]["gfx950"]
+    (path,) = [p for p, uhd in _rankers() if uhd["id"] == uhd_id]
+    return uhd_id, path
+
+
+def test_the_shipped_ranker_has_seen_every_shipped_kernel(tmp_path):
+    """The loader ties a ranker to the UED/KMD/UMD ids only. The bound ranker's
+    training catalog is recorded (by instance id): the shipped kernels plus the
+    held-back UNRANKED_DIRECT_VARIANTS ones (and the helpers only they launch)
+    must be exactly it, so a catalog edit without a retrain fails here."""
+    import hashlib
+
+    uhd_id, _ = _bound_ranker()
+    assert uhd_id in _TRAINED_RANKERS, f"record the retrained ranker {uhd_id}"
+    shipped = {k["kernel_source"]["spec"]["instance_id"] for _, k in _kernels()}
+    specs, identity_of = [], {}
+    for path in _instance_lists(tmp_path):
+        for entry in json.loads(path.read_text()):
+            identity = entry.get("identity", entry)
+            ((spec, why),) = tool.instance_specs([identity], 1)
+            assert spec is not None, why
+            if spec.instance_id not in identity_of:
+                identity_of[spec.instance_id] = identity
+                specs.append(spec)
+    _, held = tool.shipped_specs(specs, identity_of)
+    catalog = shipped | {s.instance_id for s in held}
+    digest = hashlib.sha256("\n".join(sorted(catalog)).encode()).hexdigest()
+    assert digest == _TRAINED_RANKERS[uhd_id]["catalog_ids_sha256"]
+
+
+def test_the_bound_ranker_model_is_the_recorded_artifact():
+    """model.bin.dvc names the recorded artifact of the bound ranker, and, when
+    the model has been pulled, its bytes are the ones heuristic.uhd.json hashes."""
+    import hashlib
+
+    uhd_id, path = _bound_ranker()
+    recorded = _TRAINED_RANKERS[uhd_id]
+    pointer = (path.parent / "model.bin.dvc").read_text()
+    assert f"md5: {recorded['model_md5']}" in pointer
+    assert f"size: {recorded['model_size']}" in pointer
+    model = path.parent / "model.bin"
+    if not model.exists():
+        pytest.skip(f"model.bin not pulled (dvc pull): {model}")
+    data = model.read_bytes()
+    assert hashlib.md5(data).hexdigest() == recorded["model_md5"]
+    assert len(data) == recorded["model_size"]
+    uhd = json.loads(path.read_text())
+    assert hashlib.sha256(data).hexdigest() == uhd["tree_data"]["hash"]

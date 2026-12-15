@@ -98,9 +98,10 @@ _CITED = ConvProblem(N=128, Hi=192, Wi=192, C=24, K=24, Y=3, X=3, pH=1, pW=1)
 
 
 def test_resolved_degrees_of_representative_shapes():
-    """Concrete degrees, not only ``>= 1``: the single-stage packed atomic is
-    held to gfx950's WGRAD_ATOMIC_16BIT_MAX_SPLIT_K on the cited shape, the
-    two-stage workspace is not."""
+    """The cap property, not the cost model's exact picks (the golden vectors
+    pin those): the single-stage packed atomic is held to at most gfx950's
+    WGRAD_ATOMIC_16BIT_MAX_SPLIT_K and reaches it on the cited shape; the
+    two-stage workspace splits (degree >= 2) and may go past the cap."""
     from kernels.common.conv_split_k import WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
 
     atomic = _identity(split_k=2, epilogue="cshuffle")
@@ -108,9 +109,16 @@ def test_resolved_degrees_of_representative_shapes():
     assert resolve_wgrad_identity_split_k(atomic, _CITED) == (
         WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     )
-    assert resolve_wgrad_identity_split_k(two_stage, _CITED) == 1024
-    assert resolve_wgrad_identity_split_k(atomic, _LONG_K) == 51
-    assert resolve_wgrad_identity_split_k(two_stage, _LONG_K) == 1024
+    assert resolve_wgrad_identity_split_k(two_stage, _CITED) > (
+        WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    )
+    for shape in (_CITED, _LONG_K):
+        assert (
+            1
+            <= resolve_wgrad_identity_split_k(atomic, shape)
+            <= (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K)
+        )
+        assert resolve_wgrad_identity_split_k(two_stage, shape) >= 2
 
 
 def test_two_stage_instance_that_cannot_split_is_refused():
