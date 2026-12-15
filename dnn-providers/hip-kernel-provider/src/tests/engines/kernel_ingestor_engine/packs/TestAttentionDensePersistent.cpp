@@ -191,7 +191,7 @@ TEST(TestAttentionDensePersistent, FastDivPairDividesExactlyBelowTheDividendBoun
 /// divisor order, lse_ptr follows them, and the twelve strides come last.
 TEST(TestAttentionDensePersistent, FastDivNamesFollowTheSignatureThePythonDeclares)
 {
-    ASSERT_EQ(std::size(SIGNATURE_GOLDENS), 14U);
+    ASSERT_EQ(std::size(SIGNATURE_GOLDENS), 16U);
     for(const auto& golden : SIGNATURE_GOLDENS)
     {
         std::string names = "q_ptr k_ptr v_ptr o_ptr scale batch seqlen_q seqlen_kv "
@@ -303,6 +303,31 @@ TEST(TestAttentionDensePersistent, APersistentGridWithoutCtasIsRefused)
     }
     grid.numPersistent = GOLDEN_NUM_PERSISTENT;
     EXPECT_FALSE(attention_dense::gridIllegality(grid, shape).has_value());
+}
+
+/// The goldens build every persistent grid at 304 CTAs, a multiple of the XCD count, so
+/// they never reach xcd_local's num_persistent clause. Each clause is checked by its reason.
+TEST(TestAttentionDensePersistent, XcdLocalRefusesHeadsOrCtasNotSplitOverXcds)
+{
+    AttentionDenseGrid grid;
+    grid.order = AttentionDenseGridOrder::PERSISTENT;
+    grid.decode = AttentionDensePersistDecode::XCD_LOCAL;
+    AttentionDenseGridShape shape;
+    shape.batch = 1;
+    shape.seqLenQ = 512;
+    shape.seqLenKv = 512;
+    shape.numQueryHeads = 8;
+    shape.numKvHeads = 8;
+    shape.blockM = 256;
+    const std::string why = "xcd_local needs num_query_heads and num_persistent divisible by "
+                            "chiplet_num_xcds 8, got num_query_heads ";
+    grid.numPersistent = 300;
+    EXPECT_EQ(attention_dense::gridIllegality(grid, shape), why + "8, num_persistent 300");
+    grid.numPersistent = GOLDEN_NUM_PERSISTENT;
+    EXPECT_FALSE(attention_dense::gridIllegality(grid, shape).has_value());
+    shape.numQueryHeads = 12;
+    shape.numKvHeads = 4;
+    EXPECT_EQ(attention_dense::gridIllegality(grid, shape), why + "12, num_persistent 304");
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

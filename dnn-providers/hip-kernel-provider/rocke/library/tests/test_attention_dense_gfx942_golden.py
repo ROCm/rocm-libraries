@@ -23,6 +23,9 @@ The ``bias_*`` cases pin the additive-bias bodies (both grids, LSE, sinks, windo
 diagonal split, D64, the bias geometry the dispatch factory builds, and both load
 widths: each pinned explicitly where the policy picks the other); every other case is a
 bias-off kernel, so they also pin that the bias code emits nothing with the bias off.
+The opt-in ``qk_lookahead`` body is pinned on the gfx942-only ``xcd_local`` decode (the
+one dispatch offers it on), with its plain-exp2 and k_major variants, and ``xcd_local``
+is also pinned on the default body.
 
 Both D64 K-LDS layouts are pinned so drift on either is caught:
   * ``default_d64_*``  -- specs built DIRECTLY with ``lds_k_group_pad=0``: the UNPADDED
@@ -590,7 +593,41 @@ def _cases():
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": mk_dispatch(
             use_attn_bias=True, head_size=64, dtype="fp16"
         ),
+        # --- Opt-in QK lookahead (qk_lookahead) on the gfx942-only xcd_local decode
+        #     (NP 304, Hq 32, Hkv 8; the head counts are runtime, so another Hkv
+        #     lowers to the same IR), its plain-exp2 and k_major PV variants, and
+        #     xcd_local on the default body. ---
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": mk_gfx942(
+            **_QKLA, num_query_heads=32, num_kv_heads=8
+        ),
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": mk_gfx942(
+            **_QKLA, num_query_heads=32, num_kv_heads=8, use_exp2_fast=False
+        ),
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": mk_gfx942(
+            **_QKLA, num_query_heads=32, num_kv_heads=8, pv_loop_order="k_major"
+        ),
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": mk_gfx942(
+            persistent=True,
+            num_persistent=304,
+            persist_decode="xcd_local",
+            num_query_heads=32,
+            num_kv_heads=8,
+        ),
     }
+
+
+# The qk_lookahead scope on the golden base, on its xcd_local decode.
+_QKLA = dict(
+    qk_lookahead=True,
+    block_m=256,
+    lds_num_buffers=2,
+    v_reg_prefetch=True,
+    causal_diag_split=True,
+    lds_row_pad=0,
+    persistent=True,
+    num_persistent=304,
+    persist_decode="xcd_local",
+)
 
 
 def _sha_for(build, flavor):
@@ -662,6 +699,10 @@ def test_pipeline_golden_entries_cover_each_independent_mode_and_llvm_flavor():
         "attention_dense_gfx942/persist_bthkvmin_kdbvpf_pad4_dsplit",
         "attention_dense_gfx942/persist_bthkvmin_kdb_dsplit_d128_bf16",
         "attention_dense_gfx942/persist_bthkvmin_vpf_dsplit_d128_bf16",
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8",
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2",
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor",
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal",
     }
     assert required <= expected, sorted(required - expected)
     assert set(doc["flavors"]) == set(GOLDEN_PROFILE_FLAVORS)

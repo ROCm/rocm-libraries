@@ -82,6 +82,19 @@ def _gfx942_order_per_problem(spec) -> bool:
     return bool(spec.use_additive_bias) and spec.nonpersist_decode != "auto"
 
 
+def _gfx942_dense_pairing(spec) -> Optional[str]:
+    """Why dispatch does not offer ``spec``, a kernel the gfx942 gate accepts:
+    qk_lookahead is offered only on the xcd_local decode, the measured
+    configuration (it was not measured on another decode). The body runs on every
+    persistent decode."""
+    if spec.qk_lookahead and spec.resolved_persist_decode != "xcd_local":
+        return (
+            "dispatch offers qk_lookahead only with persist_decode='xcd_local' "
+            f"(the measured configuration), got {spec.persist_decode!r}"
+        )
+    return None
+
+
 @dataclass(frozen=True)
 class _DenseTuningArch:
     """What the shared dense walk needs to know about one arch's dense body.
@@ -95,7 +108,9 @@ class _DenseTuningArch:
     ``block_m`` the tile axis offers, not only the base's, because a count
     such as ``gqa_pair`` is exact for one tile. ``production_crossed`` axes
     get a full one-knob-at-a-time production pass at each of their values
-    instead of being one more single knob.
+    instead of being one more single knob. ``pairing`` refuses a kernel the
+    arch's gate accepts but dispatch does not offer (the measured configuration,
+    not a legality rule).
     """
 
     scope: Mapping[str, Callable[[object], bool]]
@@ -103,6 +118,7 @@ class _DenseTuningArch:
     inert: Callable[[object], Mapping[str, str]]
     num_persistent_over_tiles: bool = False
     production_crossed: Tuple[str, ...] = ()
+    pairing: Optional[Callable[[object], Optional[str]]] = None
 
 
 _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
@@ -172,6 +188,7 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
         },
         policy_knobs=("use_cfvst", "use_exp2_fast", "v_row_pad", "use_v_swizzle"),
         inert=_gfx942_dense_inert_knobs,
+        pairing=_gfx942_dense_pairing,
     ),
 }
 
@@ -499,7 +516,13 @@ class DenseSpace(WavesPerEuSpace):
         return inert
 
     def validate(self, base, kernel):
-        return self.supports(kernel, arch=self.arch)
+        ok, why = self.supports(kernel, arch=self.arch)
+        pairing = _dense_arch(self.arch).pairing
+        if ok and pairing is not None:
+            refusal = pairing(kernel)
+            if refusal is not None:
+                return False, refusal
+        return ok, why
 
     def outer_default(self, base):
         return int(base.waves_per_eu)
