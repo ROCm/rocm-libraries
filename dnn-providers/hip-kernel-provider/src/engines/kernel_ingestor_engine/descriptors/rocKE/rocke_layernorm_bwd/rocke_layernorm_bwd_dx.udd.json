@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "c3f5b6e7-ef30-5b4a-979f-8cb9a6e008b6",
+  "name": "RockeLayernormBwd dx dispatch",
+  "dispatch_symbol": "hipkernel.rocke_layernorm_bwd.dx.dispatch"
+}

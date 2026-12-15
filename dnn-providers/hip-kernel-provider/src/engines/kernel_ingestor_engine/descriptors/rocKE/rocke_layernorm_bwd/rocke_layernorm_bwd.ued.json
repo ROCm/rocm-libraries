@@ -1,0 +1,29 @@
+{
+  "version": "1.1",
+  "id": "7de703ec-0dbf-5310-a2d6-d42ab6714f14",
+  "name": "hipkernel:RockeLayernormBwd",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.rocke_layernorm_bwd.graph_match"
+  },
+  "slots": [
+    {
+      "name": "dx",
+      "metadata": "c2136d79-da5c-5aba-98a6-b422ef0b59fd",
+      "knobs": [
+        "block_threads",
+        "vec",
+        "fast_reduce"
+      ]
+    },
+    {
+      "name": "dwdb",
+      "metadata": "22c291ab-213d-5d44-8b0d-bb01a8a1a23f",
+      "knobs": [
+        "block_threads",
+        "vec",
+        "unroll"
+      ]
+    }
+  ]
+}

@@ -742,6 +742,59 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "for gfx950, so its census is not registered.")
     endif()
 
+    # Census for hipkernel:RockeLayernormFwdTraining, its training-phase twin.
+    hkp_rocke_layernorm_fwd_training_available(_hkp_rocke_layernorm_fwd_training)
+    if(_hkp_rocke_layernorm_fwd_training)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx950
+            SUITES TestRockeLayernormFwdTrainingPacks
+            EXPECTED_CASES
+                LoadsExactlyOnePack
+                LoadsExactlyTheAuthoredKernels
+                LoadsExactly240Kernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheKpackRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:RockeLayernormFwdTraining "
+            "for gfx950, so its census is not registered.")
+    endif()
+
+    # Census for the slotted rocKE-kind engine hipkernel:RockeLayernormBwd (slots dx and dwdb).
+    hkp_rocke_layernorm_bwd_available(_hkp_rocke_layernorm_bwd)
+    if(_hkp_rocke_layernorm_bwd)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx950
+            SUITES TestRockeLayernormBwdPacks
+            EXPECTED_CASES
+                DeclaresTheDxAndDwdbSlotsInLaunchOrder
+                EachSlotLoadsExactlyItsOnePack
+                LoadsExactlyTheAuthoredKernels
+                LoadsExactly120DxAnd240DwdbKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryLaunchDeclaresTheKpackRuntimeSourceKind
+                DxKernelsAreSingleLaunchAndDwdbKernelsCarryTheirTwoLaunches
+                DeclaresTheConfiguredSdkVersion
+                ExposesEachSlotsConfiguredKnobs
+                CarriesNoGraphScopedMatcherAndOneKernelMatcherPerSlot
+                EachSlotHasItsOwnDispatch
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:RockeLayernormBwd "
+            "for gfx950, so its census is not registered.")
+    endif()
+
     # Census for hipkernel:Gfx950ConvFwdAotSeed, the test-only seed catalog the
     # integration root carries. It reads that root's own shard, which this binary
     # otherwise never loads, so it also needs that pack built.

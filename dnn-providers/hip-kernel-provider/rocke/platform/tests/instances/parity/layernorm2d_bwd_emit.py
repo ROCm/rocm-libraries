@@ -21,7 +21,7 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (part, block_size, vec, dtype, fast_reduce, unroll)
+# (part, block_size, vec, dtype, fast_reduce, unroll[, stats_dtype])
 CONFIGS = [
     ("dx", 256, 4, "f16", False, 4),  # 0
     ("dx", 64, 8, "bf16", False, 4),  # 1
@@ -35,15 +35,28 @@ CONFIGS = [
     ("dwdb_reduce", 64, 2, "bf16", False, 4),  # 9
     ("dwdb_reduce", 256, 8, "f16", False, 1),  # 10
     ("dwdb_reduce", 128, 4, "bf16", False, 8),  # 11
+    # --- stats_dtype f32 (saved Mean/Rstd read as f32) ---
+    ("dx", 256, 4, "f16", False, 4, "f32"),  # 12
+    ("dx", 128, 2, "bf16", True, 4, "f32"),  # 13
+    ("dwdb", 64, 8, "bf16", False, 1, "f32"),  # 14
+    ("dwdb", 256, 4, "f16", False, 8, "f32"),  # 15
+    ("dwdb_reduce", 128, 4, "bf16", False, 8, "f32"),  # 16
 ]
 
 
 def _spec(idx: int) -> LayerNorm2DBwdSpec:
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    part, bs, v, dt, fr, u = CONFIGS[idx]
+    part, bs, v, dt, fr, u = CONFIGS[idx][:6]
+    stats_dtype = CONFIGS[idx][6] if len(CONFIGS[idx]) > 6 else "io"
     return LayerNorm2DBwdSpec(
-        part=part, block_size=bs, vec=v, dtype=dt, fast_reduce=fr, unroll=u
+        part=part,
+        block_size=bs,
+        vec=v,
+        dtype=dt,
+        fast_reduce=fr,
+        unroll=u,
+        stats_dtype=stats_dtype,
     )
 
 

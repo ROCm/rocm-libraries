@@ -260,6 +260,15 @@ void registerRockeLayernormFwdInferenceSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetRockeLayernormFwdInferenceModuleCache();
 
+/// @see packs/RockeLayernormFwdTrainingNative.cpp (hipkernel:RockeLayernormFwdTraining)
+void registerRockeLayernormFwdTrainingSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetRockeLayernormFwdTrainingModuleCache();
+
+/// @see packs/RockeLayernormBwdNative.cpp (hipkernel:RockeLayernormBwd, slots dx and dwdb)
+void registerRockeLayernormBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetRockeLayernormBwdModuleCache();
+
 /// A preference between two engines that accept the same graph: when both are in a call's
 /// applicable list, @p preferred is listed ahead of @p other.
 struct EngineOrderRule
