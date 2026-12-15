@@ -1097,7 +1097,6 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_dense_decode.py",
         "library/tests/test_attention_dense_strided_ab_dryrun.py",
-        "library/tests/dispatch/attention/test_additive_bias_layout_cases.py",
     ),
     *_waiting(
         _SOURCE_CHECKOUT,

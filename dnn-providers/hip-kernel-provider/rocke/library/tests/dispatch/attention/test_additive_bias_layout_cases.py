@@ -3,7 +3,9 @@
 """One additive-bias layout case list, run against every rocKE caller of the rule.
 
 ``src/tests/fixtures/additive_bias_layout_cases.json`` (in the hip-kernel-provider
-tree) is the list the hipDNN packs' C++ matchers run too (AdditiveBiasCases.hpp):
+tree; an installed test tree carries a copy under ``hkp_packs/``, see
+``hkp_pack_headers``) is the list the hipDNN packs' C++ matchers run too
+(AdditiveBiasCases.hpp):
 the same bias must be accepted or refused, with the same launch strides, by
 every copy. Each case names a bias's dims and strides and, per addressing, the
 strides the launch gets, ``"layout"`` (malformed) or ``"limit"`` (past the
@@ -22,9 +24,9 @@ binding (``_tuning_additive_bias``). Torch-free: host arrays and fake tensors.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from dispatch.attention import AttentionRequest
 from dispatch.attention.bindings import (
     _rdna_validate_and_collect,
@@ -42,21 +44,33 @@ from kernels.gfx1151.wmma_fmha_decode import (
 )
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 from rocke.tests.host_arrays import HostArray
-from rocke.tests.lanes import SOURCE_TREE, skip_until
 
-_PROVIDER = Path(__file__).resolve().parents[5]
-_CASES = _PROVIDER / "src" / "tests" / "fixtures" / "additive_bias_layout_cases.json"
+from ... import hkp_pack_headers
 
-# rocKE outside the provider's source tree (an installed test tree) has no list to
-# read; in a source checkout a missing list is a failure, so moving it cannot turn
-# these into skips.
-if not (_PROVIDER / "src").is_dir():
-    skip_until(
-        SOURCE_TREE, reason="rocKE is not inside the hip-kernel-provider source tree"
-    )
-assert _CASES.is_file(), f"the shared additive-bias case list moved: {_CASES}"
+# The installed copy first, the provider's own second. A source checkout with no
+# list means it moved, which is a failure, so moving it cannot turn these into
+# skips; a tree with neither skips them unless --rocke-require-hkp-pack-headers
+# (given whenever the copy was installed) turns that into a failure below.
+_CASES = hkp_pack_headers.find_additive_bias_cases()
+assert (
+    _CASES is not None or not hkp_pack_headers.source_checkout_present()
+), "the shared additive-bias case list moved from src/tests/fixtures/"
+_needs_cases = pytest.mark.skipif(
+    _CASES is None,
+    reason="the additive-bias case list is neither installed nor in a checkout",
+)
 
-_DOC = json.loads(_CASES.read_text())
+# Without the list the tests below skip, and nothing here reads this stand-in.
+_DOC = (
+    json.loads(_CASES.read_text())
+    if _CASES is not None
+    else {
+        "problem": dict.fromkeys(
+            ("batch", "num_query_heads", "seqlen_q", "seqlen_kv"), 1
+        ),
+        "cases": [],
+    }
+)
 _PROBLEM = _DOC["problem"]
 _BATCH, _HEADS, _SQ, _SKV = (
     _PROBLEM["batch"],
@@ -111,6 +125,15 @@ def _run_every_case(addressings, run):
     assert not disagreements, "\n".join(disagreements)
 
 
+def test_the_case_list_is_present_when_required(request):
+    """The installed CTest entry asks for the copy it installed; without it the tests
+    below would skip and the lane still pass."""
+    if not request.config.getoption("--rocke-require-hkp-pack-headers"):
+        pytest.skip("--rocke-require-hkp-pack-headers not given")
+    assert _CASES is not None, "the additive-bias case list is not installed"
+
+
+@_needs_cases
 def test_the_list_holds_the_boundaries_it_claims():
     """A truncated list, or one gone stale against the limits, must not pass: the case
     that reaches exactly the last admitted element is accepted and the next is not,
@@ -135,6 +158,7 @@ def test_the_list_holds_the_boundaries_it_claims():
         assert kind == "limit", addressing
 
 
+@_needs_cases
 def test_the_shared_rule_reads_every_case():
     def run(case, addressing):
         return _outcome(
@@ -152,6 +176,7 @@ def test_the_shared_rule_reads_every_case():
     _run_every_case(_ADDRESSINGS, run)
 
 
+@_needs_cases
 def test_the_dense_runners_host_check_reads_every_case():
     """The dense runners (gfx942 and gfx950) address the bias in 32-bit elements."""
     spec = SimpleNamespace(
@@ -205,6 +230,7 @@ def _rdna_spec(kind, bias):
     )
 
 
+@_needs_cases
 def test_the_gfx1151_binding_reads_every_case():
     """The RDNA kernels scale the 32-bit element offset into a 32-bit byte offset, so an
     fp32 bias is bounded as ``bytes4`` and a bias in the (fp16) query dtype as
@@ -253,6 +279,7 @@ def test_the_gfx1151_binding_reads_every_case():
             _run_every_case((addressing,), run)
 
 
+@_needs_cases
 def test_the_unified_tuning_binding_reads_every_case():
     """The unified kernels index the bias in 32-bit elements. The binding's own check
     is the shared rule; the runner's validation (device, storage, the row pitch) then
