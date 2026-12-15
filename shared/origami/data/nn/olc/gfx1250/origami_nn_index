@@ -1,0 +1,10 @@
+# origami_nn_index: <logic_stem>  <backend>  <weights_manifest>
+# backend: olc (Origami Learned Correction, re-rank of the analytical top candidates)
+# weights_manifest: ORIOLC *.orr. gfx1250 has two trained models: bf16, trained on the BF16 TN (BBS_TN) library only,
+# and fp8, trained on the F8BS TN library (scalar A/B scales) only. Both were trained on the tuned TN libraries of
+# ROCm/rocm-libraries#17550 (BBS) and #17432 (F8BS).
+# Experimental: origami_olc_gfx1250_fp16.orr holds the same trees for the FP16 TN (HHS_TN) rows; nothing was trained
+# on FP16.
+TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_bf16.orr
+TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_fp16.orr
+TensileLibrary_F8F8_BF8_HA_Bias_SAB_SAV_UA_Type_F8B_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_fp8.orr

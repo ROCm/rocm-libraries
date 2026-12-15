@@ -18,7 +18,7 @@ name = "rocm-origami"
 dynamic = ["version", "dependencies", "optional-dependencies"]
 description = "Analytical GEMM Solution Selection"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
     {name = "Advanced Micro Devices, Inc."}
@@ -54,6 +54,11 @@ wheel.exclude = [
     "**/*.pyc",
     "**/liborigami.so*",
 ]
+
+# Nanobind's Stable ABI starts at 3.12. Python 3.11 uses its own ABI wheel.
+[[tool.scikit-build.overrides]]
+if.python-version = "<3.12"
+wheel.py-api = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

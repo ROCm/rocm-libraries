@@ -473,6 +473,8 @@ M-outer default for dgrad, and matches the fp32 reference for wgrad.
 
 - `pipeline="basic"`: now uses a bounded runtime `scf.for` K-loop (load → sync → MFMA → sync per tile), identical to the `"mem"` path. No K-trip-count limit. dgrad has no `basic` branch.
 - `prefetch_global_regs` (wgrad and forward, MFMA only; one loop, `emit_prefetch_global_regs_kloop` in Python and `rocke_conv_emit_kloop_prefetch_global_regs` in C++) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K). On the forward kernel (`ImplicitGemmConvSpec.prefetch_global_regs`) it is rejected with `async_dma`, `unroll_k`, the `wavelet` pipeline, an A load override and on WMMA, under the same 32-loads limit, and is admitted with split-K, `group_merge`, either epilogue and any `lds_k_pad`; on gfx950 (fp16 / bf16) the AOT grid builds it next to the plain loop of the 8/8/8 cshuffle `mem`/`compv3`/`compv4` kernels on the `CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover.
+- Forward patch embedding (`ImplicitGemmConvSpec.patch`, tag `patch`; `is_fwd_patch_problem`: ungrouped 2-D, no padding or dilation, `X == 1`, `sH >= Y` after the width fold) drops the bounds test and reads a filter row as `C` contiguous elements; `dtl` (gfx950, patch only, `mem`) is its two-stage 16-byte DRAM-to-LDS DMA K loop. `lds_k_pad=16` (tag `kp16`) is the wider K-row pad for `tile_k = 64`. Backward data has the same `patch` / `dtl` (K-outer patch GEMM) plus split-K with the cshuffle epilogue, and `prefetch_global_regs` on the `uniform_k_decode` loop (which also peels a ragged single-tap tail, e.g. 1x1); details in `README_conv_implicit_gemm_dgrad.md`. gfx950 fp16 / bf16 AOT covers: `CACHE_FWD_PATCH_*`, `CACHE_FWD_WIDE_LDS_K_PAD_*`, `CACHE_DGRAD_VARIANT_*`, `CACHE_DGRAD_PATCH_*`.
+- `rocke_implicit_gemm_conv_spec_t` and `rocke_dgrad_conv_spec_t` gained `dtl` at their end; earlier field offsets are unchanged. The binary ABI number and its history are in `rocke/abi.h`.
 - The packed 16-bit split-K atomic (wgrad, cshuffle epilogue) stores `vector_size_c` elements per thread from the LDS-staged tile, one `<2 x dtype>` atomic per pair. On gfx950 the AOT grid builds these kernels at `vector_size_c` = 2 (`CACHE_WGRAD_ATOMIC_VEC_C`): one pair per lane, so a wave's atomics cover consecutive dwords of a dW row instead of a 16-byte run per lane. Other arches keep dW at the X width.
 - dgrad split-K (`split_k` > 1, MFMA; the degree is baked, tag `sk<N>`, grid z = `split_k`) with the cshuffle epilogue stages the tile in LDS as the plain cshuffle store does and atomic-adds it into dX through the tilde address function (`CShuffleEpilogue.atomic_store(addr_fn=...)`; C++ `rocke_cshuffle_epilogue_atomic_store_addr`): scalar f32 atomics for an fp32 dX, one `<2 x dtype>` atomic per pair for fp16 / bf16, so the store width the epilogue picks must be even (`_dgrad_split_k_cshuffle_store_vec`, refused by the validator otherwise). The default epilogue keeps the per-fragment atomic epilogue. dX must be zeroed before every launch. On gfx950 the AOT grid builds one split-K copy, at dX width 2, of each 8/8 cshuffle tilde kernel on the `CACHE_DGRAD_SPLIT_K_GEOMETRIES` cover (nine `mem` kernels up to 64 x 128 tiles at degree 8 or 16, `_dgrad_split_ks`), for the small-M, deep-K problems a single K pass leaves most CUs idle on; `benchmark_implicit_gemm_conv --run-from-cache` zeroes dX before each launch of one. They are cache-served only: the packaged backward-data catalog does not include them.
 - `async_dma` is a swept axis on the wgrad sweep driver, not a run-level flag. Unlike `lds_k_outer` it is not deducible from `(arch, spec)`: it removes the register staging of the tile, but it also forces the K-outer row pad to 0 and coarsens the load-width ladder to the widths the intrinsic accepts, and both terms are functions of tile width and channel run, which are themselves sweep axes.
@@ -818,6 +820,7 @@ class DirectDepthwiseSpatialSpec:
     name: str = "direct_depthwise_spatial"
     block_waves: int = 1
     wave_size: int = 64
+    dot2: bool = False      # 16-bit fdot2 tap pairs (gfx950 only; tag _dot2)
 ```
 
 Thread layout within each wavefront:
@@ -837,6 +840,7 @@ Constraints (`is_valid_depthwise_spatial_spec`):
 - `cpg == kpg == 1`
 - `groups <= wave_size`
 - `n_w_per_wave > 0` (i.e. `groups < wave_size`)
+- `dot2=True`: 16-bit storage (`fp16`/`bf16`) and `arch in DW_DGRAD_WIN_DOT2_ARCHES` (`gfx950`)
 
 Grid: `(ceil(Wo / block_w), 1, N)` — no channel tile (all channels handled
 within one wavefront via the spatial thread mapping).
@@ -845,7 +849,8 @@ Streams the input rows through the same runtime `scf_for_iter` as
 `DirectDepthwiseSpec`, but accumulates over a single output W position
 (no `block_w` outer loop). `stride >= 1` supported via `D[N, Ho, Wo, total_k]`.
 
-Parity gate: configs 10 (stride=1, groups=3) and 11 (stride=2, groups=3) in
+Parity gate: configs 10 (stride=1, groups=3), 11 (stride=2, groups=3), and
+371-376 (`dot2` builds and rejections) in
 `library/tests/parity/conv_direct_grouped_emit.{c,py}`.
 
 ### Depthwise Tiled Kernel (`DirectDepthwiseTiledSpec`)
@@ -1111,6 +1116,8 @@ class DirectDepthwiseDgradStreamSpec:
     block_waves: int = 1
     wave_size: int = 64
     cpl: int = 1            # channels per lane: 1, 2, 4 or 8
+    prune_zero_slots: bool = False      # carry only statically non-zero slots (cpl == 1; tag _pzs)
+    waves_per_eu: Optional[int] = None  # occupancy target 1..8 -> amdgpu-waves-per-eu="N,N" (also caps max occupancy; tag _we<N>)
 ```
 
 dY rows stream through a runtime loop, `KH` rows per iteration with a few rows
@@ -1136,9 +1143,9 @@ Grid: `(ceil(W / block_w), ceil(groups / block_ch), N)` with
 
 Parity gate: configs 179-185 in
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (scalar and `cpl` 2 / 4
-/ 8, fp16 and bf16, stride 1 and 2, wave32 and wave64), and 194-196 and
-199-200 are specs both engines reject (`groups % cpl != 0`, `cpl = 3`, the
-accumulator bound, a per-axis padding, `pad_w = -3`). The kernel offsets
+/ 8, fp16 and bf16, stride 1 and 2, wave32 and wave64), 194-196 and 199-200
+(rejections), and 377-387 (`prune_zero_slots` / `waves_per_eu` across
+`gfx950`, `gfx942`, `gfx1250`, `fp32`, `cpl=2`, and rejections). The kernel offsets
 columns by `PAD`, so it refuses a problem whose `PAD_W != PAD`.
 
 ## Direct Non-grouped Convolution
