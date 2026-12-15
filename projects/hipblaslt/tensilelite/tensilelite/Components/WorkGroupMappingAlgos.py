@@ -153,6 +153,8 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
     if (mxopt.enabled(kernel, "specialized-prologue")
             and mxopt.specialized_prologue.specialized_prologue_mt16_gate(kernel)):
         module.add(mxopt.specialized_prologue.specialized_prologue_mt16_map(writer, kernel))
+    if mxopt.enabled(kernel, 'prologue-trim') and mxopt.prologue_trim.prologue_trim_n2048_gate(kernel):
+        mxopt.prologue_trim.prologue_trim_n2048_xcc(writer,module,tmpSgprNumWorkGroups)
     module.addComment1("remap workgroup to XCCs")
 
     sgprWGM = "WGM"

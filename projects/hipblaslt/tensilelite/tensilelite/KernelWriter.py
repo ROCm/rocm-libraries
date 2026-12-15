@@ -5720,12 +5720,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     #
 
     if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
-      module.add(globalReadDTLInitCommonSgpr(self, kernel))
+      if mxopt.enabled(kernel,'prologue-trim') and mxopt.prologue_trim.prologue_trim_n2048_gate(kernel):
+        module.add(mxopt.prologue_trim.prologue_trim_n2048_generic_setup(
+            self,globalReadDTLInitCommonSgpr(self,kernel)))
+      else:
+        module.add(globalReadDTLInitCommonSgpr(self, kernel))
       mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
 
     if mxsatileInfo != None and mxsbtileInfo != None:
       if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
-        module.add(globalReadScaleSwizzledDTLInitCommonSgpr(self, kernel))
+        if mxopt.enabled(kernel,'prologue-trim') and mxopt.prologue_trim.prologue_trim_n2048_gate(kernel):
+          module.add(mxopt.prologue_trim.prologue_trim_n2048_generic_setup(
+              self,globalReadScaleSwizzledDTLInitCommonSgpr(self,kernel)))
+        else:
+          module.add(globalReadScaleSwizzledDTLInitCommonSgpr(self, kernel))
         mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
 
     # TODOBS: globalWriteWorkGroupInit can be emitted here or later on, check..
@@ -5816,6 +5824,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     _deferLra = (isMxf4SubtilePath(kernel)
                  and kernel["PrefetchGlobalRead"] >= 1
                  and not hasTDM)
+    if mxopt.enabled(kernel, "prologue-trim") and (mxopt.prologue_trim.prologue_trim_splitk128_defer_addresses(kernel) or mxopt.prologue_trim.prologue_trim_n2048_gate(kernel)):
+      _deferLra = True
     self._deferredPreloopLraModules = None
     _lraModule     = lraTileAssignment(self, kernel)
     _lraSwapModule = localReadDTLInitCommonSwapVgpr(self, kernel)
@@ -5824,7 +5834,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(_lraSwapModule)
 
     if not hasTDM:
-      module.add(graTileAssignmentScaleSwizzled(self, kernel))
+      if mxopt.enabled(kernel,'prologue-trim') and mxopt.prologue_trim.prologue_trim_n2048_gate(kernel):
+        module.add(mxopt.prologue_trim.prologue_trim_n2048_generic_setup(
+            self,graTileAssignmentScaleSwizzled(self,kernel)))
+      else:
+        module.add(graTileAssignmentScaleSwizzled(self, kernel))
       mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module)
     _lraScaleModule = lraTileAssignmentScaleSwizzled(self, kernel)
     if _deferLra:

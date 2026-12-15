@@ -560,7 +560,10 @@ class StreamK(TileProcessingStrategy):
     def tileIndexToWorkGroup(self, writer, kernel, sTmp):
         if isStreamKSpatialCluster(kernel):
             return ClusterTileMapping.materialize(writer, kernel, sTmp, peer="StreamKClusterPeer")
-        return super().tileIndexToWorkGroup(writer, kernel, sTmp)
+        regular = super().tileIndexToWorkGroup(writer, kernel, sTmp)
+        if mxopt.enabled(kernel, "prologue-trim") and mxopt.prologue_trim.prologue_trim_splitk128_gate(kernel):
+            return mxopt.prologue_trim.prologue_trim_splitk128_map(writer, sTmp, regular)
+        return regular
 
     def skipPhantomTileStore(self, writer, kernel):
         if isStreamKSpatialCluster(kernel):
@@ -3709,6 +3712,8 @@ class StreamKTwoTileDPFirst(StreamK):
         # Two-tile SK (DP first)
         # Do DP tiles before SK
         skInitDone = Label("SK_InitDone", "")
+        if mxopt.enabled(kernel, 'prologue-trim') and mxopt.prologue_trim.prologue_trim_n2048_gate(kernel):
+            module.add(mxopt.prologue_trim.prologue_trim_n2048_partition(writer, kernel))
 
         # Choose reduction strategy
         # If synchronizer buffer exists, then do single-kernel stream-k fixup step with tree reduction

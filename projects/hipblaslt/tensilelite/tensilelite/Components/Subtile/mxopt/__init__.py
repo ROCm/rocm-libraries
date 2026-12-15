@@ -26,7 +26,7 @@ _VARIANTS = {
     'AIHPBLAS-5999-compact-scales': {'', 'n512', 'mt128', 'n2048', 'mt16', 'n32splitk', 'n128'},
     'decoupled-weight-waits': {'n2048', 'mt128'},
     'ring-barrier-removal': {'n512', 'n2048'},
-    'prologue-trim': {'n32', 'n2048', 'splitk128', 'mt16', 'n512', 'mt128'},
+    'prologue-trim': {'n32', 'n2048', 'splitk128', 'n512', 'mt128'},
     'early-weight-loads': {'n512', 'n2048', 'splitk128'},
     'scale-preload': {'', 'n32', 'n2048', 'splitk128', 'n512', 'mt128'},
     'activation-lookahead': {'', 'n512', 'mt128', 'n2048'},

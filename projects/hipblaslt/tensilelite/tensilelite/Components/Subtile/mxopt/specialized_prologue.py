@@ -998,10 +998,13 @@ def specialized_prologue_n2048_load_srd(writer,kernel,module,tensor):
         flag=writer.sgprs['MxoptN2048SrdReady']
         writer._mxoptN2048SrdReady=flag
         module.add(SMovB32(dst=sgpr(flag),src=0))
+        setup_ready=(mxopt.prologue_trim.prologue_trim_n2048_cached_guard(writer,kernel,module)
+        if mxopt.enabled(kernel,'prologue-trim') else None)
         for register,value in [('ArgType',0),('SizeI',1152),('SizeJ',2048),('SizeK',1),('SizeL',5120),
                 ('StrideA0I',5120),('StrideB1J',5120),('WorkGroup2',0),('StreamKLocalStart',0),('StreamKLocalEnd',20)]:
             module.add(SCmpEQU32(src0=sgpr(register),src1=value))
             module.add(SCBranchSCC0(labelName=fallback.getLabelName()))
+        if setup_ready is not None:module.add(setup_ready)
         module.add(SMovB32(dst=sgpr(flag),src=1))
     else:
         module.add(SCmpEQU32(src0=sgpr(writer._mxoptN2048SrdReady),src1=1))
