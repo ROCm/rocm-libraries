@@ -24,8 +24,8 @@
 #include "rocke/helper_rocke.helpers.reduction.h"
 #include "rocke/ir_internal.h"
 
-const int ROCKE_GFX950_KDA_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_KDA_CHUNK_SIZES_N] = {16, 32};
-const char* const ROCKE_GFX950_KDA_KDA_DTYPES[ROCKE_GFX950_KDA_KDA_DTYPES_N] = {"bf16"};
+const int ROCKE_GFX950_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_CHUNK_SIZES_N] = {16, 32};
+const char* const ROCKE_GFX950_KDA_DTYPES[ROCKE_GFX950_KDA_DTYPES_N] = {"bf16"};
 
 #ifndef ROCKE_GFX950_KDA_IV_DEFINED
 #define ROCKE_GFX950_KDA_IV_DEFINED
@@ -5295,9 +5295,9 @@ rocke_kernel_def_t* rocke_build_gfx950_kda_chunk_fused_new(
     });
 }
 
-bool rocke_gfx950_kda_kda_chunk_fused_grid(const rocke_gfx950_kda_chunk_fused_spec_t* spec,
-                                           int bh,
-                                           int* out)
+bool rocke_gfx950_kda_chunk_fused_grid(const rocke_gfx950_kda_chunk_fused_spec_t* spec,
+                                       int bh,
+                                       int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)
@@ -5339,9 +5339,9 @@ rocke_kernel_def_t* rocke_build_gfx950_kda_chunk_scan_new(
     });
 }
 
-bool rocke_gfx950_kda_kda_chunk_scan_grid(const rocke_gfx950_kda_chunk_scan_spec_t* spec,
-                                          int bh,
-                                          int* out)
+bool rocke_gfx950_kda_chunk_scan_grid(const rocke_gfx950_kda_chunk_scan_spec_t* spec,
+                                      int bh,
+                                      int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)
@@ -5358,9 +5358,9 @@ bool rocke_gfx950_kda_kda_chunk_scan_grid(const rocke_gfx950_kda_chunk_scan_spec
     });
 }
 
-bool rocke_gfx950_kda_kda_chunk_prep_grid(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
-                                          int num_tiles,
-                                          int* out)
+bool rocke_gfx950_kda_chunk_prep_grid(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
+                                      int num_tiles,
+                                      int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)

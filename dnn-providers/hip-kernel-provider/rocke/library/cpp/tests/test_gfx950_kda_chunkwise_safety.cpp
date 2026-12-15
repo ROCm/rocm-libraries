@@ -108,9 +108,9 @@ bool test_null_and_nothrow_boundaries()
     ok &= check(rocke_gfx950_kda_chunk_fused_spec_lds_bytes(nullptr, reason, sizeof(reason)) == -1,
                 "fused lds_bytes null");
     ok &= check(rocke_gfx950_kda_chunk_scan_spec_lds_bytes(nullptr) == -1, "scan lds_bytes null");
-    ok &= check(!rocke_gfx950_kda_kda_chunk_prep_grid(&prep, 4, nullptr), "prep grid null out");
-    ok &= check(!rocke_gfx950_kda_kda_chunk_fused_grid(&fused, 4, nullptr), "fused grid null out");
-    ok &= check(!rocke_gfx950_kda_kda_chunk_scan_grid(&scan, 4, nullptr), "scan grid null out");
+    ok &= check(!rocke_gfx950_kda_chunk_prep_grid(&prep, 4, nullptr), "prep grid null out");
+    ok &= check(!rocke_gfx950_kda_chunk_fused_grid(&fused, 4, nullptr), "fused grid null out");
+    ok &= check(!rocke_gfx950_kda_chunk_scan_grid(&scan, 4, nullptr), "scan grid null out");
 
     char name_buf[64] = {};
     auto null_str_prep = prep;
@@ -235,11 +235,11 @@ bool test_integer_overflow_rejections()
     auto scan_ovf_grid = rocke_gfx950_kda_chunk_scan_spec_default();
     scan_ovf_grid.value_splits = 8;
     int grid_sentinel[3] = {11, 22, 33};
-    ok &= check(!rocke_gfx950_kda_kda_chunk_scan_grid(&scan_ovf_grid, INT_MAX, grid_sentinel),
+    ok &= check(!rocke_gfx950_kda_chunk_scan_grid(&scan_ovf_grid, INT_MAX, grid_sentinel),
                 "scan grid bh=INT_MAX value_splits=8 rejected");
     ok &= check(grid_sentinel[0] == 11 && grid_sentinel[1] == 22 && grid_sentinel[2] == 33,
                 "scan grid overflow leaves out[] untouched");
-    ok &= check(!rocke_gfx950_kda_kda_chunk_scan_grid(&scan_ovf_grid, INT_MIN, grid_sentinel),
+    ok &= check(!rocke_gfx950_kda_chunk_scan_grid(&scan_ovf_grid, INT_MIN, grid_sentinel),
                 "scan grid bh=INT_MIN value_splits=8 rejected");
     ok &= check(grid_sentinel[0] == 11 && grid_sentinel[1] == 22 && grid_sentinel[2] == 33,
                 "scan grid negative overflow leaves out[] untouched");
@@ -325,15 +325,15 @@ bool test_valid_smoke_and_host_helpers()
                 "scan valid kernel_name");
 
     int grid[3] = {};
-    ok &= check(rocke_gfx950_kda_kda_chunk_prep_grid(&prep, 7, grid) && grid[0] == 7 && grid[1] == 1
+    ok &= check(rocke_gfx950_kda_chunk_prep_grid(&prep, 7, grid) && grid[0] == 7 && grid[1] == 1
                     && grid[2] == 1,
                 "prep valid grid");
-    ok &= check(rocke_gfx950_kda_kda_chunk_fused_grid(&fused, 5, grid) && grid[0] == 5
-                    && grid[1] == 1 && grid[2] == 1,
+    ok &= check(rocke_gfx950_kda_chunk_fused_grid(&fused, 5, grid) && grid[0] == 5 && grid[1] == 1
+                    && grid[2] == 1,
                 "fused valid grid");
     scan.value_splits = 4;
-    ok &= check(rocke_gfx950_kda_kda_chunk_scan_grid(&scan, 3, grid) && grid[0] == 12
-                    && grid[1] == 1 && grid[2] == 1,
+    ok &= check(rocke_gfx950_kda_chunk_scan_grid(&scan, 3, grid) && grid[0] == 12 && grid[1] == 1
+                    && grid[2] == 1,
                 "scan valid grid with value_splits=4");
     scan.value_splits = 1;
 

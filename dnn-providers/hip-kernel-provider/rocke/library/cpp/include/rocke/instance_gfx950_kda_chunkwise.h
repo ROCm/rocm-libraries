@@ -26,11 +26,11 @@ extern "C" {
 #endif
 #define ROCKE_GFX950_KDA_EXP2_CLAMP 126.0
 
-#define ROCKE_GFX950_KDA_KDA_CHUNK_SIZES_N 2
-extern const int ROCKE_GFX950_KDA_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_KDA_CHUNK_SIZES_N];
+#define ROCKE_GFX950_KDA_CHUNK_SIZES_N 2
+extern const int ROCKE_GFX950_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_CHUNK_SIZES_N];
 
-#define ROCKE_GFX950_KDA_KDA_DTYPES_N 1
-extern const char* const ROCKE_GFX950_KDA_KDA_DTYPES[ROCKE_GFX950_KDA_KDA_DTYPES_N];
+#define ROCKE_GFX950_KDA_DTYPES_N 1
+extern const char* const ROCKE_GFX950_KDA_DTYPES[ROCKE_GFX950_KDA_DTYPES_N];
 
 #define ROCKE_GFX950_KDA_LOG2E 1.4426950408889634
 
@@ -214,19 +214,19 @@ bool rocke_gfx950_kda_is_valid_spec(const rocke_gfx950_kda_chunk_prep_spec_t* sp
                                     size_t reason_cap);
 
 /* py: kda_chunk_fused_grid. One workgroup per (batch, head). */
-bool rocke_gfx950_kda_kda_chunk_fused_grid(const rocke_gfx950_kda_chunk_fused_spec_t* spec,
-                                           int bh,
-                                           int* out);
+bool rocke_gfx950_kda_chunk_fused_grid(const rocke_gfx950_kda_chunk_fused_spec_t* spec,
+                                       int bh,
+                                       int* out);
 
 /* py: kda_chunk_prep_grid. One workgroup per chunk. ``num_tiles = BH * NC``. */
-bool rocke_gfx950_kda_kda_chunk_prep_grid(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
-                                          int num_tiles,
-                                          int* out);
+bool rocke_gfx950_kda_chunk_prep_grid(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
+                                      int num_tiles,
+                                      int* out);
 
 /* py: kda_chunk_scan_grid. One workgroup per (batch, head), times ``value_splits`` v bands. */
-bool rocke_gfx950_kda_kda_chunk_scan_grid(const rocke_gfx950_kda_chunk_scan_spec_t* spec,
-                                          int bh,
-                                          int* out);
+bool rocke_gfx950_kda_chunk_scan_grid(const rocke_gfx950_kda_chunk_scan_spec_t* spec,
+                                      int bh,
+                                      int* out);
 #ifdef __cplusplus
 }
 #endif
