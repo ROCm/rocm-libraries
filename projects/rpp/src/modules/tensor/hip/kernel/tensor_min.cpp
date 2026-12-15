@@ -30,7 +30,7 @@ RppStatus hip_exec_tensor_min(T* srcPtr, RpptDescPtr srcDescPtr, T* minArr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle) {
     return rpp::reduce_hip(srcPtr, srcDescPtr, minArr, roiTensorPtrSrc, roiType, handle,
-                           rpp::SameReduce<rpp::MinReduce<T>>{});
+                           rpp::SameOp<rpp::MinReduce<T>>{});
 }
 
 template RppStatus hip_exec_tensor_min(Rpp8u*, RpptDescPtr, Rpp8u*, RpptROIPtr, RpptRoiType,

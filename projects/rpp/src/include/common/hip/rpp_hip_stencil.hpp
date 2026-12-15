@@ -314,15 +314,6 @@ __global__ void stencil_window_hip_kernel(const T* __restrict__ src, HipPlaneSte
     store_stencil_pixels<C>(dst + z * d.n + y * d.h + x * d.w, d, size.x - x, w);
 }
 
-// A params functor giving every image the same op.
-template <typename Op>
-struct SameOpHip {
-    Op op;
-    __host__ __device__ Op operator()(int) const {
-        return op;
-    }
-};
-
 // Applies makeOp(b), a KxK op, over the ROI of every image b, reading neighbours clamped to the
 // ROI. The result is written at the dst origin; src and dst layouts may differ. Window ops take k
 // in 3/5/7/9.

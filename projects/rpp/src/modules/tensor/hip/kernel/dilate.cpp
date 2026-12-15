@@ -32,7 +32,7 @@ RppStatus hip_exec_dilate_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                  rpp::Handle& handle) {
     const int k = static_cast<int>(kernelSize);
     return rpp::stencil_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType,
-                            handle, rpp::SameOpHip<rpp::ExtremumOp<true>>{{k}});
+                            handle, rpp::SameOp<rpp::ExtremumOp<true>>{{k}});
 }
 
 template RppStatus hip_exec_dilate_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32u,

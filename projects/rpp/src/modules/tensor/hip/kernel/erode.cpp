@@ -32,7 +32,7 @@ RppStatus hip_exec_erode_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 rpp::Handle& handle) {
     const int k = static_cast<int>(kernelSize);
     return rpp::stencil_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType,
-                            handle, rpp::SameOpHip<rpp::ExtremumOp<false>>{{k}});
+                            handle, rpp::SameOp<rpp::ExtremumOp<false>>{{k}});
 }
 
 template RppStatus hip_exec_erode_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32u,

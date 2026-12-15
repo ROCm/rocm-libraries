@@ -29,7 +29,7 @@ template <typename T>
 RppStatus tensor_max_host(T* srcPtr, RpptDescPtr srcDescPtr, T* maxArr, RpptROIPtr roiTensorPtrSrc,
                           RpptRoiType roiType, rpp::Handle& handle) {
     return rpp::reduce_host(srcPtr, srcDescPtr, maxArr, roiTensorPtrSrc, roiType, handle,
-                            rpp::SameReduce<rpp::MaxReduce<T>>{});
+                            rpp::SameOp<rpp::MaxReduce<T>>{});
 }
 
 template RppStatus tensor_max_host(Rpp8u*, RpptDescPtr, Rpp8u*, RpptROIPtr, RpptRoiType,

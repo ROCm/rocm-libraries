@@ -29,7 +29,7 @@ template <typename T, typename Out>
 RppStatus tensor_sum_host(T* srcPtr, RpptDescPtr srcDescPtr, Out* tensorSumArr,
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle) {
     return rpp::reduce_host(srcPtr, srcDescPtr, tensorSumArr, roiTensorPtrSrc, roiType, handle,
-                            rpp::SameReduce<rpp::SumReduce<Out>>{});
+                            rpp::SameOp<rpp::SumReduce<Out>>{});
 }
 
 template RppStatus tensor_sum_host(Rpp8u*, RpptDescPtr, Rpp64u*, RpptROIPtr, RpptRoiType,

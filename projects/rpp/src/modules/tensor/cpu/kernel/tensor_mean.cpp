@@ -29,7 +29,7 @@ template <typename T>
 RppStatus tensor_mean_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle) {
     return rpp::reduce_host(srcPtr, srcDescPtr, tensorMeanArr, roiTensorPtrSrc, roiType, handle,
-                            rpp::SameReduce<rpp::MeanReduce>{});
+                            rpp::SameOp<rpp::MeanReduce>{});
 }
 
 template RppStatus tensor_mean_host(Rpp8u*, RpptDescPtr, Rpp32f*, RpptROIPtr, RpptRoiType,

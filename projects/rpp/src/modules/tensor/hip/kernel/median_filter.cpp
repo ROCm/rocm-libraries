@@ -32,7 +32,7 @@ RppStatus hip_exec_median_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* ds
                                         rpp::Handle& handle) {
     const int k = static_cast<int>(kernelSize);
     return rpp::stencil_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType,
-                            handle, rpp::SameOpHip<rpp::MedianOp>{{k}});
+                            handle, rpp::SameOp<rpp::MedianOp>{{k}});
 }
 
 template RppStatus hip_exec_median_filter_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32u,

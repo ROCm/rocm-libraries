@@ -30,7 +30,7 @@ RppStatus hip_exec_tensor_max(T* srcPtr, RpptDescPtr srcDescPtr, T* maxArr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle) {
     return rpp::reduce_hip(srcPtr, srcDescPtr, maxArr, roiTensorPtrSrc, roiType, handle,
-                           rpp::SameReduce<rpp::MaxReduce<T>>{});
+                           rpp::SameOp<rpp::MaxReduce<T>>{});
 }
 
 template RppStatus hip_exec_tensor_max(Rpp8u*, RpptDescPtr, Rpp8u*, RpptROIPtr, RpptRoiType,

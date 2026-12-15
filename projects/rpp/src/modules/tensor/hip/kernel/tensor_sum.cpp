@@ -30,7 +30,7 @@ RppStatus hip_exec_tensor_sum(T* srcPtr, RpptDescPtr srcDescPtr, Out* tensorSumA
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle) {
     return rpp::reduce_hip(srcPtr, srcDescPtr, tensorSumArr, roiTensorPtrSrc, roiType, handle,
-                           rpp::SameReduce<rpp::SumReduce<Out>>{});
+                           rpp::SameOp<rpp::SumReduce<Out>>{});
 }
 
 template RppStatus hip_exec_tensor_sum(Rpp8u*, RpptDescPtr, Rpp64u*, RpptROIPtr, RpptRoiType,

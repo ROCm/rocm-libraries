@@ -120,7 +120,8 @@ RppStatus reduce_host_channels(T* src, RpptDescPtr srcDesc, Out* dst, RpptROIPtr
             for (double& a : acc) a = reduce_identity<kC>();
             for (const auto& row : rows)
                 for (int j = 0; j < CK; j++) acc[j] = reduce_combine<kC>(acc[j], row[j]);
-            op.finish(acc, C, static_cast<double>(width) * height, dst + b * (C == 3 ? 4 : 1));
+            op.template finish<C>(acc, static_cast<double>(width) * height,
+                                  dst + b * reduce_results_per_image(C));
         });
 }
 

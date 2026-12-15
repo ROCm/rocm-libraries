@@ -30,7 +30,7 @@ RppStatus hip_exec_tensor_mean(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensor
                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                rpp::Handle& handle) {
     return rpp::reduce_hip(srcPtr, srcDescPtr, tensorMeanArr, roiTensorPtrSrc, roiType, handle,
-                           rpp::SameReduce<rpp::MeanReduce>{});
+                           rpp::SameOp<rpp::MeanReduce>{});
 }
 
 template RppStatus hip_exec_tensor_mean(Rpp8u*, RpptDescPtr, Rpp32f*, RpptROIPtr, RpptRoiType,

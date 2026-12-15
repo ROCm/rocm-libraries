@@ -65,6 +65,15 @@ RPP_HOST_DEVICE inline float wexp(float x) {
     return expf(x);
 }
 
+// A params functor giving every image the same op.
+template <typename Op>
+struct SameOp {
+    Op op;
+    RPP_HOST_DEVICE Op operator()(int) const {
+        return op;
+    }
+};
+
 // Lane helpers for code generic over V; vector types specialize this.
 template <typename V>
 struct Lanes;

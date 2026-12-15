@@ -122,7 +122,8 @@ __global__ void __launch_bounds__(kReduceThreads)
     if (tid == 0) {
         for (int j = 0; j < CK; j++) acc[j] = s[j][0];
         const int2 size = roi_size(roi, b, roiType);
-        makeOp(b).finish(acc, C, static_cast<double>(size.x) * size.y, dst + b * (C == 3 ? 4 : 1));
+        makeOp(b).template finish<C>(acc, static_cast<double>(size.x) * size.y,
+                                     dst + b * reduce_results_per_image(C));
     }
 }
 
