@@ -60,7 +60,8 @@ The separate gradient suite runs the dgrad and wgrad cases in
 grouped/strided/dilated geometry and odd channels. gfx950 dgrad uses production
 implicit-GEMM selection except for its K=33 cases, which, like all gfx942 dgrad
 cases, are explicitly configured. All wgrad cases are explicit
-configurations: gfx950 now registers a wgrad instance list, but these cases pin
+configurations: gfx950 registers a wgrad instance list
+(`_INSTANCE_LISTS[("gfx950", "wgrad")]`, `gfx950_wgrad.json`), but these cases pin
 their kernels rather than take the dispatcher's pick, so they keep covering
 atomic split-K, two-stage workspace reduction, and gfx950 merged groups whatever
 that list selects. Each execution

@@ -174,7 +174,7 @@
       "Linux gfx94X CI test jobs (Test hipkernelprovider, shards 1/4 and 4/4) of rocm-libraries PR 16875 at 8d7171abc4b (TheRock Multi-Arch CI run 46425097415), standard tier, 2026-11-30": [
         "rocke_conv_implicit_gemm_dgrad_spec_guards"
       ],
-      "Linux gfx94X-dcgpu hipkernelprovider shards 1 and 4 CI run 49427824555 (head 78ec3f85950), 2026-12-15": [
+      "Linux gfx94X-dcgpu hipkernelprovider shards 1 and 4 at head 78ec3f85950, 2026-12-15": [
         "rocke_differential_golden_canonical",
         "rocke_differential_golden_ll",
         "rocke_library_gpu_pytest",
