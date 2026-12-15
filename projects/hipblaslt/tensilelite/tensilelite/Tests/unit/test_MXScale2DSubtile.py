@@ -556,6 +556,63 @@ def _tailKernel(freeA):
     return kernel
 
 
+# ---------------------------------------------------------------------------
+# The tail does not tighten the 2D A scale limit, so on a scale row that is not the last of the tile the
+# tail's scale load reaches past the row's own K span (at DepthU >= 512) into the next row's scales. The
+# K mask the tail applies to the scale registers is what zeroes those lanes; these tests pin it.
+# ---------------------------------------------------------------------------
+_TAIL_ROWS_YAML = _GFX950_TESTS / "subtile_mxfp8_2d_scale_tail_rows.yaml"
+
+
+@functools.lru_cache(maxsize=None)
+def _tailRowsKernels(problemIndex):
+    results = emit_kernels_from_config(
+        str(_TAIL_ROWS_YAML), limit=None, arch="gfx950", problem_index=problemIndex)
+    assert results and all(not err and src for _, src, err in results), "kernel generation failed"
+    return [src for _, src, _ in results]
+
+
+def _tailRegion(asm):
+    return _region(asm, "label_SkipToEnd:", "label_SkipTailLoopL:")
+
+
+def _scaleLoadVgprs(tail, tc):
+    """Registers the tail reads the scale dwords of tc into."""
+    return set(re.findall(rf"^ds_read_\w+ (v\d+), v\d+ offset:\d+ +// scale{tc}\[", tail, re.M))
+
+
+def _maskedScaleVgprs(tail, subIterK):
+    """Registers ANDed with a K mask of the given step, and whether that mask is the lane's K-range one."""
+    masked = {}
+    for dst, mask in re.findall(
+            rf"^v_and_b32 (v\d+), v\d+, (v\d+) +// mask scale vgpr \(reuse A/B mask, subIterK={subIterK}\)", tail, re.M):
+        masked[dst] = mask
+    return masked
+
+
+@pytest.mark.parametrize("problemIndex,kernelIndex", [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)],
+                         ids=["du512_a", "du512_b", "du512_c", "du512_d", "du1024"])
+def test_2d_a_scale_tail_masks_the_scale_registers_of_every_k_step(problemIndex, kernelIndex):
+    asm = _tailRowsKernels(problemIndex)[kernelIndex]
+    tail = _tailRegion(asm)
+    loaded = _scaleLoadVgprs(tail, "MXSA")
+    assert loaded, "the tail reads no 2D A scale"
+    # A LocalSplitU group's tail covers its own slice of DepthU.
+    numK = len(re.findall(r"^v_cmp_\w+ s\[\d+:\d+\], v\d+, \S+ +// mask: diff <", tail, re.M))
+    assert numK >= 2, "the tail has too few K steps to pin"
+    for subIterK in range(numK):
+        masked = _maskedScaleVgprs(tail, subIterK)
+        assert loaded <= set(masked), (subIterK, loaded, masked)
+        for mask in {masked[v] for v in loaded}:
+            # The mask register holds 0 for the lanes whose K is at or past the tail's end.
+            assert re.search(rf"^v_cndmask_b32 {mask}, -1, 0, s\[\d+:\d+\] +// mask = \(diff < \d+\) \? 0 : -1", tail, re.M)
+
+
+def test_2d_a_scale_tail_limit_is_left_to_the_mask():
+    for asm in _tailRowsKernels(0) + _tailRowsKernels(1):
+        assert "SrdMXSA+2 -= delta_bytes" not in _tailRegion(asm) + asm[:asm.index("label_SkipToEnd:")]
+
+
 def _tmpSgprs(num, tag=None):
     return contextlib.nullcontext(SimpleNamespace(idx=40))
 

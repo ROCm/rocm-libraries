@@ -6935,9 +6935,12 @@ class KernelWriterAssembly(KernelWriter):
         # always; host padding alone already covers the over-read.
         if depthU <= MX_PAD_K:
           return module
-        # The 2D A scale limit ends at the tile's last scale row, which already is the zero-fill
-        # boundary of the tail; subtracting delta_K again would clip scales of real K. The 32x1
-        # scales keep the delta_K tighten, tracked or not.
+        # The 2D A scale limit ends at the tile's last scale row, so subtracting delta_K would clip the
+        # real K of the earlier rows; it is a zero-fill boundary only for the last row. An earlier row's
+        # tail load can read past its K span (DepthU > 256) into the next row's scales. The data of those
+        # lanes is zero-filled by its own tightened limit, so the product is 0 unless the stray scale byte
+        # is the e8m0 NaN; the tail's K mask on the scale registers (emit_mask_k) zeroes it, which
+        # test_MXScale2DSubtile.py pins. The 32x1 scales keep the delta_K tighten, tracked or not.
         if isMx2DSubtileScale(kernel, tc):
           continue
         mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
