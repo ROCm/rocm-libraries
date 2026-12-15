@@ -45,6 +45,7 @@ class AxisReductionTests(unittest.TestCase):
             self.assertEqual(hn.mean(x, 0).item(), dtype(1 / 3))
             for n in (2, 3):
                 y = hn.copy_from_numpy(np.full(n, high, dtype), layout="compact")
+                self.assertEqual(hn.sum(y, 0).item(), np.inf)
                 self.assertEqual(hn.mean(y, 0).item(), high)
             z = hn.copy_from_numpy(
                 np.array([[high, high, -high], [high, high, -np.inf]], dtype),
@@ -53,6 +54,13 @@ class AxisReductionTests(unittest.TestCase):
             np.testing.assert_array_equal(
                 hn.decode_to_numpy(hn.sum(z, 1)), [high, -np.inf]
             )
+
+    def test_float32_mean_divides_by_exact_count(self):
+        # 2**24 + 1 rounds to 2**24 as a Float32, which would make this mean
+        # overflow. A broadcast view avoids allocating the slice.
+        high = float(np.finfo(np.float32).max)
+        x = hn.Tensor.from_values(hn.ScalarType.Float32, [1], [high], CONVERSION)
+        self.assertEqual(hn.mean(x.broadcast_to([2**24 + 1]), 0).item(), high)
 
     def test_nonfinite_slices(self):
         x = hn.copy_from_numpy(
