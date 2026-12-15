@@ -43,8 +43,16 @@ class AxisReductionTests(unittest.TestCase):
             x = hn.copy_from_numpy(np.array([1e20, 1, -1e20], dtype), layout="compact")
             self.assertEqual(hn.sum(x, 0).item(), 1)
             self.assertEqual(hn.mean(x, 0).item(), dtype(1 / 3))
-            y = hn.copy_from_numpy(np.array([high, high], dtype), layout="compact")
-            self.assertEqual(hn.mean(y, 0).item(), high)
+            for n in (2, 3):
+                y = hn.copy_from_numpy(np.full(n, high, dtype), layout="compact")
+                self.assertEqual(hn.mean(y, 0).item(), high)
+            z = hn.copy_from_numpy(
+                np.array([[high, high, -high], [high, high, -np.inf]], dtype),
+                layout="compact",
+            )
+            np.testing.assert_array_equal(
+                hn.decode_to_numpy(hn.sum(z, 1)), [high, -np.inf]
+            )
 
     def test_nonfinite_slices(self):
         x = hn.copy_from_numpy(
