@@ -1,0 +1,120 @@
+{
+  "pass_": true,
+  "rows": 480,
+  "all_identical": true,
+  "reference": "actual mxopt-v19 tracked assembly files",
+  "stale_input_spec_hashes": [
+    {
+      "case": "m1152-n32-k5120",
+      "label": "specialized-prologue",
+      "mode": 1,
+      "original_sha256": "474bf2a9ea097984fd8a21360e3572b52966248ba2426c3eba8deb6ceb83255d",
+      "v19_tracked_sha256": "cd43d9eb1fc787df8363b6ca816ba99eee168d1526246243fb313f74368aeece"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "direct-epilogue-entry",
+      "mode": 1,
+      "original_sha256": "5ca23317c97097841e2bbdecb2b8badd05396edb4c39c56a4b7409e56b6472f1",
+      "v19_tracked_sha256": "53d93acb29c70f413f832bfca8fa30233569918dadcd832bcdd9e4c79de302ee"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "kernarg-preload-loads",
+      "mode": 1,
+      "original_sha256": "4135eb78b5e43ce114c45970fdeedf6f30f1de97d7d672ab4fa79f3b41b6f450",
+      "v19_tracked_sha256": "e795aa590baff93ed97282fc09f7729246d2554cef23e57660b7a21461f031cc"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "splitk-xcd-colocation",
+      "mode": 1,
+      "original_sha256": null,
+      "v19_tracked_sha256": "63ec11e26ba8f317b69a9f63d7ddff17fa4a5e57c20219269e4eb73d879895fa"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "specialized-prologue",
+      "mode": 0,
+      "original_sha256": "bad26934af1e02f0c83aeb2ac7983e3f04273b65ff7d5e2ba36c95018ec7b7ba",
+      "v19_tracked_sha256": "13378ae3f6f020ed809f618291e938fa4dc393f00dcd3591bb50abe4d0350cb9"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "direct-epilogue-entry",
+      "mode": 0,
+      "original_sha256": "8cde4aff29f1d3c5496f458f62b630b3c42a35c4a3cc5a21f0b08c53ddc4beb1",
+      "v19_tracked_sha256": "e5ba8d4d777c74db40abde1e4579ac98b8a3463b05fb1e2dc064d74e6589fbde"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "kernarg-preload-loads",
+      "mode": 0,
+      "original_sha256": "7365da4514b482e99b64c92c1b9d404ef4d0a853c515efea34f99939f4e92a9f",
+      "v19_tracked_sha256": "acfd0ea22d26cdad14773fff778bd86464198b7ec1aa2ee56c897a707c6a1cb3"
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "label": "splitk-xcd-colocation",
+      "mode": 0,
+      "original_sha256": null,
+      "v19_tracked_sha256": "2d1d7fdb797029e846bd27a43b6a8fc69cada5bc8cbf455184de8b90919cf36c"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "specialized-prologue",
+      "mode": 1,
+      "original_sha256": "dc71ee8085a576f1e26b209f60cda07b1780bfa7081e8577b03dbf4cfd9cf68b",
+      "v19_tracked_sha256": "f85def3e71397105f44345ccffd06641b9410783d6e005d803550c9b5f21e20d"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "direct-epilogue-entry",
+      "mode": 1,
+      "original_sha256": "c8a8a33f9cefcfecb141012758e92c7e97af03fb1290a21b584dda78ccbcebf8",
+      "v19_tracked_sha256": "0164c12b3251c4aee8783835dbcd306acec0649d4ed0378c8b05cab96f61d65b"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "kernarg-preload-loads",
+      "mode": 1,
+      "original_sha256": "0eca56ed5e9c5b68befb3b0f84d5456ac23a417d613e87cc57628f5c6353aec7",
+      "v19_tracked_sha256": "630a0917c2315e3027f7733224a5d0c0f07105f1ad9ab70aefc25001c3a3887f"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "splitk-xcd-colocation",
+      "mode": 1,
+      "original_sha256": null,
+      "v19_tracked_sha256": "b1f19f210ace4a03be94af47fa60764278b250addeb994aa5500edbc05c17a89"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "specialized-prologue",
+      "mode": 0,
+      "original_sha256": "2c4f229eae9257248d12eabb61d362b88dc17fe85abc7b2a66c94a4e558db8b1",
+      "v19_tracked_sha256": "d95ee724acab2613355cddca1bc6ef65858089b4a08815858b19c9a6ae6ddb4e"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "direct-epilogue-entry",
+      "mode": 0,
+      "original_sha256": "0b1dc5cd36b86ab0ca196b4e08897784e3a512463ff386aefe45306052f258a9",
+      "v19_tracked_sha256": "a2786791ae9c9d6bde7a753dc2b9747f0f328da6bd9b1a40bab36e89f7acdedd"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "kernarg-preload-loads",
+      "mode": 0,
+      "original_sha256": "b101f8bca9c7c44034410a4509b64d973ba4608a6e581b3a153596ac4eba8202",
+      "v19_tracked_sha256": "6c0ac8263c74845ed9567c595c0efabfd18c14924c0d4c2034c2c74cf3e28676"
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "label": "splitk-xcd-colocation",
+      "mode": 0,
+      "original_sha256": null,
+      "v19_tracked_sha256": "c79d5e57329cf320cd329be7409f2a8639550dd6c26f14a74cb1b62ae80f5b45"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "pass_": true,
+  "records": 480,
+  "distinct_configs": 76,
+  "all_identical": true,
+  "reference": "v19 tracked all-off-identity.json.gz"
+}

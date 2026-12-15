@@ -1,0 +1,47 @@
+[
+  {
+    "file": "m1792-n32-k5120-std-r3-discard1.json",
+    "order": 3,
+    "attempt": 1,
+    "max_kernel_drift_pct": 2.3016523030437996,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  },
+  {
+    "file": "m1792-n32-k5120-std-r3-discard2.json",
+    "order": 3,
+    "attempt": 2,
+    "max_kernel_drift_pct": 2.741797325821138,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  },
+  {
+    "file": "m1792-n32-k5120-std-r3-discard3.json",
+    "order": 3,
+    "attempt": 3,
+    "max_kernel_drift_pct": 2.0641624894517374,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  },
+  {
+    "file": "m1792-n32-k5120-std-r3-discard4.json",
+    "order": 3,
+    "attempt": 4,
+    "max_kernel_drift_pct": 2.7259631928381434,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  },
+  {
+    "file": "m1792-n32-k5120-std-r3-discard5.json",
+    "order": 3,
+    "attempt": 5,
+    "max_kernel_drift_pct": 2.947582697844464,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  }
+]
