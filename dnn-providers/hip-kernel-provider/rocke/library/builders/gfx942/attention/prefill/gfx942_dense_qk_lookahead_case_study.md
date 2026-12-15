@@ -572,15 +572,27 @@ computed in NumPy from the same bf16 inputs, at `atol=rtol=1e-2`. Each arm was
 checked once before timing (rocKE outputs filled with 0xFF first) and after each
 of the five timed blocks: 864 of 864 checks passed over the three runs.
 
-The GPU tests in `tests/test_attention_dense_gfx942_numeric.py` also check
-`qk_lookahead` against FP32 SDPA at `1e-2`: cross lengths (Sq ≠ Skv), multiple
-grid-stride rounds, non-default softmax scales (`4e-2`), the free knobs
-(`use_exp2_fast=False`, `pv_loop_order="k_major"`), head layouts beyond Hq 32
-(Hq 8, 16 and 64 with Hkv 1 to 8, including GQA ratios above Hq / X and an odd
-NQB) and one binary reused across B, S, Hq and Hkv. `xcd_local` with the default
-body is checked the same way: one persistent binary serves six head layouts
-(Hq 8 to 64, MHA to MQA, work counts below NP to above 2 × NP) in fp16 and in
-bf16 with a 1024-key sliding window.
+The GPU tests in `tests/test_attention_dense_gfx942_numeric.py` check
+`qk_lookahead` against the float64 `rocke.numeric.sdpa_reference` oracle
+(`dense_reference`) on the stored inputs using the element-wise
+`attention_tolerance("bf16")` bound
+`|out − ref| ≤ atol + rtol · |ref| + row_rms_rtol · rms(ref row)`
+(`rtol = 2^-7 = 7.8125e-3`, `row_rms_rtol = 4 · 2^-7 = 2^-5 = 3.125e-2`,
+`atol = 2^-133 · √(2^16) = 2^-125`; see `tests/_attention_tolerance.py`), with
+zero-filled guard rows around `O` asserted intact: cross lengths (`Sq ≠ Skv`),
+multiple grid-stride rounds, non-default softmax scales (`0.5` and `1.0`, at
+the same `attention_tolerance("bf16")` bound), the free knobs
+(`use_exp2_fast=False`, `pv_loop_order="k_major"`), other persistent decodes
+(`qb_major`, `hkv_major`, `bt_hkv_minor`), NaN-guarded K/V tails, head layouts
+beyond Hq 32 (Hq 8, 16 and 64 with Hkv 1 to 8, including GQA ratios above
+Hq / X and an odd NQB), and one binary reused across B, S, Hq and Hkv.
+`xcd_local` on the default body is checked against the same float64 oracle
+(`attention_tolerance("fp16")` with `rtol = 2^-10`, `row_rms_rtol = 2^-8`,
+`atol = 2^-16` for fp16, and `attention_tolerance("bf16")` for bf16): one
+persistent binary serves six head layouts (Hq 8 to 64, MHA to MQA, work counts
+below NP to above 2 × NP) in fp16 and in bf16 with a 1024-key sliding window,
+and `xcd_local` is checked bit-identical (`same_bits`) to `bt_hkv_minor` on
+the default body across multi-batch layouts.
 
 ## Architecture and configuration gating
 
@@ -716,8 +728,11 @@ kernel) measured the current kernel from -0.5% to +0.1% against the measured
 one. Both kernels were
 checked against an FP32 PyTorch SDPA causal GQA reference from the same bf16
 inputs and had the same maximum absolute error at every shape (8.06e-3 to
-1.02e-2). The current text also passes the gfx942 dense numeric suite
-(`library/tests/test_attention_dense_gfx942_numeric.py`, 353 passed on gfx942).
+1.02e-2). The gfx942 dense numeric suite
+(`library/tests/test_attention_dense_gfx942_numeric.py`, 389 tests collected at
+this head; full-file gfx942 re-run pending after the earlier 353-test pass and
+targeted gfx942 runs of the added `xcd_local` and `qk_lookahead` cases) covers
+both levers.
 
 ### Benchmark environment and provenance (earlier AITER measurement)
 
