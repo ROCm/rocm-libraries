@@ -2222,18 +2222,23 @@ TEST(TestModelRunnerInstalledModels, SdpaBwdQuickGivesEveryDataTypeCombinationIt
         = [&](const char* id) { return static_cast<std::size_t>(model.axisIndex(id)); };
     const std::size_t dtypeIo = axisOf("dtype_io");
     const std::size_t biasDtype = axisOf("bias_dtype");
+    const std::size_t sinkDtype = axisOf("sink_dtype");
+    const std::size_t attentionSinks = axisOf("attention_sinks");
     const std::size_t sizeClass = axisOf("size_class");
     const std::size_t bias = axisOf("bias");
     const int biasAbsent = valueOf(model, "bias", "absent");
     const int biasPresent = valueOf(model, "bias", "present");
 
+    // The sink axes are not counted: a rule ties a 16-bit sink to the data type of Q, so the sink
+    // data types cannot all occur beside a given data type.
     // The common values of the other axes that a case with, and a case without, a bias can hold.
     using AxisValueId = std::pair<std::size_t, int>;
     std::set<AxisValueId> withBias;
     std::set<AxisValueId> withoutBias;
     for(std::size_t a = 0; a < model.axes.size(); ++a)
     {
-        if(a == dtypeIo || a == biasDtype || a == sizeClass)
+        if(a == dtypeIo || a == biasDtype || a == sinkDtype || a == attentionSinks
+           || a == sizeClass)
         {
             continue;
         }

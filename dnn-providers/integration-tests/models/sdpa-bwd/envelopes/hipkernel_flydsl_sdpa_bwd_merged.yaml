@@ -119,3 +119,8 @@ rules:
       - {dim_order_v: bsdh, strides_v: padded}
       - {dim_order_o: bsdh, strides_o: padded}
       - {dim_order_do: bsdh, strides_do: padded}
+  - id: ENV-FLYM-DSINK
+    reason: >-
+      SK-0 (COVERAGE.md 9.1 Sink rows; FlydslSdpaBwdCommon.hpp checkSinkAndExtras, acceptDsink off for
+      the merged engine): a dSink declines [sink]; a sink without dSink is accepted
+    forbid: {attention_sinks: present_with_gradient}

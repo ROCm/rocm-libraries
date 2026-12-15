@@ -164,3 +164,21 @@ rules:
       - {dim_order_v: bsdh, strides_v: padded}
       - {dim_order_o: bsdh, strides_o: padded}
       - {dim_order_do: bsdh, strides_do: padded}
+  - id: ENV-FLYS-DSINK-GFX942
+    reason: >-
+      SK-0 (COVERAGE.md 9.1 Sink rows: dSink with its sink is served by the gfx950 sink twin);
+      FlydslSdpaBwdCommon.hpp checkSinkAndExtras has no GPU check, so this comes from COVERAGE.md only
+    gpus: [gfx942]
+    forbid: {attention_sinks: present_with_gradient}
+  - id: ENV-FLYS-DSINK-DTYPE
+    reason: >-
+      SK-1 (FlydslSdpaBwdCommon.hpp checkSinkAndExtras): with a dSink the sink has Q's 16-bit dtype;
+      any sink on an fp32 graph, and a float sink beside 16-bit Q, decline [sink]
+    forbid:
+      - {attention_sinks: present_with_gradient, dtype_io: fp32}
+      - {attention_sinks: present_with_gradient, sink_dtype: fp32}
+  - id: ENV-FLYS-DSINK-HEAD-DIM-V
+    reason: >-
+      SK-5 (FlydslSdpaBwdCommon.hpp checkSinkAndExtras, NO_TWIN_DV_FLOOR and NO_TWIN_DV_CEILING): a dSink
+      with a V head dim above 192 and at most 224 declines [sink]
+    forbid: {attention_sinks: present_with_gradient, head_dim_v: [d213, d224]}

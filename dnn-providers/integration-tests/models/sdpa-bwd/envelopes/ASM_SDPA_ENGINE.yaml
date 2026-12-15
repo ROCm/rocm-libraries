@@ -154,3 +154,8 @@ rules:
       wouldBwdByteStridesFitUint32 and sdpaBwdDqAccFitsU32: the fp32 dq_acc of one batch,
       H_q * S_q * D_qk elements of 4 bytes, must fit in 32-bit byte offsets
     limit: {expression: "H_q * S_q * D_qk", max: 1073741823}
+  - id: ENV-ASMB-DSINK
+    reason: >-
+      checkBwdUnsupportedFeatures (SdpaBwdPlanBuilder.cpp): a dsink_token tensor is rejected, as the
+      kernels have no dSink output; a sink without dSink is served
+    forbid: {attention_sinks: present_with_gradient}

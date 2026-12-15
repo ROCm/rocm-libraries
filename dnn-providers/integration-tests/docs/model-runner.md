@@ -305,7 +305,7 @@ or empty, the runner writes no file for this purpose. There is no command-line o
 
 - `<case key>` is the 16-hex key of the case. `<id>` is the tensor id of the model
   (`Q`, `K`, `V`, `dO`, `O`, `Stats`, `Bias`, `SeqLenQ`, `SeqLenKv`, `DropoutMask`, `DropoutScale`,
-  `DropoutScaleInv`, `Scale`, `dQ`, `dK`, `dV`, `dBias` for `sdpa_bwd`), not the name in the graph.
+  `DropoutScaleInv`, `Scale`, `Sink`, `dQ`, `dK`, `dV`, `dBias`, `dSink` for `sdpa_bwd`), not the name in the graph.
   `<engine>` is the engine name with every `:` replaced by `_`.
 - A `.bin` file has no header. It holds the tensor in logical dense row-major order (the last
   dimension varies fastest), little-endian, in the tensor's own data type, whatever the strides of
@@ -765,8 +765,9 @@ channels-last fp16 and bf16 graphs.
 The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
 the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
 the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
-padding with per-batch sequence lengths, dropout with a caller mask, the value range of V, and
-the value range of the filled inputs (`fill_range`).
+padding with per-batch sequence lengths, dropout with a caller mask, the attention sink with its
+data type and optional gradient, the value range of V, and the value range of the filled inputs
+(`fill_range`).
 The model holds only graphs that both references support.
 
 `fill_range` is a setting for the value range of the filled inputs. `unit` is the base value and
@@ -790,6 +791,14 @@ tolerance, which follows the largest magnitude of the reference output; see
 tolerance does not cover gets the default SDPA tolerance (1e-2 for fp16 and bf16, 1e-5 for fp32).
 The bundle harness grades its SDPA backward cases in the same order, with the per-class rows of
 the test plan as the `[[tolerance_overrides]]` entries.
+
+The attention sink has two settings. `attention_sinks` is `absent` (the base), `present` (a Sink
+input, tensor `Sink`) or `present_with_gradient` (a Sink input and a dSink output, tensor `dSink`,
+labelled `sdpa_bwd::dSink`). `sink_dtype` applies when a sink is present: `fp32`, `fp16` or `bf16`; it
+is a setting of its own, outside the data-type setting. The rule `MR-SINK-DTYPE-IS-Q-OR-FLOAT` keeps
+a 16-bit sink at the data type of Q. dSink has the data type of the sink. The dynamic tolerance does
+not cover dSink, so dSink gets the default SDPA tolerance, unless a `[[tolerance_overrides]]` entry
+without a `tensors` key matches the case.
 
 CTests:
 

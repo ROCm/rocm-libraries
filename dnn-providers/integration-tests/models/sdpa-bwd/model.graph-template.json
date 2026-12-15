@@ -40,13 +40,15 @@
         "offset_tensor_uid": null,
         "dropout_mask_tensor_uid": "${case.DropoutMask.uid}",
         "dropout_scale_tensor_uid": "${case.DropoutScale.uid}",
-        "dropout_scale_inv_tensor_uid": "${case.DropoutScaleInv.uid}"
+        "dropout_scale_inv_tensor_uid": "${case.DropoutScaleInv.uid}",
+        "sink_token_tensor_uid": "${case.Sink.uid}"
       },
       "outputs": {
         "dq_tensor_uid": "${case.dQ.uid}",
         "dk_tensor_uid": "${case.dK.uid}",
         "dv_tensor_uid": "${case.dV.uid}",
-        "dbias_tensor_uid": "${case.dBias.uid}"
+        "dbias_tensor_uid": "${case.dBias.uid}",
+        "dsink_token_tensor_uid": "${case.dSink.uid}"
       }
     }
   ],
@@ -243,6 +245,28 @@
       "virtual": false,
       "value_type": "Float32Value",
       "value": "${case.dropout_scale_inv}"
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Sink.data_type}",
+      "dims": "${case.Sink.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sink",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.Sink.strides}",
+      "uid": "${case.Sink.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dSink.data_type}",
+      "dims": "${case.dSink.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sdpa_bwd::dSink",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dSink.strides}",
+      "uid": "${case.dSink.uid}",
+      "virtual": false
     }
   ]
 }
