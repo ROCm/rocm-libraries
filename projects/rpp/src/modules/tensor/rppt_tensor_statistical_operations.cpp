@@ -32,7 +32,6 @@ SOFTWARE.
 #include "rppt_validate.hpp"
 #include "spec/normalize_spec.hpp"
 #include "spec/reduction_spec.hpp"
-#include "spec/tensor_min_max_spec.hpp"
 #include "spec/threshold_spec.hpp"
 
 #ifdef GPU_SUPPORT
@@ -46,8 +45,8 @@ RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tens
                           RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ReductionSpec>(
-        views, handle.GetBatchSize(), tensorSumArrLength, roiTensorPtrSrc, roiType));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorSumArrLength));
     return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
         using T = typename decltype(s)::type;
         using Sum =
@@ -75,8 +74,8 @@ RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minA
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
-        rpp::validate<rpp::TensorMinMaxSpec>(views, handle.GetBatchSize(), minArrLength));
-    return rpp::dispatch_dtypes<rpp::TensorMinMaxSpec>(views, [&](auto s) {
+        rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), minArrLength));
+    return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
         using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = static_cast<T*>(minArr);
@@ -99,8 +98,8 @@ RppStatus rppt_tensor_max(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t maxA
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
-        rpp::validate<rpp::TensorMinMaxSpec>(views, handle.GetBatchSize(), maxArrLength));
-    return rpp::dispatch_dtypes<rpp::TensorMinMaxSpec>(views, [&](auto s) {
+        rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), maxArrLength));
+    return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
         using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = static_cast<T*>(maxArr);
@@ -181,8 +180,8 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
                            RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ReductionSpec>(
-        views, handle.GetBatchSize(), tensorMeanArrLength, roiTensorPtrSrc, roiType));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorMeanArrLength));
     return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* meanArr = static_cast<Rpp32f*>(tensorMeanArr);
@@ -206,8 +205,8 @@ RppStatus rppt_tensor_stddev(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t t
                              RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ReductionSpec>(
-        views, handle.GetBatchSize(), tensorStddevArrLength, roiTensorPtrSrc, roiType));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorStddevArrLength));
     return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* stddevArr = static_cast<Rpp32f*>(tensorStddevArr);

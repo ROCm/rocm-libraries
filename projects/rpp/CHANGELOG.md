@@ -23,6 +23,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_copy` now copies on the handle's stream with `hipMemcpyAsync`, like every other op. Previously it called the synchronous `hipMemcpy` on the default stream.
 - HOST `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` now run on the handle's threads and split a single image's rows across them. Previously they started one thread per image, whatever the handle's thread count.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` no longer block the host between their two kernels.
+- `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` return `RPP_ERROR_INSUFFICIENT_DST_BUFFER_LENGTH` when the output array is too short, like `rppt_tensor_min` and `rppt_tensor_max`. Previously they returned `RPP_ERROR_NOT_ENOUGH_MEMORY`. They also no longer limit the ROI to 3840x2160 or return `RPP_ERROR_HIGH_SRC_DIMENSION`.
 - `rppt_tensor_stddev` with F16 or F32 data now returns the standard deviation in the data's own [0, 1] units, like `rppt_tensor_mean`. Previously both backends multiplied it by 255.
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
 
@@ -42,6 +43,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_gamma_correction` with F16 or F32 data now applies the power curve to the exact value. Previously both backends looked it up in a 256-entry table, so every input was cut down to one of 256 levels first.
 - HOST `rppt_threshold` with 3-channel images now applies each channel's cutoffs to that channel over a partial ROI in NHWC layout, gives the right mask over ROIs narrower than a vector in NCHW layout, and no longer writes past the end of the destination when converting NHWC to NCHW.
 - HOST `rppt_posterize` with F16 data no longer returns wrong values for the pixels at the end of a row when the row length is not a multiple of the vector width.
+- HIP `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` no longer read the ROI tensor on the host while validating it, which crashed when the ROIs were in device memory as the API allows.
 - HIP `rppt_tensor_min` and `rppt_tensor_max` no longer read before their scratch buffer on small images, which faulted or returned wrong values, for example on a 48x36 image.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` now process exactly `n` images. Previously they read ROIs and wrote results for the handle's full batch size.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` no longer convert the caller's LTRB ROI buffer to XYWH in place, and no longer call `__syncthreads()` from threads that had already returned, which is undefined behaviour.

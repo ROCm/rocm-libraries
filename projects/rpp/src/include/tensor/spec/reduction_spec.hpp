@@ -25,32 +25,20 @@ SOFTWARE.
 #ifndef RPP_REDUCTION_SPEC_HPP
 #define RPP_REDUCTION_SPEC_HPP
 
-#include "kernel_dims.hpp"
 #include "rpp_op_spec.hpp"
+#include "rpp_reduce_ops.hpp"
 
 namespace rpp {
 
-// tensor_sum, tensor_mean and tensor_stddev.
+// tensor_sum, tensor_min, tensor_max, tensor_mean and tensor_stddev.
 struct ReductionSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW}, Channels{1, 3})),
                 config(src(DTypes{U8, F16, F32, I8}, Layouts{NHWC}, Channels{3})));
 
-    // One result per image for one channel; per channel plus the total for three.
-    static RppStatus check(const DescView* d, Rpp32u arrLength, RpptROIPtr roi,
-                           RpptRoiType roiType) {
-        if (arrLength < d[0].n * (d[0].c == 3 ? 4 : 1)) return RPP_ERROR_NOT_ENOUGH_MEMORY;
-        for (Rpp32u i = 0; i < d[0].n; i++) {
-            if (roiType == RpptRoiType::XYWH) {
-                if (roi[i].xywhROI.roiWidth > REDUCTION_MAX_WIDTH ||
-                    roi[i].xywhROI.roiHeight > REDUCTION_MAX_HEIGHT)
-                    return RPP_ERROR_HIGH_SRC_DIMENSION;
-            } else if (roiType == RpptRoiType::LTRB) {
-                if (roi[i].ltrbROI.rb.x - roi[i].ltrbROI.lt.x > REDUCTION_MAX_XDIM ||
-                    roi[i].ltrbROI.rb.y - roi[i].ltrbROI.lt.y > REDUCTION_MAX_YDIM)
-                    return RPP_ERROR_HIGH_SRC_DIMENSION;
-            }
-        }
+    static RppStatus check(const DescView* d, Rpp32u arrLength) {
+        if (arrLength < d[0].n * reduce_results_per_image(d[0].c))
+            return RPP_ERROR_INSUFFICIENT_DST_BUFFER_LENGTH;
         return RPP_SUCCESS;
     }
 };

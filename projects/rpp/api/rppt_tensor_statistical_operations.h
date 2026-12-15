@@ -57,8 +57,7 @@ extern "C" {
  * tensorSumArrLength >= srcDescPtr->n * 4) \param [in] roiTensorPtrSrc ROI data in HIP memory (for
  * HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D tensor of
  * size batchSize * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y,
- * rb.x, rb.y)) | (Restrictions - roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and
- * roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160) \param [in] roiType ROI type used
+ * rb.x, rb.y)) \param [in] roiType ROI type used
  * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
  * <tt>\ref rppCreate()</tt> \param [in] executionBackend execution backend to run the operation on
  * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
@@ -83,8 +82,7 @@ RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tens
  * minArrLength >= srcDescPtr->n, and if srcDescPtr->c == 3 then minArrLength >= srcDescPtr->n * 4)
  * \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST
  * backend), for each image in source tensor (2D tensor of size batchSize * 4, in either format -
- * XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) | (Restrictions -
- * roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160)
+ * XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
  * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
  * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
  * \param [in] executionBackend execution backend to run the operation on
@@ -110,8 +108,7 @@ RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minA
  * maxArrLength >= srcDescPtr->n, and if srcDescPtr->c == 3 then maxArrLength >= srcDescPtr->n * 4)
  * \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST
  * backend), for each image in source tensor (2D tensor of size batchSize * 4, in either format -
- * XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) | (Restrictions -
- * roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160)
+ * XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
  * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
  * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
  * \param [in] executionBackend execution backend to run the operation on
@@ -168,8 +165,7 @@ RppStatus rppt_normalize(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, 
  * tensorMeanArrLength = srcDescPtr->n * 4) \param [in] roiTensorPtrSrc ROI data in HIP memory (for
  * HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D tensor of
  * size batchSize * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y,
- * rb.x, rb.y)) | (Restrictions - roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and
- * roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160) \param [in] roiType ROI type used
+ * rb.x, rb.y)) \param [in] roiType ROI type used
  * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
  * <tt>\ref rppCreate()</tt> \param [in] executionBackend execution backend to run the operation on
  * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
@@ -199,8 +195,7 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
  * MeanImage) for c = 3, one mean per image for c = 1) \param [in] roiTensorPtrSrc ROI data in HIP
  * memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D
  * tensor of size batchSize * 4, in either format
- * - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) | (Restrictions -
- * roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160)
+ * - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
  * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
  * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
  * \param [in] executionBackend execution backend to run the operation on
