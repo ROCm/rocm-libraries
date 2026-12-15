@@ -345,7 +345,8 @@ RppStatus stencil_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, 
         if constexpr (is_separable<Op>::value) {
             const Tile g(k);
             const size_t lds = sizeof(T) * C * g.plane() + sizeof(float) * g.rows * Tile::kOutW;
-            if (lds > 60 * 1024) return RPP_ERROR_NOT_IMPLEMENTED;
+            if (lds + sizeof(Op) > handle.GetDeviceInfo().ldsPerBlock)
+                return RPP_ERROR_NOT_IMPLEMENTED;
             stencil_separable_hip_kernel<S, C>
                 <<<grid, block, lds, handle.GetStream()>>>(src, s, dst, d, k, roi, roiType, makeOp);
         } else {

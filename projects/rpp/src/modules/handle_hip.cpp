@@ -81,6 +81,21 @@ int get_device_id()  // Get random device
     return device;
 }
 
+DeviceInfo query_device_info(int device) {
+    hipDeviceProp_t p{};
+    auto status = hipGetDeviceProperties(&p, device);
+    if (status != hipSuccess) RPP_THROW_HIP_STATUS(status, "hipGetDeviceProperties failed");
+    DeviceInfo d;
+    d.arch = p.gcnArchName;
+    d.warpSize = p.warpSize;
+    d.computeUnits = p.multiProcessorCount;
+    d.maxThreadsPerBlock = p.maxThreadsPerBlock;
+    d.ldsPerBlock = p.sharedMemPerBlock;
+    d.ldsPerCU = p.maxSharedMemoryPerMultiProcessor;
+    d.l2Bytes = static_cast<size_t>(p.l2CacheSize);
+    return d;
+}
+
 void set_ctx(hipCtx_t ctx) {
     auto status = 0;
     if (status != hipSuccess) RPP_THROW("Error setting context");
@@ -92,6 +107,7 @@ struct HandleImpl {
     hipCtx_t ctx{};
     StreamPtr stream = nullptr;
     int device = -1;
+    DeviceInfo deviceInfo{};
     Allocator allocator{};
     bool enable_profiling = false;
     float profiling_result = 0.0;
@@ -214,6 +230,7 @@ Handle::Handle(size_t batchSize, rppAcceleratorQueue_t stream) : impl(new Handle
     impl->backend = RppBackend::RPP_HIP_BACKEND;
     this->impl->device = get_device_id();
     this->impl->ctx = get_ctx();
+    this->impl->deviceInfo = query_device_info(this->impl->device);
 
     if (stream == nullptr)
         this->impl->stream = HandleImpl::reference_stream(nullptr);
@@ -323,12 +340,7 @@ void Handle::SetAllocator(rppAllocatorFunction allocator, rppDeallocatorFunction
 }
 
 std::size_t Handle::GetLocalMemorySize() {
-    int result;
-    auto status = hipDeviceGetAttribute(&result, hipDeviceAttributeMaxSharedMemoryPerBlock,
-                                        this->impl->device);
-    if (status != hipSuccess) RPP_THROW_HIP_STATUS(status);
-
-    return result;
+    return this->impl->deviceInfo.ldsPerBlock;
 }
 
 std::size_t Handle::GetGlobalMemorySize() {
@@ -341,11 +353,11 @@ std::size_t Handle::GetGlobalMemorySize() {
 }
 
 std::string Handle::GetDeviceName() {
-    hipDeviceProp_t props{};
-    auto status = hipGetDeviceProperties(&props, this->impl->device);
-    if (status != hipSuccess) RPP_THROW_HIP_STATUS(status, "hipGetDeviceProperties failed");
-    std::string name(props.gcnArchName);
-    return name;
+    return this->impl->deviceInfo.arch;
+}
+
+const DeviceInfo& Handle::GetDeviceInfo() const {
+    return this->impl->deviceInfo;
 }
 
 // No HIP API that could return maximum memory allocation size for a single object.
@@ -361,12 +373,7 @@ std::size_t Handle::GetMaxMemoryAllocSize() {
 }
 
 std::size_t Handle::GetMaxComputeUnits() {
-    int result;
-    auto status =
-        hipDeviceGetAttribute(&result, hipDeviceAttributeMultiprocessorCount, this->impl->device);
-    if (status != hipSuccess) RPP_THROW_HIP_STATUS(status);
-
-    return result;
+    return this->impl->deviceInfo.computeUnits;
 }
 
 RppStatus Handle::EnsureAudioScratchBuffer(size_t requiredFloats) {

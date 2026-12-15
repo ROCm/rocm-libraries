@@ -28,6 +28,7 @@ SOFTWARE.
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -75,6 +76,18 @@ struct Handle : rppHandle {
 
 #else
 
+// The handle's device, queried once when the handle is created. Kernels size launches from this
+// instead of from fixed per-arch constants.
+struct DeviceInfo {
+    std::string arch;      // gcnArchName, e.g. "gfx942:sramecc+:xnack-"
+    int warpSize = 0;      // 32 on RDNA, 64 on CDNA
+    int computeUnits = 0;  // CUs (RDNA: twice the WGPs)
+    int maxThreadsPerBlock = 0;
+    size_t ldsPerBlock = 0;  // static plus dynamic LDS one block may use, in bytes
+    size_t ldsPerCU = 0;
+    size_t l2Bytes = 0;
+};
+
 struct Handle : rppHandle {
     // Host handle related
     Handle(size_t nBatchSize, Rpp32u numThreads = 0);
@@ -106,6 +119,7 @@ struct Handle : rppHandle {
 
     // Other
     std::string GetDeviceName();
+    const DeviceInfo& GetDeviceInfo() const;
     std::unique_ptr<HandleImpl> impl;
 };
 
