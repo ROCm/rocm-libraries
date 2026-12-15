@@ -12,7 +12,6 @@
 
 #include <gtest/gtest.h>
 
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -223,15 +222,10 @@ namespace
             const size_t axis    = blockAxis(l);
             const size_t free    = axis == 0 ? l.cols : l.rows;
             const size_t kBlocks = ((axis == 0 ? l.rows : l.cols) + block - 1) / block;
-            // The natural scales are [free, K blocks] when K runs along the stored rows and
-            // [K blocks, free] otherwise; gfx1250 tiles the fast dimension.
-            const std::array<size_t, 2> natural = axis == 0 ? std::array<size_t, 2>{free, kBlocks}
-                                                            : std::array<size_t, 2>{kBlocks, free};
-            const auto                  plan
-                = hn::amd_gpu_layout::MxScaleStoragePlan::fastDimensionTiles(natural, 128 / block);
-            const auto device = client::mxScaleBytesForDevice(
-                mx, axis, plan, client::MxScaleStorageLayout::FastDimensionTiles);
-            ASSERT_EQ(device.size(), plan.physicalByteCount());
+            const auto   plan    = hn::amd_gpu_layout::MxScaleStoragePlan::fastDimensionTiles(
+                {free, kBlocks}, 128 / block);
+            std::vector<std::byte> device(plan.physicalByteCount(), std::byte{0xff});
+            client::copyMxScalesForDevice(mx, plan, device);
             size_t written = 0;
             for(std::byte s : device)
             {

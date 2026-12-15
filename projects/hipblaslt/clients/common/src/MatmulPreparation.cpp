@@ -3,6 +3,7 @@
 
 #include <hipblaslt/client/MatmulPreparation.hpp>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
+#include <roc/hostnumerics/shape.hpp>
 
 #include "hipblaslt_datatype2string.hpp"
 #include "utility.hpp"
@@ -23,39 +24,39 @@ namespace hipblaslt::client
             return value / divisor + static_cast<size_t>(value % divisor != 0);
         }
 
-        roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan
-            mxScaleStoragePlan(const MatmulMatrix&                           matrix,
-                               size_t                                        blockAxis,
-                               size_t                                        blockSize,
-                               hipblaslt::hostnumerics::MxScaleStorageLayout physicalLayout)
+        void prepareMxScales(PreparedMatmulOperand&                        operand,
+                             size_t                                        rows,
+                             size_t                                        k,
+                             size_t                                        blockSize,
+                             hipblaslt::hostnumerics::MxScaleStorageLayout layout)
         {
-            const size_t                blockedExtent = matrix.layout.shape()[blockAxis];
-            const size_t                freeExtent    = matrix.layout.shape()[1 - blockAxis];
-            const std::array<size_t, 2> naturalShape
-                = blockAxis == 0
-                          || physicalLayout
-                                 != hipblaslt::hostnumerics::MxScaleStorageLayout::Natural
-                      ? std::array<size_t, 2>{freeExtent, divideRoundUp(blockedExtent, blockSize)}
-                      : std::array<size_t, 2>{divideRoundUp(blockedExtent, blockSize), freeExtent};
             using hipblaslt::hostnumerics::MxScaleStorageLayout;
             using roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
-            switch(physicalLayout)
+            const std::array<size_t, 2> shape{rows, divideRoundUp(k, blockSize)};
+            switch(layout)
             {
             case MxScaleStorageLayout::Natural:
-            // Generation writes natural {MN, K blocks} storage; mxScaleBytesForDevice shuffles it
-            // into 128x4 tiles.
-            case MxScaleStorageLayout::Tile128x4:
-                return MxScaleStoragePlan::natural(naturalShape);
+                operand.scaleElements = roc::hostnumerics::Shape(shape).elementCount();
+                return;
             case MxScaleStorageLayout::Tile32x8:
-                return MxScaleStoragePlan::tile32x8(naturalShape);
+                operand.mxKMajorScalePlan = MxScaleStoragePlan::tile32x8(shape);
+                break;
+            case MxScaleStorageLayout::Tile128x4:
+                operand.mxKMajorScalePlan = MxScaleStoragePlan::tile128x4(shape);
+                break;
             case MxScaleStorageLayout::FastDimensionTiles:
                 if(blockSize != 16 && blockSize != 32 && blockSize != 128)
                     throw std::runtime_error(
                         "Fast dimension scale tiles require a block size of 16, 32 or 128.");
-                return MxScaleStoragePlan::fastDimensionTiles(naturalShape, 128 / blockSize);
+                operand.mxKMajorScalePlan
+                    = MxScaleStoragePlan::fastDimensionTiles(shape, 128 / blockSize);
+                break;
+            default:
+                throw std::runtime_error("Invalid MX scale storage layout.");
             }
-            throw std::runtime_error("Invalid MX scale storage layout.");
+            operand.scaleElements = operand.mxKMajorScalePlan->physicalByteCount();
         }
+
         bool uncheckedHplBenchmark(const Arguments& arguments, bool checksOutput)
         {
             return arguments.timing && arguments.initialization == hipblaslt_initialization::hpl
@@ -443,28 +444,22 @@ namespace hipblaslt::client
                         divideRoundUp(problem.k, w4a16GroupSize(arguments.scaleA)),
                         isW4A16ZeroPoint(arguments.scaleA));
                 else if(isBlockScaling(arguments.scaleA))
-                {
-                    const size_t scaleBlock = blockSize(arguments.scaleA);
-                    const size_t blockAxis  = problem.operationA == HIPBLAS_OP_T ? 0 : 1;
-                    preparedProblem.a.mxScaleStorage
-                        = mxScaleStoragePlan(problem.a, blockAxis, scaleBlock, scaleLayoutA);
-                    preparedProblem.a.scaleElements
-                        = preparedProblem.a.mxScaleStorage->physicalByteCount();
-                }
+                    prepareMxScales(preparedProblem.a,
+                                    problem.m,
+                                    problem.k,
+                                    blockSize(arguments.scaleA),
+                                    scaleLayoutA);
 
                 if(arguments.scaleB == hipblaslt_scaling_format::Scalar)
                     preparedProblem.b.scaleElements = 1;
                 else if(arguments.scaleB == hipblaslt_scaling_format::Vector)
                     preparedProblem.b.scaleElements = problem.n;
                 else if(isBlockScaling(arguments.scaleB))
-                {
-                    const size_t scaleBlock = blockSize(arguments.scaleB);
-                    const size_t blockAxis  = problem.operationB == HIPBLAS_OP_N ? 0 : 1;
-                    preparedProblem.b.mxScaleStorage
-                        = mxScaleStoragePlan(problem.b, blockAxis, scaleBlock, scaleLayoutB);
-                    preparedProblem.b.scaleElements
-                        = preparedProblem.b.mxScaleStorage->physicalByteCount();
-                }
+                    prepareMxScales(preparedProblem.b,
+                                    problem.n,
+                                    problem.k,
+                                    blockSize(arguments.scaleB),
+                                    scaleLayoutB);
 
                 if(arguments.bias_vector)
                 {

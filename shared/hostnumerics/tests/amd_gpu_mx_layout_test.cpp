@@ -63,6 +63,18 @@ TEST(AmdGpuMxLayoutTutorial, PlanAndCopyGfx950Scales) {
     EXPECT_EQ(physical, expected);
 }
 
+// With complete 128 x 4 tiles, the first eight bytes come from rows spaced
+// 16 apart. The next tile advances by 128 rows, not by four K blocks.
+TEST(AmdGpuMxLayoutTutorial, CopyWhole128x4Tiles) {
+    const auto plan = MxScaleStoragePlan::tile128x4({256, 8});
+    const auto natural = numberedScales(256 * 8);
+    const auto physical = integers(copyScales(natural, plan));
+    ASSERT_EQ(physical.size(), natural.size());
+    for (size_t group = 0; group < 8; ++group) EXPECT_EQ(physical[group], natural[16 * group * 8]);
+    EXPECT_EQ(physical[512], natural[128 * 8]);
+    EXPECT_EQ(physical[1024], natural[4]);
+}
+
 // ============================================================================
 // Plans
 // ============================================================================
@@ -102,6 +114,16 @@ TEST(MxScaleStoragePlanTest, RejectsZeroTileWidthAndOverflow) {
     // The natural byte counts fit, but padding overflows.
     EXPECT_THROW(MxScaleStoragePlan::tile32x8({maximum, 1}), std::runtime_error);
     EXPECT_THROW(MxScaleStoragePlan::fastDimensionTiles({maximum / 2, 1}, 4), std::runtime_error);
+}
+
+TEST(MxScaleStoragePlanTest, Tile128x4RequiresWholeTilesEvenForEmptyShapes) {
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({127, 4}), std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({128, 5}), std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({0, 5}), std::invalid_argument);
+    for (const auto shape : {std::array<size_t, 2>{0, 0}, {0, 4}, {128, 0}})
+        EXPECT_TRUE(
+            copyMxScaleStorageToPhysicalLayout(nullptr, 0, MxScaleStoragePlan::tile128x4(shape))
+                .empty());
 }
 
 // ============================================================================

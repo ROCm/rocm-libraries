@@ -26,6 +26,7 @@
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
+#include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 #include <roc/hostnumerics/generation.hpp>
 
 // hipblaslt-test links roc::tensilelite-host (through hipblaslt-clients-common),
@@ -2561,8 +2562,15 @@ namespace
         }
         packedBlock = {};
 
-        const std::vector<uint8_t> shuffledA = mx_tile128x4::shuffleScales(scalesA, m, kBlocks);
-        const std::vector<uint8_t> shuffledB = mx_tile128x4::shuffleScales(bScale, n, kBlocks);
+        using roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
+        const auto planA    = MxScaleStoragePlan::tile128x4({size_t(m), size_t(kBlocks)});
+        const auto planB    = MxScaleStoragePlan::tile128x4({size_t(n), size_t(kBlocks)});
+        const auto shuffled = [](std::span<const uint8_t> scales, const MxScaleStoragePlan& plan) {
+            const auto bytes = std::as_bytes(scales);
+            return copyMxScaleStorageToPhysicalLayout(bytes.data(), bytes.size(), plan);
+        };
+        const auto shuffledA = shuffled(scalesA, planA);
+        const auto shuffledB = shuffled(bScale, planB);
 
         // The exact run: the large blocks at the small range's top scale, so every block
         // product is a multiple of 2^-6 of magnitude at most 512.
@@ -2573,9 +2581,8 @@ namespace
             for(const int64_t kb : {large0, large1})
                 bScale[col * kBlocks + kb] -= 10;
         aScale[large0] = aScale[large1] = one;
-        const std::vector<uint8_t> exactShuffledA
-            = mx_tile128x4::shuffleScales(scalesA, m, kBlocks);
-        const std::vector<uint8_t> exactShuffledB = mx_tile128x4::shuffleScales(bScale, n, kBlocks);
+        const auto exactShuffledA       = shuffled(scalesA, planA);
+        const auto exactShuffledB       = shuffled(bScale, planB);
         scalesA.clear();
         scalesA.shrink_to_fit();
 

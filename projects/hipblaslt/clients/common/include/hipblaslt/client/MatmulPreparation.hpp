@@ -43,9 +43,9 @@ namespace hipblaslt::client
         size_t  elements      = 0;
         int64_t batchStride   = 0;
         size_t  scaleElements = 0;
-        // Present only for block scaling. The HostNumerics plan is the single
-        // authority for natural shape, physical layout, and exact byte counts.
-        std::optional<roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan> mxScaleStorage;
+        // Tiled MX scales consume [M or N, K blocks]. Untiled scales keep
+        // the generated order, which depends on the operand transpose.
+        std::optional<roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan> mxKMajorScalePlan;
         bool replacedUnsupportedBatchStride = false;
     };
 

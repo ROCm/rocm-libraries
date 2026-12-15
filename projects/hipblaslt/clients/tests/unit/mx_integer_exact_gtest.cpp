@@ -9,8 +9,6 @@
 
 #include <gtest/gtest.h>
 
-#include "mx_tile128x4.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -301,41 +299,33 @@ TEST(HostUnitMXIntegerExact, smoke_Fp6Tile128x4ReferencesMatchTheShuffledScales)
             const auto mx      = generate(type, K, mn, K, 0, isMatrixA);
             const auto decoded = mx.dequantize();
             const auto data    = bytesOf(mx.data.rawEncodedBackingStorage());
-            const auto plan    = hn::amd_gpu_layout::MxScaleStoragePlan::natural({mn, kBlocks});
-            const auto scale   = bytesOf(client::mxScaleBytesForDevice(
-                mx, 0, plan, client::MxScaleStorageLayout::Tile128x4));
-            ASSERT_EQ(scale.size(), mn * kBlocks);
+            const auto plan    = hn::amd_gpu_layout::MxScaleStoragePlan::tile128x4({mn, kBlocks});
+            std::vector<std::byte> scale(mn * kBlocks);
+            client::copyMxScalesForDevice(mx, plan, scale);
             for(size_t idx = 0; idx < K * mn; idx++)
             {
                 const size_t k = idx % K, row = idx / K;
-                const size_t s = mx_tile128x4::shuffledScaleOffset(row, k / 32, mn);
+                const size_t s = plan.transform().physicalIndex(row * kBlocks + k / 32);
                 ASSERT_EQ(decoded.loadAs<float>({k, row}, truncateAndWrap),
-                          decodeFp6(type, fp6At(data, idx)) * e8m0(scale[s]))
+                          decodeFp6(type, fp6At(data, idx))
+                              * e8m0(std::to_integer<uint8_t>(scale[s])))
                     << "element " << idx << " isMatrixA=" << isMatrixA;
             }
         }
 }
 
-// The 128x4 scale layout shuffles natural [MN, K blocks] bytes in whole 128 x 4 tiles. It refuses
-// a padded (non-natural) plan and shapes that are not whole tiles.
-TEST(HostUnitMXIntegerExact, smoke_Tile128x4RefusesOtherPlansAndPartialTiles)
+TEST(HostUnitMXIntegerExact, smoke_Tile128x4RejectsMismatchedShapesAndOutputSizes)
 {
-    const auto whole = generate(HIP_R_6F_E2M3, 256, 128, 256, 0, true);
-    EXPECT_THROW(
-        client::mxScaleBytesForDevice(whole,
-                                      0,
-                                      hn::amd_gpu_layout::MxScaleStoragePlan::tile32x8({128, 8}),
-                                      client::MxScaleStorageLayout::Tile128x4),
-        std::runtime_error);
-
-    // 64 rows of M and 2 K blocks: neither is a whole tile.
-    const auto partial = generate(HIP_R_6F_E2M3, 64, 64, 64, 0, true);
-    EXPECT_THROW(
-        client::mxScaleBytesForDevice(partial,
-                                      0,
-                                      hn::amd_gpu_layout::MxScaleStoragePlan::natural({64, 2}),
-                                      client::MxScaleStorageLayout::Tile128x4),
-        std::invalid_argument);
+    using Plan                = hn::amd_gpu_layout::MxScaleStoragePlan;
+    const auto             mx = generate(HIP_R_6F_E2M3, 256, 128, 256, 0, true);
+    std::vector<std::byte> output(128 * 8, std::byte{0xaa});
+    // Same number of bytes as [128, 8], but different tile coordinates.
+    EXPECT_THROW(client::copyMxScalesForDevice(mx, Plan::tile128x4({256, 4}), output),
+                 std::invalid_argument);
+    output.pop_back();
+    EXPECT_THROW(client::copyMxScalesForDevice(mx, Plan::tile128x4({128, 8}), output),
+                 std::invalid_argument);
+    EXPECT_TRUE(std::ranges::all_of(output, [](std::byte b) { return b == std::byte{0xaa}; }));
 }
 
 // FP4 has no integer_exact encoding; the generator refuses it instead of writing other data.
