@@ -210,7 +210,7 @@ TEST(TestGpuResampleDataTypeParity, BwdBothExecutorsFollowRule)
 
 TEST(TestGpuResampleDataTypeParity, BothExecutorsAgreeOnGeometryAndIndexApplicability)
 {
-    CpuReferenceGraphExecutorAdapter cpuExecutor(
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor(
         hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
     hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor(
         hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
