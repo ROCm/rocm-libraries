@@ -213,14 +213,15 @@ TEST_P(CPU_TensorOpBFloat16Applicability_BFP16, UnsupportedSolversRejectBFloat16
         const miopen::TensorDescriptor a_desc(dtype, alens);
         const miopen::TensorDescriptor b_desc(dtype, blens);
         const miopen::TensorDescriptor c_desc(dtype, clens);
+        const float beta = 0.0f;
         return miopen::tensorOp::ProblemDescription(
-            miopenTensorOpAdd, 0.0f, a_desc, b_desc, c_desc, non_standard_squash);
+            miopenTensorOpAdd, &beta, a_desc, b_desc, c_desc, non_standard_squash);
     };
 
     // 3D squashed shape: Op2dTensorSquash accepts FP32 and rejects BF16 so Op3dTensorGeneric
     // handles it.
-    const auto squash_fp32 = make_problem(miopenFloat, {2, 1, 8}, {1, 1, 8}, {1, 1, 8}, true);
-    const auto squash_bf16 = make_problem(miopenBFloat16, {2, 1, 8}, {1, 1, 8}, {1, 1, 8}, true);
+    const auto squash_fp32 = make_problem(miopenFloat, {1, 1, 8}, {1, 2, 8}, {1, 1, 8}, true);
+    const auto squash_bf16 = make_problem(miopenBFloat16, {1, 1, 8}, {1, 2, 8}, {1, 1, 8}, true);
     EXPECT_TRUE(miopen::solver::tensorOp::Op2dTensorSquash{}.IsApplicable(ctx, squash_fp32));
     EXPECT_FALSE(miopen::solver::tensorOp::Op2dTensorSquash{}.IsApplicable(ctx, squash_bf16));
     EXPECT_TRUE(miopen::solver::tensorOp::Op3dTensorGeneric{}.IsApplicable(ctx, squash_bf16));
