@@ -7454,7 +7454,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     return status;
 }
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount)
 {
@@ -7479,6 +7480,11 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             log_error(__func__, "invalid data pointer");
             return rocblaslt_status_invalid_pointer;
         }
+        if(auto status = validateMxInputTypes(
+               *handle, problem.a_type, problem.b_type, problem.scaleAType, problem.scaleBType);
+           status != rocblaslt_status_success)
+            return status;
+
         gemmCount = 1;
 
         // Building the key queries the device, and this runs on every gemm

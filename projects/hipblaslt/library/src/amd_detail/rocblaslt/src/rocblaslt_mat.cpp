@@ -364,6 +364,11 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     problem.fused_a2a_peer_flag = handle->device_comm_peer_flags;
     problem.fused_a2a_direct    = handle->device_comm_direct;
 
+    if(auto status = validateMxInputTypes(
+           *handle, problem.a_type, problem.b_type, problem.scaleAType, problem.scaleBType);
+       status != rocblaslt_status_success)
+        return status;
+
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;
 
@@ -600,7 +605,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
         log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
         return rocblaslt_status_invalid_value;
     }
-    return gemmCreate(problem, gemmData, gemmCount);
+    return gemmCreate(handle, problem, gemmData, gemmCount);
 }
 
 rocblaslt_status
@@ -1363,7 +1368,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
     problem.deviceScalarAlpha = inputs.deviceScalarAlpha;
     if constexpr(std::is_same<Inputs, rocblaslt::RocGemmInputsV2>::value)
         problem.dPeer = inputs.dPeer;
-    return gemmCreate(problem, gemmData, gemmCount);
+    return gemmCreate(handle, problem, gemmData, gemmCount);
 }
 
 rocblaslt_status rocblaslt_gemm_create_cpp(const rocblaslt_handle           handle,

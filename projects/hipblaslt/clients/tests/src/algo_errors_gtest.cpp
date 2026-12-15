@@ -18,6 +18,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -936,6 +937,151 @@ namespace
             HIPBLAS_STATUS_SUCCESS);
     }
 #endif
+
+    TEST_F(AlgoErrors, MxFnuz_pre_checkin)
+    {
+        int             device = 0;
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+        if(std::string(props.gcnArchName).compare(0, 6, "gfx950") != 0)
+            GTEST_SKIP() << "gfx950 MX FP8 kernels";
+
+        const auto opA = HIPBLAS_OP_T;
+        ASSERT_EQ(
+            hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+            HIPBLAS_STATUS_SUCCESS);
+        hipblasLtMatmulDesc_t mxDesc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&mxDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            ownDesc(mxDesc, &hipblasLtMatmulDescDestroy);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      mxDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        constexpr size_t workspaceSize = size_t(8) << 20;
+        void*            workspace     = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, workspaceSize), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> ownWorkspace(workspace, &hipFree);
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspaceSize,
+                                                        sizeof(workspaceSize)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        void*        scales     = nullptr;
+        const size_t scaleBytes = kSize * (kSize / 32);
+        ASSERT_EQ(hipMalloc(&scales, scaleBytes), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> ownScales(scales, &hipFree);
+        ASSERT_EQ(hipMemset(scales, 0x7f, scaleBytes), hipSuccess); // UE8M0 1.0
+        const auto mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(mxDesc, attr, &mode, sizeof(mode)),
+                      HIPBLAS_STATUS_SUCCESS);
+        for(auto attr :
+            {HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER})
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(mxDesc, attr, &scales, sizeof(scales)),
+                      HIPBLAS_STATUS_SUCCESS);
+
+        // For each format, both OCP inputs are 1.0 with unit block scales, so D must equal K.
+        for(const auto& [ocpType, fnuzType, one] :
+            {std::tuple{HIP_R_8F_E4M3, HIP_R_8F_E4M3_FNUZ, 0x38},
+             std::tuple{HIP_R_8F_E5M2, HIP_R_8F_E5M2_FNUZ, 0x3c}})
+        {
+            SCOPED_TRACE(int(fnuzType));
+            hipblasLtMatrixLayout_t ocp = nullptr, fnuz = nullptr;
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&ocp, ocpType, kSize, kSize, kSize),
+                      HIPBLAS_STATUS_SUCCESS);
+            const LayoutPtr ownOcp(ocp, &hipblasLtMatrixLayoutDestroy);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&fnuz, fnuzType, kSize, kSize, kSize),
+                      HIPBLAS_STATUS_SUCCESS);
+            const LayoutPtr ownFnuz(fnuz, &hipblasLtMatrixLayoutDestroy);
+            ASSERT_EQ(hipMemset(a, one, kSize * kSize), hipSuccess);
+            ASSERT_EQ(hipMemset(b, one, kSize * kSize), hipSuccess);
+
+            auto heuristic = [&](hipblasLtMatmulDesc_t             problem,
+                                 hipblasLtMatrixLayout_t           aLayout,
+                                 hipblasLtMatrixLayout_t           bLayout,
+                                 hipblasLtMatmulHeuristicResult_t& result,
+                                 int&                              count) {
+                return hipblasLtMatmulAlgoGetHeuristic(
+                    handle, problem, aLayout, bLayout, layout, layout, pref, 1, &result, &count);
+            };
+            auto matmul = [&](hipblasLtMatrixLayout_t      aLayout,
+                              hipblasLtMatrixLayout_t      bLayout,
+                              const hipblasLtMatmulAlgo_t* algo) {
+                return hipblasLtMatmul(handle,
+                                       mxDesc,
+                                       &alpha,
+                                       a,
+                                       aLayout,
+                                       b,
+                                       bLayout,
+                                       &beta,
+                                       c,
+                                       layout,
+                                       d,
+                                       layout,
+                                       algo,
+                                       workspace,
+                                       workspaceSize,
+                                       nullptr);
+            };
+
+            hipblasLtMatmulHeuristicResult_t control{}, rejected{};
+            int                              count = 0;
+            ASSERT_EQ(heuristic(mxDesc, ocp, ocp, control, count), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(count, 1);
+            ASSERT_EQ(hipMemset(d, 0, kSize * kSize * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(matmul(ocp, ocp, &control.algo), HIPBLAS_STATUS_SUCCESS);
+            std::vector<uint16_t> output(kSize * kSize);
+            ASSERT_EQ(
+                hipMemcpy(
+                    output.data(), d, output.size() * sizeof(output[0]), hipMemcpyDeviceToHost),
+                hipSuccess);
+            // 0x5800 is 128 in binary16.
+            EXPECT_TRUE(
+                std::all_of(output.begin(), output.end(), [](uint16_t v) { return v == 0x5800; }));
+
+            EXPECT_EQ(heuristic(desc, fnuz, fnuz, rejected, count), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(count, 0);
+
+            for(const auto& [aLayout, bLayout] :
+                {std::pair{fnuz, fnuz}, std::pair{fnuz, ocp}, std::pair{ocp, fnuz}})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "FNUZ on A/B: " << (aLayout == fnuz) << '/' << (bLayout == fnuz));
+                count = -1;
+                EXPECT_EQ(heuristic(mxDesc, aLayout, bLayout, rejected, count),
+                          HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(count, 0);
+
+                // Replay a valid OCP algorithm to exercise validation without a fresh heuristic.
+                auto   algo     = control.algo;
+                size_t required = 0;
+                EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(handle,
+                                                               mxDesc,
+                                                               &alpha,
+                                                               aLayout,
+                                                               bLayout,
+                                                               &beta,
+                                                               layout,
+                                                               layout,
+                                                               algo,
+                                                               required),
+                          HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(matmul(aLayout, bLayout, &control.algo), HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(matmul(aLayout, bLayout, nullptr), HIPBLAS_STATUS_NOT_SUPPORTED);
+
+                hipblaslt_ext::Gemm gemm(
+                    handle, opA, HIPBLAS_OP_N, ocpType, ocpType, kType, kType, HIPBLAS_COMPUTE_32F);
+                EXPECT_EQ(gemm.setProblem(
+                              mxDesc, &alpha, a, aLayout, b, bLayout, &beta, c, layout, d, layout),
+                          HIPBLAS_STATUS_NOT_SUPPORTED);
+            }
+        }
+    }
 
     // No kernel applies an aux scale, so both APIs refuse a non-null one.
     TEST_F(AlgoErrors, smoke_AuxScaleIsRefused)

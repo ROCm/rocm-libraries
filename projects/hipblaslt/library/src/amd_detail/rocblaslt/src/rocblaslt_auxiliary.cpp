@@ -3493,6 +3493,11 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
 
+    if(auto status = validateMxInputTypes(
+           *handle, matA->type, matB->type, matmul_descr->scaleAType, matmul_descr->scaleBType);
+       status != rocblaslt_status_success)
+        return status;
+
     rocblaslt_status status = rocblaslt_status_success;
     try
     {
@@ -3575,6 +3580,12 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+
+    if(auto status = validateMxInputTypes(
+           *handle, matA->type, matB->type, matmul_desc->scaleAType, matmul_desc->scaleBType);
+       status != rocblaslt_status_success)
+        return status;
+
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
