@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -61,6 +62,9 @@ struct GpuSdpaBwdParams
     // 1 / (1 - p) and scale_inv is (1 - p).
     std::optional<float> philoxDropoutScale;
     std::optional<float> philoxDropoutScaleInv;
+    // Philox dropout without RNG_DUMP: the plan draws the mask; philoxDropoutScale and
+    // philoxDropoutScaleInv are 1 / (1 - p) and (1 - p).
+    std::optional<PhiloxDrawParams> philoxDraw;
     // Attention sink (input) and its gradient (output): FLOAT or the graph I/O dtype each.
     std::optional<Attrs> sinkTensor;
     std::optional<Attrs> dSinkTensor;
@@ -120,7 +124,23 @@ public:
         std::optional<ShallowGpuTensor<float>> dropoutMask;
         std::optional<float> dropoutScale;
         std::optional<float> dropoutScaleInv;
-        if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
+        std::unique_ptr<hipdnn_data_sdk::utilities::Tensor<float>> drawnMask;
+        if(_params.philoxDraw.has_value())
+        {
+            drawnMask = hipdnn_gpu_ref::GpuFpReferenceSdpa::drawPhiloxKeepMask(
+                resolveInt64Operand(_params.philoxDraw->seed, variantPack, "SDPA dropout seed"),
+                resolveInt64Operand(_params.philoxDraw->offset, variantPack, "SDPA dropout offset"),
+                _params.philoxDraw->probability,
+                _params.qTensor.dims[0],
+                _params.qTensor.dims[1],
+                _params.qTensor.dims[2],
+                _params.kTensor.dims[2]);
+            dropoutMask.emplace(
+                drawnMask->memory().deviceData(), drawnMask->dims(), drawnMask->strides());
+            dropoutScale = _params.philoxDropoutScale;
+            dropoutScaleInv = _params.philoxDropoutScaleInv;
+        }
+        else if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
         {
             // The engine's dumped keep mask is the reference's explicit mask.
             dropoutMask.emplace(variantPack.at(_params.dropoutMaskTensor->uid),
@@ -266,6 +286,15 @@ public:
             // The dumped keep mask is the explicit mask, with scale 1 / (1 - p) and scale_inv (1 - p).
             const auto keep = 1.0F - attrs->dropout_probability().value();
             params.dropoutMaskTensor = unpack(attrs->rng_dump_tensor_uid().value());
+            params.philoxDropoutScale = 1.0F / keep;
+            params.philoxDropoutScaleInv = keep;
+        }
+        else if(isSdpaBwdPhiloxDropoutDrawn(*attrs, tensorMap))
+        {
+            const auto keep = 1.0F - attrs->dropout_probability().value();
+            params.philoxDraw = PhiloxDrawParams{unpack(attrs->seed_tensor_uid().value()),
+                                                 unpack(attrs->offset_tensor_uid().value()),
+                                                 attrs->dropout_probability().value()};
             params.philoxDropoutScale = 1.0F / keep;
             params.philoxDropoutScaleInv = keep;
         }

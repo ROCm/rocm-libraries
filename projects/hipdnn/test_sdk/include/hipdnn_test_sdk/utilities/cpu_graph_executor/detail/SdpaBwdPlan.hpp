@@ -297,8 +297,7 @@ public:
 
         const auto types = utilities::reference_rules::sdpaBwdDataTypes(node, tensorMap);
         return utilities::reference_rules::acceptsSdpaBwd(types)
-               && isSupportedSdpaBwdNode(
-                   *nodeAttributes, tensorMap, types.mask, /*philoxDrawn=*/true);
+               && isSupportedSdpaBwdNode(*nodeAttributes, tensorMap, types.mask);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

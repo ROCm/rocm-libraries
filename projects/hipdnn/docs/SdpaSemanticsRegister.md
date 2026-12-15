@@ -246,7 +246,7 @@ batch when `seq_len_q/kv` are set).
 
 - **Status:** Aligned (cuDNN's explicit-mask ("custom") dropout, CPU and GPU references; Philox dropout with
   RNG_DUMP, forward and backward; Philox dropout from seed and offset, served by the FlyDSL backward engines and
-  drawn by the CPU references). The GPU references decline Philox dropout without RNG_DUMP.
+  drawn by the CPU and GPU references).
 - **cuDNN:** forward `O = (P ∘ M · s) V` with mask M `[B|1, H|1, Sq, Skv]` and `dropout_scale` s; Stats are the
   pre-dropout softmax's. Backward (composite lowering, `scaled_dot_product_flash_attention.h`):
   `D = rowsum(dO ∘ O) · dropout_scale_inv` (1 when absent), `dS = s · P ∘ (M ∘ dP − D)`, `dV = (P ∘ M · s)ᵀ dO`,
@@ -255,16 +255,16 @@ batch when `seq_len_q/kv` are set).
 - **PyTorch / AOTriton:** Philox dropout with seed/offset; the keep mask is not exposed except through test
   helpers (`_fill_mem_eff_dropout_mask_`).
 - **hipDNN today:** the CPU forward and backward references implement the explicit-mask form (FLOAT mask,
-  one-element FLOAT scale, optional scale_inv). Without RNG_DUMP the CPU references draw the Philox mask below from
-  `dropout_probability` in (0, 1) and an INT64 seed and offset; the GPU references decline `dropout_probability` /
-  seed / offset. Pinned by `TestCpuFpReferenceSdpaGradCheck.ExplicitMaskDropout`
+  one-element FLOAT scale, optional scale_inv). Without RNG_DUMP the CPU and GPU references draw the Philox mask
+  below from `dropout_probability` in (0, 1) and an INT64 seed and offset. Pinned by
+  `TestCpuFpReferenceSdpaGradCheck.ExplicitMaskDropout`
   (mutation: dropping the scale_inv factor fails dQ, dK and dBias).
 - **Philox dropout:** validated through RNG_DUMP. A forward graph with `dropout_probability`, seed,
   offset and an `rng_dump` output FLOAT `[B, H_q, Sq, Skv]` is accepted by the CPU and GPU forward references, which
   read the engine's dumped keep mask as the explicit mask with scale `1/(1−p)`. Forward engines that claim Philox
-  dropout must support RNG_DUMP; the backward node has no `rng_dump`. Without RNG_DUMP the CPU references draw the
-  mask below from the seed, offset and probability, forward and backward, with K and V not paged; an engine with
-  another stream fails against them. The GPU references decline. The integration harness checks the
+  dropout must support RNG_DUMP; the backward node has no `rng_dump`. Without RNG_DUMP the CPU and GPU
+  references draw the mask below from the seed, offset and probability, forward and backward, with K and V not
+  paged; an engine with another stream fails against them. The integration harness checks the
   dumped mask (values in {0, 1}, keep rate within a 6-sigma binomial bound of `1−p`), copies it into the reference
   run and does not compare `rng_dump` itself (`harness/bundle/RngDumpHandoff.hpp`).
 - **Philox mask bits (hipDNN extension; cuDNN does not define them):** engines that implement Philox dropout
@@ -288,9 +288,10 @@ batch when `seq_len_q/kv` are set).
     hold draws the engine discards.
   - The references run a packed graph as its dense padded rewrite with the dump as the mask
     (`TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteAppliesTheDenseDump`,
-    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`). Without a dump the CPU reference draws
-    the padded twin's mask
-    (`TestRaggedSdpaDensify.PhiloxDropoutWithoutDumpDrawsThePaddedTwinsMask`).
+    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`). Without a dump the CPU and GPU
+    references draw the padded twin's mask
+    (`TestRaggedSdpaDensify.PhiloxDropoutWithoutDumpDrawsThePaddedTwinsMask`,
+    `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithoutADumpMatchesCpu`).
 - **Probability 0 (forward Aligned, backward Diverges; without `rng_dump`):** a forward graph with `dropout_probability = 0` and no `rng_dump`,
   explicit mask or `dropout_scale` drops nothing, so the CPU and GPU forward references compute it as no dropout
   (`isSdpaZeroProbabilityDropout`): bit-identical to the graph without dropout fields. A seed and an offset may be

@@ -6,7 +6,9 @@
 
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunchPieces.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <hip/hip_runtime.h>
 #include <stdexcept>
@@ -364,6 +366,31 @@ void GpuFpReferenceSdpa::launchSdpaScaleOut(const float* in,
         detail::throwOnHipError(hipMemset(amax, 0, sizeof(float)), "hipMemset");
     }
     detail::launchKernelForElements(kernel.function(), elements, &args, sizeof(args));
+}
+
+// --- Philox dropout keep mask launcher ---
+
+void GpuFpReferenceSdpa::launchSdpaPhiloxMask(
+    float* mask, uint64_t seed, uint64_t offset, int32_t threshold, int64_t rows, int64_t seqKv)
+{
+    auto& kernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefSdpaPhiloxMask.cpp", {}, "sdpaPhiloxMaskRef");
+
+    SdpaPhiloxMaskArgs args{};
+    args.mask = mask;
+    args.seed = static_cast<unsigned long long>(seed);
+    args.offset = static_cast<unsigned long long>(offset);
+    args.rows = static_cast<long long>(rows);
+    args.seqKv = static_cast<long long>(seqKv);
+    args.threshold = threshold;
+
+    // One thread draws one counter (up to four elements) and loops with the grid's stride, so a
+    // launch never exceeds the threads one launch may use.
+    const auto counters = rows * ((seqKv + 3) / 4);
+    const auto maxThreads = static_cast<int64_t>(
+        detail::maxThreadsPerLaunch(UINT32_MAX, static_cast<size_t>(detail::DEFAULT_BLOCK_SIZE)));
+    const auto threads = std::min(counters, maxThreads);
+    detail::launchKernelForElements(kernel.function(), threads, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

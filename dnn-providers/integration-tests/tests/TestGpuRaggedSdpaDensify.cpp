@@ -329,6 +329,31 @@ TEST(TestGpuRaggedSdpaDensifyDevice, PhiloxDropoutWithItsDumpMatchesCpu)
         {{SEED, {1234, 0}}, {OFFSET, {8, 0}}});
 }
 
+// Philox dropout over packed operands without a dump: the GPU executor draws the mask of the
+// padded twin from the seed and offset, and equals the CPU executor.
+TEST(TestGpuRaggedSdpaDensifyDevice, PhiloxDropoutWithoutADumpMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto graph
+        = editGraph(withPhiloxDropout(raggedGraph(false, false), 0.25F), [](GraphT& g) {
+              g.nodes.front()->attributes.AsSdpaAttributes()->rng_dump_tensor_uid.reset();
+              g.tensors.erase(std::remove_if(g.tensors.begin(),
+                                             g.tensors.end(),
+                                             [](const auto& t) {
+                                                 return t->uid == static_cast<int64_t>(RNG_DUMP);
+                                             }),
+                              g.tensors.end());
+          });
+    expectGpuMatchesCpu(
+        graph,
+        {{Q, packedValues(10, H * D, 61)},
+         {K, packedValues(13, H * D, 62)},
+         {V, packedValues(13, H * D, 63)}},
+        {{O, static_cast<size_t>(10 * H * D)}, {STATS, static_cast<size_t>(10 * H)}},
+        1e-5F,
+        {{SEED, {1234, 0}}, {OFFSET, {8, 0}}});
+}
+
 TEST(TestGpuRaggedSdpaDensifyDevice, BackwardMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();

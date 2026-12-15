@@ -377,8 +377,7 @@ public:
                                       tensorMap,
                                       types.mask,
                                       utilities::reference_rules::isFp8StorageType(types.q),
-                                      /*requireScalarPagedDescale=*/false,
-                                      /*philoxDrawn=*/true);
+                                      /*requireScalarPagedDescale=*/false);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>
