@@ -28,6 +28,7 @@ namespace
 {
 
 namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot;
+namespace conv_aot = hip_kernel_provider::kernel_ingestor_engine::conv_aot;
 namespace vectors = hip_kernel_provider::kernel_ingestor_engine::gfx950_wgrad_test_vectors;
 namespace catalog = hip_kernel_provider::kernel_ingestor_engine::wgrad_test_catalog;
 
@@ -214,6 +215,22 @@ TEST(TestGfx950ConvWgradGeometry, GridWithMoreThan32BitWorkItemsAlongXIsRefused)
     EXPECT_TRUE(wgrad::gridFits({I32_MAX, 1, 1}, 1, I32_MAX));
 }
 
+// Every plan (implicit, direct, fold, reduce, cast) goes through gridFits: y and z are held to
+// 65535 and the block to 1024 threads, as the adapter's grid_reason holds them.
+TEST(TestGfx950ConvWgradGeometry, GridYOrZOrBlockPastTheHardwareCapIsRefused)
+{
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    EXPECT_TRUE(wgrad::gridFits({1, 65535, 65535}, 1024, I32_MAX));
+    EXPECT_FALSE(wgrad::gridFits({1, 65536, 1}, 64, I32_MAX));
+    EXPECT_FALSE(wgrad::gridFits({1, 1, 65536}, 64, I32_MAX));
+    EXPECT_FALSE(wgrad::gridFits({1, 1, 1}, 1025, I32_MAX));
+    EXPECT_FALSE(wgrad::gridFits({0, 1, 1}, 64, I32_MAX));
+}
+
+// The C++ mirror of conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, pinned by value on both
+// sides (test_the_wgrad_16bit_atomic_cap_is_lowered_on_gfx950_only).
+static_assert(wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K == 64);
+
 TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
 {
     const auto& implicit = catalog::firstEntry(
@@ -221,14 +238,10 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
     const auto& tiled = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
         return e.text("direct_variant") == "direct_wgrad_tiled";
     });
-    // parseAotInstance is deliberately not as exhaustively defensive as
-    // ConvDgradAotGeometry.hpp's own parser (no per-knob "this variant does
-    // not use this field" cross-check -- see the geometry header's own
-    // comment on it): only the fields each branch actually reads are
-    // required; a direct instance's unread implicit-GEMM placeholder fields
-    // (tile_m, warp_m, ...) are not read at all, so removing one is not
-    // refused. This test only names fields the parser does read for each
-    // entry, not every KMD field.
+    // Each branch requires the fields it reads; a direct instance also
+    // requires every implicit-GEMM placeholder (CorruptedFieldsAreRefused
+    // covers those). This test names the fields each branch reads for its
+    // own launch, not every KMD field.
     const std::vector<std::string> implicitRequired{"dtype",
                                                     "layout",
                                                     "wave_size",
@@ -277,6 +290,73 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
             fields.erase(field);
             EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
                 << entry->text("direct_variant") << " without " << field;
+        }
+    }
+}
+
+// A hand-edited or regenerated KDP the adapter would refuse is refused here too: integers past
+// signed 32 bits, flags outside 0/1, async_dma (not modelled by this engine's plan), a direct
+// instance off its implicit-GEMM placeholders, and a helper family naming a non-helper variant
+// or a nonzero capability field (supports_gfx950_conv_wgrad_aot / _direct_error).
+TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
+{
+    constexpr int64_t PAST_I32 = int64_t{std::numeric_limits<int32_t>::max()} + 1;
+    using Mutations = std::vector<std::pair<std::string, catalog::FieldValue>>;
+    const auto& implicit = catalog::firstEntry(
+        "fp16", [](const catalog::Entry& e) { return e.integer("kernel_family") == 0; });
+    const auto& tiled = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.text("direct_variant") == "direct_wgrad_tiled";
+    });
+    const auto& fold = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.text("direct_variant") == "direct_wgrad_fold";
+    });
+    const auto& reduce = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.text("direct_variant") == "direct_wgrad_reduce";
+    });
+    const Mutations implicitMutations{{"tile_m", PAST_I32},
+                                      {"warp_n", PAST_I32},
+                                      {"group_merge", PAST_I32},
+                                      {"vector_size_a", PAST_I32},
+                                      {"warp_tile_m", int64_t{0}},
+                                      {"warp_tile_k", PAST_I32},
+                                      {"lds_k_outer", int64_t{2}},
+                                      {"prefetch_addr", int64_t{2}},
+                                      {"prefetch_global_regs", int64_t{-1}},
+                                      {"unroll_k", int64_t{2}},
+                                      {"async_dma", int64_t{1}}};
+    const Mutations directMutations{{"tile_m", int64_t{64}},
+                                    {"warp_tile_k", int64_t{32}},
+                                    {"group_merge", int64_t{2}},
+                                    {"split_k", int64_t{2}},
+                                    {"two_stage", int64_t{1}},
+                                    {"async_dma", int64_t{1}},
+                                    {"lds_k_pad", int64_t{1}},
+                                    {"grouped", int64_t{1}},
+                                    {"pipeline", std::string("mem")},
+                                    {"epilogue", std::string("cshuffle")},
+                                    {"lds_layout", std::string("swizzled")},
+                                    {"prefetch", PAST_I32},
+                                    {"target_blocks", PAST_I32},
+                                    {"filter_h", PAST_I32}};
+    const Mutations helperMutations{{"direct_variant", std::string("none")},
+                                    {"direct_variant", std::string("direct_wgrad_tiled")},
+                                    {"filter_h", int64_t{3}},
+                                    {"stride_w", int64_t{1}},
+                                    {"cpg", int64_t{8}},
+                                    {"tile_m", int64_t{64}}};
+    for(const auto& [entry, mutations] : {std::pair{&implicit, implicitMutations},
+                                          std::pair{&tiled, directMutations},
+                                          std::pair{&fold, helperMutations},
+                                          std::pair{&reduce, helperMutations}})
+    {
+        ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{entry->fields}))
+            << entry->text("direct_variant");
+        for(const auto& [field, value] : mutations)
+        {
+            auto fields = entry->fields;
+            fields[field] = value;
+            EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
+                << entry->text("direct_variant") << " " << field;
         }
     }
 }
@@ -580,28 +660,28 @@ TEST(TestGfx950ConvWgradGeometry, TensorsPastTheI32AbiAreRefused)
     EXPECT_FALSE(wgrad::deriveGeometry(wideDy));
 }
 
-// wgradOutputExtent/deriveGeometry refuse every operand outside the i32 descriptor
+// conv_aot::outputExtent/deriveGeometry refuse every operand outside the i32 descriptor
 // arithmetic the kernels index with, and a nonpositive dY, before anything is planned.
 TEST(TestGfx950ConvWgradGeometry, ProblemOperandsOutsideTheirBoundsAreRefused)
 {
     constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
     // One spatial axis: input, filter, stride, pad, dilation.
-    EXPECT_EQ(wgrad::wgradOutputExtent(7, 3, 1, 1, 1), std::optional<int64_t>(7));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, I32_MAX + 1, 1)); // pad past i32
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, -1, 1));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 0, 1, 1));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, -1, 1, 1));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, I32_MAX + 1, 1, 1));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 1, 0));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 1, I32_MAX + 1));
+    EXPECT_EQ(conv_aot::outputExtent(7, 3, 1, 1, 1), std::optional<int64_t>(7));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 1, I32_MAX + 1, 1)); // pad past i32
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 1, -1, 1));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 0, 1, 1));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, -1, 1, 1));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, I32_MAX + 1, 1, 1));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 1, 1, 0));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 1, 1, I32_MAX + 1));
     // The padded input in i32 although pad alone is.
-    EXPECT_FALSE(wgrad::wgradOutputExtent(I32_MAX, 1, 1, 1, 1));
+    EXPECT_FALSE(conv_aot::outputExtent(I32_MAX, 1, 1, 1, 1));
     // A dilated filter wider than the padded input: 1 * (8 - 1) + 1 = 8 > 7 is refused,
     // 7 still fits; the effective filter in i32 although filter and dilation each are.
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 8, 1, 0, 1));
-    EXPECT_EQ(wgrad::wgradOutputExtent(7, 4, 1, 0, 2), std::optional<int64_t>(1));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 5, 1, 0, 2));
-    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 0, I32_MAX));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 8, 1, 0, 1));
+    EXPECT_EQ(conv_aot::outputExtent(7, 4, 1, 0, 2), std::optional<int64_t>(1));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 5, 1, 0, 2));
+    EXPECT_FALSE(conv_aot::outputExtent(7, 3, 1, 0, I32_MAX));
 
     // N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups.
     const wgrad::Problem base{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};

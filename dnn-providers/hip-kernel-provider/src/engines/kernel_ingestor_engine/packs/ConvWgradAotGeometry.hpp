@@ -109,32 +109,6 @@ struct Geometry
     int64_t kpg;
 };
 
-/// The forward output extent of one spatial axis: (in + 2 pad - dil (filter - 1) - 1) /
-/// stride + 1, std::nullopt for any operand outside signed 32-bit descriptor arithmetic or
-/// a nonpositive output (mirrors _problem_error exactly, including the floor-division-vs-
-/// truncation care ConvDgradAotGeometry.hpp's dgradOutputExtent documents).
-inline std::optional<int64_t>
-    wgradOutputExtent(int64_t input, int64_t filter, int64_t stride, int64_t pad, int64_t dilation)
-{
-    if(input <= 0 || input > I32_MAX || filter <= 0 || filter > I32_MAX || stride <= 0
-       || stride > I32_MAX || pad < 0 || pad > I32_MAX || dilation <= 0 || dilation > I32_MAX)
-    {
-        return std::nullopt;
-    }
-    const auto padded = input + 2 * pad;
-    const auto effectiveFilter = dilation * (filter - 1) + 1;
-    if(padded > I32_MAX || effectiveFilter > I32_MAX)
-    {
-        return std::nullopt;
-    }
-    const auto numerator = padded - effectiveFilter;
-    if(numerator < 0)
-    {
-        return std::nullopt;
-    }
-    return numerator / stride + 1;
-}
-
 /// _problem_error: every extent/stride/dilation positive and in i32, padding nonnegative
 /// and in i32, groups in [1, 65535] dividing C and K, NHWC layout, fp16/bf16 dtype, padded
 /// extents and effective filters within i32, a positive dY, and -- unlike dgrad, whose
@@ -152,8 +126,10 @@ inline std::optional<Geometry> deriveGeometry(const Problem& p)
     {
         return std::nullopt;
     }
-    const auto ho = wgradOutputExtent(p.hi, p.y, p.strideH, p.padH, p.dilationH);
-    const auto wo = wgradOutputExtent(p.wi, p.x, p.strideW, p.padW, p.dilationW);
+    // conv_aot::outputExtent: nullopt for any operand outside signed 32-bit descriptor
+    // arithmetic or a nonpositive output (_problem_error's rules).
+    const auto ho = conv_aot::outputExtent(p.hi, p.y, p.strideH, p.padH, p.dilationH);
+    const auto wo = conv_aot::outputExtent(p.wi, p.x, p.strideW, p.padW, p.dilationW);
     if(!ho || !wo || *ho <= 0 || *wo <= 0)
     {
         return std::nullopt;
@@ -2100,16 +2076,48 @@ inline bool isHelperVariant(DirectVariant variant)
     return variant == DirectVariant::HELPER_FOLD || variant == DirectVariant::HELPER_REDUCE;
 }
 
+/// The implicit-GEMM fields a direct or helper instance leaves at their placeholders
+/// (builders.common.convolution_backward_filter._DIRECT_PLACEHOLDERS, its integer half).
+inline constexpr std::array<std::pair<std::string_view, int64_t>, 22> DIRECT_INT_PLACEHOLDERS{{
+    {"tile_m", 0},        {"tile_n", 0},        {"tile_k", 0},        {"warp_m", 0},
+    {"warp_n", 0},        {"warp_tile_m", 0},   {"warp_tile_n", 0},   {"warp_tile_k", 0},
+    {"vector_size_a", 0}, {"vector_size_b", 0}, {"vector_size_c", 0}, {"lds_k_outer", 0},
+    {"group_merge", 1},   {"ws_replicas", 0},   {"prefetch_addr", 0}, {"prefetch_global_regs", 0},
+    {"async_dma", 0},     {"unroll_k", 0},      {"lds_k_pad", 0},     {"split_k", 1},
+    {"two_stage", 0},     {"grouped", 0},
+}};
+
+/// _DIRECT_PLACEHOLDERS' string half.
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 3>
+    DIRECT_STRING_PLACEHOLDERS{{
+        {"pipeline", "direct"},
+        {"epilogue", "direct"},
+        {"lds_layout", "default"},
+    }};
+
+/// _DIRECT_CAPABILITY_FIELDS: a helper instance records every one as 0.
+inline constexpr std::array<std::string_view, 10> DIRECT_CAPABILITY_FIELDS{"filter_h",
+                                                                           "filter_w",
+                                                                           "stride_h",
+                                                                           "stride_w",
+                                                                           "pad_h",
+                                                                           "pad_w",
+                                                                           "dilation_h",
+                                                                           "dilation_w",
+                                                                           "cpg",
+                                                                           "kpg"};
+
 /// The instance a kernel's metadata describes, when it is a complete instance of one
 /// family with a reviewed launch contract (mirrors
 /// builders.common.convolution_backward_filter.supports_gfx950_conv_wgrad_aot's field-level
 /// checks, not its rocKE-side spec validators -- those ran once, at catalog-build time).
 /// @p metadata answers intField(name) -> std::optional<int64_t> and stringField(name) ->
-/// const std::string*. A missing or malformed field refuses the kernel. NOT as exhaustively
-/// defensive as ConvDgradAotGeometry.hpp's own parser (no per-knob "this variant does not
-/// use this field, so it must be its placeholder" cross-check) -- a follow-up pass should
-/// harden this against a hand-corrupted KDP once a golden-vector oracle exists to verify
-/// against.
+/// const std::string*. A missing or malformed field refuses the kernel: every integer the
+/// parser reads must fit signed 32 bits, every flag must be 0 or 1, a direct or helper
+/// instance must leave each implicit-GEMM field at its placeholder, and a helper must record
+/// every capability field as 0, as the adapter requires. async_dma must be 0 on an
+/// implicit-GEMM instance too: this engine's plan does not model the asynchronous global ->
+/// LDS path (the shipped catalog has none), so it fails closed rather than serve one.
 template <typename Metadata>
 std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
 {
@@ -2157,6 +2165,48 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         const auto vectorSizeB = metadata.intField("vector_size_b");
         const auto vectorSizeC = metadata.intField("vector_size_c");
         const auto grouped = metadata.intField("grouped");
+        // Every integer the adapter bounds at INT32_MAX, and the 0/1 flags it checks.
+        for(const auto* field : {"tile_m",
+                                 "tile_n",
+                                 "tile_k",
+                                 "warp_m",
+                                 "warp_n",
+                                 "warp_tile_m",
+                                 "warp_tile_n",
+                                 "warp_tile_k",
+                                 "group_merge",
+                                 "ws_replicas",
+                                 "split_k",
+                                 "vector_size_a",
+                                 "vector_size_b",
+                                 "vector_size_c"})
+        {
+            const auto value = metadata.intField(field);
+            if(!value || *value > I32_MAX)
+            {
+                return std::nullopt;
+            }
+        }
+        for(const auto* field : {"warp_tile_m", "warp_tile_n", "warp_tile_k"})
+        {
+            if(*metadata.intField(field) <= 0)
+            {
+                return std::nullopt;
+            }
+        }
+        for(const auto* field :
+            {"lds_k_outer", "prefetch_addr", "prefetch_global_regs", "unroll_k"})
+        {
+            const auto value = metadata.intField(field);
+            if(!value || (*value != 0 && *value != 1))
+            {
+                return std::nullopt;
+            }
+        }
+        if(metadata.intField("async_dma") != std::optional<int64_t>(0))
+        {
+            return std::nullopt;
+        }
         if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
            || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
            || *wsReplicas < 0 || !splitK || *splitK == 0 || *splitK < -1 || !twoStage
@@ -2204,14 +2254,27 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         return out;
     }
 
-    // Direct or helper: every implicit-GEMM-only field sits at its placeholder (0, or
-    // "direct"/"none" for the string ones) -- not individually re-checked here (see the
-    // function comment); only the fields this family actually reads are parsed.
+    // Direct or helper: every implicit-GEMM-only field sits at its placeholder (_direct_error).
+    for(const auto& [field, placeholder] : DIRECT_INT_PLACEHOLDERS)
+    {
+        if(metadata.intField(field) != std::optional<int64_t>(placeholder))
+        {
+            return std::nullopt;
+        }
+    }
+    for(const auto& [field, placeholder] : DIRECT_STRING_PLACEHOLDERS)
+    {
+        const auto* value = metadata.stringField(field);
+        if(value == nullptr || *value != placeholder)
+        {
+            return std::nullopt;
+        }
+    }
     DirectInstance instance{};
     instance.variant = *variant;
     const auto readInt = [&](std::string_view field, int64_t& slot) {
         const auto value = metadata.intField(field);
-        if(!value || *value < 0)
+        if(!value || *value < 0 || *value > I32_MAX)
         {
             return false;
         }
@@ -2245,6 +2308,19 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     };
     if(out.isHelper())
     {
+        // kernel_family 2 names a helper only: any other variant (none, a direct family) is
+        // refused, not read as the reduce helper (_direct_error's _HELPER_VARIANTS).
+        if(!isHelperVariant(*variant))
+        {
+            return std::nullopt;
+        }
+        for(const auto field : DIRECT_CAPABILITY_FIELDS)
+        {
+            if(metadata.intField(field) != std::optional<int64_t>(0))
+            {
+                return std::nullopt;
+            }
+        }
         if(*variant == DirectVariant::HELPER_FOLD)
         {
             if(!readInt("taps", instance.taps) || instance.taps <= 0)
