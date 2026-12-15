@@ -36,17 +36,17 @@ __device__ __forceinline__ void batchnormFwdInfImpl(long long tidx,
     auto* estMean = static_cast<const MEAN_VAR_TYPE*>(args.estMean);
     auto* output = static_cast<OUTPUT_TYPE*>(args.output);
 
-    auto compMean = static_cast<COMPUTE_TYPE>(estMean[tidx]);
-    auto compScale = static_cast<COMPUTE_TYPE>(scale[tidx]);
-    auto compBias = static_cast<COMPUTE_TYPE>(bias[tidx]);
+    auto compMean = toAccum(estMean[tidx]);
+    auto compScale = toAccum(scale[tidx]);
+    auto compBias = toAccum(bias[tidx]);
 
     for(long long n = blockIdx.z; n < batchSize; n += gridDim.z)
     {
         const long long batchIndex = (n * batchStride) + (tidx * cStride) + (tidy * hwStride);
-        COMPUTE_TYPE value = static_cast<COMPUTE_TYPE>(input[batchIndex]);
+        COMPUTE_TYPE value = toAccum(input[batchIndex]);
         COMPUTE_TYPE inhat = (value - compMean) * compInvVar;
         inhat = compScale * inhat + compBias;
-        output[batchIndex] = static_cast<OUTPUT_TYPE>(inhat);
+        output[batchIndex] = fromAccum<OUTPUT_TYPE>(inhat);
     }
 }
 
@@ -63,7 +63,7 @@ extern "C" __global__ void BatchnormFwdInfRef(BatchnormFwdInfArgs args)
     }
 
     auto* invVar = static_cast<const MEAN_VAR_TYPE*>(args.invVar);
-    auto compInvVar = static_cast<COMPUTE_TYPE>(invVar[tidx]);
+    auto compInvVar = toAccum(invVar[tidx]);
     batchnormFwdInfImpl(tidx, tidy, tidz, args.common, compInvVar);
 }
 
@@ -100,9 +100,9 @@ extern "C" __global__ void BatchnormFwdInfWithVarRef(BatchnormFwdInfWithVarArgs 
     }
 
     // Compute inverse variance = 1 / sqrt(variance + epsilon)
-    auto compEpsilon = static_cast<COMPUTE_TYPE>(args.epsilon);
+    auto compEpsilon = toAccum(args.epsilon);
     auto* estVar = static_cast<const MEAN_VAR_TYPE*>(args.estVar);
-    auto compVar = static_cast<COMPUTE_TYPE>(estVar[tidx]);
+    auto compVar = toAccum(estVar[tidx]);
     auto compInvVar = gpu_ref::detail::rsqrt(compVar + compEpsilon);
     batchnormFwdInfImpl(tidx, tidy, tidz, args.common, compInvVar);
 }

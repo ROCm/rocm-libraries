@@ -315,6 +315,7 @@ namespace TensileLite
                 ("world",                    po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: device count of each problem, one value per problem-size.")
                 ("fused-a2a-extent",         po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: extent that goes all-to-all, one value per problem-size: leading feature (M) count for GemmA2A, reduction (K) count for A2AGemm (defaults to K).")
                 ("world-filter",             po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: run only the problems whose world is listed; empty runs all.")
+                ("a2a-staging-keep",         po::value<bool>()->default_value(false), "A2AGemm: a2aBuf also receives this rank's own block and ends up holding the whole gathered B, which is validated.")
                 ("fused-a2a-drain-recv",     po::value<int>()->default_value(1), "Runtime drainRecv flag passed to the fused kernel (1=on): the kernel exits only once this card's recv buffer is complete.")
                 ("fused-a2a-drain-send",     po::value<int>()->default_value(1), "Runtime drainSend flag passed to the fused kernel (1=on): the kernel exits only once this card's engines have finished reading D[0:AM), so D can be reused on stream order alone. Independent of --fused-a2a-drain-recv.")
                 ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 GemmA2A rank opens no queue to the ranks on its own card. Defaults to -1.")
@@ -1034,6 +1035,8 @@ int main(int argc, const char* argv[])
     auto const& worldFilter = args["world-filter"].as<std::vector<int>>();
     if(!fusedA2A && !worldFilter.empty())
         throw std::runtime_error("--world-filter applies only with --fused-a2a");
+    if(fusedMode != FusedA2A::A2AGemm && args["a2a-staging-keep"].as<bool>())
+        throw std::runtime_error("--a2a-staging-keep applies only with --fused-a2a A2AGemm");
     if(!fusedA2A && args.count("fused-a2a-sdma-rotate"))
         throw std::runtime_error("--fused-a2a-sdma-rotate applies only with --fused-a2a");
 

@@ -9,12 +9,13 @@ compiler whose LLVM major the table records as refusing the option
 (``CompilerOptionNotAccepted``), or one the table has no answer for (a plain
 ``ValueError``). These tests pin that a refusal skips, that it fails when
 ``ROCKE_REQUIRE_COMPILER_TOOLS=1`` requires the tools, and that no other error
-is turned into a skip. They also pin that ``compile_or_skip``, the compile
+is turned into a skip, and the same two outcomes for a missing tool reported
+straight to ``require_tools_or_skip``. They also pin that ``compile_or_skip``, the compile
 helper of the attention backward tests, applies the same policy to a real
 ``compile_kernel`` call, that ``compiled_resources``, the GDN/KDA one,
 applies it where no ``llvm-objdump`` can read the code object, and that
-``require_hipcc``, the gate of the hipcc-route cases, applies it where no
-``hipcc`` is on PATH.
+``require_hip_compiler``, the gate of the HIP compile-route cases, applies it where no
+``amdclang++`` is on PATH.
 """
 
 from __future__ import annotations
@@ -31,7 +32,11 @@ from rocke.runtime import comgr
 from rocke.runtime.comgr import CompilerInfo
 from rocke.runtime.compiler_options import measured_answers, require_accepted
 from rocke.tests.comgr import compile_kernel_or_skip
-from rocke.tests.compiler_tools import REQUIRE_COMPILER_TOOLS_ENV, require_hipcc
+from rocke.tests.compiler_tools import (
+    REQUIRE_COMPILER_TOOLS_ENV,
+    require_hip_compiler,
+    require_tools_or_skip,
+)
 from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
 from . import _parallel_compile
@@ -48,6 +53,28 @@ REFUSAL = f"kernel 'probe' needs the compiler option '-mllvm {OPTION}'"
 SKIP_REASON = f"loaded compiler cannot build this kernel: {REFUSAL}"
 # A missing or refusing tool skips as waiting for the CI test environment.
 TOOLS_SKIP = skip_until_reason(BUILD_VARIANT, reason=SKIP_REASON)
+MISSING_TOOL = "llvm-objdump not found"
+
+
+def test_missing_tool_skips(monkeypatch):
+    monkeypatch.delenv(REQUIRE_COMPILER_TOOLS_ENV, raising=False)
+    expected = skip_until_reason(BUILD_VARIANT, reason=MISSING_TOOL)
+    with pytest.raises(unittest.SkipTest, match=f"^{re.escape(expected)}$"):
+        require_tools_or_skip(MISSING_TOOL)
+
+
+def test_missing_tool_fails_where_tools_are_required(monkeypatch):
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
+    try:
+        with pytest.raises(
+            AssertionError,
+            match=f"^{REQUIRE_COMPILER_TOOLS_ENV}=1 but {MISSING_TOOL}$",
+        ):
+            require_tools_or_skip(MISSING_TOOL)
+    except unittest.SkipTest as skipped:
+        # A skip escaping here would be reported as a skip, not a failure,
+        # hiding a helper that lost its fail branch.
+        pytest.fail(f"skipped where the tools are required: {skipped}")
 
 
 def _compiler(llvm_major: int) -> CompilerInfo:
@@ -242,7 +269,7 @@ def test_gdn_compiled_resources_applies_the_policy(
         compiled_resources(kernel)
 
 
-HIPCC_MISSING = "hipcc is not on PATH (compile_kernel_via_hipcc runs it)"
+HIPCC_MISSING = "amdclang++ is not on PATH (compile_kernel_via_hip runs it)"
 
 
 @pytest.mark.parametrize(
@@ -261,25 +288,25 @@ HIPCC_MISSING = "hipcc is not on PATH (compile_kernel_via_hipcc runs it)"
     ],
     ids=["skips", "fails-where-tools-are-required"],
 )
-def test_require_hipcc_applies_the_policy_without_hipcc(
+def test_require_hip_compiler_applies_the_policy_without_amdclang(
     monkeypatch, tmp_path, required, outcome, reason
 ):
-    # An empty PATH is a host without hipcc, as the CI test image is.
+    # An empty PATH is a host without amdclang++, as the CI test image is.
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
     with pytest.raises(outcome, match=reason):
-        require_hipcc()
+        require_hip_compiler()
 
 
-def test_require_hipcc_returns_where_hipcc_is_on_path(monkeypatch, tmp_path):
-    # Only the presence of an executable named hipcc is checked; this one never
-    # runs. Windows finds a command by its PATHEXT extension.
-    hipcc = tmp_path / ("hipcc.bat" if os.name == "nt" else "hipcc")
-    hipcc.write_text("exit 0\n")
-    hipcc.chmod(0o755)
+def test_require_hip_compiler_returns_where_amdclang_is_on_path(monkeypatch, tmp_path):
+    # Only the presence of an executable named amdclang++ is checked; this one
+    # never runs. Windows finds a command by its PATHEXT extension.
+    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
+    amdclang.write_text("exit 0\n")
+    amdclang.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
-    assert require_hipcc() is None
+    assert require_hip_compiler() is None
 
 
 def test_a_batch_reports_each_kernels_failure_on_that_kernel(monkeypatch):
