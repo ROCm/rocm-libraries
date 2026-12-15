@@ -6413,6 +6413,9 @@ class LogicalScheduler:
         if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
         ):
             module = mxopt.kernarg_preload_loads.kernarg_preload_loads_recount_loop_frontier(label, module, writer)
+        if (mxopt.enabled(kernel, "mfma-lds-interleave")
+                and mxopt.mfma_lds_interleave.mfma_lds_interleave_is_mt256(kernel)):
+            module = mxopt.mfma_lds_interleave.mfma_lds_interleave_mt256_loop(kernel, label, module, self)
         return module
 
     def _followsLoopTail(self, label) -> bool:
