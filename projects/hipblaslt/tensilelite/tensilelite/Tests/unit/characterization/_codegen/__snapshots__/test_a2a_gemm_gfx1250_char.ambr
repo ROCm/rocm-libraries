@@ -1,0 +1,53 @@
+# serializer version: 1
+# name: test_a2a_gemm_gfx1250_golden
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128-IZHCBBxA33i9LWDY_FTq6H6Q_irFXajEwAmigbPgII=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x1282zGRNphICb5q_Uo8kO__ZPXa4boFu8aE2CujC-LV3JM=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x1285Z05lutR3OhHK-3DmB7qVwpCa1fO7GwnFQAj5CVVZqk=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128SGrmz00w_j8owee2pTR53SCWTQGb-ghbYN7t4JBh43o=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128eJz_TRQDRZL_y3LV-p9Vip_uJS2tyQuZXIFHHh-yczU=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128oH2bYRoynmur66YTwi9kfCZKKR-MRpZxjrw06urB2zg=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256BpFRvi5jU2FQK-j3UZ73NpOULxox5vCMlH5JwSz0nK0=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256QpU25jVEL1fvvrON1ON4jbe1uh3CbvOaMlW__kRrO2A=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256ZIDe3XR9H_pCG5GORllw1EFGsNzNlA8tJdGpsItSpnM=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256m6-kRwigM18G9fUb2t8Fg_cfjypRcidVSBcce-F0JFk=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256tX4XWp8230EHrRzRlZNV9rpBBTKjJZLZA7QfRkET2No=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256yYB18Dz3_zdQ_kGFoX1pXRJ_kGEGspEwgPU3wdzmjVg=',
+      'err': 0,
+    }),
+  ])
+# ---
