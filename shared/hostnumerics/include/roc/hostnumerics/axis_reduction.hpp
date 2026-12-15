@@ -12,7 +12,7 @@ namespace roc::hostnumerics {
 // For shape [2, 3, 4] and axis 1 the result has shape [2, 4], or [2, 1, 4]
 // with keepDims so that it broadcasts against the input. Sum of an empty
 // slice is zero. Mean and maximum require a nonempty axis. All propagate NaNs.
-// Float32 sums and means are computed in Float64 and rounded once.
+// Sums and means are computed exactly and rounded once to the input type.
 Tensor sum(const Tensor& input, size_t axis, bool keepDims = false);
 Tensor mean(const Tensor& input, size_t axis, bool keepDims = false);
 Tensor maximum(const Tensor& input, size_t axis, bool keepDims = false);
