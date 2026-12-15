@@ -1,11 +1,11 @@
 /* Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
  * SPDX-License-Identifier: MIT
  *
- * rocke/instance_gfx942_kda_chunkwise.h -- first draft by tr/abi.py from
- * library/kernels/gfx942/kda_chunkwise.py (sha256 bd5efae83fcd);
- * hand-maintained from here.
+ * rocke/instance_gfx942_kda_chunkwise.h -- C ABI of the gfx942 KDA chunkwise
+ * instances, ported from library/kernels/gfx942/kda_chunkwise.py (sha256
+ * bd5efae83fcd); hand-maintained from here.
  *
- * Rules: designs/generated_abi.md of the translator. Lists a function
+ * Ownership: lists a function
  * returns are owned by the caller (free with free(); a list of strings:
  * free each string, then the list); errors of entries
  * that take the builder are recorded on it (false / NULL / -1), the

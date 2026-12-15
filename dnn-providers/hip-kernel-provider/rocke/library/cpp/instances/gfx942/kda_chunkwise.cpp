@@ -1,6 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// first draft from library/kernels/gfx942/kda_chunkwise.py:bd5efae83fcd by tr/translate.py; hand-maintained from here.
+// first draft from library/kernels/gfx942/kda_chunkwise.py:bd5efae83fcd; hand-maintained from here.
 
 #include "rocke/instance_gfx942_kda_chunkwise.h"
 
@@ -20,6 +20,7 @@
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.helpers.spec.h"
 #include "rocke/helper_rocke.helpers.atoms.h"
+#include "rocke/intexpr.h"
 #include "rocke/ir_internal.h"
 
 const int ROCKE_GFX942_KDA_CHUNK_SIZES[ROCKE_GFX942_KDA_CHUNK_SIZES_N] = {16, 32};
@@ -46,7 +47,7 @@ namespace
 inline int64_t checked_add64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_add_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_add(a, b, &out))
         throw ckc::ValueError("integer overflow in spec size calculation");
     return out;
 }
@@ -54,7 +55,7 @@ inline int64_t checked_add64(int64_t a, int64_t b)
 inline int64_t checked_mul64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_mul_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_mul(a, b, &out))
         throw ckc::ValueError("integer overflow in spec size calculation");
     return out;
 }

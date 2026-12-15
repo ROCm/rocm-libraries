@@ -6,9 +6,7 @@
  * the same floor division, string compare, repr and range behaviour as CPython.
  *
  * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. tools/translator/tr/prelude/ holds the master copy;
- * tr.regen copies it next to the sources that need it and never over an
- * existing copy, so a copy in the tree is maintained by hand like its sources.
+ * not API; EXPERIMENTAL. Maintained by hand, like the sources that include it.
  */
 #ifndef ROCKE_ROCKE_PY_HPP
 #define ROCKE_ROCKE_PY_HPP
@@ -34,6 +32,7 @@
 #include <stdlib.h>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.helpers.spec.h"
 #include "rocke/ir.h"
 
 namespace py
@@ -41,15 +40,13 @@ namespace py
 
 /* ---------------------------------------------------------------- integers */
 
-/* a // b and a % b with Python's floor semantics; b == 0 raises. */
+/* a // b and a % b with Python's floor semantics; b == 0 raises (the engine's
+ * rocke_floor_div leaves a zero divisor to the caller). */
 inline int64_t floordiv(int64_t a, int64_t b)
 {
     if(b == 0)
         throw ckc::ValueError("integer division or modulo by zero");
-    int64_t q = a / b;
-    if((a % b != 0) && ((a < 0) != (b < 0)))
-        q -= 1;
-    return q;
+    return rocke_floor_div(a, b);
 }
 
 inline int64_t mod(int64_t a, int64_t b)
@@ -706,10 +703,12 @@ T* own_copy_map(const S& s, F f)
     return p;
 }
 
-/* rocke.helpers.spec.ceil_div: -(-a // b) */
+/* rocke.helpers.spec.ceil_div: -(-a // b); b == 0 raises like floordiv. */
 inline int64_t ceil_div(int64_t a, int64_t b)
 {
-    return -floordiv(-a, b);
+    if(b == 0)
+        throw ckc::ValueError("integer division or modulo by zero");
+    return rocke_ceil_div(a, b);
 }
 
 /* math.gcd(a, b): non-negative, gcd(0, 0) == 0 */

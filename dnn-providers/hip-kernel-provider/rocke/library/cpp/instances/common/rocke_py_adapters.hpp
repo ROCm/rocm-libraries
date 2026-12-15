@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: MIT
 /*
  * rocke_py_adapters.hpp -- adapters between Python helper shapes and their C
- * twins, for C++ translated from any rocKE kernel-builder package
- * (tr/adapters.py lists them). Adapters that need one package's own headers
- * live in that package's rocke_py_adapters_<package>.hpp, which includes this.
+ * twins, for C++ translated from any rocKE kernel-builder package. Adapters
+ * that need one package's own headers live in that package's
+ * rocke_py_adapters_<package>.hpp, which includes this.
  *
  * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. Part of the prelude of tools/translator: tr.regen
- * copies it next to the sources that use it and never over an existing copy.
+ * not API; EXPERIMENTAL. Maintained by hand, like the sources that include it.
  */
 #ifndef ROCKE_ROCKE_PY_ADAPTERS_HPP
 #define ROCKE_ROCKE_PY_ADAPTERS_HPP
@@ -392,7 +391,7 @@ inline bool arch_has_family(const rocke_arch_target_t* t, const char* family)
     return false;
 }
 
-/* U2 host twins of platform emitters (designs/host_clones.md): the IR twin runs
+/* Host twins of platform emitters: the IR twin runs
  * on a scratch builder, and the values it returns are folded with the host
  * builder's own methods, ops(name, a, c) (name: the IRBuilder method). */
 struct host_scratch
