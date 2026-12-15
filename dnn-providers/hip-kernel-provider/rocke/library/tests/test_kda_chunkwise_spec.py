@@ -952,6 +952,100 @@ class TestI32IndexSpanGuard:
             ok, why = cand.admits(gdn(bad))
             assert not ok and "i32" in why, why
 
+    def test_dispatcher_i32_checks_agree_with_host_guard(self):
+        """The KDA and GDN dispatcher span helpers and the host launch guard
+        (``check_i32_index_span``) give the same ok/refused answer for every
+        shape the dispatcher could admit: chunk in (16, 32) and a whole number
+        of chunks. Fixed-seed random shapes plus, for each span family, shapes
+        exactly at and one chunk past the 2**31 - 1 limit."""
+        import random
+
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+        from dispatch.gdn import GdnPrefillRequest
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import KdaRequest
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        def host_ok(b, h, t, dk, dv, c, g):
+            # The three launch shapes: raw token-major, raw plus packed, dense.
+            for kw in (
+                dict(batch=b, heads=h, tseq=t, chunk=c, kv_group=g),
+                dict(
+                    batch=b, heads=h, tseq=t, bh=b * h, nc=t // c, chunk=c, kv_group=g
+                ),
+                dict(bh=b * h, nc=t // c, chunk=c),
+            ):
+                try:
+                    check_i32_index_span(head_k=dk, head_v=dv, **kw)
+                except ValueError:
+                    return False
+            return True
+
+        shapes = []
+        rng = random.Random(20240601)
+        for _ in range(4500):
+            b = rng.choice([1, 2, 4, 8, 16])
+            h = rng.choice([1, 2, 4, 8, 16, 32, 48, 64])
+            c = rng.choice([16, 32])
+            dk = rng.choice([64, 128, 192, 256])
+            dv = rng.choice([64, 128, 192, 256])
+            g = rng.choice([g for g in (1, 2, 4, 8) if h % g == 0])
+            t_hi = (1 << 33) // (c * b * h * max(dk, dv, c)) + 2
+            t = c * rng.randint(1, t_hi) + (1 if rng.random() < 0.1 else 0)
+            shapes.append((b, h, t, dk, dv, c, g))
+        # Boundary: the largest whole-chunk T at the limit, and one chunk past
+        # it, with the widest of dk / dv / chunk being each in turn.
+        for b, h, dk, dv, c in (
+            (1, 1, 128, 128, 32),  # q/k and v/o width 128
+            (2, 4, 64, 256, 16),  # v/o is widest
+            (2, 4, 256, 64, 16),  # q/k is widest
+            (1, 8, 8, 8, 32),  # chunk is widest (C*C tiles)
+            (3, 7, 16, 16, 16),
+        ):
+            width = max(dk, dv, c)
+            t_at = (I32_MAX // (b * h * width)) // c * c
+            shapes += [(b, h, t_at, dk, dv, c, 1), (b, h, t_at + c, dk, dv, c, 1)]
+        # State span (bh * dv * dk) at and past the limit with a tiny T.
+        for heads in (32767, 32768):
+            shapes.append((1, heads, 32, 256, 256, 32, 1))
+
+        compared = skipped = refused = 0
+        for b, h, t, dk, dv, c, g in shapes:
+            kreq = KdaRequest(
+                batch=b,
+                seqlen=t,
+                arch="gfx950",
+                num_heads=h,
+                head_k=dk,
+                head_v=dv,
+                chunk_size=c,
+            )
+            greq = GdnPrefillRequest(
+                batch=b,
+                seqlen=t,
+                arch="gfx950",
+                num_k_heads=h // g,
+                num_v_heads=h,
+                head_k_dim=dk,
+                head_v_dim=dv,
+                chunk_size=c,
+            )
+            if kreq.num_chunks == 0 or greq.num_chunks == 0:
+                skipped += 1
+                continue
+            expect = host_ok(b, h, t, dk, dv, c, g)
+            kok = kda_gfx950._check_i32_span(kreq)[0]
+            gok = gdn_gfx950._check_i32_span(greq)[0]
+            assert kok == expect, ("kda", b, h, t, dk, dv, c, g, kok, expect)
+            assert gok == expect, ("gdn", b, h, t, dk, dv, c, g, gok, expect)
+            compared += 1
+            refused += not expect
+        assert compared + skipped == len(shapes)
+        assert skipped >= 100, skipped  # ragged T is the dispatcher's other check
+        assert compared >= 3000, (compared, skipped)
+        # Both verdicts must occur, or the test compares nothing of substance.
+        assert 500 <= refused < compared - 500, (compared, refused)
+
 
 @pytest.mark.parametrize("kv_group", [0, -1])
 def test_check_i32_index_span_refuses_non_positive_kv_group(kv_group):
