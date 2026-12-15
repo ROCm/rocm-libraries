@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from kernels.conv.kernel_identity import current_llvm_flavor
+
 
 INT32_MAX = (1 << 31) - 1
 #: Grid y and z (and every axis of the direct compute grids).
@@ -75,19 +77,6 @@ def launch_values(
 
 def flavor_rank(flavor: str) -> int:
     return int(flavor.removeprefix("llvm"))
-
-
-def current_llvm_flavor() -> str:
-    """The LLVM flavor this process's COMGR resolves to
-    (:func:`rocke.core.lower_llvm._resolve_llvm_flavor`).
-
-    The one place a *library* caller reaches that private name: a second
-    caller importing it straight from ``rocke.core.lower_llvm`` would be a
-    second toolchain pin (``rocke.tests.toolchain_pins``, library code only)
-    for the same debt this module already carries."""
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
-
-    return _resolve_llvm_flavor()
 
 
 def require_packaged_flavor(engine: str, packaged: str) -> None:
