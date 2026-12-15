@@ -552,6 +552,34 @@ set_tests_properties(dispatcher_test_multi_d_gpu_correctness PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
 )
 
+# D tensors with strides (bias, full, per-batch, shared) in the multi_d and
+# batched bridges: the TDM multi-D epilogue and its row-broadcast mask, the
+# D-tensor reject rules, the problem d_tensors mapping and the strided ABI.
+# CPU-only.
+add_test(
+    NAME dispatcher_test_d_tensor_bridge
+    COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR} -p test_d_tensor_bridge.py -v
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(dispatcher_test_d_tensor_bridge PROPERTIES
+    LABELS "dispatcher;python;gemm;validation"
+    TIMEOUT 300
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
+)
+
+# The same D tensors on the GPU (multi_d and batched, bf16), script-style 77.
+add_test(
+    NAME dispatcher_test_d_tensor_gpu_correctness
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_d_tensor_gpu_correctness.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(dispatcher_test_d_tensor_gpu_correctness PROPERTIES
+    LABELS "dispatcher;python;bridge;gpu"
+    TIMEOUT 1800
+    SKIP_RETURN_CODE 77
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
+)
+
 # Config search-space sweep: enumerate configs for a variant, build and run a
 # sampled subset, verify each against a numpy reference. Previously registered
 # nowhere -- it was reachable only from the Jenkins dispatcher lane, so a local

@@ -20,6 +20,12 @@ kernels, which fold the batch into their tile space (StreamKKernel); configs of
 both kinds can be mixed in one run. Each Stream-K kernel x problem runs once per
 ``--budget-pct`` workgroup budget; the other kernels run once.
 
+D tensors: problems with ``d_tensors`` (e.g. a per-batch bias [B, N]) build
+kernels with as many D tensors (MultiDAdd; ops and row-broadcast masks from an
+optional ``batched_d_config`` block of the sweep config) and run only on the
+kernels that fit them (gemm_utils.problem_d_strides / d_tensor_fits). Stream-K
+configs are skipped for them.
+
 Examples:
     python batched_gemm_full_benchmark.py
     python batched_gemm_full_benchmark.py \
@@ -39,6 +45,7 @@ Examples:
 
 import argparse
 import csv
+import itertools
 import json
 import os
 import queue
@@ -67,6 +74,8 @@ from batched_gemm_utils import (  # noqa: E402
 from gemm_utils import (  # noqa: E402
     STREAMK_BUDGET_ENV,
     add_streamk_args,
+    d_tensor_fits,
+    problem_d_strides,
     streamk_budgets_arg,
     streamk_work_units,
     unique_by_name,
@@ -363,14 +372,21 @@ def main():
     print(f"  Configs: {', '.join(config_paths)}")
 
     problems = load_problems(args.problems)
+    # The per-D (row stride, batch stride) of every problem, for the workers.
+    problems = [
+        dict(p, d_strides=problem_d_strides(p, batched=True)) for p in problems
+    ]
+    d_counts = sorted({len(p["d_strides"] or []) for p in problems})
     vfb = VectorFallback(
         problems, args.layout, args.dtype, "batched", args.no_vector_fallback,
         args.tune_c_vector_width,
     )
 
     all_configs = []
-    for cfg_path in config_paths:
+    for cfg_path, num_d in itertools.product(config_paths, d_counts):
         streamk = config_variant(cfg_path) == "stream_k"
+        if streamk and num_d:
+            continue
         all_configs.extend(
             expand_sweep(
                 cfg_path,
@@ -382,11 +398,18 @@ def main():
                     if streamk and args.reduction_strategy
                     else None
                 ),
+                num_d_tensors=num_d,
                 **vfb.expand_kwargs,
             )
         )
 
     vfb.report_rejects()
+    # Only kernels that fit some problem's D tensors.
+    all_configs = [
+        c
+        for c in all_configs
+        if any(d_tensor_fits(c, p["d_strides"]) for p in problems)
+    ]
 
     # Positional configs can share kernels: dedupe so --max-kernels counts
     # distinct ones.
@@ -434,7 +457,10 @@ def main():
     print("Phase 2: Load test problems")
     print(f"{'=' * 80}")
 
-    pairs = vfb.pairs(problems, built_kernels)
+    pairs = [
+        [i for i in idx if d_tensor_fits(built_kernels[i][0], p["d_strides"])]
+        for idx, p in zip(vfb.pairs(problems, built_kernels), problems)
+    ]
 
     # ========================================================================
     # Phase 3: Benchmark across all visible GPUs (subprocess isolation, batched)

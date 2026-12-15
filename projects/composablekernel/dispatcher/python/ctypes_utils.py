@@ -397,6 +397,7 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
         warp_k=wave_k,
         streamk=variant == "stream_k",
         ring=(num_slots, ring_param),
+        d_tensors=variant == "multi_d",
     )
     if reason and reason not in errors:
         errors.append(reason)

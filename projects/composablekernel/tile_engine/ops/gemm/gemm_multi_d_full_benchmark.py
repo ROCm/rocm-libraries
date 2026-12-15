@@ -23,6 +23,11 @@ across every visible GPU in parallel: each device runs its own stream of
 disposable worker subprocesses pinned with ``HIP_VISIBLE_DEVICES``, so an N-GPU
 box benchmarks roughly N times faster while keeping per-batch fault isolation.
 
+A problem with ``d_tensors`` (shape/stride/dtype per D, e.g. a bias [N]) runs
+only on kernels with as many D tensors, MultiDAdd and a row-broadcast mask that
+covers bias Ds only (gemm_utils.problem_d_strides / d_tensor_fits); kernels no
+problem can run are not built.
+
 Examples:
     # Default config (gemm_multi_d/configs/default_config.json), all visible GPUs:
     python gemm_multi_d_full_benchmark.py
@@ -51,7 +56,13 @@ sys.path.insert(0, str(_DISPATCHER_ROOT / "codegen"))
 sys.path.insert(0, str(_COMMON_DIR))
 sys.path.insert(0, str(_THIS_DIR))
 
-from gemm_utils import setup_multiple_gemm_dispatchers, expand_sweep  # noqa: E402
+from gemm_utils import (  # noqa: E402
+    MULTI_D_DTYPES,
+    d_tensor_fits,
+    expand_sweep,
+    problem_d_strides,
+    setup_multiple_gemm_dispatchers,
+)
 from smi_utils import detect_gpu_ids  # noqa: E402
 from gemm_vector_fallback import VectorFallback, add_vector_fallback_arg  # noqa: E402
 
@@ -70,13 +81,12 @@ DEFAULT_PROBLEMS = [
 ]
 
 # Bridge surface for Multi-D. The dispatcher host path
-# (multi_d_gemm_ctypes_lib.cpp) derives strides from the kernel's layouts and the
-# worker (run_one_gemm_multi_d_kernel.py) reads dtype/layout off the kernel name,
-# so all 4 A/B/C/D layouts are supported. dtype is fp16 only -- this matches
-# Old-TE's Multi-D capability set (fp16 x {rcrr,rrrr,ccrr,crrr}); the bridge
-# runner encodes fp16 natively and accumulates in fp32. Other dtypes (bf16 /
-# fp8 / bf8 / int8) are intentionally out of scope for Multi-D parity.
-SUPPORTED_DTYPES = ("fp16",)
+# (multi_d_gemm_ctypes_lib.cpp) derives A/B/C strides from the kernel's layouts
+# and the worker (run_one_gemm_multi_d_kernel.py) reads dtype/layout off the
+# kernel name, so all 4 A/B/C/D layouts are supported. Old-TE's Multi-D is fp16
+# only (the fp16 parity slice); the bridge also runs bf16. fp8 / bf8 / int8 are
+# out of scope.
+SUPPORTED_DTYPES = MULTI_D_DTYPES
 SUPPORTED_LAYOUTS = ("rcrr", "rrrr", "ccrr", "crrr")
 
 
@@ -335,6 +345,11 @@ def main():
         )
     vfb.report_rejects()
 
+    # Only kernels that fit some problem's D tensors.
+    d_strides = [problem_d_strides(p) for p in problems]
+    all_configs = [
+        c for c in all_configs if any(d_tensor_fits(c, ds) for ds in d_strides)
+    ]
     all_configs = vfb.limit_base_kernels(all_configs, args.max_kernels)
 
     print(f"  Expanded configs: {len(all_configs)}")
@@ -381,7 +396,10 @@ def main():
     print("Phase 2: Load test problems")
     print(f"{'=' * 80}")
 
-    pairs = vfb.pairs(problems, built_kernels)
+    pairs = [
+        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds)]
+        for idx, ds in zip(vfb.pairs(problems, built_kernels), d_strides)
+    ]
 
     # ========================================================================
     # Phase 3: Benchmark across all visible GPUs (subprocess isolation, batched)
@@ -420,8 +438,10 @@ def main():
     # Build a single work queue of (prob_idx, prob_dict, kernel-batch) units and
     # fan them out across device-pinned worker threads.
     work_q = queue.Queue()
-    for prob_idx, (prob, idx) in enumerate(zip(problems, pairs)):
+    for prob_idx, (prob, idx, ds) in enumerate(zip(problems, pairs, d_strides)):
         prob_dict = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+        if ds is not None:
+            prob_dict["d_strides"] = ds
         for start in range(0, len(idx), args.batch_size):
             batch = [(i, *built_kernels[i]) for i in idx[start : start + args.batch_size]]
             work_q.put((prob_idx, prob_dict, batch))

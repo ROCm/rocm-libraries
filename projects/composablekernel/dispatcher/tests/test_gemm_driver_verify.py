@@ -99,6 +99,9 @@ class _ExactKernelLib:
     def __init__(self, dtype, layout, use_ocp, bias=0.0):
         self.dtype, self.layout, self.use_ocp, self.bias = dtype, layout, use_ocp, bias
 
+    def num_d_tensors(self):
+        return 0  # no D tensors (the batched lib reports its kernel's count)
+
     def run(self, A_h, B_h, C_h, *dims, **kw):
         def mat(X, lay):
             return X if lay == "r" else np.swapaxes(X, -1, -2)
