@@ -424,6 +424,18 @@ def main(argv: list[str] | None = None) -> int:
         help="ignore --extra-arms-script (default already runs rocKE arms torch-free)",
     )
     p.add_argument("--allow-dirty", action="store_true")
+    p.add_argument(
+        "--frozen-source-head",
+        metavar="SHA",
+        help="for a frozen (non-Git) workspace: the 40-hex commit the workspace was "
+        "frozen from; recorded as git.head_sha so --combine accepts the run. "
+        "Verify it afterwards against the recorded source_sha256 file hashes.",
+    )
+    p.add_argument(
+        "--frozen-snapshot-digest",
+        metavar="DIGEST",
+        help="the rocke-gpu snapshot digest of the frozen workspace, recorded as-is",
+    )
     p.add_argument("--combine", nargs="+", metavar="RUN_DIR")
     args = p.parse_args(argv)
     if args.combine:
@@ -433,6 +445,19 @@ def main(argv: list[str] | None = None) -> int:
 
     rocke = b7.locate_rocke(args.rocke_root)
     git_state = b7._capture_git_checkout(rocke, allow_dirty=args.allow_dirty)
+    if args.frozen_source_head:
+        sha = args.frozen_source_head.lower()
+        if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+            p.error("--frozen-source-head must be a 40-hex commit SHA")
+        if git_state["head_sha"] is not None:
+            p.error("--frozen-source-head applies only to a non-Git workspace")
+        git_state = {
+            **git_state,
+            "head_sha": sha,
+            "head_sha_source": "frozen workspace; asserted by the launcher, to be "
+            "checked against source_sha256",
+            "snapshot_digest": args.frozen_snapshot_digest,
+        }
     b7.add_module_paths(rocke)
     from rocke.runtime.hip_module import current_device, get_device_arch
 
