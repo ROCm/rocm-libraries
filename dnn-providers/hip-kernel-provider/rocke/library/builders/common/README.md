@@ -190,6 +190,21 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_exp2_fast`** — Takes P (every score layout) and alpha of the online
+softmax through `exp2_fast`, a single `v_exp_f32`, instead of the guarded
+`exp2`.  Gfx950 2D spec only, default OFF, kernel name gains an `e2f` token.
+Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
+running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
+down to -126 and returns zero below it.  The running sum is at least 1 once a
+key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
+unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
+alpha can differ, by far less than an output ULP.  The softcap helper's own
+exponential pair stays guarded.  No selector turns it on: it is reachable through
+`overrides={"use_exp2_fast": True}` on the factory spec and as a tuning knob
+(`tuning_spec_with_knobs`), and while it is False it stays out of the tuning
+cache key and the config defaults fingerprint, so stored ids do not move.  The
+native engine does not read the field yet.
+
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
 [ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by
