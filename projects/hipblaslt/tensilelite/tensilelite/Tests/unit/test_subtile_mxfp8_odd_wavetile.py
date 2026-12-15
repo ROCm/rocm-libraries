@@ -23,7 +23,8 @@ These tests pin the contract:
 
 import pytest
 
-from subtile_mxfp8_odd_test_helpers import emit as _emit, make_params as _make_params, solve as _solve
+from subtile_mxfp8_odd_test_helpers import (
+    BOTH_PATHS as _BOTH_PATHS, DUAL_PERIOD as _DU128, emit as _emit, make_params as _make_params, solve as _solve)
 
 pytestmark = pytest.mark.unit
 
@@ -55,7 +56,7 @@ _ODD_SUPPORTED = [_SKINNY_M, _SKINNY_N, _ODD_M3, _ODD_M5_1W, _ODD_M5_2W, _ODD_N5
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("mi", _ODD_SUPPORTED)
 def test_odd_miwavetile_mxfp8_validates(gp_gfx950, gfx950_iim, assembler, mi):
-    sol = _solve(gfx950_iim, assembler, mi, depth_u=128)
+    sol = _solve(gfx950_iim, assembler, mi, **_DU128)
     assert sol.get("Valid") is True, f"odd MIWaveTile mxfp8 rejected: mi={mi}"
     assert sol.get("_DualPeriodMXFP8") is True, f"expected dual-period: mi={mi}"
 
@@ -65,10 +66,10 @@ def test_odd_miwavetile_mxfp8_validates(gp_gfx950, gfx950_iim, assembler, mi):
 # non-dual-period solution (and must not take dual-period at DU128).
 # ---------------------------------------------------------------------------
 def test_even_non_partitionable_avoids_dual_period(gp_gfx950, gfx950_iim, assembler):
-    sol128 = _solve(gfx950_iim, assembler, _EVEN_SMALL, depth_u=128)
+    sol128 = _solve(gfx950_iim, assembler, _EVEN_SMALL, **_DU128)
     assert sol128.get("_DualPeriodMXFP8") is False
     assert sol128.get("Valid") is False
-    sol256 = _solve(gfx950_iim, assembler, _EVEN_SMALL, depth_u=256)
+    sol256 = _solve(gfx950_iim, assembler, _EVEN_SMALL, depth_u=256, PrefetchGlobalRead=2)
     assert sol256.get("Valid") is True and sol256.get("_DualPeriodMXFP8") is False
 
 
@@ -84,7 +85,7 @@ _DU256_VALID = [_ODD_M3, _ODD_M5_1W, _BOTH_ODD, _SKINNY_MWG, _SKINNY_SQ]
 
 @pytest.mark.parametrize("mi", _DU256_VALID)
 def test_odd_valid_off_dual_period(gp_gfx950, gfx950_iim, assembler, mi):
-    sol = _solve(gfx950_iim, assembler, mi, depth_u=256)
+    sol = _solve(gfx950_iim, assembler, mi, depth_u=256, PrefetchGlobalRead=2)
     assert sol.get("Valid") is True, f"odd MIWaveTile should validate at DU256: mi={mi}"
     assert sol.get("_DualPeriodMXFP8") is False, f"DU256 is the single-period path: mi={mi}"
 
@@ -97,7 +98,7 @@ def test_odd_valid_off_dual_period(gp_gfx950, gfx950_iim, assembler, mi):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("mi", [_SKINNY_SQ, _SHARED_GR])
 def test_unsupported_odd_rejected(gp_gfx950, gfx950_iim, assembler, mi):
-    sol = _solve(gfx950_iim, assembler, mi, depth_u=128)
+    sol = _solve(gfx950_iim, assembler, mi, **_DU128)
     assert sol.get("Valid") is False, f"unsupported config must be rejected: mi={mi}"
 
 
@@ -105,13 +106,13 @@ def test_unsupported_odd_rejected(gp_gfx950, gfx950_iim, assembler, mi):
 def test_tile_that_cannot_partition_names_the_reason_at_depthu_128(gp_gfx950, gfx950_iim, assembler, capsys, mi):
     """Not "DepthU has to be a multiple of 256": the tile has no dimension to split, which the dual-period path needs."""
     from tensilelite.SolutionStructs.Solution import Solution
-    sol = Solution(_make_params(gfx950_iim, mi, 128), True, True, False, assembler, gfx950_iim)
+    sol = Solution(_make_params(gfx950_iim, mi, 128, PrefetchGlobalRead=2), True, True, False, assembler, gfx950_iim)
     assert sol.get("Valid") is False
     out = capsys.readouterr().out
     assert ("mxfp8 at DepthU=128 needs a dimension of at least 3 MFMA tiles per wave to partition (dual-period path), "
             "got MIWaveTile=[%d, %d]; use a DepthU multiple of 256" % (mi[5], mi[6])) in out
     # a DepthU that no path takes keeps the plain reason
-    sol = Solution(_make_params(gfx950_iim, mi, 192), True, True, False, assembler, gfx950_iim)
+    sol = Solution(_make_params(gfx950_iim, mi, 192, PrefetchGlobalRead=2), True, True, False, assembler, gfx950_iim)
     assert sol.get("Valid") is False
     out = capsys.readouterr().out
     assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
@@ -132,9 +133,9 @@ _SHARED_GR_REASON = "mxfp8 odd MIWaveTile on tensor A: loadRatioGR="
 
 
 @pytest.mark.parametrize("mi,depth_u,over", [
-    (_SHARED_GR, 128, {}),                                       # 5 strips per wave against a two-strip load
+    (_SHARED_GR, 128, dict(PrefetchGlobalRead=2)),               # 5 strips per wave against a two-strip load
     (_SHARED_GR, 256, dict(PrefetchGlobalRead=1)),
-    ([16, 16, 128, 1, 1, 1, 4, 2, 4], 128, {}),                  # one tile per wave: the second wave is the second strip
+    ([16, 16, 128, 1, 1, 1, 4, 2, 4], 128, dict(PrefetchGlobalRead=2)),   # one tile per wave: the second wave is the second strip
     ([16, 16, 128, 1, 1, 3, 2, 2, 8], 256, dict(PrefetchGlobalRead=1)),   # 3 strips against a four-strip load
 ])
 def test_shared_gr_rule_rejects_an_odd_strip_count(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, over):
@@ -185,7 +186,7 @@ def test_odd_miwavetile_is_admitted_on_mxfp8_scale_dimensions_only(dataTypes, mx
 def test_shared_gr_rejected_off_dual_period(gp_gfx950, gfx950_iim, assembler):
     # The data-GR shared-strip limit is independent of the scale path, so the
     # shared-GR tile stays rejected at DU256 as well.
-    sol = _solve(gfx950_iim, assembler, _SHARED_GR, depth_u=256)
+    sol = _solve(gfx950_iim, assembler, _SHARED_GR, depth_u=256, PrefetchGlobalRead=2)
     assert sol.get("Valid") is False, "shared data-GR odd tile must stay rejected at DU256"
 
 
@@ -193,15 +194,17 @@ def test_shared_gr_rejected_off_dual_period(gp_gfx950, gfx950_iim, assembler):
 # Codegen: the kernels generate (the structure of the scale schemes is
 # checked in test_subtile_mxfp8_odd_scale_modes.py).
 # ---------------------------------------------------------------------------
+@_BOTH_PATHS
 @pytest.mark.parametrize("mi", _ODD_SUPPORTED)
-def test_odd_mxfp8_emits(gp_gfx950, gfx950_iim, assembler, mi):
-    _emit(gfx950_iim, assembler, mi)
+def test_odd_mxfp8_emits(gp_gfx950, gfx950_iim, assembler, mi, path):
+    _emit(gfx950_iim, assembler, mi, **path)
 
 
-def test_even_tile_has_no_start_parity(gp_gfx950, gfx950_iim, assembler):
+@_BOTH_PATHS
+def test_even_tile_has_no_start_parity(gp_gfx950, gfx950_iim, assembler, path):
     """An even kernel starts every wave and workgroup on a swizzle-group boundary: no parity register, no byte fix-up."""
     import re
-    src = _emit(gfx950_iim, assembler, _EVEN)
+    src = _emit(gfx950_iim, assembler, _EVEN, **path)
     assert "sgprScaleStartParity" not in src
     assert not re.search(r"^v_perm_b32 ", src, re.M)
 

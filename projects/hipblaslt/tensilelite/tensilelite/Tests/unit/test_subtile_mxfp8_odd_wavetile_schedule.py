@@ -26,7 +26,8 @@ import types
 
 import pytest
 
-from subtile_mxfp8_odd_test_helpers import emit as _emit, solve as _solve
+from subtile_mxfp8_odd_test_helpers import (
+    DUAL_PERIOD as _DU128, code_lines as _code, emit as _emit, loop_region as _loop_region, solve as _solve)
 
 
 @pytest.fixture(autouse=True)
@@ -53,16 +54,6 @@ _ODD_KERNELS = {"5x4": _ODD_M5_2W, "4x5": _ODD_N5_2W, "3x3": _BOTH_ODD, "13x4": 
 
 _LOOP_REGIONS = ("MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NLL_C0", "NGLL_C1", "NLL_C1")
 _FINAL = " (final order)"
-
-
-def _code(lines):
-    """Instructions of assembly lines: no comments, labels or blank lines."""
-    out = []
-    for line in lines:
-        line = " ".join(line.split("//")[0].split())
-        if line and not line.startswith("/*") and not line.endswith(":"):
-            out.append(line)
-    return out
 
 
 def _emit_recording(gfx950_iim, assembler, mi):
@@ -94,7 +85,7 @@ def _emit_recording(gfx950_iim, assembler, mi):
         return seen["entryScales"][-1]
 
     def recordScaleOrder(module, selectorVgprs, where):
-        seen["scaleOrder"][where.split(": ", 1)[1]] = _code(str(module).splitlines())
+        seen["scaleOrder"][where.split(": ", 1)[1]] = _code(str(module))
         return scaleOrder(module, selectorVgprs, where)
 
     def counting(key, check):
@@ -112,7 +103,7 @@ def _emit_recording(gfx950_iim, assembler, mi):
                           ("barriers", "checkBarriersFollowLocalReadDrain")):
             mp.setattr(ScheduleChecks, name, counting(key, getattr(ScheduleChecks, name)))
         mp.setattr(ls, "checkScaleFixOrder", recordScaleOrder)
-        src = _emit(gfx950_iim, assembler, mi)
+        src = _emit(gfx950_iim, assembler, mi, **_DU128)
     return src, seen
 
 
@@ -167,11 +158,8 @@ def test_scale_order_is_checked_on_the_emitted_order(odd_kernel):
     loop region is checked again after those passes, and what that check
     walks is what the kernel contains."""
     _name, src, seen = odd_kernel
-    lines = src.splitlines()
     for region in _LOOP_REGIONS:
-        start = lines.index("/* %s start */" % region)
-        end = lines.index("/* %s end */" % region, start)
-        assert seen["scaleOrder"][region + _FINAL] == _code(lines[start + 1:end])
+        assert seen["scaleOrder"][region + _FINAL] == _code(_loop_region(src, region))
     assert "TAILLOOP" + _FINAL in seen["scaleOrder"]
 
 
@@ -180,12 +168,9 @@ def test_no_scale_fix_closer_than_two_instructions_to_its_mfma(odd_kernel):
     fix-up is fewer than two instruction slots ahead of it (s_nop K counts K+1)."""
     import re
     _name, src, _seen = odd_kernel
-    lines = src.splitlines()
     for region in _LOOP_REGIONS:
-        start = lines.index("/* %s start */" % region)
-        end = lines.index("/* %s end */" % region, start)
         since = {}
-        for line in _code(lines[start + 1:end]):
+        for line in _code(_loop_region(src, region)):
             if line.startswith("v_mfma"):
                 operands = [op.strip() for op in line.split(" op_sel")[0].split(",")[-2:]]
                 assert all(since.get(op, 2) >= 2 for op in operands), (region, line)
@@ -377,6 +362,6 @@ def test_odd_tile_meets_the_half_disjoint_partition_requirement(
     """A kernel odd in both dimensions, or odd with two tiles in the other,
     has at least two partitions once its odd dimensions are counted as the
     scheduler splits them: it stays valid and dual-period."""
-    sol = _solve(gfx950_iim, assembler, mi)
+    sol = _solve(gfx950_iim, assembler, mi, **_DU128)
     assert sol.get("Valid")
     assert sol.get("_DualPeriodMXFP8")
