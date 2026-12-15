@@ -1014,7 +1014,10 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             why = fwd_rr_mfma_reason(spec, arch)
             return why is None, why or "ok"
         if variant == DIRECT_FWD_RR_WFMT:
-            return True, "ok"
+            from kernels.common.conv_direct_fwd_rr_mfma import fwd_rr_wfmt_reason
+
+            why = fwd_rr_wfmt_reason(spec, arch)
+            return why is None, why or "ok"
         if variant == DIRECT_FWD_TAP1D_MFMA:
             from kernels.common.conv_direct_fwd_tap1d_mfma import fwd_tap1d_mfma_reason
 

@@ -2224,15 +2224,90 @@ FWD_TAP1D_LAYERS = (
     (11, 15, 3),
     (11, 25, 5),
 )
-# (bk, nwv, ck, one) knobs; seg is fixed at 9 (the spec default). ck and one
-# depend on C (ck 32 for C % 64 != 0; one when C == ck), so they are knobs.
-FWD_TAP1D_KNOBS = tuple(
-    (bk, nwv, ck, one)
-    for bk in (128, 64, 32)
-    for nwv in (8, 4)
-    for ck in (64, 32)
-    for one in (False, True)
+# (bk, nwv, ck, one) knobs of every tap1d row; seg is fixed at 9 (the spec
+# default). ck and one depend on C (ck 32 for C % 64 != 0; one when C == ck),
+# so they are knobs.
+FWD_TAP1D_KNOBS = (
+    (128, 8, 64, False),
+    (128, 4, 64, False),
+    (128, 4, 32, False),
+    (64, 4, 64, False),
+    (64, 4, 32, False),
+    (64, 4, 64, True),
+    (32, 4, 64, True),
+    (32, 4, 32, True),
 )
+# Rows-in-registers forward (direct_fwd_rr_mfma, gfx950): knobs offered per
+# (filter width, padding) cell of its capabilities, plain walk; both dtypes.
+# kw16: K block (4 -> 128, 3 -> 96, 2 -> 64 output channels), k4w: 4 waves
+# along K (K256), odd_c: odd number of 64-channel chunks, c_tail: C not a
+# multiple of 64, c64 / one_c: one step per filter column / one 64-channel
+# chunk per tile, grp: grouped rows, unfold: 32 images per tile (width 1).
+FWD_RR_KNOBS = {
+    (3, 1): (
+        {},
+        dict(grp=True),
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(one_c=True),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(grp=True, kw16=2),
+        dict(k4w=True, one_c=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, one_c=True),
+        dict(grp=True, kw16=2, one_c=True),
+    ),
+    (3, 0): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(one_c=True),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(k4w=True, one_c=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, one_c=True),
+    ),
+    (3, 2): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+    ),
+    (1, 0): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+    ),
+    (1, 1): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True, unfold=True),
+    ),
+    (1, 2): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+    ),
+}
 # Row-streaming forward (direct_fwd_rowstream_mfma, gfx950): dense 3x3, pad 1,
 # stride 1. The weights live in VGPRs, so C and K are baked and travel as
 # knobs (c, k) next to the strip width pw and the strip height hs.
@@ -3104,16 +3179,14 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for kh, kw, pad, pw, st in DGRAD_FLEX_LAYERS
         ),
     ),
-    # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3, pad 1,
-    # stride 1; C and K runtime (multiples of 128). Pulls in its weight-format
-    # helper (_rr_wfmt_job).
+    # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3 (pad 1, 0
+    # and 2; pad 2 is the forward over dY of a pad-0 3x3 dgrad) and 3x1
+    # (column padding 0, incl. the unfolded width-1 tiles that run folded 1x3
+    # layers), stride 1; C and K runtime. Pulls in its weight-format helper
+    # (_rr_wfmt_job).
     _FWD_RR_MFMA: (
         "fwd",
-        # WIP: pad 0 and 2 as well (pad 2 = the forward over dY of a pad-0
-        # 3x3 dgrad)
         tuple(DirectCaps(KH=3, PAD=pd, stride=1, cpg=0, kpg=0) for pd in (1, 0, 2))
-        # WIP: 3x1 (column padding 0), incl. the unfolded width-1 tiles that
-        # run folded 1x3 layers
         + tuple(
             DirectCaps(
                 KH=3, kw=1, PAD=pd, pad_w=-1 if pd == 0 else 0, stride=1, cpg=0, kpg=0
@@ -3228,14 +3301,12 @@ def _capability_row(variant: str) -> Tuple[str, Tuple[DirectCaps, ...]]:
     return direct_capabilities(variant_layout(variant))[variant]
 
 
-#: Forward families with no C++ mirror (rows-in-registers, row-streaming,
-#: tap-reuse; no parity pair, golden or engine-agreement test): the benchmark
-#: sweep builds them (``python_only=True``, as ``compile_all_direct`` asks),
-#: the shipped grid that :func:`count_direct_jobs` and
+#: Forward families with no C++ mirror (row-streaming; no parity pair, golden
+#: or engine-agreement test): the benchmark sweep builds them
+#: (``python_only=True``, as ``compile_all_direct`` asks), the shipped grid
+#: that :func:`count_direct_jobs` and
 #: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.
-PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset(
-    {_FWD_RR_MFMA, _FWD_ROWSTREAM_MFMA, _FWD_TAP1D_MFMA}
-)
+PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset({_FWD_ROWSTREAM_MFMA})
 
 
 def direct_grid_variants(
@@ -6580,57 +6651,18 @@ def _knob_grid_base(
     elif variant == _FWD_RR_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
-        if caps is not None:
-            # XCD-local tile walk (rr.xcd): only the rows where it beat the
-            # plain walk
-            for xdt, kw, pad, xkn in _RR_XCD_CELLS:
-                if dtype == xdt and caps.KW == kw and caps.PAD == pad:
-                    yield dict(xkn, xcd=True)
-        if caps is not None and caps.KW == 1:
-            # WIP: 3x1 tiles, plain and unfolded (32 images per tile)
-            for unf in (False, True):
-                for kw16 in (4, 3, 2):
-                    for odd in (False, True):
-                        kn = {} if kw16 == 4 else {"kw16": kw16}
-                        if odd:
-                            kn["odd_c"] = True
-                        if unf:
-                            kn["unfold"] = True
-                        yield kn
-                        if kw16 == 4:
-                            yield dict(kn, k4w=True)  # K256
-            if caps.PAD == 1:
-                # WIP: C64 K64 (one chunk per tile): the folded 1x3 rows
-                yield dict(kw16=2, unfold=True, one_c=True)
+        if caps is None:
+            for knobs in FWD_RR_KNOBS.values():
+                yield from knobs
             return
-        # WIP: the K256 block (4 waves along K, 8-row tile)
-        yield dict(k4w=True)
-        yield dict(k4w=True, odd_c=True)
-        # WIP: C not a multiple of 64 (K128 / K256 blocks)
-        # (K128 + odd_c + c_tail spills: not offered)
-        yield dict(c_tail=True)
-        yield dict(k4w=True, c_tail=True)
-        yield dict(k4w=True, c_tail=True, odd_c=True)
-        yield {}
-        yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
-        yield dict(kw16=2)  # K64 blocks
-        for kw16 in (4, 3, 2):  # an odd number of 64-channel chunks
-            yield dict(kw16=kw16, odd_c=True) if kw16 != 4 else dict(odd_c=True)
-        # WIP: one step per filter column (both channel halves) for the K64
-        # block (K96 / K128 would not fit the register file)
-        yield dict(kw16=2, c64=True)
-        yield dict(kw16=2, c64=True, odd_c=True)
-        if caps is None or caps.PAD in (0, 1):
-            # WIP: C64 (one chunk per tile), K64 / K128 / K256 blocks
-            yield dict(kw16=2, one_c=True)
-            yield dict(kw16=2, c64=True, one_c=True)
-            yield dict(one_c=True)
-            yield dict(k4w=True, one_c=True)
-        if caps is None or caps.PAD == 1:
-            # WIP: grouped rows (cpg 64 / 128 / 256), one group per K block
-            yield dict(grp=True)
-            yield dict(kw16=2, grp=True)
-            yield dict(kw16=2, one_c=True, grp=True)
+        yield from FWD_RR_KNOBS.get((caps.KW, caps.PAD), ())
+        # XCD-local tile walk (xcd=True): only the cells offered with it
+        # (_RR_XCD_CELLS)
+        for xdt, kw, pad, xkn in _RR_XCD_CELLS:
+            if dtype == xdt and caps.KW == kw and caps.PAD == pad:
+                yield dict(xkn, xcd=True)
+        if dtype == "fp16" and (caps.KW, caps.PAD) == (3, 1):
+            yield dict(chunk=True, k4w=True)  # chunked columns, K256
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -7162,7 +7194,7 @@ def _split_reduce_job(
 
 
 # (dtype, filter width, pad, knobs) of the rows-in-registers forward cells that
-# also get the XCD-local tile walk (xcd=True), per dtype where it won
+# also get the XCD-local tile walk (xcd=True), per dtype
 _RR_XCD_CELLS = (
     ("bf16", 3, 1, {"kw16": 3}),
     ("bf16", 3, 1, {}),
@@ -7174,7 +7206,6 @@ _RR_XCD_CELLS = (
     ("fp16", 3, 1, {"grp": True, "kw16": 2}),
     ("fp16", 3, 1, {"k4w": True, "one_c": True}),
     ("fp16", 3, 2, {"c64": True, "kw16": 2}),
-    ("fp16", 3, 0, {"one_c": True}),
     ("fp16", 1, 1, {"unfold": True}),
     ("fp16", 1, 1, {"k4w": True, "unfold": True}),
     ("fp16", 1, 1, {"kw16": 2, "one_c": True, "unfold": True}),
@@ -7203,8 +7234,8 @@ def rr_wfmt_identity(
     dg: bool = False,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
-    K block, filter width and K wave count; WIP ``dg``: the dgrad-via-forward
-    form that reads the dgrad's own filter)."""
+    K block, filter width and K wave count; ``dg``: the form that reads a
+    dgrad's own filter)."""
     return _identity(
         arch,
         wave_size,
@@ -7789,19 +7820,16 @@ def _caps_jobs(
                     )
                 )
         if variant == _FWD_RR_MFMA:
-            # WIP: the dg form serves the same conv as a dgrad via forward
-            for dg in (False, True):
-                cell.append(
-                    _rr_wfmt_job(
-                        arch,
-                        wave_size,
-                        dtype,
-                        knobs.get("kw16", 4),
-                        caps.KW,
-                        4 if knobs.get("k4w") else 2,
-                        dg,
-                    )
+            cell.append(
+                _rr_wfmt_job(
+                    arch,
+                    wave_size,
+                    dtype,
+                    knobs.get("kw16", 4),
+                    caps.KW,
+                    4 if knobs.get("k4w") else 2,
                 )
+            )
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1
