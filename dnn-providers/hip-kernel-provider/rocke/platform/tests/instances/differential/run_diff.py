@@ -121,7 +121,10 @@ for module_root in (HERE, PYROOT):
     if module_root.is_dir() and str(module_root) not in sys.path:
         sys.path.insert(0, str(module_root))
 
-from python_batch_worker import canonical_digest  # noqa: E402 -- HERE bootstrap above
+from python_batch_worker import (  # noqa: E402 -- HERE bootstrap above
+    FLAVOR_ENV,
+    canonical_digest,
+)
 from golden_store import (  # noqa: E402 -- HERE bootstrap above
     IR_CANONICAL,
     LL,
@@ -176,9 +179,6 @@ def golden_kind(mode, canonical):
         f"(got --mode {mode}{' --canonical' if canonical else ''})"
     )
 
-
-# How an emitter process is told which LLVM flavor to write IR for.
-FLAVOR_ENV = "ROCKE_LLVM_FLAVOR"
 
 # Emitters that build no kernel: they print host tables, so they have no
 # hip-case output (test_hip_source_identity.py) and print the same text at
@@ -323,15 +323,16 @@ def golden_emitter_tasks(
     families: Iterable[tuple[str, Path]],
     flavors: Sequence[str],
     config_ends: Mapping[str, int],
-) -> list[tuple[str, Path, str, range]]:
+) -> list[tuple[str, Path, tuple[str, ...], range]]:
     """The emitter processes a golden run of ``families`` at ``flavors`` starts:
-    ``(family, emitter directory, flavor, configs)``, one per ``config_chunks``
-    range of each (family, flavor) pair it emits (``emission_flavors``), with
-    each family's blessed config end from ``config_ends`` (0 when absent)."""
+    ``(family, emitter directory, flavors it emits, configs)``, one per
+    ``config_chunks`` range of each family, with each family's blessed config
+    end from ``config_ends`` (0 when absent). One process emits a config at
+    every flavor of the family's ``emission_flavors``, so it builds the
+    config's kernel once (python_batch_worker.py --flavor)."""
     return [
-        (name, src_dir, flavor, configs)
+        (name, src_dir, tuple(emission_flavors(name, flavors)), configs)
         for name, src_dir in families
-        for flavor in emission_flavors(name, flavors)
         for configs in config_chunks(name, config_ends.get(name, 0))
     ]
 
@@ -657,12 +658,42 @@ def _run_python_batch(
     output files, or, with `digest_in_worker`, by the worker itself (in
     parallel across families; nothing is written to disk). `flavor` is the
     LLVM flavor the emitter writes IR for (``emitter_env``)."""
+    return _run_python_batch_at_flavors(
+        name, indices, mode, src_dir, canonical, digest_in_worker, [flavor]
+    )[flavor]
+
+
+def _run_python_batch_at_flavors(
+    name: str,
+    indices: Iterable[int],
+    mode: str,
+    src_dir: Path | None,
+    canonical: bool,
+    digest_in_worker: bool,
+    flavors: Sequence[str | None],
+) -> dict[str | None, BatchResult]:
+    """``_run_python_batch`` at each of ``flavors``, from one emitter process:
+    {flavor: its BatchResult}. With several flavors (mode ll only), the worker
+    builds each config's kernel once and reports it at every flavor, in order
+    (python_batch_worker.py --flavor); a producer or protocol failure fails
+    every flavor alike."""
     if src_dir is None:
         src_dir = PARITY
     indices = list(indices)
+    flavors = list(flavors)
+    emissions: dict[str | None, list[Emission]] = {flavor: [] for flavor in flavors}
+
+    def results_at_every_flavor(error: str | None, last: Emission | None = None):
+        return {
+            flavor: BatchResult([*done, *([last] if last else [])], error)
+            for flavor, done in emissions.items()
+        }
+
     with tempfile.TemporaryDirectory(prefix="rocke-python-batch-") as directory:
         output_dir = Path(directory)
         args = [sys.executable, str(PYTHON_BATCH_WORKER)]
+        if len(flavors) > 1:
+            args += [option for flavor in flavors for option in ("--flavor", flavor)]
         if canonical and digest_in_worker:
             args += ["--canonical"]
         elif canonical:
@@ -680,7 +711,7 @@ def _run_python_batch(
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                env=python_emitter_env(src_dir, flavor),
+                env=python_emitter_env(src_dir, flavors[0]),
             )
             assert process.stdout is not None
             records: queue.Queue[str | None] = queue.Queue()
@@ -692,61 +723,73 @@ def _run_python_batch(
 
             reader = threading.Thread(target=read_records, daemon=True)
             reader.start()
-            emissions = []
             try:
                 for expected_index in indices:
-                    try:
-                        line = records.get(timeout=TIMEOUT)
-                    except queue.Empty:
-                        process.kill()
-                        process.wait()
-                        errors.seek(0)
-                        timeout = Emission(
-                            124,
-                            False,
-                            None,
-                            _timeout_error(
-                                errors.read(),
-                                f"TIMEOUT in Python config {expected_index}",
-                            ),
-                        )
-                        return BatchResult([*emissions, timeout])
-                    if line is None:
-                        break
-                    try:
-                        record = json.loads(line)
-                        if record["idx"] != expected_index:
-                            raise ValueError(
-                                "batch worker returned different config index"
+                    config_emissions = []
+                    for flavor in flavors:
+                        try:
+                            line = records.get(timeout=TIMEOUT)
+                        except queue.Empty:
+                            process.kill()
+                            process.wait()
+                            errors.seek(0)
+                            timeout = Emission(
+                                124,
+                                False,
+                                None,
+                                _timeout_error(
+                                    errors.read(),
+                                    f"TIMEOUT in Python config {expected_index}",
+                                ),
                             )
-                        if canonical and not digest_in_worker:
-                            output = (output_dir / f"{record['idx']}.out").read_bytes()
-                            emission = _emission(
-                                record["returncode"],
-                                output,
-                                record["stderr"],
-                                canonical=True,
-                            )
-                            if emission.output_sha != record["sha256"]:
+                            return results_at_every_flavor(None, timeout)
+                        if line is None:
+                            break
+                        try:
+                            record = json.loads(line)
+                            if record["idx"] != expected_index:
                                 raise ValueError(
-                                    "batch worker output hash changed in transit"
+                                    "batch worker returned different config index"
                                 )
-                        else:
-                            emission = emission_from_record(record, canonical=canonical)
-                    except (
-                        KeyError,
-                        OSError,
-                        TypeError,
-                        ValueError,
-                        json.JSONDecodeError,
-                    ) as exc:
-                        process.kill()
-                        process.wait()
-                        return BatchResult(
-                            emissions, f"invalid batch worker response: {exc}"
-                        )
-                    emissions.append(emission)
-                    if is_end_emission(emission):
+                            if len(flavors) > 1 and record["flavor"] != flavor:
+                                raise ValueError(
+                                    "batch worker returned different LLVM flavor"
+                                )
+                            if canonical and not digest_in_worker:
+                                output = (
+                                    output_dir / f"{record['idx']}.out"
+                                ).read_bytes()
+                                emission = _emission(
+                                    record["returncode"],
+                                    output,
+                                    record["stderr"],
+                                    canonical=True,
+                                )
+                                if emission.output_sha != record["sha256"]:
+                                    raise ValueError(
+                                        "batch worker output hash changed in transit"
+                                    )
+                            else:
+                                emission = emission_from_record(
+                                    record, canonical=canonical
+                                )
+                        except (
+                            KeyError,
+                            OSError,
+                            TypeError,
+                            ValueError,
+                            json.JSONDecodeError,
+                        ) as exc:
+                            process.kill()
+                            process.wait()
+                            return results_at_every_flavor(
+                                f"invalid batch worker response: {exc}"
+                            )
+                        emissions[flavor].append(emission)
+                        config_emissions.append(emission)
+                    if len(config_emissions) < len(flavors) or all(
+                        is_end_emission(emission) for emission in config_emissions
+                    ):
                         break
 
                 try:
@@ -755,17 +798,16 @@ def _run_python_batch(
                     process.kill()
                     process.wait()
                     errors.seek(0)
-                    return BatchResult(
-                        emissions,
-                        _timeout_error(errors.read(), "TIMEOUT exiting Python batch"),
+                    return results_at_every_flavor(
+                        _timeout_error(errors.read(), "TIMEOUT exiting Python batch")
                     )
                 if returncode != 0:
                     errors.seek(0)
                     error = errors.read() or f"batch worker exited {returncode}"
-                    return BatchResult(
-                        emissions, f"batch worker exited {returncode}: {error}"
+                    return results_at_every_flavor(
+                        f"batch worker exited {returncode}: {error}"
                     )
-                return BatchResult(emissions)
+                return results_at_every_flavor(None)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -1322,26 +1364,39 @@ def _default_family_workers(task_count: int, children_per_task: int) -> int:
 
 
 def python_reference_shas(
-    name, mode, canonical, src_dir, flavor=None, configs: Sequence[int] | None = None
+    name,
+    mode,
+    canonical,
+    src_dir,
+    flavors: Sequence[str | None] = (None,),
+    configs: Sequence[int] | None = None,
 ):
-    """One family's Python reference hashes, {config index: sha}, without the
-    C++ engine: what a golden records, for LLVM flavor ``flavor``. One emitter
-    process runs ``configs`` in order (default: every config up to
-    ``config_limit``) and stops at the end of the emitter's list. Returns
-    (shas, error); a family whose emitter does not accept the mode yields
-    ({}, None). With ``canonical``, an output without a canonical form is an
-    error: no hash stands in for it."""
+    """One family's Python reference hashes at each of ``flavors``, without the
+    C++ engine: what a golden records, {flavor: {config index: sha}}. One
+    emitter process runs ``configs`` in order (default: every config up to
+    ``config_limit``), building each once for every flavor, and stops at the end
+    of the emitter's list. Returns (hashes, error); a family whose emitter does
+    not accept the mode yields ({}, None). With ``canonical``, an output without
+    a canonical form is an error: no hash stands in for it."""
     if configs is None:
         configs = range(config_limit(name))
-    batch = _run_python_batch(
-        name,
-        configs,
-        mode,
-        src_dir=src_dir,
-        canonical=canonical,
-        digest_in_worker=True,
-        flavor=flavor,
+    batches = _run_python_batch_at_flavors(
+        name, configs, mode, src_dir, canonical, True, flavors
     )
+    hashes = {}
+    for flavor, batch in batches.items():
+        hashes[flavor], error = _reference_shas_of_batch(
+            batch, configs, mode, canonical
+        )
+        if error is not None:
+            return hashes, error
+    return hashes, None
+
+
+def _reference_shas_of_batch(batch: BatchResult, configs, mode, canonical):
+    """The {config index: sha} one flavor's ``batch`` holds, and the error that
+    cut it short (None when it ran to the end of ``configs`` or of the list);
+    ({}, None) when the emitter does not accept ``mode``."""
     if batch.error:
         return {}, f"Python batch failed: {batch.error}"
     emissions = batch.emissions
@@ -1373,18 +1428,17 @@ def python_reference_families(
     config_ends: Mapping[str, int] | None = None,
 ):
     """`python_reference_shas` for every emitter process of
-    ``golden_emitter_tasks``, in one pool of ``family_workers``: no flavor
-    waits for another flavor's slowest family, and no family's configs wait
-    for one process. ``config_ends`` holds each family's blessed config end
-    (default: ``blessed_config_ends`` of the golden files that anchor them).
-    Returns {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
-    ``flavors``; a family emitted at one flavor fills every one."""
+    ``golden_emitter_tasks``, in one pool of ``family_workers``: no family's
+    configs wait for one process. ``config_ends`` holds each family's blessed
+    config end (default: ``blessed_config_ends`` of the golden files that anchor
+    them). Returns {flavor: ({family: {idx: sha}}, [(family, error)])} for each
+    of ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
     if config_ends is None:
         config_ends = blessed_config_ends(anchored_golden_files(families))
-    emitted: dict[tuple[str, str], tuple[dict[str, str], list[str]]] = {}
+    emitted: dict[str, tuple[dict[str, dict[str, str]], list[str]]] = {}
     with ThreadPoolExecutor(max_workers=family_workers) as pool:
         futures = {
             pool.submit(
@@ -1393,28 +1447,30 @@ def python_reference_families(
                 mode,
                 canonical,
                 src_dir,
-                flavor,
+                emitted_flavors,
                 configs=configs,
-            ): (name, flavor)
-            for name, src_dir, flavor, configs in golden_emitter_tasks(
+            ): name
+            for name, src_dir, emitted_flavors, configs in golden_emitter_tasks(
                 families, flavors, config_ends
             )
         }
         for future in as_completed(futures):
-            chunk_shas, error = future.result()
-            family_shas, family_errors = emitted.setdefault(futures[future], ({}, []))
-            family_shas.update(chunk_shas)
+            chunk_hashes, error = future.result()
+            family_hashes, family_errors = emitted.setdefault(futures[future], ({}, []))
+            for flavor, chunk_shas in chunk_hashes.items():
+                family_hashes.setdefault(flavor, {}).update(chunk_shas)
             if error:
                 family_errors.append(error)
-    for (name, emitted_flavor), (family_shas, family_errors) in emitted.items():
-        # A family that builds no kernel is emitted once, for every flavor.
-        covered = flavors if name in NO_KERNEL_FAMILIES else [emitted_flavor]
-        for flavor in covered:
+    for name, (family_hashes, family_errors) in emitted.items():
+        emitted_flavors = emission_flavors(name, flavors)
+        for flavor in flavors:
+            # A family that builds no kernel is emitted once, for every flavor.
+            source = flavor if flavor in emitted_flavors else emitted_flavors[0]
             shas, errors = results[flavor]
             errors.extend((name, error) for error in family_errors)
-            if family_shas:
+            if family_hashes.get(source):
                 shas[name] = dict(
-                    sorted(family_shas.items(), key=lambda item: int(item[0]))
+                    sorted(family_hashes[source].items(), key=lambda item: int(item[0]))
                 )
     for _shas, errors in results.values():
         errors.sort()

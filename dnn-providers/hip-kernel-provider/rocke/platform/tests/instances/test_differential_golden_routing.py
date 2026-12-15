@@ -22,6 +22,7 @@ skip in a platform-only tree. Importing run_diff creates its /tmp working dir.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import io
@@ -115,18 +116,19 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
     def test_one_is_emitted_once_and_fills_every_flavor(self):
         emitted = []
 
-        def reference(name, mode, canonical, src_dir, flavor, configs):
-            emitted.append((name, flavor))
-            return {"0": f"{name}@{flavor}"}, None
+        def reference(name, mode, canonical, src_dir, flavors, configs):
+            emitted.append((name, flavors))
+            return {flavor: {"0": f"{name}@{flavor}"} for flavor in flavors}, None
 
         families = [("conv_abi", Path("lib")), ("plat", Path("platform"))]
         with mock.patch.object(run_diff, "python_reference_shas", reference):
             results = run_diff.python_reference_families(
                 families, list(self.FLAVORS), "ll", False, 2, config_ends={}
             )
+        # One emitter process per family: a kernel family's process emits
+        # every flavor, so each config is built once.
         self.assertEqual(
-            sorted(emitted),
-            [("conv_abi", "llvm20"), *(("plat", flavor) for flavor in self.FLAVORS)],
+            sorted(emitted), [("conv_abi", ("llvm20",)), ("plat", self.FLAVORS)]
         )
         for flavor in self.FLAVORS:
             shas, errors = results[flavor]
@@ -135,7 +137,7 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
             self.assertEqual(shas["plat"], {"0": f"plat@{flavor}"})
 
     def test_a_failed_emission_fails_every_flavor(self):
-        def reference(name, mode, canonical, src_dir, flavor, configs):
+        def reference(name, mode, canonical, src_dir, flavors, configs):
             return {}, "emitter crashed"
 
         with mock.patch.object(run_diff, "python_reference_shas", reference):
@@ -260,6 +262,28 @@ class TestChunkedGoldenRun(unittest.TestCase):
             sorted(processes.values()),
             [list(range(0, 75, 2)), list(range(1, 75, 2))],
         )
+
+    def test_an_emitter_without_ll_at_flavors_runs_once_per_flavor(self):
+        """The emitter ignores its mode, so it never acknowledges
+        LL_AT_FLAVORS_MODE: the worker runs it in ll mode at each flavor."""
+        flavors = ["llvm20", "llvm22"]
+        results = run_diff.python_reference_families(
+            [("fam", self.parity)], flavors, "ll", False, 4
+        )
+        expected = {
+            str(index): hashlib.sha256(f"config {index}".encode()).hexdigest()
+            for index in range(75)
+        }
+        for flavor in flavors:
+            shas, errors = results[flavor]
+            self.assertEqual(errors, [])
+            self.assertEqual(shas["fam"], expected)
+        runs = collections.Counter(
+            int(line.split()[1])
+            for line in (self.parity / "calls.txt").read_text().splitlines()
+        )
+        # The first config of each process also ran once in the mode it ignored.
+        self.assertEqual(runs, {i: 3 if i in (0, 1) else 2 for i in range(75)})
 
     def test_a_crash_in_one_chunk_fails_the_family(self):
         (self.parity / "crash.txt").write_text("")
