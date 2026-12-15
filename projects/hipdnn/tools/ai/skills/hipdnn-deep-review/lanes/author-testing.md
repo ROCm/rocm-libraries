@@ -25,9 +25,11 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      families from the workflow's family list (`linux_amdgpu_families`, `windows_amdgpu_families`): the workflow builds families
      PR CI does not test. For each family step 3 requires, it states whether PR CI tests that family: apply
      [therock.md](therock.md) section 2 **Families** to the pinned TheRock files fetched under *Red flags* and to the `$HEAD`
-     caller workflow. A per-family override `AUTH` cannot resolve from those files is `UNVERIFIED` (as in
-     [therock.md](therock.md) **Tier**). For a family PR CI does not test, it names the opt-in labels
-     ([therock.md](therock.md) section 2 **Families**) or the off-CI run that would cover it. A skipped test job counts as not run.
+     caller workflow. A family answer that depends on an override `AUTH` cannot resolve from those files, or on a file the fetch
+     reported `UNVERIFIED`, is `UNVERIFIED` (as in [therock.md](therock.md) **Tier**); with no `amdgpu_family_matrix.py` the
+     supported families are `UNVERIFIED` too, and with no pin every family answer is. For a family PR CI does not test, it names
+     the opt-in labels ([therock.md](therock.md) section 2 **Families**) or the off-CI run that would cover it. A skipped test job
+     counts as not run.
      A required family with no executed run is a missing pair ([../policy.md](../policy.md) *Review rules*); a planned run is
      the step that closes it (*Red flags*), not coverage.
 3. **Required.** Classify the diff: arch-independent → standard PR CI; behavior-shifting → multi-arch; arch-scoped → exactly
@@ -73,16 +75,19 @@ Close each gap with the suite, arch and run that covers it. For a family PR CI d
 `build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list; step 2 also reads
 `build_tools/github_actions/configure_multi_arch_ci.py` (family overrides) and `build_tools/github_actions/fetch_test_configurations.py`
 (each job's `exclude_family`) at the same pin. Fetch them without cloning TheRock (`AUTH` must not clone it), then `"$GREP"`
-the saved files:
+the saved files. A missing pin or a failed fetch prints an `UNVERIFIED:` line and the lane goes on (step 2):
 
 ```bash
 . ./env.sh
 ref=$(git -C "$CLONE" show "$HEAD:.github/actions/ci-env/action.yml" | "$GREP" -A2 'therock-ref:' | "$GREP" -oE '[0-9a-f]{40}' | head -n1)
-[ ${#ref} -eq 40 ] || { echo "STOP: cannot read therock-ref at HEAD" >&2; exit 1; }
-mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"
-for f in amdgpu_family_matrix.py configure_multi_arch_ci.py fetch_test_configurations.py; do
-  out="$EVIDENCE/r<N>/lanes/AUTH-evidence/$f"
-  gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/$f?ref=$ref" --jq .content | base64 -d > "$out"
-  [ -s "$out" ] || { echo "STOP: cannot fetch $f at TheRock $ref" >&2; exit 1; }
-done
+if [ ${#ref} -ne 40 ]; then
+  echo "UNVERIFIED: cannot read therock-ref at HEAD; no TheRock file fetched" >&2
+else
+  mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"
+  for f in amdgpu_family_matrix.py configure_multi_arch_ci.py fetch_test_configurations.py; do
+    out="$EVIDENCE/r<N>/lanes/AUTH-evidence/$f"
+    gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/$f?ref=$ref" --jq .content | base64 -d > "$out"
+    [ -s "$out" ] || { rm -f "$out"; echo "UNVERIFIED: cannot fetch $f at TheRock $ref" >&2; }
+  done
+fi
 ```

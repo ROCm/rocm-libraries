@@ -81,19 +81,20 @@ def test_exec_capture_handoff_cites_an_existing_testb_dimension():
 MAIN_CPP = REPO_ROOT / "dnn-providers" / "integration-tests" / "src" / "main.cpp"
 
 
-@pytest.mark.skipif(not MAIN_CPP.is_file(), reason="needs integration-tests main.cpp")
+@pytest.mark.skipif(
+    not (REPO_ROOT / "dnn-providers").is_dir(), reason="needs the rocm-libraries tree"
+)
 def test_exec_names_only_harness_flags_the_integration_tests_define():
     # catches: the EXEC lane naming a harness flag the integration tests no longer define,
-    # including a misspelt suffix (`--graph-capture2`, `--graph-capture-First`) and a flag
-    # registered only in a commented-out line or under an alias the test did not expect
+    # including a misspelt suffix (`--graph-capture2`, `--graph-capture-First`), a
+    # flag registered only inside a `//` or `/* ... */` comment or under an alias the
+    # test did not expect, and main.cpp moved or deleted in a full tree
     lane = (SKILL / "lanes" / "execution-contract.md").read_text(encoding="utf-8")
     flags = set(re.findall(r"--graph-capture[A-Za-z0-9_-]*", lane))
     assert flags, "execution-contract.md names no --graph-capture flag"
-    code = "\n".join(
-        ln
-        for ln in MAIN_CPP.read_text(encoding="utf-8").splitlines()
-        if not ln.lstrip().startswith("//")
-    )
+    assert MAIN_CPP.is_file(), f"{MAIN_CPP} is missing; repoint MAIN_CPP"
+    code = re.sub(r"/\*.*?\*/", "", MAIN_CPP.read_text(encoding="utf-8"), flags=re.S)
+    code = re.sub(r"//[^\n]*", "", code)
     registered = {
         name
         for args in re.findall(r"\badd_argument\(([^)]*)\)", code)
@@ -106,12 +107,17 @@ def test_exec_names_only_harness_flags_the_integration_tests_define():
 
 def test_author_testing_therock_pointers_name_existing_run_in_headings():
     # catches: a `therock.md` run-in heading (for example **Families.**) renamed or moved to
-    # another section, so an AUTH pointer cites a rule the ROCK lane no longer states
+    # another section, so an AUTH pointer cites a rule the ROCK lane no longer states,
+    # and a `therock.md` link the pointer pattern no longer reads, so it goes unchecked
     lanes = SKILL / "lanes"
     auth = " ".join((lanes / "author-testing.md").read_text(encoding="utf-8").split())
-    pointers = set(
-        re.findall(r"\]\(therock\.md\)(?: section (\d+))? \*\*([^*]+)\*\*", auth)
+    matches = re.findall(r"\]\(therock\.md\)(?: section (\d+))? \*\*([^*]+)\*\*", auth)
+    links = auth.count("](therock.md)")
+    assert links == len(matches), (
+        f"{links - len(matches)} of {links} `](therock.md)` links in author-testing.md"
+        " lack a `[section N] **Name**` pointer the test can check"
     )
+    pointers = set(matches)
     assert pointers, "author-testing.md makes no `[...](therock.md) **Name**` pointer"
     therock = (lanes / "therock.md").read_text(encoding="utf-8")
     for number, name in sorted(pointers):

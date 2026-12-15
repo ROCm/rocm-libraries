@@ -168,7 +168,7 @@ when a claim cannot be proved from source at all.
 | Situation | Tier | Derivation |
 |---|---|---|
 | `uninit-workspace` | `BLOCKING` | Wrong results; the policy's correctness rule |
-| Any class on `execute()` of an engine that reports the note (except device-resolution `off-stream`, the benchmark-plan cases, eviction and the extension of a documented delegated-library behavior, below) | `BLOCKING` | The reported contract is false |
+| Any class on `execute()` of an engine that reports the note, including a delegated-library behavior the docs do not state for that op, engine and stage (except device-resolution `off-stream`, the benchmark-plan cases and eviction, below) | `BLOCKING` | The reported contract is false |
 | New engine without the note and without a documented delegated-library behavior: `capture-support` | `BLOCKING` | A new engine must meet the default |
 | Existing engine lacking the note, changed by this PR: `capture-support` | `IMPORTANT`, once per review | An existing gap; the policy forbids `BLOCKING` for unrelated changes |
 | `alloc` or `sync` at any stage other than execute (applicability, options, build, serialize or deserialize, destroy) | `IMPORTANT` | Invalidates another thread's Global capture |
@@ -181,7 +181,7 @@ when a claim cannot be proved from source at all.
 | `lazy-load` by eviction of a module, table or buffer a live plan's captured work references (contract 7) | `BLOCKING` when the finding shows the eviction path and that the plan's captured work still reads the evicted resource; `IMPORTANT` when the eviction is reachable only under a non-default option or the plan's hold on the resource is not shown | Replay reads freed memory or an unloaded module; the policy's correctness rule |
 | `host-heap` | `IMPORTANT`; `BLOCKING` when growth is unbounded | The policy's leak rule |
 | Delegated library: allocation or sync the docs (*Delegated libraries*) do not state, on an engine without the note (on `execute()` of an engine that reports the note it is the `BLOCKING` row above) | `IMPORTANT` | Undocumented library behavior |
-| Delegated library: an extension of a documented behavior to another op, engine or stage, or a new engine relying on one, whether or not the engine reports the note; the finding names the documented behavior it extends | `IMPORTANT` | The documented behavior's reach grows; the note stays qualified by the docs and results stay correct |
+| Delegated library: an extension of a documented behavior to another op, engine or stage, or a new engine relying on one, on an engine without the note or at a stage other than `execute()` of an engine that reports it; the finding names the documented behavior it extends (onto `execute()` of an engine that reports the note it is the `BLOCKING` row above) | `IMPORTANT` | The documented behavior's reach grows; no reported note covers the extended reach, and results stay correct |
 | Docs that misstate a library's behavior or claim capture support: `capture-support` | `IMPORTANT` | Docs must match the library |
 | A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a documented delegated-library behavior or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
 | Required `capture-hipgraph.rst` statements missing (step 10) when the change only keeps the note: it changes an engine that reports the note and none of the above | `SUGGESTION`: one `capture-support` finding per review, listing the missing statements | A pre-existing gap the change does not widen |
@@ -234,9 +234,10 @@ A library behavior is documented only when `capture-hipgraph.rst` or the provide
   (`capture-hipgraph.rst`, *Engines that support capture*).
 
 A documented behavior is neither re-filed nor a `capture-support` finding, whether or not the engine reports the note. A change
-that extends one (another op, engine or stage) is reported (*Severity*). Anything else the
-library does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion
-case, is reported. Check the provider docs for accuracy against the code.
+that extends one (another op, engine or stage) is reported (*Severity*): the documentation covers only the op, engine and stage
+it states, so an extension onto `execute()` of an engine that reports the note makes the note false. Anything else the library
+does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion case, is
+reported. Check the provider docs for accuracy against the code.
 
 ## Device checks
 
@@ -249,13 +250,15 @@ The integration tests have two capture flags, and both skip engines without the 
 - `--graph-capture` captures an `execute()` of a plan that has already run eagerly. It fits a warm `execute()` finding.
 - `--graph-capture-first-execute` captures the first `execute()` of a freshly built plan in Global mode, and in ThreadLocal and
   Relaxed only after the Global capture passes at verified depth. It fails the test when free device memory changes across
-  the captured `execute()`. It is the route for a first-execute finding on an engine that reports the note.
+  the captured `execute()`. It is the route for a first-execute finding on an engine that reports the note and has a
+  first-execute lane.
 
 Mode ordering, the device-wide memory reading, warm code-object caches and which engines have a first-execute lane are in
 `capture-hipgraph.rst`, *Test an engine with the integration tests*, and
 `dnn-providers/integration-tests/docs/running-tests.md`, *Check stream capture*. For a finding the harness cannot reach,
 propose a short program that shows `hipErrorStreamCaptureInvalidated`: capture the first `execute()` of a fresh plan of an
-engine without the note, or build or destroy a plan on a second thread during a Global capture.
+engine without the note, or of one that reports the note but has no first-execute lane (`HIPBLASLT_ENGINE`), or build or
+destroy a plan on a second thread during a Global capture.
 
 ## Contract knowledge
 
