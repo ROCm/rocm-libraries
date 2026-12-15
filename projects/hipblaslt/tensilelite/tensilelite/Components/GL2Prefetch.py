@@ -655,10 +655,10 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(VAddNCU64(vgpr(dst, 2), vgpr(dst, 2), sgpr(tmpSgprIdx0, 2)))
 
         # EXPERIMENT (exec_kflag): compute the padded-slot EXEC mask once, in the
-        # (unscheduled) prologue, into a dedicated kernel-wide SGPR.
+        # (unscheduled) prologue, into a dedicated per-tensor SGPR (GL2PrefetchPadMask{A,B}).
         if os.environ.get("TL_GL2_PAD_MODE") == "exec_kflag" and tp["gl2nl"] > tp.get("gl2nlReal", tp["gl2nl"]):
             _nr = tp["gl2nlReal"]
-            _m = sgpr("GL2PrefetchPadMask")
+            _m = sgpr(f"GL2PrefetchPadMask{tc}")
             mod.add(SMovB32(_m, _nr, comment="stand-in for runtime slot count"))
             # TL_GL2_PAD_KFLAG_ACTIVE=1: the "all slots needed" case (e.g. Ck=1): mask = -1, padded slots run with all lanes
             _thr = 0 if os.environ.get("TL_GL2_PAD_KFLAG_ACTIVE") == "1" else _nr
@@ -748,7 +748,7 @@ class GL2PrefetchLoad(GL2Prefetch):
                 mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
             elif i >= nlReal and padMode == "exec_kflag":
                 # EXPERIMENT(exec_kflag): mask precomputed once in the prologue into a dedicated SGPR; no temp SGPR, no SCC
-                mod.add(SMovB32(EXEC(), sgpr("GL2PrefetchPadMask"), comment="EXPERIMENT: EXEC = kernel-level padded-slot mask"))
+                mod.add(SMovB32(EXEC(), sgpr(f"GL2PrefetchPadMask{tc}"), comment=f"EXPERIMENT: EXEC = tensor-{tc} padded-slot mask"))
                 mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
                 mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
             elif i >= nlReal and padMode == "exec_rt":

@@ -1943,7 +1943,10 @@ class KernelWriterAssembly(KernelWriter):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
       if os.environ.get("TL_GL2_PAD_MODE") == "exec_kflag":  # EXPERIMENT
-        module.add(self.defineSgpr("GL2PrefetchPadMask", 1))
+        # one mask per tensor: A's padded slots depend on Ck, B's on Cs, so the two masks are independent conditions
+        for tc in ("A", "B"):
+          if tc in gl2Tensors:
+            module.add(self.defineSgpr(f"GL2PrefetchPadMask{tc}", 1))
 
     if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
       print ("warning: Number of defined SGPRS (%d) overflowed max SGPRS (%d)." \
