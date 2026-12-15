@@ -542,6 +542,62 @@ def test_g8_every_shipped_model_binary_is_one_the_engine_loads(bundle):
         pytest.skip(f"shipped model not in this checkout (dvc pull): {unpulled}")
 
 
+def _uncoded_categoricals(uhds: dict, kernels: list, defaults: dict) -> list:
+    """``(UHD, field, value)`` for every string a shipped kernel's metadata (completed with
+    the KMD default) gives a ``$kernel.*`` feature that the UHD's ``categorical_encoding``
+    has no code for. `uhds` maps a name to its document."""
+    uncoded = set()
+    for name, document in uhds.items():
+        for reference, codes in document.get("categorical_encoding", {}).items():
+            if not reference.startswith("$kernel."):
+                continue
+            field = reference[len("$kernel.") :]
+            for kernel in kernels:
+                value = kernel.metadata.get(field, defaults.get(field))
+                if isinstance(value, str) and value not in codes:
+                    uncoded.add((name, field, value))
+    return sorted(uncoded)
+
+
+def test_g8_every_shipped_kernel_is_one_the_bound_models_can_encode(
+    manifest, selection, bundle
+):
+    """FeatureExtractor throws on a categorical value its UHD has no code for, and
+    UhdKernelHeuristic then ranks the whole catalog by priority: a kernel the model was
+    not trained on (a new persist_decode, say) silently disables the model. Needs no model
+    binary. The full enumeration may hold such kernels (gfx942 dense's xcd_local); the
+    selection may not until the model is retrained."""
+    uhds = {
+        str(path.relative_to(bundle)): json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((bundle / "heuristics").rglob("*.uhd.json"))
+    }
+    defaults = {f["name"]: f.get("default_value") for f in manifest["kmd_fields"]}
+    assert not _uncoded_categoricals(uhds, _selection_kernels(selection), defaults)
+
+
+def test_g8_catches_a_kernel_value_the_model_has_no_code_for():
+    """The positive control: a value outside the encoding fails, and so does a KMD default
+    outside it; a `$graph.*` encoding is not the kernel's to satisfy."""
+    uhds = {
+        "m": {
+            "categorical_encoding": {
+                "$kernel.persist_decode": {"auto": 0, "qb_major": 1},
+                "$graph.nodes[0].q.data_type": {"bf16": 0},
+            }
+        }
+    }
+    kernel = dataclasses.make_dataclass("K", ["metadata"])
+    kernels = [kernel({"persist_decode": "qb_major"}), kernel({"block_m": 64})]
+    assert _uncoded_categoricals(uhds, kernels, {"persist_decode": "auto"}) == []
+    kernels.append(kernel({"persist_decode": "xcd_local"}))
+    assert _uncoded_categoricals(uhds, kernels, {"persist_decode": "auto"}) == [
+        ("m", "persist_decode", "xcd_local")
+    ]
+    assert _uncoded_categoricals(uhds, kernels[1:2], {"persist_decode": "new"}) == [
+        ("m", "persist_decode", "new")
+    ]
+
+
 def _full_space(manifest: dict) -> bool:
     decl = manifest["enumerate"]
     return decl.get("space") == "full" or any(
