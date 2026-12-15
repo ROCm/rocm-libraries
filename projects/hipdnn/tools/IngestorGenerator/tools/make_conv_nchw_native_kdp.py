@@ -43,6 +43,7 @@ import argparse
 import collections
 import hashlib
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -65,6 +66,27 @@ RECIPE_LAUNCHES["dpw"] = (
     ("conv", ""),
     ("scatter", "build_gfx950_conv_nchw_native_aot_scatter2"),
 )
+#: The backward-weight multi-launch packs. "fold" is not an instance_id prefix: every
+#: depthwise / patch wgrad instance (WGRAD_FOLDED) runs its pass into fp32 partial
+#: slots and the fold into the 16-bit dW.
+RECIPE_LAUNCHES.update(
+    {
+        "pwf": RECIPE_LAUNCHES["pw"],
+        "stem": (
+            ("split", "build_gfx950_conv_nchw_native_aot_stem_phase_split"),
+            ("conv", ""),
+            ("gather", "build_gfx950_conv_nchw_native_aot_stem_gather"),
+        ),
+        "fold": (("conv", ""), ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold")),
+    }
+)
+#: The algorithm whose instances also take a launch-time split (the wgrad split
+#: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
+SPLIT_ALGORITHM = "direct_nchw_wgrad"
+SPLIT_FIELD = "split_k"
+#: rocKE's split caps (_STEM_MAX_SPLIT in conv_direct_nchw_stem_wgrad.py: the phase
+#: binaries' 16-bit atomics past this many partials leave the verify tolerance).
+STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
@@ -145,6 +167,21 @@ def read_labels(paths) -> list:
     return labels
 
 
+def read_splits(path) -> dict:
+    """label -> sorted split degrees, from a ``*_native_labels_meta.tsv`` (columns
+    label ... splits_seen, e.g. ``{'split=32': 2, 'split=64': 1}``)."""
+    out = {}
+    lines = Path(path).read_text().splitlines()
+    head = lines[0].split("\t")
+    col = head.index("splits_seen")
+    for line in lines[1:]:
+        cols = line.split("\t")
+        seen = [int(x) for x in re.findall(r"split=(\d+)", cols[col])]
+        if seen:
+            out[cols[0]] = sorted(set(seen))
+    return out
+
+
 def load_bundle(bundle: Path) -> dict:
     name = bundle.name
     read = lambda suffix: json.loads((bundle / f"{name}{suffix}").read_text())  # noqa: E731
@@ -209,13 +246,29 @@ def main(argv=None) -> int:
         help="dispatch of a multi-launch recipe's pack, e.g. pw=<bundle>/<bundle>_nchw_pw.udd.json",
     )
     parser.add_argument("--ordinal-field", default="block_q")
+    parser.add_argument(
+        "--splits",
+        type=Path,
+        default=None,
+        help="wgrad: a *_native_labels_meta.tsv whose splits_seen column gives each "
+        "label's split degrees (a bf16 mirror takes its fp16 label's)",
+    )
+    parser.add_argument(
+        "--default-splits",
+        default="8,32,128",
+        help="wgrad: the split degrees of a label --splits does not list",
+    )
+    parser.add_argument(
+        "--single-udd",
+        type=Path,
+        default=None,
+        help="dispatch of the single-launch native pack (default: the engine's main UDD)",
+    )
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
-    from kernels.conv.direct_aot_jobs import DirectCaps, direct_job_for_identity, probe_problem
-    from kernels.conv.direct_variants import make_direct_spec
     from kernels.conv.kernel_identity import KernelIdentity
 
     bundle = load_bundle(args.bundle)
@@ -259,15 +312,33 @@ def main(argv=None) -> int:
     single, split = [], []
     recipes = collections.defaultdict(list)
     tuples = collections.defaultdict(list)
-    for instance_id, recipe, identity in kept:
+    split_table = read_splits(args.splits) if args.splits else {}
+    default_splits = [int(x) for x in args.default_splits.split(",") if x]
+
+    def splits_of(instance_id, recipe, identity):
+        """The split degrees of a split instance ([None] for any other)."""
+        if identity.algorithm != SPLIT_ALGORITHM:
+            return [None]
         label = identity.label()
-        job = direct_job_for_identity(identity)
-        probe = probe_problem(
-            DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs
-        )
-        spec = make_direct_spec(identity.algorithm, probe, job.spec_kwargs, identity.wave_size)
+        seen = split_table.get(label) or split_table.get(native.split_recipe(
+            native.mirror_label(label))[1]) or default_splits
+        if recipe == "stem":
+            seen = sorted({min(s, STEM_MAX_SPLIT[identity.dtype_a]) for s in seen})
+        return seen
+
+    expanded = []
+    for instance_id, recipe, identity in kept:
+        for split_degree in splits_of(instance_id, recipe, identity):
+            expanded.append((instance_id, recipe, identity, split_degree))
+    for instance_id, recipe, identity, split_degree in expanded:
+        label = identity.label()
+        spec = native.probe_spec(instance_id)
         metadata = {**ranking_fields(identity, spec), **FIXED}
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
+        if split_degree is not None:
+            metadata[SPLIT_FIELD] = split_degree
+        if not recipe and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
+            recipe = "fold"
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
         for name, allowed in bundle["vocab"].items():
             value = metadata.get(name)
@@ -277,7 +348,13 @@ def main(argv=None) -> int:
             "direct_nchw_fwd",
             "direct_nchw_dgrad_fprop",
         )
-        entry = {"identity": identity, "metadata": metadata, "split": is_split, "recipe": recipe}
+        entry = {
+            "identity": identity,
+            "metadata": metadata,
+            "split": is_split,
+            "recipe": recipe,
+            "key": instance_id if split_degree is None else f"{instance_id}@split={split_degree}",
+        }
         if recipe:
             if is_split:
                 raise SystemExit(f"{instance_id}: a recipe instance cannot be split-C")
@@ -306,9 +383,9 @@ def main(argv=None) -> int:
 
     def descriptor(entry):
         md = entry["metadata"]
-        label = md["instance_id"]
+        label = entry["key"]  # the instance_id, and the split of a split instance
         spec_dict = {name: md[name] for name in SPEC_FIELDS}
-        digest = hashlib.sha1(label.encode()).hexdigest()[:20]  # label = the instance_id
+        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
         multi = entry["split"] or entry["recipe"]
         body = {
             "version": "1.1" if multi else "1.0",
@@ -359,7 +436,8 @@ def main(argv=None) -> int:
     # One pack per dtype and launch count keeps each file well below 1 MB.
     for dtype in ("fp16", "bf16"):
         of = lambda entries: [e for e in entries if e["metadata"]["dtype"] == dtype]  # noqa: E731
-        write(f"_nchw_native_{dtype}", of(single), bundle["udd"]["id"])
+        single_udd = json.loads(args.single_udd.read_text()) if args.single_udd else bundle["udd"]
+        write(f"_nchw_native_{dtype}", of(single), single_udd["id"])
         write(f"_nchw_native_split_c_{dtype}", of(split), split_udd["id"] if split_udd else None)
         for recipe, entries in sorted(recipes.items()):
             if recipe not in recipe_udds:
@@ -378,6 +456,7 @@ def main(argv=None) -> int:
         "requested": len(dict.fromkeys(requested)),
         "candidates": len(wanted),
         "kept": len(kept),
+        "entries": len(every),
         "single": len(single),
         "split_c": len(split),
         "recipes": {name: len(entries) for name, entries in sorted(recipes.items())},
