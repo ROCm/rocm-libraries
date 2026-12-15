@@ -231,6 +231,7 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         state["GlobalSplitU"] = "M" if (state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1) else state["GlobalSplitU"]
 
     requiredParametersTemp = set(requiredParameters.union(["GlobalSplitU"]))
+    requiredParametersTemp.discard("MxOpts")
     if state.get("TileProcessingStrategy", "None") != "StreamK":
       requiredParametersTemp.difference_update({"StreamKAtomic", "StreamKFixupTreeReduction", "DebugStreamK"})
     if state.get("TileProcessingStrategy", "None") == "None":
@@ -387,7 +388,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
       requiredParametersTemp.discard("MXScaleVgprInterleaveExtraVgpr")
 
+    mxoptSymbolsAdded = False
     for key in sorted(requiredParametersTemp):
+      if not mxoptSymbolsAdded and key > "Mxfp8":
+        components.extend(mxopt.common.common_symbol_tokens(state))
+        mxoptSymbolsAdded = True
       if key not in state or key == "CustomKernel":
         continue
       components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, state[key])}')
@@ -440,3 +445,5 @@ def getSolutionNameMin(solution, splitGSU: bool):
 
 def getSolutionNameFull(state, splitGSU: bool):
   return _getName(state, getRequiredParametersFull(), splitGSU, False)
+
+from ..Components.Subtile import mxopt

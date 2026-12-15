@@ -2903,6 +2903,28 @@ class Solution(collections.abc.Mapping):
     dcpAutoSkip=None
   ):
     """Derive, stepping auto's pair ranking past a pair the LDS check refuses."""
+    mxopt_error = mxopt.validate(state.get('MxOpts', []))
+    if mxopt_error:
+      reject(state, printRejectionReason, mxopt_error)
+      return
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+    pass
+
     if state["ProblemType"].get("OutputPeerD", False):
       unmet = Solution.outputPeerDUnmet(state)
       if unmet:
@@ -9475,3 +9497,5 @@ class Solution(collections.abc.Mapping):
     if result is NotImplemented:
       return result
     return not result
+
+from ..Components.Subtile import mxopt
