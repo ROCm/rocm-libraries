@@ -4345,7 +4345,6 @@ static int make_rowblock_cfg(int idx,
     }
 }
 
-
 /* gfx1250 small-K wgrad, emitted as WGRAD_SK_CFG_BASE + idx (see
  * _wgrad_sk_spec in the Python emitter): the 3- and 4-channel output layers,
  * a 5x5 filter at padding 1, then small_k at stride 2 and small_k without
