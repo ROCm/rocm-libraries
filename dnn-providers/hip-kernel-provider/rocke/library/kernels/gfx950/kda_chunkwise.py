@@ -126,7 +126,8 @@ _DTYPE_IR = {"bf16": BF16}
 KDA_DTYPES: Tuple[str, ...] = tuple(sorted(_DTYPE_IR))
 # The only chunk lengths the emitted tile-atom schedules cover.
 KDA_CHUNK_SIZES: Tuple[int, ...] = (16, 32)
-# gfx950 LDS budget per workgroup.
+# gfx950 LDS budget per workgroup: lds_capacity_bytes of the gfx950 row of the engine
+# arch table (platform/python/rocke/core/arch/data/arch_specs.json:128).
 LDS_LIMIT = 160 * 1024
 # The K-packed bf16 atoms, by M/N extent. Both are gfx950 shapes; the K extent
 # is whatever that shape packs, since the scan's contractions are all K-stepped.

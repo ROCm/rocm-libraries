@@ -111,9 +111,11 @@ KDA_CHUNK_SIZES: Tuple[int, ...] = (16, 32)
 # state mirror plus the C16 tile builder under the LDS ceiling, so a logical
 # head is split into this many channels per workgroup on the host side.
 KDA_PARTITION_HEAD_V = 64
-# gfx942 has 64 KiB LDS per CU. The kernel uses at most one workgroup's share;
-# the host-side V partition manufactures additional workgroups instead of
-# relying on two LDS-heavy workgroups being resident together.
+# gfx942 has 64 KiB LDS per CU (= lds_capacity_bytes of the gfx942 row of the engine
+# arch table, platform/python/rocke/core/arch/data/arch_specs.json:85). The kernel
+# uses at most one workgroup's share; the host-side V partition manufactures
+# additional workgroups instead of relying on two LDS-heavy workgroups being
+# resident together.
 LDS_LIMIT = 64 * 1024
 # Legal dense bf16 atoms on gfx942. CDNA3 lacks the K-packed bf16 forms used by
 # gfx950, so every operand load must follow these atoms' four-element lane

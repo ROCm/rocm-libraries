@@ -55,6 +55,8 @@ static py_adapt::mfma_atom_fn_t SCAN_ATOMS_get(int64_t key, py_adapt::mfma_atom_
     return dflt;
 }
 static const py::tuple<int64_t> KDA_CHUNK_SIZES = {16, 32};
+/* lds_capacity_bytes of the gfx950 row of the engine arch table
+ * (platform/python/rocke/core/arch/data/arch_specs.json:128). */
 static const int64_t LDS_LIMIT = 163840;
 static const py::tuple<int64_t> RAW_VALUE_SPLITS = {1, 2, 4, 8};
 static const rocke_type_t* DTYPE_IR_at(const char* key)

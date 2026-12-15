@@ -34,6 +34,8 @@ extern const char* const ROCKE_GFX942_KDA_DTYPES[ROCKE_GFX942_KDA_DTYPES_N];
 
 #define ROCKE_GFX942_KDA_PARTITION_HEAD_V 64
 
+/* lds_capacity_bytes of the gfx942 row of the engine arch table
+ * (platform/python/rocke/core/arch/data/arch_specs.json:85). */
 #define ROCKE_GFX942_KDA_LDS_LIMIT 65536
 
 #define ROCKE_GFX942_KDA_LOG2E 1.4426950408889634
