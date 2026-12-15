@@ -66,6 +66,7 @@ import hashlib
 import itertools
 import json
 import math
+import statistics
 import sys
 import time
 from collections.abc import Callable
@@ -571,7 +572,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
                         ]
                     synchronize_and_release(stream)
                     used = vals[1:] if len(vals) > 1 else vals
-                    ms = sorted(used)[len(used) // 2]
+                    ms = statistics.median(used)
                     okv = not math.isnan(max_abs) and max_abs <= args.tolerance
                     row.update(
                         status="ok" if okv else "mismatch",
@@ -881,8 +882,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
                     time_launches(calls[n], warmup=15, iters=50, stream=stream) * 1000.0
                 )
         for n in names:
-            v = sorted(per[n])
-            run_medians[n].append(v[len(v) // 2])
+            run_medians[n].append(statistics.median(per[n]))
             samples[n].append(per[n])
         line = "  ".join(f"{n} {run_medians[n][-1]:.1f}" for n in names)
         print(f"run {run + 1}: {line}", flush=True)
@@ -890,7 +890,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
 
     out = {}
     for n in names:
-        m = sorted(run_medians[n])[len(run_medians[n]) // 2]
+        m = statistics.median(run_medians[n])
         out[n] = {
             **info[n],
             "run_medians_us": run_medians[n],
@@ -1153,8 +1153,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
                         * 1000.0
                     )
             for n in names:
-                v = sorted(per[n])
-                runs[n].append(v[len(v) // 2])
+                runs[n].append(statistics.median(per[n]))
         synchronize_and_release(stream)
 
         def ratio(base, cand, runs=runs):

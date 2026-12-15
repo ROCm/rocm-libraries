@@ -703,6 +703,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.accept_frozen_provenance or args.verify_against_git:
         p.error("--accept-frozen-provenance and --verify-against-git require --combine")
+    if args.frozen_snapshot_digest and not args.frozen_source_head:
+        p.error("--frozen-snapshot-digest requires --frozen-source-head")
     if args.tolerance == "attention" and (
         args.atol is not None or args.rtol is not None
     ):
