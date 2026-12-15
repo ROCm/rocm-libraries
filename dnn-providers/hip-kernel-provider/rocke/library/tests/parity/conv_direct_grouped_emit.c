@@ -4150,9 +4150,8 @@ static int
 
 /* DirectDepthwiseSpatialSpec dot2 with dgrad and/or row_tile (gfx950), emitted as
  * SPATIAL_DOT2_CFG_BASE + idx (mirrors _spatial_dot2_spec in the Python emitter). */
-static int make_spatial_dot2_cfg(int idx,
-                                 rocke_direct_depthwise_spatial_spec_t* ssp,
-                                 const char** arch)
+static int
+    make_spatial_dot2_cfg(int idx, rocke_direct_depthwise_spatial_spec_t* ssp, const char** arch)
 {
     int k = 5, dgrad = 0, row_tile = 0, block_waves = 1;
     const char* dtype = "bf16";
