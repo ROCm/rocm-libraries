@@ -41,6 +41,8 @@ from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
 from builders.common.kda_host import (  # noqa: E402
+    check_dense_inputs,
+    check_device_numel,
     check_i32_index_span,
     dense_inputs,
     initial_state,
@@ -98,6 +100,17 @@ def run_fused(spec, q, k, g, beta, v, o, ht, scale, bh, nc, h0=None, stream=0):
         head_k=spec.head_k,
         head_v=spec.head_v,
     )
+    C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
+    check_device_numel(
+        q=(q, nt * C * DK),
+        k=(k, nt * C * DK),
+        g=(g, nt * C * DK),
+        beta=(beta, nt * C),
+        v=(v, nt * C * DV),
+        o=(o, nt * C * DV),
+        ht=(ht, bh * DV * DK),
+        h0=(h0, bh * DV * DK),
+    )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_fused_grid(spec, bh),
@@ -134,13 +147,20 @@ class PartitionedLaunch:
     back unpacked."""
 
     def __init__(self, spec, q, k, v, g, beta, h0=None):
-        # Checked before packing: V partitions multiply the stream count (BH * parts).
-        B_, H_, T_, DK_ = q.shape
+        # Checked before packing: V partitions multiply the stream count
+        # (BH * parts), and the kernel is compiled against the spec's dims.
+        DV = int(v.shape[-1])
+        if DV <= 0 or DV % spec.head_v:
+            raise ValueError(
+                f"logical head_v ({DV}) must be a positive multiple of the "
+                f"partition head_v ({spec.head_v})"
+            )
+        B_, H_, T_ = check_dense_inputs(spec.head_k, DV, q, k, v, g, beta, h0)
         check_i32_index_span(
-            bh=B_ * H_ * (v.shape[-1] // spec.head_v),
-            nc=T_ // spec.tile.chunk,
+            bh=B_ * H_ * (DV // spec.head_v),
+            tseq=T_,
             chunk=spec.tile.chunk,
-            head_k=DK_,
+            head_k=spec.head_k,
             head_v=spec.head_v,
         )
         self.batch, self.heads, self.tokens, self.head_k = q.shape

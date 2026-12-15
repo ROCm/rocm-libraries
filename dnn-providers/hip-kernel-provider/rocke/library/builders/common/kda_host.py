@@ -23,6 +23,9 @@ from kernels.common.kda_i32_span import I32_MAX, check_i32_index_span
 __all__ = [
     "ChunkTiles",
     "I32_MAX",
+    "check_dense_inputs",
+    "check_device_numel",
+    "check_host_inputs",
     "check_i32_index_span",
     "check_prep",
     "dense_inputs",
@@ -97,6 +100,67 @@ def initial_state(
     return storage.encode(
         0.1 * rng.standard_normal((batch, heads, head_k, head_v)), "fp32"
     )
+
+
+def check_host_inputs(**want: tuple) -> None:
+    """Raise unless each host array ``name=(array, shape, dtype)`` has exactly
+    that shape and numpy dtype (``array=None``: not passed, skipped).
+
+    The kernels address every tensor from SPEC constants (head dims, chunk)
+    through raw global pointers, with no buffer descriptor to clamp an
+    over-reach: a tensor that disagrees with the spec is read past its end, and
+    a same-width wrong dtype is silently reinterpreted. So the launch entry
+    points check the tensors against the spec, never against themselves.
+    """
+    for name, (arr, shape, dtype) in want.items():
+        if arr is None:
+            continue
+        if tuple(arr.shape) != tuple(shape):
+            raise ValueError(
+                f"{name} must be {tuple(shape)} to agree with the spec; got "
+                f"{tuple(arr.shape)} -- the kernel addresses it from spec constants"
+            )
+        if np.dtype(arr.dtype) != np.dtype(dtype):
+            raise ValueError(
+                f"{name} dtype {arr.dtype} != {np.dtype(dtype)}; the kernel would "
+                "reinterpret these bytes"
+            )
+
+
+def check_device_numel(**want: tuple) -> None:
+    """Raise if a device array ``name=(array, numel)`` holds fewer than the
+    ``numel`` elements the kernel addresses from the spec and launch extents
+    (``array=None``: not passed, skipped). See :func:`check_host_inputs`."""
+    for name, (arr, numel) in want.items():
+        if arr is None:
+            continue
+        got = int(np.prod(arr.shape, dtype=np.int64))
+        if got < numel:
+            raise ValueError(
+                f"{name} holds {got} elements but the launch addresses {numel}; "
+                "the kernel would read or write past its end"
+            )
+
+
+def check_dense_inputs(
+    head_k: int, head_v: int, q, k, v, g, beta, h0=None
+) -> tuple[int, int, int]:
+    """:func:`check_host_inputs` for the :func:`dense_inputs` layout against a
+    spec's ``head_k`` and (logical) ``head_v``: bf16-bit ``q``/``k``
+    ``[B, H, T, DK]`` and ``v`` ``[B, H, T, DV]``, fp32 ``g`` ``[B, H, T, DK]``,
+    ``beta`` ``[B, H, T]`` and ``h0`` ``[B, H, DK, DV]``. ``B, H, T`` have no
+    spec source, so they come from ``q`` and are returned."""
+    B, H, T = (int(x) for x in q.shape[:3])
+    bits, f32 = np.uint16, np.float32
+    check_host_inputs(
+        q=(q, (B, H, T, head_k), bits),
+        k=(k, (B, H, T, head_k), bits),
+        v=(v, (B, H, T, head_v), bits),
+        g=(g, (B, H, T, head_k), f32),
+        beta=(beta, (B, H, T), f32),
+        h0=(h0, (B, H, head_k, head_v), f32),
+    )
+    return B, H, T
 
 
 class ChunkTiles:

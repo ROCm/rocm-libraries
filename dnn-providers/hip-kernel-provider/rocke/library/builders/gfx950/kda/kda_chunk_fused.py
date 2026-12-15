@@ -39,6 +39,8 @@ from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
 from builders.common.kda_host import (  # noqa: E402
+    check_dense_inputs,
+    check_device_numel,
     check_i32_index_span,
     dense_inputs,
     initial_state,
@@ -93,6 +95,17 @@ def run_fused(spec, q, k, g, beta, v, o, ht, scale, bh, nc, h0=None, stream=0):
         chunk=spec.tile.chunk,
         head_k=spec.head_k,
         head_v=spec.head_v,
+    )
+    C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
+    check_device_numel(
+        q=(q, nt * C * DK),
+        k=(k, nt * C * DK),
+        g=(g, nt * C * DK),
+        beta=(beta, nt * C),
+        v=(v, nt * C * DV),
+        o=(o, nt * C * DV),
+        ht=(ht, bh * DV * DK),
+        h0=(h0, bh * DV * DK),
     )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
@@ -167,17 +180,10 @@ def reference(q, k, v, g, beta, scale, h0=None):
 def launch_packed(spec, q, k, v, g, beta, h0=None):
     """Run dense host ``[B,H,T,D]`` inputs through the fused kernel; returns
     host ``(o [B,H,T,DV] bf16 bits, final state [B,H,DK,DV] fp32)``."""
-    B, H, T, DK = q.shape
-    DV = v.shape[-1]
-    C = spec.tile.chunk
+    B, H, T = check_dense_inputs(spec.head_k, spec.head_v, q, k, v, g, beta, h0)
+    DK, DV, C = spec.head_k, spec.head_v, spec.tile.chunk
     BH, NC = B * H, T // C
-    check_i32_index_span(
-        bh=BH,
-        nc=NC,
-        chunk=C,
-        head_k=DK,
-        head_v=DV,
-    )
+    check_i32_index_span(bh=BH, tseq=T, chunk=C, head_k=DK, head_v=DV)
     q_d, k_d, g_d, beta_d, v_d = upload_chunked(spec, q, k, v, g, beta)
     o = DeviceArray.zeros((BH * NC, C * DV), "bf16")
     ht = device_state(spec, B, H)

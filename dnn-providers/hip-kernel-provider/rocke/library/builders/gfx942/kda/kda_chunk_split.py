@@ -39,6 +39,7 @@ from rocke.numeric import storage  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 
 from builders.common.kda_host import (  # noqa: E402
+    check_device_numel,
     check_i32_index_span,
     dense_inputs,
     initial_state,
@@ -102,6 +103,13 @@ def run_scan(spec, ws, v, o, ht, bh, nc, h0=None, stream=0):
         chunk=spec.tile.chunk,
         head_k=spec.head_k,
         head_v=spec.head_v,
+    )
+    C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
+    check_device_numel(
+        v=(v, nt * C * DV),
+        o=(o, nt * C * DV),
+        ht=(ht, bh * DV * DK),
+        h0=(h0, bh * DV * DK),
     )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(

@@ -49,6 +49,9 @@ from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
 from builders.common.kda_host import (  # noqa: E402
+    check_dense_inputs,
+    check_device_numel,
+    check_host_inputs,
     check_i32_index_span,
     dense_inputs,
     initial_state,
@@ -184,6 +187,13 @@ def run_scan(
         chunk=spec.tile.chunk,
         head_k=spec.head_k,
         head_v=spec.head_v,
+    )
+    C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
+    check_device_numel(
+        v=(v, nt * C * DV),
+        o=(o, nt * C * DV),
+        ht=(ht, bh * DV * DK),
+        h0=(h0, bh * DV * DK),
     )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
@@ -363,14 +373,30 @@ def launch_raw(
 ):
     """Host token-major ``[B,T,H,D]`` raw inputs in, host ``(o [B,T,H,DV]``
     bf16 bits, V-first final state ``[B,H,DK,DV]`` fp32) out."""
-    B, T, H, DK = q.shape
+    B, T, H = (int(x) for x in q.shape[:3])
+    DK, DV = spec.head_k, spec.head_v
+    io = storage.host_dtype(dtype_info(spec.dtype).name)
+    gate = storage.host_dtype(
+        dtype_info(g_elem_dtype(prep_spec_of(spec, raw=True))).name
+    )
+    f32 = np.float32
+    check_host_inputs(
+        q=(q, (B, T, H, DK), io),
+        k=(k, (B, T, H, DK), io),
+        v=(v, (B, T, H, DV), io),
+        g=(g, (B, T, H, DK), gate),
+        beta=(beta, (B, T, H), f32),
+        a_log=(a_log, (H,), f32),
+        dt_bias=(dt_bias, (H * DK,), f32),
+        h0=(h0, (B, H, DK, DV), f32),
+    )
     check_i32_index_span(
         batch=B,
         heads=H,
         tseq=T,
         chunk=spec.tile.chunk,
         head_k=DK,
-        head_v=spec.head_v,
+        head_v=DV,
     )
     q_d, k_d, v_d, g_d, beta_d, a_log_d, dt_bias_d = upload_raw(
         spec, q, k, v, g, beta, a_log, dt_bias
@@ -454,18 +480,11 @@ def ref_aligned_raw(
 def launch_packed(spec, q, k, v, g, beta, h0=None):
     """Run dense host ``[B,H,T,D]`` inputs through prep + scan; returns host
     ``(o [B,H,T,DV] bf16 bits, final state [B,H,DK,DV] fp32)``."""
-    B, H, T, DK = q.shape
-    DV = v.shape[-1]
-    C = spec.tile.chunk
+    B, H, T = check_dense_inputs(spec.head_k, spec.head_v, q, k, v, g, beta, h0)
+    DK, DV, C = spec.head_k, spec.head_v, spec.tile.chunk
     BH, NC = B * H, T // C
     nt = BH * NC
-    check_i32_index_span(
-        bh=BH,
-        nc=NC,
-        chunk=C,
-        head_k=DK,
-        head_v=DV,
-    )
+    check_i32_index_span(bh=BH, tseq=T, chunk=C, head_k=DK, head_v=DV)
     ws = prep_mod.alloc_tiles(nt, prep_spec_of(spec))
     q_d, k_d, g_d, beta_d, v_d = upload_chunked(spec, q, k, v, g, beta)
     o = DeviceArray.zeros((nt, C * DV), "bf16")

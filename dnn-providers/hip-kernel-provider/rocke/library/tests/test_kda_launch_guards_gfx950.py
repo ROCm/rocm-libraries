@@ -1,0 +1,172 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The gfx950 chunkwise KDA host launches refuse, before uploading anything, a
+shape whose i32 span wraps, a ragged sequence and tensors that disagree with the
+spec the kernel is compiled against. Stub arrays carry only shape and dtype:
+nothing compiles, allocates or launches."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from rocke.core.dtypes import dtype_info
+from rocke.numeric import storage
+
+from builders.gfx950.kda import kda_chunk_fused, kda_chunk_split
+from kernels.gfx950.kda_chunkwise import (
+    KdaChunkFusedSpec,
+    KdaChunkScanSpec,
+    KdaTileSpec,
+)
+
+
+def _stub(shape, dtype=np.uint16):
+    return SimpleNamespace(shape=tuple(shape), dtype=np.dtype(dtype))
+
+
+class _Reached(Exception):
+    """Raised by a patched step after the guard, to prove the guard admitted."""
+
+
+def _reach(*_args, **_kwargs):
+    raise _Reached
+
+
+def _dense(b, h, t, dk, dv):
+    return (
+        _stub((b, h, t, dk)),
+        _stub((b, h, t, dk)),
+        _stub((b, h, t, dv)),
+        _stub((b, h, t, dk), np.float32),
+        _stub((b, h, t), np.float32),
+    )
+
+
+def _raw(spec, b, t, h):
+    io = storage.host_dtype(dtype_info(spec.dtype).name)
+    gate = storage.host_dtype(
+        dtype_info(
+            kda_chunk_split.g_elem_dtype(kda_chunk_split.prep_spec_of(spec, raw=True))
+        ).name
+    )
+    dk, dv = spec.head_k, spec.head_v
+    return dict(
+        q=_stub((b, t, h, dk), io),
+        k=_stub((b, t, h, dk), io),
+        v=_stub((b, t, h, dv), io),
+        g=_stub((b, t, h, dk), gate),
+        beta=_stub((b, t, h), np.float32),
+        a_log=_stub((h,), np.float32),
+        dt_bias=_stub((h * dk,), np.float32),
+    )
+
+
+def _split_spec():
+    return KdaChunkScanSpec(tile=KdaTileSpec(chunk=32))
+
+
+# 32 heads * T=1024 * D=128 is 2**22 per batch item: B=512 is exactly 2**31.
+_H, _T, _OVER, _FITS = 32, 1024, 512, 511
+
+
+@pytest.mark.parametrize(
+    "launch, spec, patch",
+    [
+        pytest.param(
+            kda_chunk_fused.launch_packed,
+            KdaChunkFusedSpec(),
+            (kda_chunk_fused, "upload_chunked"),
+            id="fused-launch_packed",
+        ),
+        pytest.param(
+            kda_chunk_split.launch_packed,
+            _split_spec(),
+            (kda_chunk_split.prep_mod, "alloc_tiles"),
+            id="split-launch_packed",
+        ),
+    ],
+)
+def test_packed_launch_refuses_at_and_admits_below_the_i32_boundary(
+    monkeypatch, launch, spec, patch
+):
+    assert spec.head_k == spec.head_v == 128
+    with pytest.raises(ValueError, match="i32"):
+        launch(spec, *_dense(_OVER, _H, _T, spec.head_k, spec.head_v))
+    monkeypatch.setattr(*patch, _reach)
+    with pytest.raises(_Reached):
+        launch(spec, *_dense(_FITS, _H, _T, spec.head_k, spec.head_v))
+
+
+def test_raw_launch_refuses_at_and_admits_below_the_i32_boundary(monkeypatch):
+    spec, _ = kda_chunk_split.aligned_split_specs(1)
+    with pytest.raises(ValueError, match="i32"):
+        kda_chunk_split.launch_raw(spec, **_raw(spec, _OVER, _T, _H))
+    monkeypatch.setattr(kda_chunk_split, "upload_raw", _reach)
+    with pytest.raises(_Reached):
+        kda_chunk_split.launch_raw(spec, **_raw(spec, _FITS, _T, _H))
+
+
+@pytest.mark.parametrize(
+    "launch, spec",
+    [
+        (kda_chunk_fused.launch_packed, KdaChunkFusedSpec()),
+        (kda_chunk_split.launch_packed, _split_spec()),
+    ],
+    ids=["fused", "split"],
+)
+@pytest.mark.parametrize(
+    "field, bad",
+    [
+        ("q", (1, 2, 64, 64)),  # head_k disagrees with the spec
+        ("v", (1, 2, 64, 64)),  # head_v disagrees with the spec
+        ("g", np.uint16),  # fp32 gate passed as bf16 bits
+        ("beta", (1, 2, 32)),
+    ],
+)
+def test_packed_launch_checks_tensors_against_the_spec(launch, spec, field, bad):
+    q, k, v, g, beta = _dense(1, 2, 64, spec.head_k, spec.head_v)
+    got = dict(q=q, k=k, v=v, g=g, beta=beta)
+    old = got[field]
+    got[field] = (
+        _stub(bad, old.dtype) if isinstance(bad, tuple) else _stub(old.shape, bad)
+    )
+    with pytest.raises(ValueError, match=field):
+        launch(spec, **got)
+
+
+@pytest.mark.parametrize("field", ["q", "v", "g", "dt_bias"])
+def test_raw_launch_checks_tensors_against_the_spec(field):
+    spec, _ = kda_chunk_split.aligned_split_specs(1)
+    got = _raw(spec, 1, 64, 2)
+    old = got[field]
+    got[field] = _stub(old.shape[:-1] + (old.shape[-1] // 2,), old.dtype)
+    with pytest.raises(ValueError, match=field):
+        kda_chunk_split.launch_raw(spec, **got)
+
+
+def test_launches_refuse_a_ragged_sequence():
+    """T % C != 0 would silently drop the tail chunk and leave o zero-filled."""
+    spec = KdaChunkFusedSpec()
+    with pytest.raises(ValueError, match="not a multiple of chunk"):
+        kda_chunk_fused.launch_packed(spec, *_dense(1, 2, 48, spec.head_k, spec.head_v))
+    scan, _ = kda_chunk_split.aligned_split_specs(1)
+    with pytest.raises(ValueError, match="not a multiple of chunk"):
+        kda_chunk_split.launch_raw(scan, **_raw(scan, 1, 48, 2))
+    with pytest.raises(ValueError, match="not a multiple of chunk"):
+        kda_chunk_split.run_raw_split(scan, *([None] * 10), batch=1, heads=2, tseq=48)
+
+
+def test_device_launches_refuse_an_array_smaller_than_the_spec():
+    spec = KdaChunkFusedSpec()
+    c, dk = spec.tile.chunk, spec.head_k
+    with pytest.raises(ValueError, match="q holds"):
+        kda_chunk_fused.run_fused(
+            spec, _stub((1, c * dk // 2)), *([None] * 6), 1.0, bh=1, nc=1
+        )
+    scan = _split_spec()
+    with pytest.raises(ValueError, match="v holds"):
+        kda_chunk_split.run_scan(
+            scan, None, _stub((1, c * scan.head_v // 2)), None, None, bh=1, nc=1
+        )

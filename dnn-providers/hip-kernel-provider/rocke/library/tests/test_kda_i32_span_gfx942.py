@@ -123,24 +123,90 @@ def test_state_span_is_refused_on_its_own():
         kda_chunk_split.run_scan(spec, None, None, None, None, bh=bh, nc=1)
 
 
-def test_partitioned_launch_refuses_before_packing():
-    """The dense launch packs [B, H, T, D] into V partitions (BH * parts streams);
-    the check runs on the dense shape, before anything is allocated."""
+def _stub(shape, dtype=np.uint16):
+    """A host array's shape and dtype, with no storage behind it."""
+    return SimpleNamespace(shape=tuple(shape), dtype=np.dtype(dtype))
+
+
+def _dense_stubs(b, h, t, dk, dv):
+    return (
+        _stub((b, h, t, dk)),
+        _stub((b, h, t, dk)),
+        _stub((b, h, t, dv)),
+        _stub((b, h, t, dk), np.float32),
+        _stub((b, h, t), np.float32),
+    )
+
+
+class _Reached(Exception):
+    """Raised by a patched step after the guard, to prove the guard admitted."""
+
+
+def _reach(*_args, **_kwargs):
+    raise _Reached
+
+
+def test_partitioned_launch_counts_every_v_partition(monkeypatch):
+    """The dense launch packs [B, H, T, D] into V partitions (BH * parts streams).
+
+    256 * 32 * 1024 * 128 = 2**30 fits densely, so only the partition count
+    (two 64-channel partitions of DV=128) takes the packed span to 2**31: the
+    guard refuses that before packing, and admits the same shape at one
+    partition (DV=64)."""
     spec = KdaChunkFusedSpec()
-    parts = 2
-    dv = spec.head_v * parts
-    b, h, t, dk = 1025, 32, 1024, spec.head_k
-    stub = lambda shape: SimpleNamespace(
-        shape=shape, dtype=np.dtype(np.uint16)
-    )  # noqa: E731
+    b, h, t, dk = 256, 32, 1024, spec.head_k
+    assert b * h * t * dk < 2**31 <= b * h * 2 * t * dk
     with pytest.raises(ValueError, match="i32"):
         kda_chunk_fused.PartitionedLaunch(
-            spec,
-            stub((b, h, t, dk)),
-            stub((b, h, t, dk)),
-            stub((b, h, t, dv)),
-            None,
-            None,
+            spec, *_dense_stubs(b, h, t, dk, 2 * spec.head_v)
+        )
+    monkeypatch.setattr(kda_chunk_fused, "pack_v_partitions", _reach)
+    with pytest.raises(_Reached):
+        kda_chunk_fused.PartitionedLaunch(spec, *_dense_stubs(b, h, t, dk, spec.head_v))
+
+
+@pytest.mark.parametrize(
+    "field, shape_or_dtype",
+    [
+        ("q", (1, 2, 32, 64)),  # head_k disagrees with the spec
+        ("k", (1, 2, 32, 64)),
+        ("g", np.uint16),  # fp32 gate passed as bf16 bits
+        ("beta", (1, 2, 16)),
+    ],
+)
+def test_partitioned_launch_checks_tensors_against_the_spec(field, shape_or_dtype):
+    spec = KdaChunkFusedSpec()
+    q, k, v, g, beta = _dense_stubs(1, 2, 32, spec.head_k, 128)
+    got = dict(q=q, k=k, v=v, g=g, beta=beta)
+    bad = got[field]
+    got[field] = (
+        _stub(shape_or_dtype, bad.dtype)
+        if isinstance(shape_or_dtype, tuple)
+        else _stub(bad.shape, shape_or_dtype)
+    )
+    with pytest.raises(ValueError, match=field):
+        kda_chunk_fused.PartitionedLaunch(spec, **got)
+
+
+def test_partitioned_launch_refuses_a_ragged_or_unpartitionable_shape():
+    spec = KdaChunkFusedSpec()
+    with pytest.raises(ValueError, match="multiple of chunk"):
+        kda_chunk_fused.PartitionedLaunch(
+            spec, *_dense_stubs(1, 2, 33, spec.head_k, 128)
+        )
+    with pytest.raises(ValueError, match="multiple of the partition head_v"):
+        kda_chunk_fused.PartitionedLaunch(
+            spec, *_dense_stubs(1, 2, 32, spec.head_k, 96)
+        )
+
+
+def test_fused_launch_refuses_a_device_array_smaller_than_the_spec():
+    spec = KdaChunkFusedSpec()
+    c, dk = spec.tile.chunk, spec.head_k
+    short = _stub((1, c * (dk - 8)))
+    with pytest.raises(ValueError, match="q holds"):
+        kda_chunk_fused.run_fused(
+            spec, short, None, None, None, None, None, None, 1.0, bh=1, nc=1
         )
 
 
