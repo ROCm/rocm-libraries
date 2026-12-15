@@ -8589,11 +8589,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.a2aExitTally(kernel))
 
-    # Drop GlobalReadIncs* from the free pool so endSummation's store-phase SRDs don't
-    # re-check-out an already-grabbed slot.
-    for grIncName in ("GlobalReadIncsA", "GlobalReadIncsB", "GlobalReadIncsMXSA", "GlobalReadIncsMXSB"):
-      self.removeSgprVarFromPool(grIncName)
-
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
@@ -12256,6 +12251,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                  printRP=self.db["PrintRP"])
     self.savedVgprPool = None
     self.savedSgprPool = None
+    self.savedFreeSgprVarPool = None
 
     ## accumulator Buffer for storeCinUnroll feature
     self.agprPool = RegisterPool(self.states.totalAgprs, RegisterType.Accvgpr, defaultPreventOverflow=False, printRP=False)
