@@ -1889,7 +1889,14 @@ in fp32.
   (every lane reads its channel's whole window itself, the four lanes of a
   channel sharing one address as an LDS broadcast, instead of a quarter each
   plus quad broadcasts). All default off and absent from the kernel name
-  while off; the AOT grid enumerates them in their own table sections.
+  while off.
+- **gfx950 AOT grid of the depthwise families.** On gfx950 the windowed
+  depthwise forward and dgrad, the depthwise wgrad (LDS and MFMA) and the
+  spatial depthwise forward build the measured per-cell knob sets
+  (`_dw_trim_grid` in `kernels/conv/direct_aot_jobs.py`: a base subset plus
+  the winners of a wider search, `adir`, `dma` / `wdma` among them) instead
+  of the whole knob product; the other arches, and the cells the measurement
+  did not cover, keep the full grid.
 - **Partial slots + fold.** Same-address fp32 atomics serialize, and a
   depthwise `dW` has only a few thousand addresses, so the depthwise and gather
   kernels store one partial slot per partition with plain stores and

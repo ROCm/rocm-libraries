@@ -840,15 +840,16 @@ def test_wino_dgrad_is_in_the_aot_grid():
 # ------------------------------------------------------------------- AOT grid
 
 # Label counts of each family on gfx950 (fp16 + bf16 over the directions that
-# have it) and what the families had before this change.
+# have it) and what the full knob grid gave them before the measured gfx950
+# grid (_DW_TRIM_ARCH in direct_aot_jobs) replaced it.
 _AOT_COUNTS = {
-    "direct_depthwise_win": (1707, 1518),
-    "direct_depthwise_spatial": (96, 72),
-    "direct_fwd_pp_mfma": (8, 6),
-    _WIN_DGRAD: (2013, 1318),
+    "direct_depthwise_win": (1707, 3736),
+    "direct_depthwise_spatial": (96, 216),
+    "direct_fwd_pp_mfma": (8, 8),
+    _WIN_DGRAD: (2505, 4145),
     "direct_dgrad_pp_mfma": (8, 6),
-    _WGRAD_MFMA: (1127, 912),
-    _WGRAD_LDS: (458, 288),
+    _WGRAD_MFMA: (1127, 4412),
+    _WGRAD_LDS: (458, 11602),
 }
 _NEW_WIN_KNOBS = ("lds_swz", "xcd_tiles", "dma", "wdma", "dense")
 
@@ -878,10 +879,13 @@ def test_aot_grid_counts(gfx950_jobs):
     assert {a: len(s) for a, s in labels.items()} == {
         a: now for a, (now, _) in _AOT_COUNTS.items()
     }
-    assert sum(now - before for now, before in _AOT_COUNTS.values()) == 1297
+    assert sum(now - before for now, before in _AOT_COUNTS.values()) == -18216
 
 
 def test_aot_grid_other_arches_do_not_get_the_gfx950_knobs():
+    """The LDS-DMA windowed forms and the ping-pong kernels are gfx950's; the
+    other arches keep the full knob grid of the other windowed and spatial
+    knobs."""
     from benchmarks.common import direct_kernel_sweep as dks
     from rocke.core.arch import ArchTarget
 
@@ -894,12 +898,10 @@ def test_aot_grid_other_arches_do_not_get_the_gfx950_knobs():
                 ident = job.identity
                 knobs = json.loads(ident.knobs) if ident.knobs else {}
                 if ident.algorithm in (_WIN_FWD, _WIN_DGRAD):
-                    assert not any(knobs.get(k) for k in _NEW_WIN_KNOBS), (
+                    assert not any(knobs.get(k) for k in ("dma", "wdma")), (
                         arch,
                         ident.label(),
                     )
-                if ident.algorithm == _SPATIAL:
-                    assert not knobs.get("block_h"), (arch, ident.label())
                 if ident.algorithm in (_PP_FWD, _PP_DGRAD):
                     pytest.fail(f"{ident.label()} on {arch}")
 

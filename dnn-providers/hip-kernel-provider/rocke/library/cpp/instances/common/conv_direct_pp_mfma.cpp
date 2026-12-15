@@ -453,8 +453,7 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
               {w_bufs[0], w_bufs[1]},
               {w_addr[0], w_addr[1]},
               lds_at,
-              g_c,
-              {}};
+              g_c};
 
     /* ---- rank 0: weight DMA geometry (the family's) ---- */
     weights.dma_geometry(ctx);
