@@ -6,6 +6,7 @@
 #include <cmath>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <vector>
 
@@ -38,49 +39,19 @@ public:
                           || std::is_same_v<ComputeDataType, double>,
                       "BlockScaleDequantize only supports float or double compute type.");
 
+        validateBlockScaleDequantizeParams(x, scale, y, blockSize);
+
         const auto& xDims = x.dims();
-        const auto& yDims = y.dims();
         const auto& scaleDims = scale.dims();
 
-        if(xDims.empty() || yDims.empty() || scaleDims.empty())
-        {
-            throw std::runtime_error("BlockScaleDequantize requires non-empty tensor dimensions.");
-        }
-
-        if(xDims != yDims)
-        {
-            throw std::invalid_argument("BlockScaleDequantize requires input and output tensors to "
-                                        "have the same dimensions.");
-        }
-
         // blockSize entries map to the trailing dimensions of the tensor.
+        // validateBlockScaleDequantizeParams ensures blockSize.size() <= xDims.size() and
+        // scaleDims[d] >= ceil(xDims[d] / effectiveBlockSize[d]) (padded scales allowed).
         std::vector<int64_t> effectiveBlockSize(xDims.size(), 1);
-        for(size_t i = 0; i < blockSize.size() && i < xDims.size(); ++i)
+        const size_t leadingDims = xDims.size() - blockSize.size();
+        for(size_t i = 0; i < blockSize.size(); ++i)
         {
-            effectiveBlockSize[xDims.size() - blockSize.size() + i] = blockSize[i];
-        }
-
-        // Validate scale dimensions are consistent with data dims and block size.
-        // Scale must have the same rank as x — there is no dim-mapping for broadcast.
-        if(scaleDims.size() != xDims.size())
-        {
-            throw std::invalid_argument(
-                "BlockScaleDequantize: scale tensor rank (" + std::to_string(scaleDims.size())
-                + ") must equal input tensor rank (" + std::to_string(xDims.size()) + ").");
-        }
-
-        for(size_t d = 0; d < scaleDims.size(); ++d)
-        {
-            const auto expectedScaleDim
-                = (xDims[d] + effectiveBlockSize[d] - 1) / effectiveBlockSize[d];
-            if(scaleDims[d] != expectedScaleDim)
-            {
-                throw std::invalid_argument("BlockScaleDequantize: scale dim[" + std::to_string(d)
-                                            + "] is " + std::to_string(scaleDims[d])
-                                            + " but expected " + std::to_string(expectedScaleDim)
-                                            + " (ceil(" + std::to_string(xDims[d]) + " / "
-                                            + std::to_string(effectiveBlockSize[d]) + ")).");
-            }
+            effectiveBlockSize[leadingDims + i] = static_cast<int64_t>(blockSize[i]);
         }
 
         const auto dequantizeFunc = [&](const std::vector<int64_t>& xIndices) {

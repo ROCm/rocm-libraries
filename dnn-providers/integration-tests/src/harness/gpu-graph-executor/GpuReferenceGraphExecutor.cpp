@@ -45,7 +45,8 @@ std::unordered_map<int64_t, void*> populateVariantPackWithMissingVirtualTensors(
     {
         if(attr->virtual_() && updatedVariantPack.find(id) == updatedVariantPack.end())
         {
-            auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(*attr);
+            auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(
+                *attr, /*packSubByteElements=*/true);
             virtualTensors.push_back(std::move(tensor));
 
             updatedVariantPack[id] = virtualTensors.back()->rawDeviceData();

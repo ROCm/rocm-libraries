@@ -4,6 +4,7 @@
 #pragma once
 
 #include <hipdnn-gpu-ref/GpuFpReferenceBlockScale.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
@@ -37,6 +38,12 @@ struct GpuBlockScaleDequantizeParams
 
 // The tensor data types are read at run time and passed to HipRTC as kernel defines; the kernel
 // for a type combination is compiled the first time it is launched.
+//
+// Contract on BlockScaleQuantizeAttributes::transpose (cudnn-frontend@v1.24.0):
+// `attributes.transpose` is strictly a frontend infer_properties_node() stride-inference hint
+// (calling generateStridesWithPackedAxis on `y` and `scale`) and is never sent to or consumed by
+// backend engines. Both CPU and GPU references operate purely on the materialized `y` and `scale`
+// tensor strides.
 class GpuBlockScaleQuantizePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -47,6 +54,9 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
+        const bool packedSubByte
+            = hipdnn_test_sdk::utilities::reference_rules::isMxNarrowStorageType(
+                _params.y.data_type);
         hipdnn_gpu_ref::GpuFpReferenceBlockScale::quantize(_params.x.data_type,
                                                            _params.y.data_type,
                                                            _params.scale.data_type,
@@ -61,7 +71,8 @@ public:
                                                            _params.y.strides,
                                                            _params.scale.strides,
                                                            _params.blockSize,
-                                                           _params.axis);
+                                                           _params.axis,
+                                                           packedSubByte);
     }
 
 private:
@@ -78,6 +89,9 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
+        const bool packedSubByte
+            = hipdnn_test_sdk::utilities::reference_rules::isMxNarrowStorageType(
+                _params.x.data_type);
         hipdnn_gpu_ref::GpuFpReferenceBlockScale::dequantize(_params.x.data_type,
                                                              _params.scale.data_type,
                                                              _params.y.data_type,
@@ -92,20 +106,13 @@ public:
                                                              _params.scale.strides,
                                                              _params.y.strides,
                                                              _params.blockSize,
-                                                             _params.isNegativeScale);
+                                                             _params.isNegativeScale,
+                                                             packedSubByte);
     }
 
 private:
     GpuBlockScaleDequantizeParams _params;
 };
-
-inline bool
-    validTensorMetadata(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor)
-{
-    return tensor.dims() != nullptr && tensor.strides() != nullptr && !tensor.dims()->empty()
-           && tensor.dims()->size() == tensor.strides()->size()
-           && tensor.dims()->size() <= hipdnn_gpu_ref::GpuFpReferenceBlockScale::MAX_TENSOR_RANK;
-}
 
 class GpuBlockScaleQuantizePlanBuilder : public IGpuGraphNodePlanBuilder
 {
@@ -132,23 +139,19 @@ public:
         }
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        const auto& x = *tensorMap.at(attributes->x_tensor_uid());
-        const auto& y = *tensorMap.at(attributes->y_tensor_uid());
-        const auto& scale = *tensorMap.at(attributes->scale_tensor_uid());
-        if(!validTensorMetadata(x) || !validTensorMetadata(y) || !validTensorMetadata(scale))
+        const auto* xTensor = tensorMap.at(attributes->x_tensor_uid());
+        const auto* yTensor = tensorMap.at(attributes->y_tensor_uid());
+        const auto* scaleTensor = tensorMap.at(attributes->scale_tensor_uid());
+        for(const auto* tensor : {xTensor, yTensor, scaleTensor})
         {
-            return false;
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
         }
-        const std::vector<int64_t> xDims(x.dims()->begin(), x.dims()->end());
-        const std::vector<int64_t> yDims(y.dims()->begin(), y.dims()->end());
-        const std::vector<int64_t> scaleDims(scale.dims()->begin(), scale.dims()->end());
-        const auto axis = attributes->axis();
-        return !hipdnn_gpu_ref::GpuFpReferenceBlockScale::checkQuantize(
-                   xDims, yDims, scaleDims, attributes->block_size(), axis)
-               && !anyOperandIsRuntimePassByValue(tensorMap,
-                                                  {attributes->x_tensor_uid(),
-                                                   attributes->y_tensor_uid(),
-                                                   attributes->scale_tensor_uid()});
+
+        return hipdnn_test_sdk::utilities::checkBlockScaleQuantizeNodeParams(
+            xTensor, yTensor, scaleTensor, *attributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
@@ -184,7 +187,7 @@ public:
             tensorMap) const override
     {
         const auto* attributes = node.attributes_as_BlockScaleDequantizeAttributes();
-        if(attributes == nullptr || attributes->block_size() == nullptr)
+        if(attributes == nullptr)
         {
             return false;
         }
@@ -199,24 +202,19 @@ public:
         }
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        const auto& x = *tensorMap.at(attributes->x_tensor_uid());
-        const auto& y = *tensorMap.at(attributes->y_tensor_uid());
-        const auto& scale = *tensorMap.at(attributes->scale_tensor_uid());
-        if(!validTensorMetadata(x) || !validTensorMetadata(y) || !validTensorMetadata(scale))
+        const auto* xTensor = tensorMap.at(attributes->x_tensor_uid());
+        const auto* scaleTensor = tensorMap.at(attributes->scale_tensor_uid());
+        const auto* yTensor = tensorMap.at(attributes->y_tensor_uid());
+        for(const auto* tensor : {xTensor, scaleTensor, yTensor})
         {
-            return false;
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
         }
-        const std::vector<int64_t> xDims(x.dims()->begin(), x.dims()->end());
-        const std::vector<int64_t> yDims(y.dims()->begin(), y.dims()->end());
-        const std::vector<int64_t> scaleDims(scale.dims()->begin(), scale.dims()->end());
-        const std::vector<int32_t> blockSize(attributes->block_size()->begin(),
-                                             attributes->block_size()->end());
-        return !hipdnn_gpu_ref::GpuFpReferenceBlockScale::checkDequantize(
-                   xDims, yDims, scaleDims, blockSize)
-               && !anyOperandIsRuntimePassByValue(tensorMap,
-                                                  {attributes->x_tensor_uid(),
-                                                   attributes->y_tensor_uid(),
-                                                   attributes->scale_tensor_uid()});
+
+        return hipdnn_test_sdk::utilities::checkBlockScaleDequantizeNodeParams(
+            xTensor, scaleTensor, yTensor, *attributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

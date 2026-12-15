@@ -151,6 +151,72 @@ inline size_t elementBytes(data::DataType type)
     return bytes;
 }
 
+inline size_t subByteBitWidth(data::DataType type)
+{
+    switch(type)
+    {
+    case data::DataType::FP4_E2M1:
+        return 4;
+    case data::DataType::FP6_E2M3:
+    case data::DataType::FP6_E3M2:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
+inline std::vector<uint8_t> packSubByteBytes(data::DataType type,
+                                             const std::vector<uint8_t>& unpacked)
+{
+    const size_t bits = subByteBitWidth(type);
+    if(bits == 0)
+    {
+        return unpacked;
+    }
+    const size_t packedSize = (unpacked.size() * bits + 7) / 8;
+    std::vector<uint8_t> packed(packedSize, 0);
+    const auto mask = static_cast<uint8_t>((1u << bits) - 1u);
+    for(size_t i = 0; i < unpacked.size(); ++i)
+    {
+        const auto code = static_cast<uint8_t>(unpacked[i] & mask);
+        const size_t bitOffset = i * bits;
+        const size_t byteIndex = bitOffset / 8;
+        const auto bitIndex = static_cast<unsigned>(bitOffset % 8);
+        packed[byteIndex] = static_cast<uint8_t>(packed[byteIndex] | (code << bitIndex));
+        if(bitIndex > 8u - bits)
+        {
+            const size_t highShift = 8u - bitIndex;
+            packed[byteIndex + 1]
+                = static_cast<uint8_t>(packed[byteIndex + 1] | (code >> highShift));
+        }
+    }
+    return packed;
+}
+
+inline std::vector<uint8_t>
+    unpackSubByteBytes(data::DataType type, const std::vector<uint8_t>& packed, size_t elementCount)
+{
+    const size_t bits = subByteBitWidth(type);
+    if(bits == 0)
+    {
+        return packed;
+    }
+    std::vector<uint8_t> unpacked(elementCount, 0);
+    const auto mask = static_cast<uint8_t>((1u << bits) - 1u);
+    for(size_t i = 0; i < elementCount; ++i)
+    {
+        const size_t bitOffset = i * bits;
+        const size_t byteIndex = bitOffset / 8;
+        const auto bitIndex = static_cast<unsigned>(bitOffset % 8);
+        const unsigned low = static_cast<unsigned>(packed[byteIndex]) >> bitIndex;
+        const unsigned high = (bitIndex > 8u - bits) ? (static_cast<unsigned>(packed[byteIndex + 1])
+                                                        << (8u - bitIndex))
+                                                     : 0u;
+        unpacked[i] = static_cast<uint8_t>((low | high) & mask);
+    }
+    return unpacked;
+}
+
 /// Elements a buffer must hold for `tensor`, strides included; 0 when a dimension is empty.
 inline int64_t elementSpace(const data::TensorAttributes& tensor)
 {
@@ -276,9 +342,12 @@ inline void expectExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
                                 range.first,
                                 range.second);
         }
-        device.emplace_back(std::max<size_t>(bytes.size(), 1));
-        ASSERT_EQ(hipMemcpy(device.back().get(), bytes.data(), bytes.size(), hipMemcpyHostToDevice),
-                  hipSuccess);
+        const auto gpuUpload = packSubByteBytes(tensor->data_type(), bytes);
+        device.emplace_back(std::max<size_t>(gpuUpload.size(), 1));
+        ASSERT_EQ(
+            hipMemcpy(
+                device.back().get(), gpuUpload.data(), gpuUpload.size(), hipMemcpyHostToDevice),
+            hipSuccess);
         gpuPack[uid] = device.back().get();
         host[uid] = std::move(bytes);
         cpuPack[uid] = host[uid].data();
@@ -291,10 +360,13 @@ inline void expectExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
     {
         const auto* tensor = wrapper.getTensorMap().at(uid);
         const auto& cpuBytes = host.at(uid);
-        std::vector<uint8_t> gpuBytes(cpuBytes.size());
-        ASSERT_EQ(
-            hipMemcpy(gpuBytes.data(), gpuPack.at(uid), gpuBytes.size(), hipMemcpyDeviceToHost),
-            hipSuccess);
+        const size_t elemCount = cpuBytes.size() / elementBytes(tensor->data_type());
+        const size_t bits = subByteBitWidth(tensor->data_type());
+        const size_t gpuByteCount = bits > 0 ? (elemCount * bits + 7) / 8 : cpuBytes.size();
+        std::vector<uint8_t> gpuRaw(gpuByteCount);
+        ASSERT_EQ(hipMemcpy(gpuRaw.data(), gpuPack.at(uid), gpuRaw.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        const auto gpuBytes = unpackSubByteBytes(tensor->data_type(), gpuRaw, elemCount);
         const auto expected = toDoubles(tensor->data_type(), cpuBytes);
         const auto actual = toDoubles(tensor->data_type(), gpuBytes);
         size_t reported = 0;

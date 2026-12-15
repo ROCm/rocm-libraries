@@ -5,6 +5,7 @@
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 
 namespace hipdnn_test_sdk::utilities
@@ -86,50 +87,11 @@ public:
         static_assert(IS_VALID_COMPUTE_TYPE_V<ComputeDataType>,
                       "BlockScaleQuantize only supports float or double compute type.");
 
+        validateBlockScaleQuantizeParams(x, y, scale, blockSize, axis);
+
         const auto& xDims = x.dims();
-        const auto& yDims = y.dims();
-        const auto& scaleDims = scale.dims();
-
-        if(xDims.empty() || yDims.empty() || scaleDims.empty())
-        {
-            throw std::runtime_error("BlockScaleQuantize requires non-empty tensor dimensions.");
-        }
-
-        if(xDims != yDims)
-        {
-            throw std::invalid_argument("BlockScaleQuantize requires input and output tensors to "
-                                        "have the same dimensions.");
-        }
-
-        if(blockSize <= 0)
-        {
-            throw std::invalid_argument("BlockScaleQuantize requires a positive block size.");
-        }
-
-        // Determine the target axis for block scaling (default to the last dimension)
-        const auto targetAxisImpl = axis.value_or(static_cast<int64_t>(xDims.size()) - 1);
-        if(targetAxisImpl < 0 || targetAxisImpl >= static_cast<int64_t>(xDims.size()))
-        {
-            throw std::out_of_range("BlockScaleQuantize: axis " + std::to_string(targetAxisImpl)
-                                    + " is out of bounds for input tensor with rank "
-                                    + std::to_string(xDims.size()) + ".");
-        }
-        const auto targetAxis = static_cast<size_t>(targetAxisImpl);
-
-        // Scale dimensions should match the input dimensions, except for the target axis
-        // which should be reduced by blockSize
-        std::vector<int64_t> expectedScaleDims = xDims;
-        expectedScaleDims[targetAxis] = (xDims[targetAxis] + blockSize - 1) / blockSize;
-        if(scaleDims != expectedScaleDims)
-        {
-            throw std::invalid_argument("BlockScaleQuantize: scale tensor dimensions "
-                                        + hipdnn_data_sdk::utilities::vecToString(scaleDims)
-                                        + " do not match expected dimensions "
-                                        + hipdnn_data_sdk::utilities::vecToString(expectedScaleDims)
-                                        + " based on input tensor dimensions "
-                                        + hipdnn_data_sdk::utilities::vecToString(xDims)
-                                        + " and block size " + std::to_string(blockSize) + ".");
-        }
+        const auto targetAxis
+            = static_cast<size_t>(axis.value_or(static_cast<int64_t>(xDims.size()) - 1));
 
         // Limit values for output data type
         const auto maxOutVal = static_cast<double>(std::numeric_limits<YDataType>::max());

@@ -10,6 +10,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBlockScaleDequantize.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleTypeVisitors.hpp>
@@ -121,7 +122,19 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* scaleTensor = tensorMap.at(nodeAttributes->scale_tensor_uid());
+        const auto* yTensor = tensorMap.at(nodeAttributes->y_tensor_uid());
+        for(const auto* tensor : {xTensor, scaleTensor, yTensor})
+        {
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
+        }
+
+        return utilities::checkBlockScaleDequantizeNodeParams(
+            xTensor, scaleTensor, yTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

@@ -105,25 +105,25 @@ struct HipRtcTypeName<hipdnn_data_sdk::types::fp8_e5m2_fnuz>
 template <>
 struct HipRtcTypeName<hipdnn_data_sdk::types::fp4_e2m1>
 {
-    static constexpr const char* VALUE = "__hip_fp4_e2m1";
+    static constexpr const char* VALUE = "gpu_ref::GpuRefFp4E2M1";
 };
 
 template <>
 struct HipRtcTypeName<hipdnn_data_sdk::types::fp6_e2m3>
 {
-    static constexpr const char* VALUE = "__hip_fp6_e2m3";
+    static constexpr const char* VALUE = "gpu_ref::GpuRefFp6E2M3";
 };
 
 template <>
 struct HipRtcTypeName<hipdnn_data_sdk::types::fp6_e3m2>
 {
-    static constexpr const char* VALUE = "__hip_fp6_e3m2";
+    static constexpr const char* VALUE = "gpu_ref::GpuRefFp6E3M2";
 };
 
 template <>
 struct HipRtcTypeName<hipdnn_data_sdk::types::fp8_e8m0>
 {
-    static constexpr const char* VALUE = "__hip_fp8_e8m0";
+    static constexpr const char* VALUE = "gpu_ref::GpuRefFp8E8M0";
 };
 
 /// The HipRTC type name of a graph data type, for the `-D<ROLE>_TYPE=` kernel defines. A plan

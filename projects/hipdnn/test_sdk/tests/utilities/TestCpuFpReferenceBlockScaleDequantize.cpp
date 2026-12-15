@@ -366,13 +366,75 @@ TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, ScaleRankLessThanXRank)
 
 TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, ScaleDimMismatch)
 {
-    // X: 1x4 with block_size=2 expects scale dims {1, 2}, but scale is {1, 3}
+    // X: 1x4 with block_size=2 requires scale dims >= {1, 2}; under-sized {1, 1} must throw
     const Tensor<float> xTensor({1, 4});
-    const Tensor<float> scaleTensor({1, 3});
+    const Tensor<float> scaleTensor({1, 1});
     Tensor<float> yTensor({1, 4});
 
     EXPECT_THROW(
         CpuFpReferenceBlockScaleDequantize::dequantize(xTensor, scaleTensor, yTensor, {2}, false),
+        std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceBlockScaleDequantizeFp32, PaddedScaleSucceeds)
+{
+    // X: 1x4 with block_size=2 requires at least {1, 2}; padded {1, 4} is valid and padded
+    // entries [0, 2] and [0, 3] must not affect the output.
+    Tensor<float> xTensor({1, 4});
+    Tensor<float> scaleTensor({1, 4});
+    Tensor<float> yTensor({1, 4});
+
+    xTensor.setHostValue(1.0f, 0, 0);
+    xTensor.setHostValue(2.0f, 0, 1);
+    xTensor.setHostValue(3.0f, 0, 2);
+    xTensor.setHostValue(4.0f, 0, 3);
+
+    scaleTensor.setHostValue(2.0f, 0, 0);
+    scaleTensor.setHostValue(0.5f, 0, 1);
+    scaleTensor.setHostValue(999.0f, 0, 2);
+    scaleTensor.setHostValue(999.0f, 0, 3);
+
+    CpuFpReferenceBlockScaleDequantize::dequantize(xTensor, scaleTensor, yTensor, {2}, false);
+
+    EXPECT_FLOAT_EQ(yTensor.getHostValue(0, 0), 2.0f);
+    EXPECT_FLOAT_EQ(yTensor.getHostValue(0, 1), 4.0f);
+    EXPECT_FLOAT_EQ(yTensor.getHostValue(0, 2), 1.5f);
+    EXPECT_FLOAT_EQ(yTensor.getHostValue(0, 3), 2.0f);
+}
+
+TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, EmptyBlockSizeThrows)
+{
+    const Tensor<float> xTensor({1, 4});
+    const Tensor<float> scaleTensor({1, 4});
+    Tensor<float> yTensor({1, 4});
+
+    EXPECT_THROW(
+        CpuFpReferenceBlockScaleDequantize::dequantize(xTensor, scaleTensor, yTensor, {}, false),
+        std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, OversizedBlockSizeThrows)
+{
+    const Tensor<float> xTensor({1, 4});
+    const Tensor<float> scaleTensor({1, 2});
+    Tensor<float> yTensor({1, 4});
+
+    EXPECT_THROW(CpuFpReferenceBlockScaleDequantize::dequantize(
+                     xTensor, scaleTensor, yTensor, {1, 1, 2}, false),
+                 std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceBlockScaleDequantizeValidation, NonPositiveBlockSizeThrows)
+{
+    const Tensor<float> xTensor({1, 4});
+    const Tensor<float> scaleTensor({1, 2});
+    Tensor<float> yTensor({1, 4});
+
+    EXPECT_THROW(
+        CpuFpReferenceBlockScaleDequantize::dequantize(xTensor, scaleTensor, yTensor, {0}, false),
+        std::invalid_argument);
+    EXPECT_THROW(
+        CpuFpReferenceBlockScaleDequantize::dequantize(xTensor, scaleTensor, yTensor, {-2}, false),
         std::invalid_argument);
 }
 
