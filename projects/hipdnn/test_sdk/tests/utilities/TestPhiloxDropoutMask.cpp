@@ -1,0 +1,196 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+// The Philox dropout mask (SEM-015) pinned by known-answer vectors. The Random123 vectors are its
+// kat_vectors for philox4x32 with 10 rounds. The mask words were produced by real AOTriton
+// builds on a GPU:
+// - AOTriton b5e8cfb (0.15), `fast_dropout_mask`: one (batch, head) plane of Sq 16 x Skv 32,
+//   seed 0x0123456789ABCDEF, offset 77, p 0.25, row stride cdiv(32, 4) = 8;
+// - PyTorch 2.10 (AOTriton 0.11.1) `aten::_scaled_dot_product_flash_attention(q, k, v, 0.25,
+//   false, return_debug_mask=true)` on gfx1151 after `torch.manual_seed(1234)`, q/k/v `randn`
+//   f16 [2, 3, 40|70|70, 64]: it returned seed 1234 and offset 12, and its debug mask. AOTriton
+//   0.11.1 swaps words 1 and 2 of each group of four keys.
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
+
+using namespace hipdnn_test_sdk::utilities;
+
+namespace
+{
+
+TEST(TestPhiloxDropoutMask, MatchesTheRandom123KnownAnswers)
+{
+    EXPECT_EQ(philox4x32({0U, 0U, 0U, 0U}, 0U, 0U),
+              (PhiloxWords{0x6627e8d5U, 0xe169c58dU, 0xbc57ac4cU, 0x9b00dbd8U}));
+    EXPECT_EQ(
+        philox4x32({0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU}, 0xffffffffU, 0xffffffffU),
+        (PhiloxWords{0x408f276dU, 0x41c83b0eU, 0xa20bc7c6U, 0x6d5451fdU}));
+    EXPECT_EQ(
+        philox4x32({0x243f6a88U, 0x85a308d3U, 0x13198a2eU, 0x03707344U}, 0xa4093822U, 0x299f31d0U),
+        (PhiloxWords{0xd16cfe09U, 0x94fdccebU, 0x5001e420U, 0x24126ea1U}));
+}
+
+// Bit j of the result is key firstKey + j's keep bit.
+template <size_t N>
+uint64_t keepBits(uint64_t seed,
+                  uint64_t offset,
+                  float p,
+                  const PhiloxMaskShape& shape,
+                  int64_t b,
+                  int64_t h,
+                  int64_t i,
+                  int64_t firstKey)
+{
+    uint64_t bits = 0;
+    for(size_t j = 0; j < N; ++j)
+    {
+        if(philoxKeeps(seed, offset, p, shape, b, h, i, firstKey + static_cast<int64_t>(j)))
+        {
+            bits |= uint64_t{1} << j;
+        }
+    }
+    return bits;
+}
+
+TEST(TestPhiloxDropoutMask, ReproducesAotriton015sMaskBitForBit)
+{
+    constexpr std::array<uint32_t, 16> ROWS = {0x3D97FBDDU,
+                                               0xF1B477FFU,
+                                               0x7FE7E541U,
+                                               0xFFACFE63U,
+                                               0xA3FFEFEAU,
+                                               0x9BB76B7EU,
+                                               0xEFF6DFC6U,
+                                               0x9573B7FAU,
+                                               0x7FB6FFEAU,
+                                               0x5F57FFFEU,
+                                               0xE7B7FF61U,
+                                               0xFE5587FFU,
+                                               0xFF2BB5D6U,
+                                               0x5DB6D7BFU,
+                                               0x7ECF6EF9U,
+                                               0xBEE9FFDFU};
+    const PhiloxMaskShape shape{1, 1, 16, 32};
+    for(size_t row = 0; row < ROWS.size(); ++row)
+    {
+        const auto at = static_cast<int64_t>(row);
+        EXPECT_EQ(keepBits<32>(0x0123456789ABCDEFULL, 77U, 0.25F, shape, 0, 0, at, 0), ROWS[row])
+            << "row " << row;
+    }
+}
+
+// PyTorch 2.10's AOTriton 0.11.1 takes words {0, 2, 1, 3} for the keys of a group; the counters
+// (batch, head and row positions over several planes) are the same as in 0.15.
+TEST(TestPhiloxDropoutMask, CountersReproducePyTorch210sMask)
+{
+    struct Row
+    {
+        int64_t batch;
+        int64_t head;
+        int64_t row;
+        uint64_t low; // keys 0..63
+        uint64_t high; // keys 64..69
+    };
+    constexpr std::array<Row, 3> ROWS = {Row{0, 0, 0, 0xFFBFB6FFEF3F7EDFULL, 0x3EU},
+                                         Row{1, 2, 39, 0xFEFDB4FEE65FB5DFULL, 0x15U},
+                                         Row{1, 1, 17, 0xFB2FDFF6F859BF7EULL, 0x1AU}};
+    constexpr std::array<size_t, 4> WORD_FOR_KEY = {0, 2, 1, 3};
+    const PhiloxMaskShape shape{2, 3, 40, 70};
+    const auto threshold = philoxDropoutThreshold(0.25F);
+    const auto bits = [&](const Row& at, int64_t firstKey, size_t count) {
+        uint64_t result = 0;
+        for(size_t j = 0; j < count; ++j)
+        {
+            const auto key = firstKey + static_cast<int64_t>(j);
+            const auto words
+                = philoxWordsAt(1234U, philoxCounterOf(12U, shape, at.batch, at.head, at.row, key));
+            if(static_cast<int32_t>(words[WORD_FOR_KEY[static_cast<size_t>(key % 4)]]) > threshold)
+            {
+                result |= uint64_t{1} << j;
+            }
+        }
+        return result;
+    };
+    for(const auto& expected : ROWS)
+    {
+        EXPECT_EQ(bits(expected, 0, 64), expected.low);
+        EXPECT_EQ(bits(expected, 64, 6), expected.high);
+    }
+}
+
+TEST(TestPhiloxDropoutMask, StepsOneCounterPerFourKeysAndOneRowStridePerRow)
+{
+    // cdiv(13, 4) = 4 counters a row.
+    const PhiloxMaskShape shape{2, 3, 5, 13};
+    EXPECT_EQ(philoxCounterOf(100U, shape, 1, 2, 3, 9),
+              100U + ((1U * 3U + 2U) * 5U + 3U) * 4U + 2U);
+    // Counters past 2^32 carry into c1.
+    const uint64_t high = (uint64_t{1} << 32) + 5U;
+    EXPECT_EQ(philoxWordsAt(7U, high), philox4x32({5U, 1U, 0U, 0U}, 7U, 0U));
+}
+
+// The plane product reaches 6e11, past 32 bits; 600615022110 is
+// 100 + ((2 * 100000 + 5) * 3000 + 7) * 1001 + 13 / 4, evaluated with arbitrary-precision
+// integers.
+TEST(TestPhiloxDropoutMask, CounterIsComputedIn64Bits)
+{
+    const PhiloxMaskShape shape{4, 100000, 3000, 4001};
+    EXPECT_EQ(philoxCounterOf(100U, shape, 2, 5, 7, 13), 600615022110ULL);
+}
+
+TEST(TestPhiloxDropoutMask, ThresholdIsTheF32ExpressionClampedToInt32)
+{
+    EXPECT_EQ(philoxDropoutThreshold(0.0F), std::numeric_limits<int32_t>::min());
+    EXPECT_EQ(philoxDropoutThreshold(0.1F), -1717986944);
+    EXPECT_EQ(philoxDropoutThreshold(0.25F), -1073741824);
+    EXPECT_EQ(philoxDropoutThreshold(0.5F), 0);
+    EXPECT_EQ(philoxDropoutThreshold(0.75F), 1073741824);
+    EXPECT_EQ(philoxDropoutThreshold(0.9F), 1717986816);
+    EXPECT_EQ(philoxDropoutThreshold(0.099648498F), -1719496576);
+    EXPECT_EQ(philoxDropoutThreshold(1.0F), std::numeric_limits<int32_t>::max());
+}
+
+// Forward and backward draw one mask: the filled mask is the same on every call and equals the
+// single-element function at every position, a shape whose key extent is not a multiple of 4
+// included.
+TEST(TestPhiloxDropoutMask, FilledMaskEqualsTheElementFunctionAndRepeats)
+{
+    const PhiloxMaskShape shape{2, 3, 5, 13};
+    const auto count
+        = static_cast<size_t>(shape.batch * shape.heads * shape.seqLenQ * shape.seqLenKv);
+    std::vector<float> forward(count);
+    std::vector<float> backward(count);
+    fillPhiloxKeepMask(forward.data(), 1234U, 12U, 0.25F, shape);
+    fillPhiloxKeepMask(backward.data(), 1234U, 12U, 0.25F, shape);
+    EXPECT_EQ(forward, backward);
+
+    size_t at = 0;
+    size_t kept = 0;
+    for(int64_t b = 0; b < shape.batch; ++b)
+    {
+        for(int64_t h = 0; h < shape.heads; ++h)
+        {
+            for(int64_t i = 0; i < shape.seqLenQ; ++i)
+            {
+                for(int64_t j = 0; j < shape.seqLenKv; ++j, ++at)
+                {
+                    const bool keeps = philoxKeeps(1234U, 12U, 0.25F, shape, b, h, i, j);
+                    EXPECT_EQ(forward[at], keeps ? 1.0F : 0.0F)
+                        << "b=" << b << " h=" << h << " i=" << i << " j=" << j;
+                    kept += keeps ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_GT(kept, 0U);
+    EXPECT_LT(kept, count);
+}
+
+} // namespace

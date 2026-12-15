@@ -15,11 +15,13 @@
 #include <utility>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_backward_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/ApplicabilityUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 
 /// Result of extracting diagonal band mask parameters from SDPA node attributes.
 struct DiagonalBandParams
@@ -438,9 +440,9 @@ bool isSupportedSdpaScaleOperand(const SdpaAttributesType& attrs, const TensorMa
 
 /// Whether an SDPA node's dropout is one the references implement: none, or cuDNN's custom
 /// dropout with an explicit FLOAT mask [B or 1, H or 1, Sq, Skv] and a single-element FLOAT
-/// dropout_scale. Philox dropout (dropout_probability / seed / offset) is declined: the
-/// references cannot reproduce a kernel's random stream. Works for forward and backward
-/// attributes; the backward's dropout_scale_inv is checked by the caller.
+/// dropout_scale. Philox dropout (dropout_probability / seed / offset) is not this form; see
+/// isSdpaPhiloxDropoutDrawn. Works for forward and backward attributes; the backward's
+/// dropout_scale_inv is checked by the caller.
 template <typename SdpaAttributesType, typename TensorMap>
 bool isSupportedSdpaDropout(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
@@ -655,13 +657,127 @@ bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::Sdp
 
 /// The backward counterpart: the engine's backward rng_dump holds the keep mask it applied, and
 /// the references read it as the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p).
-/// Philox without an rng_dump has no oracle and is not this case.
+/// Philox without an rng_dump is isSdpaBwdPhiloxDropoutDrawn's case.
 template <typename TensorMap>
 bool isSdpaBwdPhiloxDropoutWithDump(
     const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
     const TensorMap& tensorMap)
 {
     return isPhiloxDropoutWithDump(attrs, tensorMap);
+}
+
+/// The Philox dropout test shared by forward and backward attributes when the reference draws
+/// the mask itself: dropout_probability in (0, 1), seed and offset tensors that are INT64 single
+/// elements, and neither an explicit mask, a dropout_scale nor an rng_dump.
+template <typename SdpaAttributesType, typename TensorMap>
+bool isPhiloxDropoutDrawn(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(!attrs.dropout_probability().has_value() || !attrs.seed_tensor_uid().has_value()
+       || !attrs.offset_tensor_uid().has_value() || attrs.rng_dump_tensor_uid().has_value()
+       || attrs.dropout_mask_tensor_uid().has_value()
+       || attrs.dropout_scale_tensor_uid().has_value())
+    {
+        return false;
+    }
+    const auto p = attrs.dropout_probability().value();
+    if(std::isnan(p) || p <= 0.0F || p >= 1.0F)
+    {
+        return false;
+    }
+    for(const auto uid : {attrs.seed_tensor_uid().value(), attrs.offset_tensor_uid().value()})
+    {
+        const auto it = tensorMap.find(uid);
+        if(it == tensorMap.end() || it->second == nullptr || it->second->dims() == nullptr
+           || it->second->data_type() != DataType::INT64)
+        {
+            return false;
+        }
+        int64_t count = 1;
+        for(const auto d : *it->second->dims())
+        {
+            count *= d;
+        }
+        if(count != 1)
+        {
+            return false;
+        }
+    }
+    const auto qIt = tensorMap.find(attrs.q_tensor_uid());
+    const auto kIt = tensorMap.find(attrs.k_tensor_uid());
+    return qIt != tensorMap.end() && kIt != tensorMap.end() && qIt->second->dims() != nullptr
+           && kIt->second->dims() != nullptr && qIt->second->dims()->size() == 4
+           && kIt->second->dims()->size() == 4;
+}
+
+/// Whether an SDPA forward node is Philox dropout whose mask the references draw from the seed
+/// and offset (SEM-015), without an rng_dump. K and V are not paged: the mask's key extent is
+/// the graph's declared extent.
+template <typename TensorMap>
+bool isSdpaPhiloxDropoutDrawn(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
+                              const TensorMap& tensorMap)
+{
+    return isPhiloxDropoutDrawn(attrs, tensorMap) && sdpaPagedMaxSeqKv(attrs, tensorMap) == 0;
+}
+
+/// The backward counterpart; dropout_scale_inv must be absent.
+template <typename TensorMap>
+bool isSdpaBwdPhiloxDropoutDrawn(
+    const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
+    const TensorMap& tensorMap)
+{
+    return !attrs.dropout_scale_inv_tensor_uid().has_value()
+           && isPhiloxDropoutDrawn(attrs, tensorMap);
+}
+
+/// A seed or offset of a Philox graph as 64 bits: the baked value of a scalar that has one, else
+/// the INT64 host value in the variant pack (a pass-by-value scalar or an ordinary tensor).
+inline uint64_t
+    resolveHostInt64Operand(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& attrs,
+                            const std::unordered_map<int64_t, void*>& variantPack,
+                            const char* name)
+{
+    if(attrs.value.value != nullptr)
+    {
+        return static_cast<uint64_t>(
+            hipdnn_flatbuffers_sdk::utilities::extractValueFromTensorValue<int64_t>(attrs, name));
+    }
+    const auto it = variantPack.find(attrs.uid);
+    if(it == variantPack.end() || it->second == nullptr)
+    {
+        throw std::runtime_error(std::string(name) + " tensor missing from the variant pack");
+    }
+    return static_cast<uint64_t>(*static_cast<const int64_t*>(it->second));
+}
+
+/// What a plan keeps of a Philox graph whose mask it draws: the seed and offset tensors and the
+/// drop probability.
+struct PhiloxDrawParams
+{
+    hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT seed;
+    hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT offset;
+    float probability;
+};
+
+/// The keep mask FLOAT [B, H_q, Sq, Skv] of a Philox graph (SEM-015), drawn at the extents
+/// (dims[2]) of @p q and @p k.
+inline std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>>
+    drawPhiloxKeepMask(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& q,
+                       const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& k,
+                       const PhiloxDrawParams& draw,
+                       const std::unordered_map<int64_t, void*>& variantPack)
+{
+    const hipdnn_test_sdk::utilities::PhiloxMaskShape shape{
+        q.dims[0], q.dims[1], q.dims[2], k.dims[2]};
+    auto mask = std::make_unique<hipdnn_data_sdk::utilities::Tensor<float>>(
+        std::vector<int64_t>{shape.batch, shape.heads, shape.seqLenQ, shape.seqLenKv});
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        mask->memory().hostData(),
+        resolveHostInt64Operand(draw.seed, variantPack, "SDPA dropout seed"),
+        resolveHostInt64Operand(draw.offset, variantPack, "SDPA dropout offset"),
+        draw.probability,
+        shape);
+    return mask;
 }
 
 /// Whether a seed or offset an SDPA node names is in the graph; an absent one is fine because
@@ -804,12 +920,15 @@ bool isSupportedSdpaMaskDataType(const SdpaAttributesType& attrs,
 /// - requireScalarPagedDescale: whether a paged K or V side needs a one-element descale. The GPU
 ///   reference reads a paged container in place, whose blocks are not batches; the CPU reference
 ///   gathers the pages before dequantizing, so it also takes a per-batch descale.
+/// - philoxDrawn: whether the plan draws the Philox mask of a seeded graph that has no rng_dump
+///   (isSdpaPhiloxDropoutDrawn); when false such a graph is declined.
 template <typename TensorMap>
 bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
                             const TensorMap& tensorMap,
                             hipdnn_flatbuffers_sdk::data_objects::DataType maskDataType,
                             bool fp8Input,
-                            bool requireScalarPagedDescale)
+                            bool requireScalarPagedDescale,
+                            bool philoxDrawn = false)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
@@ -837,11 +956,13 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
         return false;
     }
 
-    // Dropout: cuDNN's explicit-mask form, or Philox dropout checked through the engine's
-    // RNG_DUMP keep mask. Philox without RNG_DUMP has no exact oracle and is declined, except at
-    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout).
+    // Dropout: cuDNN's explicit-mask form, Philox dropout checked through the engine's RNG_DUMP
+    // keep mask, or Philox dropout whose mask the plan draws when philoxDrawn is set. Other
+    // Philox forms are declined, except at probability 0, which is no dropout
+    // (isSdpaZeroProbabilityDropout).
     const bool philoxWithDump = isSdpaPhiloxDropoutWithDump(attrs, tensorMap);
-    if(!philoxWithDump && !isSdpaZeroProbabilityDropout(attrs, tensorMap)
+    const bool philoxDrawnHere = philoxDrawn && isSdpaPhiloxDropoutDrawn(attrs, tensorMap);
+    if(!philoxWithDump && !philoxDrawnHere && !isSdpaZeroProbabilityDropout(attrs, tensorMap)
        && (!isSupportedSdpaDropout(attrs, tensorMap) || attrs.rng_dump_tensor_uid().has_value()))
     {
         return false;
@@ -947,7 +1068,8 @@ template <typename TensorMap>
 bool isSupportedSdpaBwdNode(
     const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
     const TensorMap& tensorMap,
-    hipdnn_flatbuffers_sdk::data_objects::DataType maskDataType)
+    hipdnn_flatbuffers_sdk::data_objects::DataType maskDataType,
+    bool philoxDrawn = false)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
@@ -1014,11 +1136,12 @@ bool isSupportedSdpaBwdNode(
     }
 
     // Dropout: cuDNN's explicit-mask form (dropout_scale_inv must be one FLOAT element),
-    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout), or Philox dropout
-    // checked through the engine's backward RNG_DUMP keep mask. Philox without RNG_DUMP has no
-    // exact oracle and is declined; an rng_dump alongside anything else is declined (it would be
-    // read as nothing).
+    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout), Philox dropout checked
+    // through the engine's backward RNG_DUMP keep mask, or Philox dropout whose mask the plan
+    // draws when philoxDrawn is set. Other Philox forms are declined; an rng_dump alongside
+    // anything else is declined (it would be read as nothing).
     if(!isSdpaBwdPhiloxDropoutWithDump(attrs, tensorMap)
+       && !(philoxDrawn && isSdpaBwdPhiloxDropoutDrawn(attrs, tensorMap))
        && (attrs.rng_dump_tensor_uid().has_value()
            || (!isSdpaZeroProbabilityDropout(attrs, tensorMap)
                && !isSupportedSdpaDropout(attrs, tensorMap))))

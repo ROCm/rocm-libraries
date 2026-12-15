@@ -115,6 +115,8 @@ struct SdpaFwdParams
     // Philox dropout checked through RNG_DUMP: dropoutMaskTensor is the rng_dump tensor and this is
     // 1 / (1 - p).
     std::optional<float> philoxDropoutScale;
+    // Philox dropout without RNG_DUMP: the plan draws the mask; philoxDropoutScale is 1 / (1 - p).
+    std::optional<PhiloxDrawParams> philoxDraw;
     // cuDNN Max / Sum_exp row statistics outputs, FLOAT [B, H, Sq, 1].
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> maxTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> sumExpTensor;
@@ -262,7 +264,13 @@ public:
 
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowDropoutMask;
         std::optional<float> dropoutScale;
-        if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
+        if(_params.philoxDraw.has_value())
+        {
+            shallowDropoutMask = drawPhiloxKeepMask(
+                _params.qTensor, _params.kTensor, *_params.philoxDraw, variantPack);
+            dropoutScale = _params.philoxDropoutScale;
+        }
+        else if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
         {
             shallowDropoutMask = createShallowTensor<float>(
                 *_params.dropoutMaskTensor, variantPack.at(_params.dropoutMaskTensor->uid));
@@ -369,7 +377,8 @@ public:
                                       tensorMap,
                                       types.mask,
                                       utilities::reference_rules::isFp8StorageType(types.q),
-                                      /*requireScalarPagedDescale=*/false);
+                                      /*requireScalarPagedDescale=*/false,
+                                      /*philoxDrawn=*/true);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>
@@ -493,6 +502,15 @@ public:
                 *tensorMap.at(nodeAttributes->rng_dump_tensor_uid().value()));
             params.philoxDropoutScale
                 = 1.0F / (1.0F - nodeAttributes->dropout_probability().value());
+        }
+        else if(isSdpaPhiloxDropoutDrawn(*nodeAttributes, tensorMap))
+        {
+            const auto p = nodeAttributes->dropout_probability().value();
+            params.philoxDraw = PhiloxDrawParams{
+                unpackTensorAttributes(*tensorMap.at(nodeAttributes->seed_tensor_uid().value())),
+                unpackTensorAttributes(*tensorMap.at(nodeAttributes->offset_tensor_uid().value())),
+                p};
+            params.philoxDropoutScale = 1.0F / (1.0F - p);
         }
         return std::make_unique<SdpaFwdPlan>(std::move(params));
     }

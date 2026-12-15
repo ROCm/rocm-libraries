@@ -20,6 +20,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdPlan.hpp>
@@ -1492,7 +1493,8 @@ flatbuffers::FlatBufferBuilder philoxGraph(bool withDump = true,
                                            bool withOffset = true,
                                            DataType dumpType = DataType::FLOAT,
                                            const std::vector<int64_t>& dumpDims = {1, 2, 4, 4},
-                                           bool withExplicitMask = false)
+                                           bool withExplicitMask = false,
+                                           DataType seedType = DataType::INT64)
 {
     SdpaBackwardAttributesT attrs;
     std::vector<RawBwdExtraTensor> extras;
@@ -1505,7 +1507,7 @@ flatbuffers::FlatBufferBuilder philoxGraph(bool withDump = true,
     if(withSeed)
     {
         attrs.seed_tensor_uid = BWD_SEED_UID;
-        extras.push_back({BWD_SEED_UID, DataType::INT64, {1}});
+        extras.push_back({BWD_SEED_UID, seedType, {1}});
     }
     if(withOffset)
     {
@@ -1543,15 +1545,24 @@ flatbuffers::FlatBufferBuilder philoxGraphWithScaleInv()
 }
 } // namespace
 
-// The references have no oracle for a kernel's random stream, so Philox dropout is served only
-// when the engine hands over the keep mask it applied (rng_dump), with p in [0, 1) and a
-// [B, H, Sq, Skv] FLOAT dump, and never together with an explicit mask.
+// Philox dropout is served when the reference can draw the mask (seed, offset and p in (0, 1))
+// or when the engine hands over the keep mask it applied (rng_dump), with p in [0, 1) and a
+// [B, H, Sq, Skv] FLOAT dump; never together with an explicit mask.
 TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
 {
     EXPECT_TRUE(isApplicableRaw(philoxGraph()));
     EXPECT_TRUE(isApplicableRaw(philoxGraph(true, 0.0F)));
 
-    EXPECT_FALSE(isApplicableRaw(philoxGraph(/*withDump=*/false)));
+    // Without an rng_dump the graph is accepted when it names a seed and an offset and its
+    // probability is in (0, 1).
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(/*withDump=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, PHILOX_P, /*withSeed=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, PHILOX_P, true, /*withOffset=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, 1.0F)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, -0.1F)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, std::numeric_limits<float>::quiet_NaN())));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(
+        false, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::INT32)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, /*withSeed=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, true, /*withOffset=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, 1.0F)));
@@ -1568,22 +1579,16 @@ TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
     EXPECT_FALSE(isApplicableRaw(philoxGraphWithScaleInv()));
 }
 
-// The engine's dumped keep mask is the explicit mask with scale 1 / (1 - p) and scale_inv 1 - p
-// (cuDNN's composition): the Philox-with-dump plan equals the explicit-mask plan fed the same mask
-// and those two scales, exactly.
-TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+namespace
 {
-    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
-    for(int64_t h = 0; h < 2; ++h)
-    {
-        for(int64_t sq = 0; sq < 4; ++sq)
-        {
-            for(int64_t skv = 0; skv < 4; ++skv)
-            {
-                keepMask.setHostValue(((h + sq + skv) % 3 == 0) ? 0.0F : 1.0F, 0, h, sq, skv);
-            }
-        }
-    }
+
+// Runs the Philox graph and the explicit-mask graph fed @p keepMask with scale 1 / (1 - p) and
+// scale_inv 1 - p on the same data, and expects equal gradients, exactly. @p philoxInputs are the
+// extra variant-pack entries the Philox graph reads.
+void expectPhiloxEqualsExplicitMask(const flatbuffers::FlatBufferBuilder& philoxBuilder,
+                                    hipdnn_data_sdk::utilities::Tensor<float>& keepMask,
+                                    const std::unordered_map<int64_t, void*>& philoxInputs)
+{
     const float scale = 1.0F / (1.0F - PHILOX_P);
     const float scaleInv = 1.0F - PHILOX_P;
     hipdnn_data_sdk::utilities::Tensor<float> scaleTensor({1, 1, 1, 1});
@@ -1606,8 +1611,8 @@ TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
     }
 
     auto philoxPack = philox.pack();
-    philoxPack[BWD_RNG_DUMP_UID] = keepMask.memory().hostData();
-    executeRaw(philoxGraph(), philoxPack);
+    philoxPack.insert(philoxInputs.begin(), philoxInputs.end());
+    executeRaw(philoxBuilder, philoxPack);
 
     SdpaBackwardAttributesT attrs;
     attrs.dropout_mask_tensor_uid = BWD_DROPOUT_MASK_UID;
@@ -1635,4 +1640,56 @@ TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
     const CpuFpReferenceValidation<float> exact(0.0F, 0.0F);
     EXPECT_FALSE(exact.allClose(noDropout.dV, philox.dV));
     EXPECT_FALSE(exact.allClose(noDropout.dQ, philox.dQ));
+}
+
+} // namespace
+
+// The engine's dumped keep mask is the explicit mask with scale 1 / (1 - p) and scale_inv 1 - p
+// (cuDNN's composition).
+TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+{
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                keepMask.setHostValue(((h + sq + skv) % 3 == 0) ? 0.0F : 1.0F, 0, h, sq, skv);
+            }
+        }
+    }
+    expectPhiloxEqualsExplicitMask(
+        philoxGraph(), keepMask, {{BWD_RNG_DUMP_UID, keepMask.memory().hostData()}});
+}
+
+// Without an rng_dump the reference draws the mask from the seed, the offset and the probability
+// (SEM-015): the plan equals the explicit-mask plan fed the mask element by element.
+TEST(TestSdpaBwdPlanDropout, PhiloxWithoutRngDumpDrawsTheMask)
+{
+    int64_t seed = 1234;
+    int64_t offset = 5;
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(seed),
+                                               static_cast<uint64_t>(offset),
+                                               PHILOX_P,
+                                               shape,
+                                               0,
+                                               h,
+                                               sq,
+                                               skv);
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, sq, skv);
+            }
+        }
+    }
+    expectPhiloxEqualsExplicitMask(philoxGraph(/*withDump=*/false),
+                                   keepMask,
+                                   {{BWD_SEED_UID, &seed}, {BWD_OFFSET_UID, &offset}});
 }

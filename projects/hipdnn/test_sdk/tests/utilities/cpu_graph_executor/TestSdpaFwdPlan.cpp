@@ -22,6 +22,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/SdpaFwdTestGraphs.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
@@ -1561,9 +1562,9 @@ TEST(TestSdpaFwdPlanDropout, ExecuteMatchesDirectReference)
     EXPECT_TRUE(exactValidation.allClose(o, oRef));
 }
 
-// Philox dropout is checked through RNG_DUMP: with dropout_probability, seed, offset
-// and an rng_dump output FLOAT [B, H, Sq, Skv], the reference reads the engine's dumped keep mask
-// as an explicit mask with scale 1 / (1 - p). Without rng_dump there is no exact oracle.
+// Philox dropout with dropout_probability in (0, 1), seed and offset is drawn by the reference
+// (SEM-015). With an rng_dump output FLOAT [B, H, Sq, Skv] the reference reads the engine's
+// dumped keep mask as an explicit mask with scale 1 / (1 - p) instead.
 // Raw graph [1, 2, 4, 8]; seed uid 23, offset uid 24, rng_dump uid 22.
 TEST(TestSdpaFwdPlanDropout, PhiloxNeedsRngDump)
 {
@@ -1580,7 +1581,24 @@ TEST(TestSdpaFwdPlanDropout, PhiloxNeedsRngDump)
     const RawExtraTensor seed{23, "Seed", DataType::INT64, {1}};
     const RawExtraTensor offset{24, "Offset", DataType::INT64, {1}};
     const RawExtraTensor dump{22, "RngDump", DataType::FLOAT, {1, 2, 4, 4}};
-    EXPECT_FALSE(applicable(philox, {seed, offset}));
+    EXPECT_TRUE(applicable(philox, {seed, offset}));
+
+    // Without an rng_dump the plan needs the seed, the offset and a probability in (0, 1), and
+    // reads the seed and offset as INT64.
+    SdpaAttributesT noSeed = philox;
+    noSeed.seed_tensor_uid.reset();
+    EXPECT_FALSE(applicable(noSeed, {offset}));
+    SdpaAttributesT noOffset = philox;
+    noOffset.offset_tensor_uid.reset();
+    EXPECT_FALSE(applicable(noOffset, {seed}));
+    for(const float p : {1.0F, -0.1F, std::numeric_limits<float>::quiet_NaN()})
+    {
+        SdpaAttributesT outOfRange = philox;
+        outOfRange.dropout_probability = p;
+        EXPECT_FALSE(applicable(outOfRange, {seed, offset}));
+    }
+    EXPECT_FALSE(applicable(philox, {{23, "Seed", DataType::INT32, {1}}, offset}));
+    EXPECT_FALSE(applicable(philox, {seed, {24, "Offset", DataType::INT32, {1}}}));
 
     SdpaAttributesT withDump = philox;
     withDump.rng_dump_tensor_uid = 22;
@@ -1646,6 +1664,83 @@ TEST(TestSdpaFwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
         v,
         oRef,
         SdpaFwdOptions<float>{}.setMask(noMask).setDropout(&dumpedMask, 1.0F / 0.75F));
+    const CpuFpReferenceValidation<float> exactValidation(0.0f, 0.0f);
+    EXPECT_TRUE(exactValidation.allClose(o, oRef));
+}
+
+// Without an rng_dump the reference draws the mask from the seed, the offset and the probability
+// (SEM-015): O equals the explicit-mask plan fed the mask element by element, with scale
+// 1 / (1 - p). Raw graph [1, 2, 4, 8]; seed uid 23, offset uid 24.
+TEST(TestSdpaFwdPlanDropout, PhiloxWithoutRngDumpDrawsTheMask)
+{
+    constexpr float P = 0.25F;
+    constexpr int64_t SEED_VALUE = 1234;
+    constexpr int64_t OFFSET_VALUE = 5;
+    SdpaAttributesT attrs;
+    attrs.dropout_probability = P;
+    attrs.seed_tensor_uid = 23;
+    attrs.offset_tensor_uid = 24;
+    const auto graphBuilder = makeRawSdpaFwdGraph(
+        attrs,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        {{23, "Seed", DataType::INT64, {1}}, {24, "Offset", DataType::INT64, {1}}});
+
+    const std::vector<int64_t> dims = {1, 2, 4, 8};
+    Tensor<float> q(dims);
+    Tensor<float> k(dims);
+    Tensor<float> v(dims);
+    Tensor<float> o(dims);
+    Tensor<int64_t> seed({1});
+    Tensor<int64_t> offset({1});
+    q.fillWithRandomValues(-1.0F, 1.0F, 81);
+    k.fillWithRandomValues(-1.0F, 1.0F, 82);
+    v.fillWithRandomValues(-1.0F, 1.0F, 83);
+    seed.fillWithValue(SEED_VALUE);
+    offset.fillWithValue(OFFSET_VALUE);
+
+    const std::unordered_map<int64_t, void*> variantPack = {{1, q.memory().hostData()},
+                                                            {2, k.memory().hostData()},
+                                                            {3, v.memory().hostData()},
+                                                            {4, o.memory().hostData()},
+                                                            {23, seed.memory().hostData()},
+                                                            {24, offset.memory().hostData()}};
+    CpuReferenceGraphExecutor executor;
+    executor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), variantPack);
+
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    Tensor<float> keepMask({1, 2, 4, 4});
+    int64_t dropped = 0;
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t i = 0; i < 4; ++i)
+        {
+            for(int64_t j = 0; j < 4; ++j)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(SEED_VALUE),
+                                               static_cast<uint64_t>(OFFSET_VALUE),
+                                               P,
+                                               shape,
+                                               0,
+                                               h,
+                                               i,
+                                               j);
+                dropped += keeps ? 0 : 1;
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, i, j);
+            }
+        }
+    }
+    EXPECT_GT(dropped, 0);
+
+    Tensor<float> oRef(dims);
+    const hipdnn_data_sdk::utilities::TensorBase<float>* noMask = nullptr;
+    CpuFpReferenceSdpa::forward(
+        q,
+        k,
+        v,
+        oRef,
+        SdpaFwdOptions<float>{}.setMask(noMask).setDropout(&keepMask, 1.0F / (1.0F - P)));
     const CpuFpReferenceValidation<float> exactValidation(0.0f, 0.0f);
     EXPECT_TRUE(exactValidation.allClose(o, oRef));
 }

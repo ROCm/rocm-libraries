@@ -105,6 +105,9 @@ struct SdpaBwdParams
     // are 1 / (1 - p) and (1 - p).
     std::optional<float> philoxDropoutScale;
     std::optional<float> philoxDropoutScaleInv;
+    // Philox dropout without RNG_DUMP: the plan draws the mask; philoxDropoutScale and
+    // philoxDropoutScaleInv are 1 / (1 - p) and (1 - p).
+    std::optional<PhiloxDrawParams> philoxDraw;
     // Attention sink (input) and its gradient (output): FLOAT or the Q dtype [1, H, 1, 1].
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> sinkTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dSinkTensor;
@@ -175,7 +178,14 @@ public:
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowDropoutMask;
         std::optional<float> dropoutScale;
         std::optional<float> dropoutScaleInv;
-        if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
+        if(_params.philoxDraw.has_value())
+        {
+            shallowDropoutMask = drawPhiloxKeepMask(
+                _params.qTensor, _params.kTensor, *_params.philoxDraw, variantPack);
+            dropoutScale = _params.philoxDropoutScale;
+            dropoutScaleInv = _params.philoxDropoutScaleInv;
+        }
+        else if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
         {
             shallowDropoutMask = createShallowTensor<float>(
                 *_params.dropoutMaskTensor, variantPack.at(_params.dropoutMaskTensor->uid));
@@ -287,7 +297,8 @@ public:
 
         const auto types = utilities::reference_rules::sdpaBwdDataTypes(node, tensorMap);
         return utilities::reference_rules::acceptsSdpaBwd(types)
-               && isSupportedSdpaBwdNode(*nodeAttributes, tensorMap, types.mask);
+               && isSupportedSdpaBwdNode(
+                   *nodeAttributes, tensorMap, types.mask, /*philoxDrawn=*/true);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>
@@ -362,6 +373,16 @@ public:
             const auto keep = 1.0F - nodeAttributes->dropout_probability().value();
             params.dropoutMaskTensor = unpackTensorAttributes(
                 *tensorMap.at(nodeAttributes->rng_dump_tensor_uid().value()));
+            params.philoxDropoutScale = 1.0F / keep;
+            params.philoxDropoutScaleInv = keep;
+        }
+        else if(isSdpaBwdPhiloxDropoutDrawn(*nodeAttributes, tensorMap))
+        {
+            const auto keep = 1.0F - nodeAttributes->dropout_probability().value();
+            params.philoxDraw = PhiloxDrawParams{
+                unpackTensorAttributes(*tensorMap.at(nodeAttributes->seed_tensor_uid().value())),
+                unpackTensorAttributes(*tensorMap.at(nodeAttributes->offset_tensor_uid().value())),
+                nodeAttributes->dropout_probability().value()};
             params.philoxDropoutScale = 1.0F / keep;
             params.philoxDropoutScaleInv = keep;
         }
