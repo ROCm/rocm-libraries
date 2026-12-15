@@ -2545,6 +2545,71 @@ def test_qk_lookahead_cross_length_numeric_vs_fp32_sdpa(sq, skv):
     _assert_close_to_sdpa(spec, 4, sq, 8, "qk_lookahead cross-length", skv=skv)
 
 
+def _nan_guarded_operand(rng, shape, dtype):
+    """Standard normals stored as ``dtype`` in a :func:`guarded` array whose guard
+    rows (a whole batch before and after it) hold NaN, so the last batch ends where
+    the trailing NaN guard starts: a read past the tensor poisons the output."""
+    from rocke.numeric import storage
+
+    array = guarded(shape, dtype, 0.0, guard_fill=float("nan"))
+    buffer = array.read()
+    lead = (buffer.shape[0] - shape[0]) // 2
+    buffer[lead : lead + shape[0]] = storage.encode(
+        rng.standard_normal(tuple(shape)), dtype
+    )
+    array.write(buffer)
+    return array
+
+
+# (Sq, Skv) for the NaN-guarded K/V tail: one K tile (Skv 64: K(j+1) and K(j+2)
+# both clamp to it) and three (Skv 192: the last two steps clamp K(j+2)), on one
+# and two query blocks.
+_QKLA_KV_TAIL_LENGTHS = [
+    pytest.param(256, 64, id="sq256-skv64"),
+    pytest.param(256, 192, id="sq256-skv192"),
+    pytest.param(512, 192, id="sq512-skv192"),
+]
+
+
+@pytest.mark.parametrize("sq,skv", _QKLA_KV_TAIL_LENGTHS)
+def test_qk_lookahead_kv_tail_specs_are_legal(sq, skv):
+    """Host check for the GPU test below: the qk_lookahead spec at each length is
+    the xcd_local pipeline the gate accepts."""
+    spec = _qkla_spec(3, sq, 8, skv)
+    assert spec.persist_decode == "xcd_local" and spec.seqlen_kv == skv
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("sq,skv", _QKLA_KV_TAIL_LENGTHS)
+def test_qk_lookahead_reads_no_kv_past_the_tensors(sq, skv):
+    """K and V sit between NaN guard rows, the last batch's rows ending at the
+    trailing guard. The clamped K lookahead (the K(j+2) DMA of the last tiles) and
+    the swizzled K / V^T addressing must read only the tensors: the output stays
+    finite and within the bf16 tolerance of the fp32 reference, and the guards are
+    unchanged."""
+    batch, hq, hkv = 3, 32, 8
+    spec = _qkla_spec(batch, sq, hkv, skv)
+    rng = np.random.default_rng(11)
+    q = operand(rng, (batch, sq, hq, 128), "bf16")
+    k = _nan_guarded_operand(rng, (batch, skv, hkv, 128), "bf16")
+    v = _nan_guarded_operand(rng, (batch, skv, hkv, 128), "bf16")
+    out = guarded((batch, sq, hq, 128), "bf16", float("nan"), guard_fill=0.0)
+    scale = 1.0 / math.sqrt(128)
+    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    assert guard_intact(out, 0.0), "the launch wrote outside the output"
+    assert guard_intact(k, float("nan")) and guard_intact(v, float("nan"))
+    assert np.isfinite(values(out)).all(), "a K/V guard row reached the output"
+    assert_close(
+        out,
+        dense_reference(q, k, v, scale, causal=True)[0],
+        attention_tolerance("bf16"),
+        f"qk_lookahead K/V tail b{batch} Sq{sq} Skv{skv} ({spec.kernel_name()})",
+    )
+
+
 @requires_gfx942_gpu
 @pytest.mark.gpu
 @pytest.mark.parametrize("scale", [0.5, 1.0])
