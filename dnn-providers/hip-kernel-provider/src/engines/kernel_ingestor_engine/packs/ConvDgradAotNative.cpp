@@ -692,18 +692,11 @@ struct StagedPlan
 
 /// The plan of flex @p instance on @p matched (conv_flex::dgradPlan): one launch of the
 /// kernel itself over dY, W (KYXC) and dX, all NHWC, so the engine's NCHW transposes
-/// stage them as for its own kernels. Offered only to graphs holding an NCHW operand.
+/// stage them as for its own kernels (NHWC graphs: their own tensors).
 std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
                                     const conv_flex::Instance& instance)
 {
     const auto& p = matched.problem;
-    const bool nchw = std::any_of(matched.layouts.begin(),
-                                  matched.layouts.end(),
-                                  [](conv_aot::Layout l) { return l == conv_aot::Layout::NCHW; });
-    if(!nchw)
-    {
-        return std::nullopt;
-    }
     const native::Problem problem{p.n,
                                   p.c,
                                   p.k,

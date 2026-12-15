@@ -1188,15 +1188,12 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
 
 /// The launch of flex @p instance on @p matched (flex::fwdPlan): an NHWC kernel, so the
 /// engine's NCHW transposes stage its operands as for the NHWC direct kernels
-/// (aotKernelFits). Offered only to graphs holding an NCHW operand, the whole problem in
-/// one launch.
+/// (aotKernelFits); NHWC graphs run it on their own tensors. The whole problem in one
+/// launch.
 std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::Instance& instance)
 {
     const auto& p = matched.problem;
-    const bool nchw = std::any_of(matched.layouts.begin(),
-                                  matched.layouts.end(),
-                                  [](conv_aot::Layout l) { return l == conv_aot::Layout::NCHW; });
-    if(!nchw || !matched.wholeGeometry || !matched.batchChunks.empty())
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
     {
         return std::nullopt;
     }
