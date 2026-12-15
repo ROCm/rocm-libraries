@@ -2923,7 +2923,10 @@ class Solution(collections.abc.Mapping):
             and mxopt.k_loop_unroll.k_loop_unroll_validate_exact_geometry(
                 printRejectionReason, state)
     ): return
-    pass
+    if (mxopt.enabled(state, 'entry-fill')
+            and mxopt.entry_fill.entry_fill_validate_dependencies(
+                printRejectionReason, state)
+    ): return
     pass
     pass
     if (mxopt.enabled(state, 'specialized-epilogue', exclude_variants=('mt256',))

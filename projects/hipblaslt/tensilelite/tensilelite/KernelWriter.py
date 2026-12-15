@@ -5794,6 +5794,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
       mxopt.common.common_capture_entry_atom(mxfp8GeneratedAtoms, module, self)
+      if mxopt.enabled(kernel, 'entry-fill'): mxopt.entry_fill.entry_fill_capture_entry_tile_assignment(kernel, self)
       module.add(emitLsuGroupKOffset(self, kernel))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup

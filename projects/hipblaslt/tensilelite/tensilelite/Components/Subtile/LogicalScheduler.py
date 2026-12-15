@@ -9453,6 +9453,7 @@ class LogicalScheduler:
         writer._mxfp8NativeEntryB={}
         emitter.populate(self._preloop_emitted, unroll_iter=0)
         emitter._mxfp8Preloop = False
+        if mxopt.enabled(kernel, 'entry-fill'): mxopt.entry_fill.entry_fill_fill_entry_weight_window(kernel, writer)
 
         self._emitted_per_unroll = []
         self._ngll_per_unroll = []
