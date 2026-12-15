@@ -302,6 +302,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0ubIYBZjuTQZ
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
@@ -534,6 +535,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 1
+  SolutionUID: 0ubIYBZkPzNG
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -763,6 +765,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 2
+  SolutionUID: 0ubIYBZjvqYD
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -992,6 +995,7 @@ Solutions:
   TileProcessingStrategy: StreamK
   WorkGroup: [16, 16, 1]
 - SolutionIndex: 3
+  SolutionUID: 0ubIYBZk3eTl
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -1221,6 +1225,7 @@ Solutions:
   TileProcessingStrategy: StreamK
   WorkGroup: [16, 16, 1]
 - SolutionIndex: 4
+  SolutionUID: 0ubIYBZkVdbC
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
@@ -1452,6 +1457,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 5
+  SolutionUID: 0ubIYBZkWCt2
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x32x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x32x128_MI16x16x1_SK_gfx1151
@@ -1682,6 +1688,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 6
+  SolutionUID: 0ubIYBZkj0Wv
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1151
@@ -1912,6 +1919,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 7
+  SolutionUID: 0ubIYBZkS0ke
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
@@ -2262,6 +2270,7 @@ Solutions:
   LoopUnroll: 1024
   NonDTLTailLoopMetadata: false
   SolutionIndex: 8
+  SolutionUID: 0ubIYBZkhPi9
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT1x1x1024_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -2483,6 +2492,7 @@ Solutions:
   LoopUnroll: 2048
   NonDTLTailLoopMetadata: false
   SolutionIndex: 9
+  SolutionUID: 0ubIYBZkBl8N
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT1x3x2048_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -2704,6 +2714,7 @@ Solutions:
   LoopUnroll: 512
   NonDTLTailLoopMetadata: false
   SolutionIndex: 10
+  SolutionUID: 0ubIYBZk11Er
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT2x1x512_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -2807,6 +2818,7 @@ Solutions:
   AssertSizeGreaterThan: {1: 0}
   AssertSizeLessThan: {1: 2}
 - SolutionIndex: 11
+  SolutionUID: 0ubIYBZjg5ad
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1151
@@ -3039,6 +3051,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 12
+  SolutionUID: 0ubIYBZkkDbw
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
@@ -3270,6 +3283,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 13
+  SolutionUID: 0ubIYBZjctKG
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
@@ -3502,6 +3516,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 14
+  SolutionUID: 0ubIYBZkbQiy
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3730,6 +3745,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 15
+  SolutionUID: 0ubIYBZkiEDH
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x16x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x16x128_MI16x16x1_SK_gfx1151
@@ -3960,6 +3976,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 16
+  SolutionUID: 0ubIYBZkEEz2
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x32x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x32x128_MI16x16x1_SK_gfx1151
@@ -4190,6 +4207,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 17
+  SolutionUID: 0ubIYBZkMxi0
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1151
@@ -4422,6 +4440,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 18
+  SolutionUID: 0ubIYBZka3lL
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1151
@@ -4652,6 +4671,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 19
+  SolutionUID: 0ubIYBZjpQlh
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
@@ -4884,6 +4904,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 20
+  SolutionUID: 0ubIYBZkX4UE
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
@@ -5115,6 +5136,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 21
+  SolutionUID: 0ubIYBZjkjYB
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT160x64x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT160x64x128_MI16x16x1_SK_gfx1151
@@ -5463,6 +5485,7 @@ Solutions:
   LoopUnroll: 2048
   NonDTLTailLoopMetadata: false
   SolutionIndex: 22
+  SolutionUID: 0ubIYBZjwlbM
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT1x3x2048_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -5566,6 +5589,7 @@ Solutions:
   AssertSizeGreaterThan: {1: 2}
   AssertSizeLessThan: {1: 4}
 - SolutionIndex: 23
+  SolutionUID: 0ubIYBZjwv98
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 128
@@ -5792,6 +5816,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 24
+  SolutionUID: 0ubIYBZjsbia
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1151
@@ -6142,6 +6167,7 @@ Solutions:
   LoopUnroll: 1024
   NonDTLTailLoopMetadata: false
   SolutionIndex: 25
+  SolutionUID: 0ubIYBZkTmQF
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT1x1x1024_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -6245,6 +6271,7 @@ Solutions:
   AssertSizeGreaterThan: {1: 0}
   AssertSizeLessThan: {1: 2}
 - SolutionIndex: 26
+  SolutionUID: 0ubIYBZkJUNH
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -6474,6 +6501,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 27
+  SolutionUID: 0ubIYBZk1rb5
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
@@ -6706,6 +6734,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 28
+  SolutionUID: 0ubIYBZk7Tz4
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
@@ -6938,6 +6967,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 29
+  SolutionUID: 0ubIYBZkDKrn
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -7284,6 +7314,7 @@ Solutions:
   LoopUnroll: 512
   NonDTLTailLoopMetadata: false
   SolutionIndex: 30
+  SolutionUID: 0ubIYBZkaLeA
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT2x1x512_Dot2_gfx1151
   DirectToLdsMetadata: 0
   LdsPadMXSB: 0
@@ -7387,6 +7418,7 @@ Solutions:
   AssertSizeGreaterThan: {1: 0}
   AssertSizeLessThan: {1: 2}
 - SolutionIndex: 31
+  SolutionUID: 0ubIYBZjp2NL
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -7616,6 +7648,7 @@ Solutions:
   TileProcessingStrategy: StreamK
   WorkGroup: [16, 16, 1]
 - SolutionIndex: 32
+  SolutionUID: 0ubIYBZk3Lis
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -7845,6 +7878,7 @@ Solutions:
   TileProcessingStrategy: StreamK
   WorkGroup: [16, 16, 1]
 - SolutionIndex: 33
+  SolutionUID: 0ubIYBZjvnju
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1151
@@ -8076,6 +8110,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 34
+  SolutionUID: 0ubIYBZkcWDO
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1151
@@ -8308,6 +8343,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 35
+  SolutionUID: 0ubIYBZkBA1s
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -8537,6 +8573,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 36
+  SolutionUID: 0ubIYBZjySGF
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
