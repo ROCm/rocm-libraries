@@ -63,6 +63,7 @@ struct EpilogueOutputs {
     std::optional<Tensor> amax;
 };
 
+// Owning calls leave unselected coordinates zero-initialized.
 EpilogueOutputs referenceEpilogue(const Tensor& input, const EpilogueOutputTypes& outputTypes,
                                   const EpilogueOptions& options);
 
@@ -74,7 +75,7 @@ EpilogueOutputs referenceEpilogue(const Tensor& input, const EpilogueOutputTypes
                                   const Permutation& order);
 
 // Writes selected coordinates into caller-owned destinations. The primary
-// output may exactly alias input; other overlapping input/output or
+// output may exactly alias input or addend; other overlapping input/output or
 // output/output storage is rejected.
 void referenceEpilogueInto(const Tensor& input, EpilogueOutputs outputs,
                            const EpilogueOptions& options);
