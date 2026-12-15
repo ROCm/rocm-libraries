@@ -77,7 +77,8 @@ rocblas_status rocblas_internal_dot_launcher_64(rocblas_handle __restrict__ hand
     if((handle->getArch() == 1250 || handle->getArch() == 1251)
        && ((std::is_same_v<T, float> && std::is_same_v<V, float>)
            || (std::is_same_v<T, double> && std::is_same_v<V, double>))
-       && rocblas_dot_gfx1250_same_elem_v<T, U> // input element type must be T (not half-in/float-out)
+       && rocblas_dot_gfx1250_same_elem_v<T,
+                                          U> // input element type must be T (not half-in/float-out)
        && n_64 > sddot_gfx1250_lower_threshold && std::abs(incx_64) <= c_ILP64_i32_max
        && std::abs(incy_64) <= c_ILP64_i32_max
        && (x != y || incx_64 != incy_64 || offsetx != offsety || stridex != stridey))

@@ -273,19 +273,19 @@ rocblas_dot_kernel_gfx942_float_double(rocblas_int n,
 template <typename T>
 struct rocblas_dot_vec16
 {
-    using type                = T;
-    static constexpr int VEC  = 1;
+    using type               = T;
+    static constexpr int VEC = 1;
 };
 template <>
 struct rocblas_dot_vec16<float>
 {
-    typedef float type __attribute__((ext_vector_type(4)));
+    typedef float        type __attribute__((ext_vector_type(4)));
     static constexpr int VEC = 4;
 };
 template <>
 struct rocblas_dot_vec16<double>
 {
-    typedef double type __attribute__((ext_vector_type(2)));
+    typedef double       type __attribute__((ext_vector_type(2)));
     static constexpr int VEC = 2;
 };
 
@@ -453,9 +453,10 @@ rocblas_status rocblas_internal_dot_gfx1250_launch(rocblas_handle __restrict__ h
     // workgroups per CU x 4 loads in flight is within 1-2% of the best at 2^30+
     // and 20-30% ahead of larger grids at 2^24..2^26, where the fewer, fatter
     // workgroups ramp up faster and leave fewer partials.
-    static constexpr int DOT_NB        = 512;
-    static constexpr int DOT_UNROLL    = 4;
-    static constexpr int DOT_NELEM     = DOT_UNROLL * rocblas_dot_vec16<T>::VEC; // elements per lane per iteration
+    static constexpr int DOT_NB     = 512;
+    static constexpr int DOT_UNROLL = 4;
+    static constexpr int DOT_NELEM
+        = DOT_UNROLL * rocblas_dot_vec16<T>::VEC; // elements per lane per iteration
     static constexpr int BLOCKS_PER_CU = 2;
     static constexpr int PART2_WIN     = 4;
 
@@ -885,8 +886,8 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
     //optimized gfx125x kernel for very large N: persistent grid-stride workgroups.
     // Only when the input element type is T itself (not e.g. half inputs with
     // float compute), as the kernel streams the inputs as 16-byte vectors of T.
-    else if(is_gfx125x && (is_float || is_double) && rocblas_dot_gfx1250_same_elem_v<T, U>
-            && n > sddot_gfx1250_lower_threshold
+    else if(is_gfx125x && (is_float || is_double)
+            && rocblas_dot_gfx1250_same_elem_v<T, U> && n > sddot_gfx1250_lower_threshold
             && (x != y || incx != incy || offsetx != offsety || stridex != stridey))
     {
         return rocblas_internal_dot_gfx1250_launch<T>(handle,
