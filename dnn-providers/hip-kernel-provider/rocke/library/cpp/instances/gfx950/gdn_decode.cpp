@@ -7,6 +7,7 @@
 #include <climits>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -168,6 +169,27 @@ inline int checked_int32(int64_t v)
     if(v < INT_MIN || v > INT_MAX)
         throw ckc::ValueError("integer result out of 32-bit int range");
     return static_cast<int>(v);
+}
+
+/* py: the lower_bound token of GdnDecodeSpec.kernel_name. ``%.6g`` (Python's
+ * ``:g``) while it round-trips, so every recorded name is unchanged; else all
+ * 17 significant digits (``%.17g``, Python's ``:.17g``), so two bounds that
+ * differ beyond six digits get two names. */
+inline std::string lower_bound_token(double x)
+{
+    if(std::isnan(x))
+        return "nan";
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.6g", x);
+    if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+        throw ckc::ValueError("lower_bound token: buffer overflow");
+    if(strtod(buf, nullptr) != x)
+    {
+        n = snprintf(buf, sizeof(buf), "%.17g", x);
+        if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+            throw ckc::ValueError("lower_bound token: buffer overflow");
+    }
+    return std::string(buf, static_cast<size_t>(n));
 }
 
 /* py: class _Tile */
@@ -454,7 +476,7 @@ std::string py_GdnDecodeSpec_kernel_name(const rocke_gfx950_gdn_decode_spec_t* s
         {
             if(self->lower_bound != (-5.0))
             {
-                std::string e_9 = std::string("lb") + py::fmt_g(self->lower_bound);
+                std::string e_9 = std::string("lb") + lower_bound_token(self->lower_bound);
                 const auto& seq_10 = std::array<std::string, 1>{e_9};
                 parts.insert(parts.end(), seq_10.begin(), seq_10.end());
             }

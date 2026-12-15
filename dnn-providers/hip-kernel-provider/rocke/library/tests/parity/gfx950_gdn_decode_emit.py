@@ -10,16 +10,18 @@
 #   338..350  the 13 knob_state_saddr* golden cases
 #   351..357  additional valid modes (lower_bound, f16/bf16, wtk=32 dpp, simple, custom name)
 #   358..397  invalid specs exercising every reachable refusal path in is_valid_spec
+#   398..400  valid KDA lower_bound spellings (-1.0 and two bounds that differ beyond
+#             six digits, whose names must stay distinct)
 #
 # Keep indices stable: the native emitter (gfx950_gdn_decode_emit.c) mirrors
-# every index.
+# every index. Append only; a case is invalid iff its id starts with "invalid_".
 from __future__ import annotations
 
 from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode
 
 _ARCH = "gfx950"
 _GOLDEN_COUNT = 351
-_VALID_COUNT = 358
+_INVALID_PREFIX = "invalid_"
 
 # (case_id, spec, arch)
 _CASES = (
@@ -3980,11 +3982,35 @@ _CASES = (
         GdnDecodeSpec(num_warps=4, warp_threads_k=8),
         _ARCH,
     ),
+    # 398: extra_kda_lower_bound_m1
+    (
+        "extra_kda_lower_bound_m1",
+        GdnDecodeSpec(gate_kind="kda", lower_bound=-1.0),
+        _ARCH,
+    ),
+    # 399: extra_kda_lower_bound_m1_7th_digit
+    (
+        "extra_kda_lower_bound_m1_7th_digit",
+        GdnDecodeSpec(gate_kind="kda", lower_bound=-1.0000001),
+        _ARCH,
+    ),
+    # 400: extra_kda_lower_bound_exp_7th_digit
+    (
+        "extra_kda_lower_bound_exp_7th_digit",
+        GdnDecodeSpec(gate_kind="kda", lower_bound=-1.0000001e-05),
+        _ARCH,
+    ),
 )
 
 _CONFIGS = tuple((spec, arch) for _, spec, arch in _CASES)
 _CASE_IDS = tuple(cid for cid, _, _ in _CASES)
-_VALID_CASE_IDS = _CASE_IDS[:_VALID_COUNT]
+_VALID_INDICES = tuple(
+    i for i, cid in enumerate(_CASE_IDS) if not cid.startswith(_INVALID_PREFIX)
+)
+_INVALID_INDICES = tuple(
+    i for i, cid in enumerate(_CASE_IDS) if cid.startswith(_INVALID_PREFIX)
+)
+_VALID_CASE_IDS = tuple(_CASE_IDS[i] for i in _VALID_INDICES)
 
 # Hooked by tr.record when running in-process without lowering.
 run_emit = None

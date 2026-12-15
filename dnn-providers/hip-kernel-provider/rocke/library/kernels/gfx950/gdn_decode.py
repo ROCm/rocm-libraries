@@ -911,8 +911,18 @@ class GdnDecodeSpec:
                     raise ValueError(
                         f"lower_bound must be a real number, got {self.lower_bound!r}"
                     )
-                if float(self.lower_bound) != -5.0:
-                    parts += (f"lb{float(self.lower_bound):g}",)
+                lb = float(self.lower_bound)
+                if lb != -5.0:
+                    # ``:g`` keeps six significant digits, so two bounds that
+                    # differ beyond them would share a name -- the cache key --
+                    # yet emit different gate constants. Keep ``:g`` whenever
+                    # it round-trips (every name recorded so far); otherwise
+                    # spell all 17 digits. The C++ twin applies the same rule
+                    # with ``%.6g`` / ``%.17g``.
+                    token = f"{lb:g}"
+                    if float(token) != lb:
+                        token = f"{lb:.17g}"
+                    parts += (f"lb{token}",)
             else:
                 parts += ("nofg",)
         if self.wave_size != 64:

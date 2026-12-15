@@ -9,6 +9,7 @@
  *   338..350  the 13 knob_state_saddr* golden cases
  *   351..357  additional valid modes
  *   358..397  invalid specs exercising every reachable refusal path
+ *   398..400  valid KDA lower_bound spellings (-1.0 and bounds differing beyond six digits)
  */
 #include <math.h>
 #include <stdio.h>
@@ -1818,6 +1819,12 @@ static int make_case(long idx, gdn_case_t* c)
         CASE(396, s->blocks_per_v_dim = 3;);
         /* 397: invalid_tile_v_mod_wgroup_v */
         CASE(397, s->num_warps = 4; s->warp_threads_k = 8;);
+        /* 398: extra_kda_lower_bound_m1 */
+        CASE(398, s->gate_kind = "kda"; s->lower_bound = -1.0;);
+        /* 399: extra_kda_lower_bound_m1_7th_digit */
+        CASE(399, s->gate_kind = "kda"; s->lower_bound = -1.0000001;);
+        /* 400: extra_kda_lower_bound_exp_7th_digit */
+        CASE(400, s->gate_kind = "kda"; s->lower_bound = -1.0000001e-05;);
     default:
         return -1;
     }
@@ -1831,7 +1838,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..397> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..400> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

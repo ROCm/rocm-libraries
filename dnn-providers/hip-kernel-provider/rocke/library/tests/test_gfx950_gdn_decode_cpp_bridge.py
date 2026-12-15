@@ -29,8 +29,9 @@ from gfx950_gdn_decode_emit import (  # noqa: E402
     _CASES,
     _CONFIGS,
     _GOLDEN_COUNT,
+    _INVALID_INDICES,
     _VALID_CASE_IDS,
-    _VALID_COUNT,
+    _VALID_INDICES,
 )
 from kernels.gfx950.gdn_decode import (  # noqa: E402
     GdnDecodeSpec,
@@ -77,9 +78,6 @@ _INT_FIELDS = (
     "waves_per_eu",
 )
 
-_VALID_INDICES = list(range(_VALID_COUNT))
-_INVALID_INDICES = list(range(_VALID_COUNT, len(_CONFIGS)))
-
 
 class _Str(str):
     pass
@@ -104,7 +102,7 @@ def test_parity_emitter_covers_all_351_golden_cases():
     ), f"golden cases missing from gfx950_gdn_decode_emit: {sorted(missing)}"
 
     # Verify every golden case ID matches its exact GdnDecodeSpec in _CASES.
-    by_id = {cid: spec for cid, spec, _arch in _CASES[:_VALID_COUNT]}
+    by_id = {_CASES[i][0]: _CASES[i][1] for i in _VALID_INDICES}
     for cid, fn in golden_cases.items():
         expected_spec = getattr(fn, "spec", None)
         if expected_spec is None:
@@ -134,8 +132,8 @@ def test_all_valid_configs_binding_and_backend_routing():
 
     # Verify ROCKE_BACKEND=cpp and ROCKE_BACKEND=both routing across representative + golden cases.
     routed_indices = sorted(
-        set(range(0, _VALID_COUNT, 17))
-        | {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, _GOLDEN_COUNT - 1, _VALID_COUNT - 1}
+        set(_VALID_INDICES[::17])
+        | {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, _GOLDEN_COUNT - 1, _VALID_INDICES[-1]}
     )
     for index in routed_indices:
         spec, arch = _CONFIGS[index]
@@ -352,6 +350,51 @@ def test_str_or_bool_lower_bound_refused_alike(backend, bad_lb):
     with pytest.raises(ValueError) as name_exc:
         spec.kernel_name()
     assert str(name_exc.value) == want
+
+
+# lower_bound -> expected kernel_name token. ``:g`` where it round-trips (every
+# name recorded before this rule), all 17 digits where it does not.
+_LOWER_BOUND_TOKENS = {
+    -1.0: "lb-1",
+    -1.0000001: "lb-1.0000001000000001",
+    -1e-07: "lb-1e-07",
+    -1.0000001e-05: "lb-1.0000001e-05",
+    -123456.7: "lb-123456.7",
+    -3.5: "lb-3.5",
+}
+
+
+@pytest.mark.parametrize("lower_bound", list(_LOWER_BOUND_TOKENS))
+def test_lower_bound_name_token_matches_in_both_engines(lower_bound):
+    """The emitted kernel's name is the Python kernel_name, in both engines."""
+    spec = GdnDecodeSpec(gate_kind="kda", lower_bound=lower_bound)
+    name = spec.kernel_name()
+    assert _LOWER_BOUND_TOKENS[lower_bound] in name.split("_")
+    py_ll = lower_kernel_to_llvm(
+        build_gdn_decode(spec), arch="gfx950", backend="python"
+    )
+    cpp_ll = native.gfx950_gdn_decode_lower_llvm(
+        gdn_decode_spec_to_dict(spec), "gfx950"
+    )
+    assert f"@{name}(" in py_ll
+    assert f"@{name}(" in cpp_ll
+
+
+def test_lower_bounds_differing_in_the_seventh_digit_get_different_names():
+    """-1.0 and -1.0000001 share ``:g`` yet emit different gate constants."""
+
+    def names(lb):
+        spec = GdnDecodeSpec(gate_kind="kda", lower_bound=lb)
+        ll = native.gfx950_gdn_decode_lower_llvm(
+            gdn_decode_spec_to_dict(spec), "gfx950"
+        )
+        return spec.kernel_name(), re.search(r"@(rocke_gdn_decode[^(]*)\(", ll).group(1)
+
+    py_a, cpp_a = names(-1.0)
+    py_b, cpp_b = names(-1.0000001)
+    assert py_a != py_b
+    assert cpp_a != cpp_b
+    assert (py_a, py_b) == (cpp_a, cpp_b)
 
 
 _SPEC_FIELDS = tuple(f.name for f in dc.fields(GdnDecodeSpec))
