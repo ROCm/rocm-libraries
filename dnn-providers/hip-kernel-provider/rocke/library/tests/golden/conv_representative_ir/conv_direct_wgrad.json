@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "4c74a4c4ccd59b93956b58d38fe61ffa7b25a70ec3c1a629be552926dfb00b0f",
+  "fingerprint": "8aca878442f123952a6281ce69e67fd78ab1c13925a818c06819cf4c7b6a5e64",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -58,6 +58,14 @@
           "family": "conv_direct_wgrad",
           "kernel_name": "irhash_direct_wgrad_dw_mfma_7x7_unfold3_f7x7p3s1_qt8_rpc14_pf2_un3_tb2048_bf16",
           "sha256": "e26fe7ecc8dfab16d4c6a7248dd0446bc613efb0f1553c15df3f6fba2a71f441",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx950/fold_t36_c32s32u8": {
+          "arch": "gfx950",
+          "bytes": 23096,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_fold_t36_c32s32u8_t36_c32_s32_u8",
+          "sha256": "24dcc533b6074c93b3e0398f125abd661cf8a62e5b176b9dcf94b82c6654dc38",
           "status": "ok"
         },
         "conv_direct_wgrad/gfx950/fold_t9": {
@@ -204,6 +212,14 @@
           "family": "conv_direct_wgrad",
           "kernel_name": "irhash_direct_wgrad_dw_mfma_7x7_unfold3_f7x7p3s1_qt8_rpc14_pf2_un3_tb2048_bf16",
           "sha256": "ab82ef0dd44e6cb49d24857019562a61c0effc223a194881de8f0a2d30ac2f9f",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx950/fold_t36_c32s32u8": {
+          "arch": "gfx950",
+          "bytes": 23103,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_fold_t36_c32s32u8_t36_c32_s32_u8",
+          "sha256": "9c86f6b84a756825a9c4e92fc2233465863cc0ddbe2d120951cbbeb9707b8202",
           "status": "ok"
         },
         "conv_direct_wgrad/gfx950/fold_t9": {
@@ -360,6 +376,14 @@
           "sha256": "f30f1b42a59fc30ba9444b17abd158cfeda562330fc6a3a755e9655dd4b96758",
           "status": "ok"
         },
+        "conv_direct_wgrad/gfx950/fold_t36_c32s32u8": {
+          "arch": "gfx950",
+          "bytes": 23167,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_fold_t36_c32s32u8_t36_c32_s32_u8",
+          "sha256": "2b993d28ffc7f493b96e992271489ebc386600e73302ee11b000c201f13c7bdb",
+          "status": "ok"
+        },
         "conv_direct_wgrad/gfx950/fold_t9": {
           "arch": "gfx950",
           "bytes": 12341,
@@ -507,6 +531,14 @@
           "family": "conv_direct_wgrad",
           "kernel_name": "irhash_direct_wgrad_dw_mfma_7x7_unfold3_f7x7p3s1_qt8_rpc14_pf2_un3_tb2048_bf16",
           "sha256": "3f92520cc9325ea663764c3f3bf5cde54b6971f36d33ab21a98f8c4e5f98e051",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx950/fold_t36_c32s32u8": {
+          "arch": "gfx950",
+          "bytes": 23157,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_fold_t36_c32s32u8_t36_c32_s32_u8",
+          "sha256": "3bbed233e6f720c343d63bfc240eb1bffd6c8beacb6cee16966c27f99588fd53",
           "status": "ok"
         },
         "conv_direct_wgrad/gfx950/fold_t9": {

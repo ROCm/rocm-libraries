@@ -217,11 +217,17 @@ extern "C" {
  *     offsets of every later field.
  * 28: rocke_direct_dgrad_wmma_spec_t gained pingpong, pp_group, row_ring and
  *     tap_ring at its end, which changes its size.
- * 29: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
+ * 29: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
+ *     (after out), which changes its size (24 -> 40 bytes on a 64-bit host)
+ *     and the struct-return of rocke_dw_wgrad_fold_spec_default().
+ * 30: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
+ *     its old tail padding: size unchanged, but an old caller leaves that
+ *     field unset.
+ * 31: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
  *     swizzle_wgm, chiplet_chunk, num_xcds, commit_skew, load_spread, persist,
  *     num_cus and persist_ep (plus split_c and whole_halo) at its end, which
  *     changes its size. */
-#define ROCKE_ABI_VERSION 29
+#define ROCKE_ABI_VERSION 31
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
