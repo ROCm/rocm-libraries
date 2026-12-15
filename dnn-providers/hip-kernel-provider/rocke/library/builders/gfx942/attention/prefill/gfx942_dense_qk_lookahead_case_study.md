@@ -405,17 +405,24 @@ way as the rocKE arms (round to nearest, ties to even). AITER RTNA is AITER's
 default selection, what a caller gets without setting `how_v3_bf16_cvt`; its
 output rounding differs from the rocKE arms'.
 
-### Speedup of the `qk_lookahead` configuration (earlier measurement, with AITER)
+### Speedup of the `qk_lookahead` configuration (earlier pre-squash measurement, with AITER)
 
 In this section, `qk_lookahead` names the seven-knob configuration under
 [How to reach it](#how-to-reach-it), not the `qk_lookahead` knob alone. The
-table below is the earlier three-seed measurement (recorded on pre-squash kernel
-source `6b6c91ee…`, including the AITER RTNA and RTNE arms, which were not
-re-run at this head). That earlier run gave a 1.390× (+39.0%) geomean over the
-`gfx942_dense` default; the three-seed ablation run at this head
-(`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, next subsection) gave 1.360× (+36.0%)
-and splits the headline into separate deltas for `xcd_local` alone, the six
-knobs without the flag, and `qk_lookahead` on top.
+table below is kept as an earlier three-seed measurement on pre-squash kernel
+source `6b6c91ee…` with `--input-scale 0.2`, including the AITER RTNA and RTNE
+arms (which were not re-run at this head). Beside the earlier headline geomean
+of 1.390× (+39.0%) over the `gfx942_dense` default and +18.9% over the nine
+Step-0 winners, the current-head runs (at `--input-scale 1.0`, next two
+subsections) measure 1.360× (+36.0%) over the default and +19.7% over the nine
+reconstructed Step-0 winners. Per-shape ratios differ between the earlier run
+and the current head: short sequences are lower at head (for example `B=1,
+S=1024, Hkv=8`: 1.373× earlier vs 1.269× at head; `B=1, S=1024, Hkv=16`: 1.381×
+vs 1.270×; `B=1, S=2048, Hkv=8`: 1.336× vs 1.244×), while `B=1, S=4096` and
+`S=8192` are slightly higher at head (`B=1, S=4096, Hkv=8`: 1.385× earlier vs
+1.405× at head). The current-head ablation table also splits the 1.360× headline
+into separate deltas for `xcd_local` alone, the six knobs without the flag, and
+`qk_lookahead` on top.
 
 Each cell is the median over three runs of the per-run ratio
 `median(baseline time) / median(candidate time)`, with the min–max of the three
@@ -444,13 +451,12 @@ At these measured configurations only:
 
 - `qk_lookahead` is faster than the gfx942_dense default on all 12 shapes.
 - It is faster than AITER RTNE, the equal-rounding comparison, on all 12 shapes.
-- It is faster than AITER RTNA on all 12 measured shapes, with total `B × S`
-  work as the sensitive axis: the margin narrows from +37.3% / +41.0%
-  (1.373×–1.410×) at `B=1, S=1024` down to a 1.010× (+1.0%) floor at `B=16,
-  S=8192, Hkv=8` (+1.0% to +4.2% across the three `B=16` shapes).
-- Larger `B × S` shapes beyond `B=16, S=8192` (for example `B=16, S=16384` or
-  higher batch counts) were not measured, so advantage over AITER RTNA outside
-  the measured range is not established.
+- In this earlier AITER measurement, it is faster than AITER RTNA on all 12
+  measured shapes, with the smallest margins at the three `B=16` shapes (+1.0%
+  to +4.2%, lowest at `B=16, S=8192, Hkv=8` at 1.010×).
+- Shapes outside this measured set (for example `B=16, S=16384` or higher batch
+  counts) were not measured, so advantage over AITER RTNA outside the measured
+  shapes is not established.
 
 ### Ablation chain: decode, six knobs, flag
 
