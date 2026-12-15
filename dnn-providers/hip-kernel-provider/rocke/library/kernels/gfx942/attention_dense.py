@@ -3211,6 +3211,10 @@ def _build_attention_dense_single_buffer(
 
         # qk_lookahead chunk sizing: estimated VALU issue cycles per unit of work.
         # They only decide how much work goes after each MFMA; the work is the same.
+        # These constants (C_*, below, and HEAD_PRE in tile_lookahead) are a one-time
+        # snapshot hand-read from the llvm23-compiled gfx942 qk_lookahead ISA. No
+        # script regenerates them: after a compiler or body change, re-read them from
+        # the disassembly of the compiled HSACO (llvm-objdump -d).
         C_MX, C_MSK, C_ALPHA, C_RS = 2, 4, 28, 4  # max, mask, alpha, O rescale (each)
         # Per P element: subtract, exp, row-sum add, bf16 round; per P pack half: the
         # bf16 pair word (the units add_pack_units adds).
