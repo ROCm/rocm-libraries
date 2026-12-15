@@ -253,17 +253,36 @@ TEST(TestIngestorWinnerCache, HashedRecordFunctionsAgreeWithTheLinearScansOnRand
         }
 
         const auto served = orderIfFullyCovered(record, view);
-        const bool everyCandidateOrdered = std::all_of(
-            kernels.begin(), kernels.end(), [&expected](const KernelDefinition& kernel) {
-                return std::any_of(
-                    expected.begin(), expected.end(), [&kernel](const KernelDefinition& placed) {
-                        return placed.kernelId == kernel.kernelId && placed.packId == kernel.packId
-                               && placed.dispatchId == kernel.dispatchId;
-                    });
-            });
-        const bool expectServed = referenceRecordCovers(record, kernels)
-                                  && expected.size() == kernels.size() && everyCandidateOrdered;
+        // Each candidate's priority is its index, so the ordering is a permutation of the
+        // candidates exactly when every index appears once among the placed priorities.
+        bool isPermutation = expected.size() == kernels.size();
+        std::vector<bool> placed(kernels.size(), false);
+        for(const auto& kernel : expected)
+        {
+            const auto index = static_cast<size_t>(kernel.priority);
+            if(!isPermutation || placed[index])
+            {
+                isPermutation = false;
+                break;
+            }
+            placed[index] = true;
+        }
+        const bool expectServed = referenceRecordCovers(record, kernels) && isPermutation;
         ASSERT_EQ(served.has_value(), expectServed) << "trial " << trial;
+        if(served.has_value())
+        {
+            ASSERT_EQ(served->size(), expected.size()) << "trial " << trial;
+            for(size_t index = 0; index < expected.size(); ++index)
+            {
+                ASSERT_EQ((*served)[index]->priority, expected[index].priority)
+                    << "trial " << trial;
+                ASSERT_EQ((*served)[index]->kernelId, expected[index].kernelId)
+                    << "trial " << trial;
+                ASSERT_EQ((*served)[index]->packId, expected[index].packId) << "trial " << trial;
+                ASSERT_EQ((*served)[index]->dispatchId, expected[index].dispatchId)
+                    << "trial " << trial;
+            }
+        }
     }
 }
 
@@ -280,6 +299,19 @@ TEST(TestIngestorWinnerCache, OrderByRecordResolvesARepeatedTripleToItsFirstCand
     ASSERT_EQ(ordered.size(), 2U) << "a repeated record entry repeats its kernel";
     EXPECT_EQ(ordered[0]->priority, 1);
     EXPECT_EQ(ordered[1]->priority, 1);
+}
+
+// No record can order two candidates that share a triple: each entry resolves to the
+// first of them, so the second is never placed.
+TEST(TestIngestorWinnerCache, CandidatesSharingATripleAreNotServed)
+{
+    auto first = definitionFor(0x01);
+    first.priority = 1;
+    auto repeat = definitionFor(0x01);
+    repeat.priority = 2;
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &repeat}).has_value());
 }
 
 TEST(TestIngestorWinnerCache, RepeatedEntryDoesNotMakeUpForADroppedStaleCandidate)
@@ -312,6 +344,24 @@ TEST(TestIngestorWinnerCache,
     const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
 
     EXPECT_FALSE(orderIfFullyCovered(record, {&first, &second}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, ARepeatBesideAnEntryForEveryCandidateIsNotServed)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02);
+    const WinnerRecord record{entryFor(a, 1.0), entryFor(a, 2.0), entryFor(b, 3.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, ARecordShorterThanTheCandidatesIsNotServed)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02);
+    const WinnerRecord record{entryFor(a, 1.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
 }
 
 TEST(TestIngestorWinnerCache, CandidatesSharingAKernelIdAreServedWhenTheRecordOrdersEach)
