@@ -604,11 +604,6 @@ inline const std::vector<KernelArgument>& prepSignature()
     return s_signature;
 }
 
-/// The largest input transpose (elements) a ConvNchwPrep launch carries: a larger one runs
-/// as its own launch, where it is faster than as a task (the launch it saves is a few
-/// microseconds, small against its own time).
-constexpr int64_t PREP_MAX_TRANSPOSE_ELEMENTS = int64_t{4} << 20;
-
 /// The preparation of a convolution as one ConvNchwPrep launch: its tasks, with every
 /// pointer filled in at launch (launchPrep).
 struct PrepPlan
@@ -649,9 +644,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
     for(size_t i = 0; i < staging.operands.size() && i < variants.size(); ++i)
     {
         const auto& operand = staging.operands[i];
-        if(!operand.input
-           || operand.transpose.batch * operand.transpose.rows * operand.transpose.cols
-                  > PREP_MAX_TRANSPOSE_ELEMENTS)
+        if(!operand.input)
         {
             continue;
         }
@@ -758,38 +751,14 @@ inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoa
 }
 
 /// Launches @p prepared on @p stream: the staged inputs from @p tensors into their copies
-/// in @p workspace, the zero fill at @p zero and the table at @p table; first, each staged
-/// input of @p transposes the plan left out (past PREP_MAX_TRANSPOSE_ELEMENTS) on its own.
+/// in @p workspace, the zero fill at @p zero and the table at @p table.
 inline void launchPrep(const PreparedPrep& prepared,
-                       const std::vector<PreparedTranspose>& transposes,
                        hipStream_t stream,
                        const std::array<void*, 3>& tensors,
                        void* workspace,
                        void* zero,
                        void* table)
 {
-    for(const auto& prepared_transpose : transposes)
-    {
-        const auto& code = prepared_transpose.code;
-        const auto& operand = prepared_transpose.operand;
-        const auto& values = prepared_transpose.values;
-        const bool merged = std::any_of(
-            prepared.plan.transposes.begin(),
-            prepared.plan.transposes.end(),
-            [&](const StagedOperand& task) { return task.operand == operand.operand; });
-        if(!operand.input || merged)
-        {
-            continue;
-        }
-        void* src = tensors[operand.operand];
-        void* dst = static_cast<char*>(workspace) + operand.offset;
-        std::array<void*, 5> params{static_cast<void*>(&src),
-                                    static_cast<void*>(&dst),
-                                    const_cast<int32_t*>(&values[0]),
-                                    const_cast<int32_t*>(&values[1]),
-                                    const_cast<int32_t*>(&values[2])};
-        code.kernelForStream(stream).launchWithParams(stream, params.data());
-    }
     auto args = prepared.plan.args;
     for(size_t i = 0; i < prepared.plan.transposes.size(); ++i)
     {

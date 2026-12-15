@@ -1056,8 +1056,7 @@ public:
             {
                 zero = wgradPrepared.zeroDw() ? operands[2] : region(wgrad::Buffer::WS).first;
             }
-            conv_nchw::launchPrep(
-                *merged, wgradPrepared.transposes(), stream, tensors, workspace, zero, nullptr);
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, zero, nullptr);
         }
         else
         {

@@ -1885,8 +1885,7 @@ public:
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         if(const auto& merged = convPrepared.prep())
         {
-            conv_nchw::launchPrep(
-                *merged, convPrepared.transposes(), stream, tensors, workspace, nullptr, nullptr);
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, nullptr, nullptr);
         }
         else
         {

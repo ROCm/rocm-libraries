@@ -1670,7 +1670,6 @@ public:
         if(merged)
         {
             conv_nchw::launchPrep(*merged,
-                                  dgradPrepared.transposes(),
                                   stream,
                                   tensors,
                                   workspace,
