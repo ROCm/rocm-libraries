@@ -3297,7 +3297,13 @@ static double tile_latency_impl(const problem_t&      problem,
                                static_cast<double>(config.mt.n) * context.b_bytes) *
                               static_cast<double>(MT_K) /
                               static_cast<double>(heuristic_defaults_t::LDS_XFER_BYTES);
-    if (tile_write > kstep_mfma && wgs_per_cu <= 1.0)
+    // A W4A16 workgroup spreads its waves over the SIMDs of a WGP, whose LDS it shares, so the
+    // workgroup that fills the gaps is any other one on the WGP.  gfx1151 K-sweep (mask 2): with the
+    // charge at one workgroup per CU (two per WGP), single-buffer kernels ran 0.97x of the model per
+    // K-iteration and the double-buffered ones 1.05x; without it, 1.06x and 1.05x.
+    const double fill_wgs = w4 ? wgs_per_cu * static_cast<double>(hardware_t::OCCUPANCY_SIMDS) / simds_per_cu
+                               : wgs_per_cu;
+    if (tile_write > kstep_mfma && fill_wgs <= 1.0)
       L_single_lds_buffer = (tile_write + 2.0 * heuristic_defaults_t::L_BARRIER) *
                             static_cast<double>(num_main_iters + num_ngll_iters);
   }

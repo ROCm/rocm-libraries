@@ -2754,6 +2754,26 @@ TEST_CASE("GEMM: one LDS buffer exposes the next tile's writes once they outlast
   }
 }
 
+TEST_CASE("GEMM: W4A16 single LDS buffer writes are filled by another workgroup on the WGP",
+          "[gemm][lds][w4a16][gfx1151]") {
+  // Measured (gfx1151, mask 2, K sweep at 16384x3072): single-buffer kernels at two workgroups per
+  // WGP ran as fast per K-iteration, relative to the model, as the double-buffered ones.
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 786432, 2 << 20, 2'100'000);
+  auto latency = [&](int occupancy, bool one_buffer) {
+    auto p    = make_problem(16384, 3072, 5376);
+    p.a_dtype = origami::data_type_t::Int4;
+    auto c    = make_config(96, 256, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    c.tensile().one_lds_buffer = one_buffer;
+    c.tensile().wave_group_n   = 4;  // the library's 2x4 waves
+    return origami::gemm::compute_total_latency(p, gfx1151, c);
+  };
+  // Two per WGP (one per CU): no charge.
+  CHECK(latency(2, true) == latency(2, false));
+  // Alone on its WGP: charged.
+  CHECK(latency(1, true) > latency(1, false));
+}
+
 TEST_CASE("GEMM: SourceSwap changes only epilogue store traffic", "[gemm][sourceswap]") {
   for (int gpu_arch : test_architectures) {
     auto hw             = make_hardware(gpu_arch);
