@@ -104,6 +104,7 @@ from dataclasses import dataclass, fields, replace
 from functools import partial
 from typing import Dict, Iterator, Literal, Optional, Tuple, get_args
 
+from kernels.common._family_lowering import lower_spec_family
 from rocke.helpers.activations import LN2, LOG2E, SOFTPLUS_THRESHOLD
 from rocke.core.ir import (
     F32,
@@ -2571,30 +2572,12 @@ def lower_gdn_decode(
     want_ir: bool = False,
 ):
     """Lower a :class:`GdnDecodeSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
-    from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
-
-    def py_fn(wi: bool) -> Tuple[str, str]:
-        k = build_gdn_decode(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
-
-    def eng():
-        return import_engine("rocke_library_engine")
-
-    sd = gdn_decode_spec_to_dict(spec)
-    return lower_family(
+    return lower_spec_family(
+        spec,
         family="gfx950_gdn_decode",
+        builder=build_gdn_decode,
+        spec_to_dict=gdn_decode_spec_to_dict,
         arch=arch,
         backend=backend,
         want_ir=want_ir,
-        py_fn=py_fn,
-        cpp_ll_fn=lambda: eng().gfx950_gdn_decode_lower_llvm(sd, arch=arch),
-        cpp_ir_fn=lambda: eng().gfx950_gdn_decode_serialize_ir(sd, arch=arch),
-        spec_name=name_of(spec),
     )

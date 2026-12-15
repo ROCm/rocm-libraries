@@ -11,6 +11,7 @@ import pytest
 from rocke.tests.comgr import compile_kernel_or_skip
 
 from kernels.gfx942 import kda_chunkwise
+from kernels.common._family_lowering import lower_spec_family
 from kernels.gfx942.kda_chunkwise import (
     LDS_LIMIT,
     KdaChunkFusedSpec,
@@ -269,7 +270,7 @@ def test_grids_scale_with_batch_heads_and_chunks():
 @pytest.mark.parametrize(
     "fn",
     [
-        kda_chunkwise._lower_kda_chunk_variant,
+        lower_spec_family,
         kda_chunkwise.lower_kda_chunk_prep,
         kda_chunkwise.lower_kda_chunk_fused,
         kda_chunkwise.lower_kda_chunk_scan,
