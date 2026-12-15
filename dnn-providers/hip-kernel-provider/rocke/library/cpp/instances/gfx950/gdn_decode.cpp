@@ -1,6 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// first draft from library/kernels/gfx950/gdn_decode.py:7aef4188567a by tr/translate.py; hand-maintained from here.
+// first draft from library/kernels/gfx950/gdn_decode.py:7aef4188567a; hand-maintained from here.
 
 #include "rocke/instance_gfx950_gdn_decode.h"
 
@@ -4436,11 +4436,11 @@ rocke_kernel_def_t* rocke_build_gfx950_gdn_decode_new(rocke_ir_builder_t* b,
     });
 }
 
-bool rocke_gfx950_gdn_decode_gdn_decode_grid(int batch,
-                                             const rocke_gfx950_gdn_decode_spec_t* spec,
-                                             int* out,
-                                             char* reason,
-                                             size_t reason_cap)
+bool rocke_gfx950_gdn_decode_grid(int batch,
+                                  const rocke_gfx950_gdn_decode_spec_t* spec,
+                                  int* out,
+                                  char* reason,
+                                  size_t reason_cap)
 {
     return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)

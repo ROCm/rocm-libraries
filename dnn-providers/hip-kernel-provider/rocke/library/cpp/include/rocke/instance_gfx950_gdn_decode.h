@@ -1,11 +1,11 @@
 /* Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
  * SPDX-License-Identifier: MIT
  *
- * rocke/instance_gfx950_gdn_decode.h -- first draft by tr/abi.py from
- * library/kernels/gfx950/gdn_decode.py (sha256 7aef4188567a);
- * hand-maintained from here.
+ * rocke/instance_gfx950_gdn_decode.h -- C ABI of the gfx950 GDN & KDA decode
+ * instance, ported from library/kernels/gfx950/gdn_decode.py (sha256
+ * 7aef4188567a); hand-maintained from here.
  *
- * Rules: designs/generated_abi.md of the translator. Lists a function
+ * Ownership: lists a function
  * returns are owned by the caller (free with free(); a list of strings:
  * free each string, then the list); errors of entries
  * that take the builder are recorded on it (false / NULL / -1), the
@@ -126,11 +126,11 @@ rocke_kernel_def_t* rocke_build_gfx950_gdn_decode_new(rocke_ir_builder_t* b,
                                                       const char* arch);
 
 /* py: gdn_decode_grid. One workgroup per (sequence, value head, v-sub-block). */
-bool rocke_gfx950_gdn_decode_gdn_decode_grid(int batch,
-                                             const rocke_gfx950_gdn_decode_spec_t* spec,
-                                             int* out,
-                                             char* reason,
-                                             size_t reason_cap);
+bool rocke_gfx950_gdn_decode_grid(int batch,
+                                  const rocke_gfx950_gdn_decode_spec_t* spec,
+                                  int* out,
+                                  char* reason,
+                                  size_t reason_cap);
 
 /* py: fuse_conv_heads_error. Why ``fuse_conv`` cannot run with these head counts, or ``None``. */
 const char* rocke_gfx950_gdn_decode_fuse_conv_heads_error(int num_k_heads, int num_v_heads);

@@ -96,9 +96,9 @@ bool test_null_and_nothrow_boundaries()
     ok &= check(rocke_gfx950_gdn_decode_spec_out_gate_activation(nullptr, buf, sizeof(buf))
                     != ROCKE_OK,
                 "out_gate_activation null spec");
-    ok &= check(!rocke_gfx950_gdn_decode_gdn_decode_grid(4, nullptr, grid, reason, sizeof(reason)),
+    ok &= check(!rocke_gfx950_gdn_decode_grid(4, nullptr, grid, reason, sizeof(reason)),
                 "grid null spec");
-    ok &= check(!rocke_gfx950_gdn_decode_gdn_decode_grid(4, &spec, nullptr, reason, sizeof(reason)),
+    ok &= check(!rocke_gfx950_gdn_decode_grid(4, &spec, nullptr, reason, sizeof(reason)),
                 "grid null out");
 
     // NULL string fields inside spec
@@ -191,16 +191,14 @@ bool test_overflow_and_divzero_guards()
                 "conv_dim overflow returns -1");
 
     // Grid overflow (int32 narrowing and int64 overflow)
-    ok &= check(
-        !rocke_gfx950_gdn_decode_gdn_decode_grid(INT_MAX, &spec, grid, reason, sizeof(reason)),
-        "grid int32 overflow rejected");
+    ok &= check(!rocke_gfx950_gdn_decode_grid(INT_MAX, &spec, grid, reason, sizeof(reason)),
+                "grid int32 overflow rejected");
 
     auto huge_vh = spec;
     huge_vh.num_v_heads = INT_MAX;
     huge_vh.blocks_per_v_dim = INT_MAX;
-    ok &= check(
-        !rocke_gfx950_gdn_decode_gdn_decode_grid(INT_MAX, &huge_vh, grid, reason, sizeof(reason)),
-        "grid int64 overflow rejected");
+    ok &= check(!rocke_gfx950_gdn_decode_grid(INT_MAX, &huge_vh, grid, reason, sizeof(reason)),
+                "grid int64 overflow rejected");
 
     // NaN / -inf / 0.0 lower_bound on KDA fused gate
     for(double bad_lb : {0.0, 1.5, -static_cast<double>(INFINITY), static_cast<double>(NAN)})
@@ -244,7 +242,7 @@ bool test_oversized_kernel_name_and_valid_smoke()
                 "default spec valid");
 
     int grid[3] = {0, 0, 0};
-    ok &= check(rocke_gfx950_gdn_decode_gdn_decode_grid(4, &dflt, grid, reason, sizeof(reason)),
+    ok &= check(rocke_gfx950_gdn_decode_grid(4, &dflt, grid, reason, sizeof(reason)),
                 "default grid valid");
     ok &= check(grid[0] == 4 * 32 * 8 && grid[1] == 1 && grid[2] == 1, "default grid values");
 
