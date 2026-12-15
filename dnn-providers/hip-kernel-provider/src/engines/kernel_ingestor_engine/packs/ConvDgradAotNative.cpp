@@ -307,25 +307,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 /// The instance @p kernel describes, when it is a kpack kernel whose metadata is a
 /// complete instance of one family of @p target's engine (dgrad::parseAotInstance).
@@ -385,48 +367,7 @@ struct TableUploadKey
 /// is built, which precedes any match and any dispatch; the MFMA matcher and the dispatch
 /// look their helpers up here, since no native hook sees the catalog. A key holding two
 /// different kernels is ambiguous and serves nothing.
-template <typename Key>
-class HelperRegistry
-{
-public:
-    void add(Key key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const Key& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<KernelDefinition>> _helpers;
-};
+using conv_aot::HelperRegistry;
 
 HelperRegistry<HelperKey>& helperRegistry()
 {
@@ -651,23 +592,7 @@ void requireBindings(const Engine& engine, const BoundTokens& bound, const Bindi
     }
 }
 
-/// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
-template <size_t Count>
-std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
-                                          const std::array<std::string_view, Count>& names)
-{
-    std::vector<ArgumentSpec> arguments;
-    arguments.reserve(leading.size() + names.size());
-    for(size_t i = 0; i < leading.size(); ++i)
-    {
-        arguments.push_back({leading[i], i < 3});
-    }
-    for(const auto name : names)
-    {
-        arguments.push_back({name, false});
-    }
-    return arguments;
-}
+using conv_aot::directArguments;
 
 /// The signature of a step's ABI: the 44-argument dgrad implicit-GEMM block (sub_gemm_buf
 /// a device pointer, num_sub_gemms last), the 20-argument direct dgrad block, the forward
@@ -715,14 +640,7 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
                               const KernelDefinition& kernel,
                               const dgrad::Step& step)
 {
-    auto code = buildIngestorKernelCode(loader, context, kernel, stepSignature(step.abi));
-    code.setBlockSize(static_cast<unsigned int>(step.block), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(step.grid[0]),
-                     static_cast<unsigned int>(step.grid[1]),
-                     static_cast<unsigned int>(step.grid[2]));
-    // Every kernel of this pack uses statically allocated LDS only.
-    code.setSharedMemBytes(0);
-    return code;
+    return conv_aot::loadStepKernel(loader, context, kernel, step, stepSignature(step.abi));
 }
 
 /// One step of a prepared plan: its loaded kernel and the step it runs.

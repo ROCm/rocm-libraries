@@ -268,25 +268,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(PROBLEM_TOKEN), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 std::optional<wgrad::AotInstance> aotInstance(const KernelDefinition& kernel)
 {
@@ -315,55 +297,11 @@ struct HelperKey
     }
 };
 
-/// Every helper kernel the engine has loaded, filed by HelperKey -- mirrors
-/// ConvDgradAotNative.cpp's HelperRegistry exactly (see its own comment: the kernel prepare
-/// hook files each helper when the engine's shared state is built, which precedes any match
-/// and any dispatch).
-class HelperRegistry
+/// Every helper kernel the engine has loaded, filed by HelperKey (conv_aot::HelperRegistry,
+/// the dgrad pack's own).
+conv_aot::HelperRegistry<HelperKey>& helperRegistry()
 {
-public:
-    void add(HelperKey key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const HelperKey& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<HelperKey, std::vector<KernelDefinition>> _helpers;
-};
-
-HelperRegistry& helperRegistry()
-{
-    static HelperRegistry s_registry;
+    static conv_aot::HelperRegistry<HelperKey> s_registry;
     return s_registry;
 }
 
@@ -520,23 +458,7 @@ void requireBindings(const BoundTokens& bound, const Binding& binding)
     }
 }
 
-/// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
-template <size_t Count>
-std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
-                                          const std::array<std::string_view, Count>& names)
-{
-    std::vector<ArgumentSpec> arguments;
-    arguments.reserve(leading.size() + names.size());
-    for(size_t i = 0; i < leading.size(); ++i)
-    {
-        arguments.push_back({leading[i], i < 3});
-    }
-    for(const auto name : names)
-    {
-        arguments.push_back({name, false});
-    }
-    return arguments;
-}
+using conv_aot::directArguments;
 
 const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
 {
@@ -605,13 +527,7 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
                               const KernelDefinition& kernel,
                               const wgrad::Step& step)
 {
-    auto code = buildIngestorKernelCode(loader, context, kernel, stepSignature(step.abi));
-    code.setBlockSize(static_cast<unsigned int>(step.block), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(step.grid[0]),
-                     static_cast<unsigned int>(step.grid[1]),
-                     static_cast<unsigned int>(step.grid[2]));
-    code.setSharedMemBytes(0);
-    return code;
+    return conv_aot::loadStepKernel(loader, context, kernel, step, stepSignature(step.abi));
 }
 
 struct PreparedStep

@@ -3,11 +3,18 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
@@ -18,10 +25,14 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
+#include "compilation/KpackKernelLoader.hpp"
+#include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+
 /// @file ConvAotNativeCommon.hpp
 /// Host helpers the conv AOT engines' native packs (ConvFwdAotNative.cpp,
 /// ConvDgradAotNative.cpp, ConvWgradAotNative.cpp) share verbatim: tensor lookup, the dtype
-/// spelling, a kernel's kpack archive path, the kernarg signature and HIP error checking.
+/// spelling, a kernel's kpack archive path, the kernarg signature, HIP error checking, the
+/// metadata view parseAotInstance reads, the helper registry and a plan step's kernel load.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
 
@@ -81,6 +92,113 @@ inline std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>
         offset += size;
     }
     return signature;
+}
+
+/// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
+template <size_t Count>
+std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
+                                          const std::array<std::string_view, Count>& names)
+{
+    std::vector<ArgumentSpec> arguments;
+    arguments.reserve(leading.size() + names.size());
+    for(size_t i = 0; i < leading.size(); ++i)
+    {
+        arguments.push_back({leading[i], i < 3});
+    }
+    for(const auto name : names)
+    {
+        arguments.push_back({name, false});
+    }
+    return arguments;
+}
+
+/// A kernel's metadata as the packs' parseAotInstance reads it.
+struct KernelMetadata
+{
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel;
+
+    std::optional<int64_t> intField(std::string_view field) const
+    {
+        const auto it = kernel.metadata.find(std::string(field));
+        const auto* value
+            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
+        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
+    }
+
+    const std::string* stringField(std::string_view field) const
+    {
+        const auto it = kernel.metadata.find(std::string(field));
+        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
+    }
+};
+
+/// Every helper kernel an engine has loaded, filed by @p Key (the pack, archive, dtype and
+/// identity fields that pin it down). The kernel prepare hook files each one when the
+/// engine's shared state is built, which precedes any match and any dispatch; the matcher
+/// and the dispatch look their helpers up here, since no native hook sees the catalog. A
+/// key holding two different kernels is ambiguous and serves nothing.
+template <typename Key>
+class HelperRegistry
+{
+public:
+    void add(Key key, const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        auto& entries = _helpers[std::move(key)];
+        for(auto& entry : entries)
+        {
+            if(entry.kernelId == kernel.kernelId)
+            {
+                entry = stripped(kernel);
+                return;
+            }
+        }
+        entries.push_back(stripped(kernel));
+    }
+
+    std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> find(const Key& key) const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto it = _helpers.find(key);
+        if(it == _helpers.end() || it->second.size() != 1)
+        {
+            return std::nullopt;
+        }
+        return it->second.front();
+    }
+
+private:
+    static hipdnn_plugin_sdk::ingestor::KernelDefinition
+        stripped(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+    {
+        auto copy = kernel;
+        copy.prepared = nullptr;
+        copy.preparedBy = nullptr;
+        return copy;
+    }
+
+    mutable std::mutex _mutex;
+    std::map<Key, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition>> _helpers;
+};
+
+/// The loaded code of one plan step: @p kernel verified against @p signature, launched at
+/// the step's block (x only) and grid. Every kernel of the conv AOT packs uses statically
+/// allocated LDS only.
+template <typename Step>
+IngestorKernelCode
+    loadStepKernel(const compilation::KpackKernelLoader& loader,
+                   const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                   const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                   const Step& step,
+                   const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& signature)
+{
+    auto code = buildIngestorKernelCode(loader, context, kernel, signature);
+    code.setBlockSize(static_cast<unsigned int>(step.block), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(step.grid[0]),
+                     static_cast<unsigned int>(step.grid[1]),
+                     static_cast<unsigned int>(step.grid[2]));
+    code.setSharedMemBytes(0);
+    return code;
 }
 
 /// Throws an internal-error plugin exception naming @p engine (e.g. "wgrad AOT") and @p what
