@@ -150,6 +150,41 @@ def test_lsu_solution_resolves_interleave(derive, name):
     assert bool(sol["LDSSegInterleaveOffsets"].get("pairedBuffers")) is name.endswith("_paired")
 
 
+@pytest.mark.parametrize("name", ["1x2_lsu2", "1x1_lsu4"])
+def test_lsu_waves_reach_stinkytofu(derive, assembler, monkeypatch, name):
+    # sol["NumWaves"] is NumThreads // WavefrontSize and counts the LSU slices whatever the
+    # KernelWriter sends. StinkyTofu derives its own wave count from the module options as
+    # WaveGroup0 * WaveGroup1 * LocalSplitU, so that is what has to reach it: with
+    # MIWaveGroup [1,1] and LSU=4 the wave group alone reads as one wave.
+    import rocisa
+    from codegen_harness import emit_one_kernel
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    sol, out = _derive_lsu(derive, 1, name)
+    assert sol["Valid"] and sol["NumWaves"] == 4, out
+
+    sent = []
+    convert = rocisa.toStinkyTofuModule
+
+    def record(*args, **kwargs):
+        sent.append(dict(kwargs["options"]))
+        return convert(*args, **kwargs)
+    monkeypatch.setattr(rocisa, "toStinkyTofuModule", record)
+
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    writer = KernelWriterAssembly(assembler, DebugConfig())
+    emitted, _, error = emit_one_kernel(writer, kernel, canonical=False)
+    assert error == 0, emitted
+
+    assert len(sent) == 1
+    options = sent[0]
+    assert options["LocalSplitU"] == sol["LocalSplitU"]
+    waves = options["WaveGroup0"] * options["WaveGroup1"] * max(1, options["LocalSplitU"])
+    assert waves == sol["NumWaves"] == 4
+
+
 @pytest.mark.parametrize("mi,lsu", [([16, 16, 32, 1, 1, 4, 4, 2, 2], 2),
                                     ([16, 16, 32, 1, 1, 4, 4, 2, 1], 4)])
 def test_lsu_forced_on_eight_waves_rejects(derive, mi, lsu):

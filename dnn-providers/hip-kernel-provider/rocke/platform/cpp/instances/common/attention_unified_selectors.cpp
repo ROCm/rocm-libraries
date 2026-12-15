@@ -16,90 +16,38 @@
 
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
+#include <string>
+#include <vector>
+
 #include "rocke/arch_target.h" /* rocke_arch_target_from_gfx, lds_capacity_bytes */
+#include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
 #include "rocke/helper_rocke.helpers.transforms.h"
+#include "rocke/instance_gfx950_attention_tiled_2d.h" /* gfx950 lever rules */
 #include "rocke/ir.h"
 
 /* ------------------------------------------------------- arch resolution */
 
-/* Python: _resolve_attention_arch() -- query the running device arch, memoized
- * process-wide, falling back to "gfx950" when the device arch is unavailable
- * (CPU-only / cross-compile harnesses, which is exactly this static-port
- * context).
+/* Selection-path arch test. ``arch`` is already canonical (Python compares the
+ * raw argument); NULL matches no arch, as None does in Python. */
+static bool arch_is(const char* arch, const char* want)
+{
+    return arch != NULL && strcmp(arch, want) == 0;
+}
+
+/* ------------------------------------------------- development knobs
  *
- * TODO(port): wire a real runtime.hip_module.get_device_arch() query when the
- * C runtime surface exposes one. The Python runtime now offers get_device_arch,
- * get_device_name, and get_device_count as HIP-backed queries; mirror them under
- * matching names when this port lands. Until then this faithfully reproduces the
- * documented fallback (the only arch the tiled MFMA path supports by default)
- * and lets a host override the resolution via the setter below. */
-static const char* g_resolved_attention_arch = NULL;
-
-void rocke_unified_attn_set_resolved_arch(const char* arch)
-{
-    g_resolved_attention_arch = arch;
-}
-
-static const char* rocke_unified_attn_resolve_arch(void)
-{
-    return (g_resolved_attention_arch != NULL) ? g_resolved_attention_arch : "gfx950";
-}
-
-static bool arch_is(const char* want)
-{
-    return strcmp(rocke_unified_attn_resolve_arch(), want) == 0;
-}
-
-/* ----------------------------------------------------- env off-switch gate */
-
-/* Mirror Python's ``os.environ.get(name, "").strip().lower() in
- * ("0","false","no","off")`` for a boolean feature kill-switch. Returns true
- * when the env var is set to a recognized OFF keyword (feature force-disabled),
- * false otherwise (unset, empty, or any other value -> feature stays enabled).
- *
- * Strips leading/trailing ASCII whitespace and case-folds before comparison so
- * values like ``"0 "`` / ``" off"`` behave identically to the Python gate. */
-static bool rocke_env_forces_off(const char* name)
-{
-    const char* env = getenv(name);
-    if(env == NULL)
-    {
-        return false;
-    }
-    /* skip leading whitespace (Python str.strip default set) */
-    while(*env == ' ' || *env == '\t' || *env == '\n' || *env == '\r' || *env == '\v'
-          || *env == '\f')
-    {
-        ++env;
-    }
-    /* copy + case-fold up to the first trailing-whitespace / capacity bound */
-    char buf[16];
-    size_t n = 0;
-    for(; env[n] != '\0' && n + 1 < sizeof(buf); ++n)
-    {
-        char c = env[n];
-        buf[n] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
-    }
-    buf[n] = '\0';
-    /* trim trailing whitespace */
-    while(n > 0
-          && (buf[n - 1] == ' ' || buf[n - 1] == '\t' || buf[n - 1] == '\n' || buf[n - 1] == '\r'
-              || buf[n - 1] == '\v' || buf[n - 1] == '\f'))
-    {
-        buf[--n] = '\0';
-    }
-    return strcmp(buf, "0") == 0 || strcmp(buf, "false") == 0 || strcmp(buf, "no") == 0
-           || strcmp(buf, "off") == 0;
-}
+ * The Python selectors also read HIPDNN_GFX9* environment variables, build-time
+ * development knobs of the (not installed) library tree. This engine reads no
+ * process environment: every selector here takes the choice Python makes when
+ * its knob is unset, so a spec depends on the problem alone. */
 
 /* ----------------------------------------------------- num_queries_per_kv */
 
 int rocke_unified_attn_num_queries_per_kv(rocke_ir_builder_t* b,
-                                          const rocke_unified_attn_problem_t* p)
+                                          const rocke_unified_attention_problem_t* p)
 {
     if(p->num_kv_heads == 0 || (p->num_query_heads % p->num_kv_heads) != 0)
     {
@@ -118,7 +66,7 @@ int rocke_unified_attn_num_queries_per_kv(rocke_ir_builder_t* b,
 /* Internal convenience: same value without a builder (the selectors call the
  * property freely; the divisibility precondition is guaranteed for any problem
  * that reached the spec stage). */
-static int nqpk(const rocke_unified_attn_problem_t* p)
+static int nqpk(const rocke_unified_attention_problem_t* p)
 {
     if(p->num_kv_heads == 0)
     {
@@ -127,16 +75,24 @@ static int nqpk(const rocke_unified_attn_problem_t* p)
     return p->num_query_heads / p->num_kv_heads;
 }
 
+/* Python: _has_score_bias(problem). Fast paths that skip per-score bias
+ * handling exclude ALiBi, QQ bias and additive bias alike. */
+static bool has_score_bias(const rocke_unified_attention_problem_t* p)
+{
+    return p->use_alibi || p->use_qq_bias || p->use_additive_bias;
+}
+
 /* ----------------------------------------------------- gate predicates */
 /* These mirror the Python private predicates (_enable_*). They are static so
  * the selectors stay byte-faithful; not part of the public ABI. */
 
-static int select_2d_tile_size(const rocke_unified_attn_problem_t* p); /* fwd */
+static int select_2d_tile_size(const rocke_unified_attention_problem_t* p,
+                               const char* arch); /* fwd */
 
 /* Python: _enable_combo_2d(problem). */
-static bool enable_combo_2d(const rocke_unified_attn_problem_t* p)
+static bool enable_combo_2d(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    if(!arch_is("gfx950"))
+    if(!arch_is(arch, "gfx950"))
     {
         return false;
     }
@@ -176,9 +132,9 @@ static bool enable_combo_2d(const rocke_unified_attn_problem_t* p)
  * the full combo is 1.5-2.7x faster than the legacy 16x16x32 path for this cohort
  * and correctness-equal; the old gate's num_seqs>=2 restriction was stale (it was
  * measured on the bare transposed path, not the full combo). */
-static bool enable_single_batch_combo(const rocke_unified_attn_problem_t* p)
+static bool enable_single_batch_combo(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    if(!arch_is("gfx950"))
+    if(!arch_is(arch, "gfx950"))
     {
         return false;
     }
@@ -223,44 +179,30 @@ static bool enable_single_batch_combo(const rocke_unified_attn_problem_t* p)
  * kernel drops from 1 -> 2 WG/CU (the d128 combo is purely LDS-bound; halving
  * the tile takes LDS 48->24 KB and crosses flash on S=2048/S=4096).
  *
- * DEFAULT-ON: enabled by default for the gfx950 single-batch d128 no-FP8
- * combo. This is a production ROUTING change (per-spec golden emit unchanged --
- * T=block_size is an existing tile_size value). ESCAPE HATCH:
- * HIPDNN_GFX950_D128_SMALL_TILE=0 (or off/no/false) force-DISABLES it. Mirrors
- * the Python helper's env gate byte-faithfully (case-folded, off-keywords only). */
-static bool enable_d128_small_tile(const rocke_unified_attn_problem_t* p)
+ * Enabled for the gfx950 single-batch d128 no-FP8 combo (per-spec golden emit
+ * unchanged -- T=block_size is an existing tile_size value). */
+static bool enable_d128_small_tile(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    /* ESCAPE HATCH: HIPDNN_GFX950_D128_SMALL_TILE=0 (or off/no/false)
-       force-DISABLES it. Mirrors the Python .strip().lower() env gate. */
-    if(rocke_env_forces_off("HIPDNN_GFX950_D128_SMALL_TILE"))
-    {
-        return false;
-    }
-    return p->head_size == 128 && !p->use_fp8 && enable_single_batch_combo(p);
+    return p->head_size == 128 && !p->use_fp8 && enable_single_batch_combo(p, arch);
 }
 
 /* Python: _enable_softmax_mfma_interleave(problem). gfx950 single-batch d128
  * prefill: enable use_softmax_mfma_interleave (iglp_opt(1)) and widen to nw=4.
  * The widened kernel is occupancy-BETTER than the shipped nw=2 (250 vs 296 VGPR,
- * 8 vs 4 waves/CU), so it does not trip the d128 small-tile nw=2 reconciliation.
- * ESCAPE HATCH: HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE=0 (or off/no/false)
- * force-DISABLES it. Mirrors the Python env gate byte-faithfully. */
-static bool enable_softmax_mfma_interleave(const rocke_unified_attn_problem_t* p)
+ * 8 vs 4 waves/CU), so it does not trip the d128 small-tile nw=2 reconciliation. */
+static bool enable_softmax_mfma_interleave(const rocke_unified_attention_problem_t* p,
+                                           const char* arch)
 {
-    if(rocke_env_forces_off("HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE"))
-    {
-        return false;
-    }
     /* d192 takes the d128 interleave + nw=4 geometry. */
     return (p->head_size == 128 || p->head_size == 192) && !p->use_fp8
-           && enable_single_batch_combo(p);
+           && enable_single_batch_combo(p, arch);
 }
 
 /* Python: _enable_i64_kv_addr(problem). Switch to i64 addressing when the paged
  * KV-cache exceeds the i32 buffer range. The K/V buffer resources are bounded at
  * num_records=0x7FFF0000, so loads at or past that offset read zeros.
  * num_kv_blocks==0 means unknown size -> assume small / fast i32 path. */
-static bool enable_i64_kv_addr(const rocke_unified_attn_problem_t* p)
+static bool enable_i64_kv_addr(const rocke_unified_attention_problem_t* p)
 {
     if(p->num_kv_blocks <= 0)
     {
@@ -273,83 +215,85 @@ static bool enable_i64_kv_addr(const rocke_unified_attn_problem_t* p)
     return cache_bytes > 0x7FFF0000ULL; /* Python _I32_KV_BUFFER_BYTES */
 }
 
-/* Python: _fp8_qk_loader_fits(problem, tile_size=, num_warps=). The async fp8 K
- * loader (raw.ptr.buffer.load.lds) moves 4, 12 or 16 bytes per lane per call
- * (8 is rejected by the hardware), so one of those payloads across the CTA's
- * lanes must evenly tile the T * HD bytes of a K tile. */
-static bool fp8_qk_loader_fits(int head_size, int tile_size, int num_warps)
-{
-    static const int bytes_per_lane[] = {16, 12, 4};
-    const int tile_bytes = tile_size * head_size;
-    const int threads = num_warps * 64;
-    for(int bpl : bytes_per_lane)
-    {
-        const int payload = threads * bpl;
-        if(tile_bytes >= payload && tile_bytes % payload == 0)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Python: _enable_fp8_mfma_qk(problem, tile_size=, num_warps=). The fp8 K-in-LDS
- * path wins on decode and short prefill (short KV loop or a sliding window); the
- * 32x32 combo reads K from LDS at the working dtype, so it never takes it.
- * tile_size / num_warps are the selector outputs the caller already holds. */
-static bool enable_fp8_mfma_qk(const rocke_unified_attn_problem_t* p, int tile_size, int num_warps)
-{
-    if(!p->use_fp8 || enable_combo_2d(p) || p->max_seqlen_q > 256)
-    {
-        return false;
-    }
-    if(!fp8_qk_loader_fits(p->head_size, tile_size, num_warps))
-    {
-        return false;
-    }
-    return p->sliding_window > 0 || p->max_seqlen_k <= 16 * tile_size;
-}
-
 /* Python: _d256_gfx950_cohort(problem). */
-static bool d256_gfx950_cohort(const rocke_unified_attn_problem_t* p)
+static bool d256_gfx950_cohort(const rocke_unified_attention_problem_t* p)
 {
     return p->head_size == 256 && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
-           && p->sliding_window == 0 && p->softcap == 0 && !p->use_sinks && !p->use_alibi
-           && !p->use_qq_bias && p->max_seqlen_q > 1;
+           && p->sliding_window == 0 && p->softcap == 0 && !p->use_sinks && !has_score_bias(p)
+           && p->max_seqlen_q > 1;
 }
 
 /* Python: _d256_gfx950_fast(problem). */
-static bool d256_gfx950_fast(const rocke_unified_attn_problem_t* p)
+static bool d256_gfx950_fast(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    return arch_is("gfx950") && d256_gfx950_cohort(p);
+    return arch_is(arch, "gfx950") && d256_gfx950_cohort(p);
+}
+
+/* Python: _gfx942_4warp_eligible(problem) -- the clauses shared by the gfx942
+ * 4-warp GQA cohorts. Caches > 2 GiB need the i64 path, and an LSE request
+ * needs the default builder's LSE store; both fall back to it. */
+static bool gfx942_4warp_eligible(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return arch_is(arch, "gfx942") && !p->use_fp8 && p->softcap == 0 && !p->use_sinks
+           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_i64_kv_addr(p) && !p->emit_lse;
 }
 
 /* Python: _d256_gfx942_fast(problem). */
-static bool d256_gfx942_fast(const rocke_unified_attn_problem_t* p)
+static bool d256_gfx942_fast(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    /* Excludes caches > 2 GiB (need i64 path, fall back to default builder). */
     /* d192 rides the same lean 4-warp body as d256. */
-    return arch_is("gfx942") && (p->head_size == 192 || p->head_size == 256)
-           && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8 && p->sliding_window == 0
-           && p->softcap == 0 && !p->use_sinks && !p->use_alibi && !p->use_qq_bias
-           && p->max_seqlen_q > 1 && (p->block_size == 16 || p->block_size == 32)
-           && !enable_i64_kv_addr(p);
+    return gfx942_4warp_eligible(p, arch) && (p->head_size == 192 || p->head_size == 256)
+           && strcmp(p->dtype, "bf16") == 0 && p->sliding_window == 0
+           && (p->block_size == 16 || p->block_size == 32);
 }
 
-/* Python: _enable_transposed_qk_32x32(problem). */
-static bool enable_transposed_qk_32x32(const rocke_unified_attn_problem_t* p)
+/* Python: _d128_gfx942_swa_fast(problem). */
+static bool d128_gfx942_swa_fast(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    if(!arch_is("gfx950"))
+    return gfx942_4warp_eligible(p, arch) && p->head_size == 128
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0)
+           && p->sliding_window > 0
+           && (p->block_size == 16 || p->block_size == 32 || p->block_size == 64);
+}
+
+/* Python: _TiledRoute.disc -- the cache-key discriminator knobs a gfx942 4-warp
+ * cohort pins on the tiled-2D spec. The real launch geometry lives elsewhere. */
+typedef struct gfx942_4warp_route
+{
+    int num_warps;
+    int tile_size;
+    int block_m_per_warp;
+} gfx942_4warp_route_t;
+
+/* Python: _gfx942_4warp_route(problem). Returns false outside both cohorts. */
+static bool gfx942_4warp_route(const rocke_unified_attention_problem_t* p,
+                               const char* arch,
+                               gfx942_4warp_route_t* route)
+{
+    if(!d256_gfx942_fast(p, arch) && !d128_gfx942_swa_fast(p, arch))
     {
         return false;
     }
-    if(enable_combo_2d(p))
+    route->num_warps = 1;
+    route->tile_size = p->block_size > 32 ? p->block_size : 32;
+    route->block_m_per_warp = 32;
+    return true;
+}
+
+/* Python: _enable_transposed_qk_32x32(problem). */
+static bool enable_transposed_qk_32x32(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    if(!arch_is(arch, "gfx950"))
+    {
+        return false;
+    }
+    if(enable_combo_2d(p, arch))
     {
         return true;
     }
     /* Single-batch d128/d64 prefill full-combo cohort: the routing fix.
        num_seqs == 1 now gets the 32x32 transposed combo. */
-    if(enable_single_batch_combo(p))
+    if(enable_single_batch_combo(p, arch))
     {
         return true;
     }
@@ -393,9 +337,9 @@ static bool enable_transposed_qk_32x32(const rocke_unified_attn_problem_t* p)
  * (head_size==64, max_seqlen_q >= 2048) issues the V load early; bit-identical,
  * supersedes the V double-buffer. d128 long gets no V schedule flag (early-V
  * regresses d128 -- see the Python docstring's ablation). */
-static bool enable_early_v_schedule(const rocke_unified_attn_problem_t* p)
+static bool enable_early_v_schedule(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    if(!enable_single_batch_combo(p))
+    if(!enable_single_batch_combo(p, arch))
     {
         return false;
     }
@@ -413,9 +357,9 @@ static bool enable_early_v_schedule(const rocke_unified_attn_problem_t* p)
  * (joint num_warps x schedule sweep: the win path is nw=2 with NO prefetch =
  * 1.30x flash) -> OFF for d128, which also auto-disables sched_barrier (it
  * gates on this predicate). */
-static bool enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
+static bool enable_v_double_buffer(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    if(!enable_single_batch_combo(p))
+    if(!enable_single_batch_combo(p, arch))
     {
         return false;
     }
@@ -424,7 +368,7 @@ static bool enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
-    if(enable_early_v_schedule(p))
+    if(enable_early_v_schedule(p, arch))
     {
         return false;
     }
@@ -440,105 +384,285 @@ static bool enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
  * VALU sub-flags fire for the whole no-SW transposed-32x32 cohort (combo,
  * single-batch, AND the multi-batch transposed path the prod selector previously
  * left them off -- the autotuner's ~1.19x multi-batch miss). */
-static bool enable_transposed_subflags(const rocke_unified_attn_problem_t* p)
+static bool enable_transposed_subflags(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     if(p->sliding_window > 0)
     {
         return false;
     }
-    /* The VALU sub-flags (mask-limit among them) do not support softcap, ALiBi or
-       QQ bias; the spec validator enforces this. */
-    if(p->softcap > 0 || p->use_alibi || p->use_qq_bias)
+    /* The VALU sub-flags (mask-limit among them) do not support softcap or any
+     * score bias; the spec validator enforces this. */
+    if(p->softcap > 0 || has_score_bias(p))
     {
         return false;
     }
-    return enable_transposed_qk_32x32(p);
+    return enable_transposed_qk_32x32(p, arch);
 }
 
 /* Python: _enable_gfx942_small_q_narrow(problem). */
-static bool enable_gfx942_small_q_narrow(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx942_small_q_narrow(const rocke_unified_attention_problem_t* p,
+                                         const char* arch)
 {
-    return arch_is("gfx942") && (strcmp(p->dtype, "fp16") == 0 || strcmp(p->dtype, "bf16") == 0)
-           && !p->use_fp8 && (p->head_size == 64 || p->head_size == 128)
+    return arch_is(arch, "gfx942")
+           && (strcmp(p->dtype, "fp16") == 0 || strcmp(p->dtype, "bf16") == 0) && !p->use_fp8
+           && (p->head_size == 64 || p->head_size == 128)
            && (p->max_seqlen_q > 1 && p->max_seqlen_q <= 768) && p->sliding_window == 0
-           && !p->use_sinks && p->softcap == 0 && !p->use_alibi && !p->use_qq_bias;
+           && !p->use_sinks && p->softcap == 0 && !has_score_bias(p);
 }
 
 /* Python: _enable_gfx942_fp16_flash(problem). */
-static bool enable_gfx942_fp16_flash(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx942_fp16_flash(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    return arch_is("gfx942") && (p->head_size == 64 || p->head_size == 128)
-           && strcmp(p->dtype, "fp16") == 0 && !p->use_fp8 && p->sliding_window == 0
-           && !p->use_sinks && p->softcap == 0 && !p->use_alibi && !p->use_qq_bias
-           && !enable_gfx942_small_q_narrow(p);
+    return arch_is(arch, "gfx942") && (p->head_size == 64 || p->head_size == 128)
+           && strcmp(p->dtype, "fp16") == 0 && !p->use_fp8
+           && (p->sliding_window == 0 || p->head_size == 128) && !p->use_sinks && p->softcap == 0
+           && !has_score_bias(p) && !(enable_gfx942_small_q_narrow(p, arch) && nqpk(p) > 1);
 }
 
 /* Python: _enable_gfx942_d128_fp16_flash(problem). */
-static bool enable_gfx942_d128_fp16_flash(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx942_d128_fp16_flash(const rocke_unified_attention_problem_t* p,
+                                          const char* arch)
 {
-    return enable_gfx942_fp16_flash(p) && p->head_size == 128;
+    return enable_gfx942_fp16_flash(p, arch) && p->head_size == 128;
 }
 
 /* Python: _enable_gfx942_l4(problem) -- alias for the D128 fp16 flash family. */
-static bool enable_gfx942_l4(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx942_l4(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    return enable_gfx942_d128_fp16_flash(p);
+    return enable_gfx942_d128_fp16_flash(p, arch);
 }
 
 /* Python: _enable_gfx942_sink_prefill_tuned(problem). gfx942 full-causal bf16
  * attention-sink prefill -> nw2/mw16/T32 + register_pv. */
-static bool enable_gfx942_sink_prefill_tuned(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx942_sink_prefill_tuned(const rocke_unified_attention_problem_t* p,
+                                             const char* arch)
 {
-    return arch_is("gfx942") && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8 && p->head_size == 64
-           && p->block_size == 16 && p->num_seqs <= 1 && p->max_seqlen_q > 1 && p->use_sinks
-           && p->sliding_window == 0 && p->softcap == 0 && !p->use_alibi && !p->use_qq_bias;
+    return arch_is(arch, "gfx942") && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
+           && p->head_size == 64 && p->block_size == 16 && p->num_seqs <= 1 && p->max_seqlen_q > 1
+           && p->use_sinks && p->sliding_window == 0 && p->softcap == 0 && !has_score_bias(p);
 }
 
 /* Python: _enable_gfx950_sink_prefill_wpe3(problem). gfx950 full-causal bf16/fp16
  * attention-sink prefill -> waves_per_eu=3 (occupancy hint only). */
-static bool enable_gfx950_sink_prefill_wpe3(const rocke_unified_attn_problem_t* p)
+static bool enable_gfx950_sink_prefill_wpe3(const rocke_unified_attention_problem_t* p,
+                                            const char* arch)
 {
-    return arch_is("gfx950") && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0)
-           && !p->use_fp8 && p->head_size == 64 && p->block_size == 16 && p->num_seqs <= 1
-           && p->max_seqlen_q > 1 && p->use_sinks && p->sliding_window == 0 && p->softcap == 0
-           && !p->use_alibi && !p->use_qq_bias;
+    return arch_is(arch, "gfx950")
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && p->head_size == 64 && p->block_size == 16 && p->num_seqs <= 1 && p->max_seqlen_q > 1
+           && p->use_sinks && p->sliding_window == 0 && p->softcap == 0 && !has_score_bias(p);
 }
 
-/* Python: _gfx942_flash_wide_setting(). The HIPDNN_GFX942_FLASH_WIDE env knob
- * defaults to 4 (off/2/4 overrides). The static port honours the default; env
- * override is a host-runtime concern.
- *
- * TODO(port): consult getenv("HIPDNN_GFX942_FLASH_WIDE") for off/2/4 once the
- * port wires environment knobs. Until then returns the documented default. */
-static int gfx942_flash_wide_setting(void)
+/* Python: _gfx942_flash_wide_setting() with HIPDNN_GFX942_FLASH_WIDE unset: the
+ * wide flash geometry runs 4 warps. */
+static const int k_gfx942_flash_wide_num_warps = 4;
+
+bool rocke_unified_attn_enable_i64_kv_addr(const rocke_unified_attention_problem_t* p)
 {
-    return 4;
+    return enable_i64_kv_addr(p);
 }
 
-/* Python: _select_gfx942_flash_num_warps(problem). */
-static int select_gfx942_flash_num_warps(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_gfx942_4warp_fast(const rocke_unified_attention_problem_t* p,
+                                          const char* arch)
+{
+    gfx942_4warp_route_t route;
+    return gfx942_4warp_route(p, arch, &route);
+}
+
+bool rocke_unified_attn_enable_gfx942_fp16_flash(const rocke_unified_attention_problem_t* p,
+                                                 const char* arch)
+{
+    return enable_gfx942_fp16_flash(p, arch);
+}
+
+bool rocke_unified_attn_enable_gfx942_bf16_flash(const rocke_unified_attention_problem_t* p,
+                                                 const char* arch)
+{
+    /* Prefill only, and every small_q_narrow shape (GQA and MHA) stays on the
+     * narrow path: the bf16 D128 ring is not validated. */
+    return arch_is(arch, "gfx942") && (p->head_size == 64 || p->head_size == 128)
+           && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
+           && (p->sliding_window == 0 || p->head_size == 128) && !p->use_sinks && p->softcap == 0
+           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_gfx942_small_q_narrow(p, arch);
+}
+
+bool rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(
+    const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    if(!arch_is(arch, "gfx942") || p->head_size != 128 || p->block_size != 32)
+    {
+        return false;
+    }
+    return rocke_unified_attn_enable_gfx942_bf16_flash(p, arch);
+}
+
+int rocke_unified_attn_gfx942_bf16_wide_tile_size(const rocke_unified_attention_problem_t* p,
+                                                  const char* arch)
+{
+    if(rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(p, arch))
+    {
+        return p->block_size;
+    }
+    return 64;
+}
+
+void rocke_unified_attn_gfx942_bf16_wide_geometry(const rocke_unified_attention_problem_t* p,
+                                                  const char* arch,
+                                                  int* num_warps,
+                                                  bool* use_k_single_buffer)
+{
+    int nw = 4;
+    bool single_k = false;
+
+    if(p->head_size == 128)
+    {
+        /* The small-tile cohort keeps the K double buffer. Otherwise K
+         * single-buffer needs block_m <= tile_size (Q aliases the lone K slot);
+         * mw is the 32x32x8 atom's fixed 32. */
+        nw = 2;
+        single_k = !rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(p, arch)
+                   && nw * 32 <= rocke_unified_attn_gfx942_bf16_wide_tile_size(p, arch);
+    }
+    if(num_warps != NULL)
+    {
+        *num_warps = nw;
+    }
+    if(use_k_single_buffer != NULL)
+    {
+        *use_k_single_buffer = single_k;
+    }
+}
+
+bool rocke_unified_attn_gfx942_bf16_wide_use_cfvst(const rocke_unified_attention_problem_t* p)
+{
+    /* D64 prefill only: D128 nw=4 cfvst overflows LDS. */
+    return p->head_size == 64 && p->max_seqlen_q > 1;
+}
+
+bool rocke_unified_attn_gfx942_flash_use_cfvst(const rocke_unified_attention_problem_t* p)
+{
+    /* cfvst needs the nw=4 wide geometry, which D128 sliding window cannot use. */
+    return !(p->head_size == 128 && p->sliding_window > 0);
+}
+
+bool rocke_unified_attn_gfx942_flash_use_single_buffer(const rocke_unified_attention_problem_t* p)
+{
+    return !rocke_unified_attn_gfx942_flash_use_cfvst(p);
+}
+
+bool rocke_unified_attn_enable_gfx942_flash_mask_limit(const rocke_unified_attention_problem_t* p,
+                                                       const char* arch)
+{
+    if(!(enable_gfx942_fp16_flash(p, arch) || rocke_unified_attn_enable_gfx942_bf16_flash(p, arch)))
+    {
+        return false;
+    }
+    /* The mask-limit stack elides the per-element causal compare, which a
+     * sliding window needs. */
+    return p->sliding_window == 0;
+}
+
+bool rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(
+    const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    bool bf16_flash = rocke_unified_attn_enable_gfx942_bf16_flash(p, arch);
+
+    /* D128: sliding window routes to the 4-warp kernel and bf16 stays non-ring;
+     * only fp16 D128 takes the (depth-2) ring. */
+    if(arch_is(arch, "gfx942") && p->head_size == 128 && (p->sliding_window > 0 || bf16_flash))
+    {
+        return false;
+    }
+    if(!((enable_gfx942_fp16_flash(p, arch) || bf16_flash)
+         && (p->head_size == 64 || p->head_size == 128)))
+    {
+        return false;
+    }
+    return p->max_seqlen_q > 1;
+}
+
+int rocke_unified_attn_select_gfx942_flash_ring_depth(const rocke_unified_attention_problem_t* p,
+                                                      const char* arch)
+{
+    if(arch_is(arch, "gfx942") && p->head_size == 128 && enable_gfx942_fp16_flash(p, arch))
+    {
+        return 2;
+    }
+    return 3;
+}
+
+int rocke_unified_attn_select_gfx942_flash_k_slice_hd(const rocke_unified_attention_problem_t* p)
+{
+    return (p->head_size == 64) ? 16 : 32;
+}
+
+/* Python: _select_gfx942_flash_num_warps(problem, arch). */
+static int select_gfx942_flash_num_warps(const rocke_unified_attention_problem_t* p,
+                                         const char* arch)
+{
+    /* D128 sliding window runs non-ring, where nw=4 overflows LDS. */
+    if(p->head_size == 128 && p->sliding_window > 0)
+    {
+        return 2;
+    }
+    if(rocke_unified_attn_enable_gfx942_bf16_flash(p, arch)
+       && !rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(p, arch))
+    {
+        int nw;
+        rocke_unified_attn_gfx942_bf16_wide_geometry(p, arch, &nw, NULL);
+        return nw;
+    }
+    return k_gfx942_flash_wide_num_warps;
+}
+
+int rocke_unified_attn_select_gfx942_flash_num_warps(const rocke_unified_attention_problem_t* p,
+                                                     const char* arch)
+{
+    return select_gfx942_flash_num_warps(p, arch);
+}
+
+bool rocke_unified_attn_enable_gfx942_flash_q_direct(const rocke_unified_attention_problem_t* p,
+                                                     const char* arch)
+{
+    return (enable_gfx942_fp16_flash(p, arch)
+            || rocke_unified_attn_enable_gfx942_bf16_flash(p, arch))
+           && p->head_size == 64;
+}
+
+const char*
+    rocke_unified_attn_gfx942_flash_kv_cache_policy(const rocke_unified_attention_problem_t* p)
 {
     (void)p;
-    int wide = gfx942_flash_wide_setting();
-    return (wide == 2 || wide == 4) ? wide : 1;
+    return "all";
+}
+
+bool rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(
+    const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    /* The LdsSeq K-slice slot order is opt-in in Python (HIPDNN_GFX942_K_LDSSEQ),
+     * off by default, so no problem selects it here. */
+    (void)p;
+    (void)arch;
+    return false;
 }
 
 /* ----------------------------------------------------- select_2d_tile_size */
 
 /* Python: _enable_gfx942_fp16_flash gate inside _select_2d_tile_size for the
  * D64 force-T=64 branch. */
-static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
+static int select_2d_tile_size(const rocke_unified_attention_problem_t* p, const char* arch)
 {
+    gfx942_4warp_route_t route;
 
-    if(d256_gfx950_fast(p))
+    if(d256_gfx950_fast(p, arch))
     {
         return 64;
     }
-    if(d256_gfx942_fast(p))
+    if(gfx942_4warp_route(p, arch, &route))
     {
-        return 32;
+        return route.tile_size;
     }
-    if(arch_is("gfx1250"))
+    if(arch_is(arch, "gfx1250"))
     {
         return p->block_size;
     }
@@ -548,36 +672,36 @@ static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
         return p->block_size;
     }
     /* gfx942 full-causal sink prefill: T=2*block_size (paired with mw16). */
-    if(enable_gfx942_sink_prefill_tuned(p))
+    if(enable_gfx942_sink_prefill_tuned(p, arch))
     {
         return 2 * p->block_size;
     }
     /* gfx942 D64. */
-    if(arch_is("gfx942") && p->head_size == 64)
+    if(arch_is(arch, "gfx942") && p->head_size == 64)
     {
-        if(enable_gfx942_fp16_flash(p))
+        if(enable_gfx942_fp16_flash(p, arch))
         {
             return 64;
         }
         return p->block_size;
     }
     /* gfx942 D128 (ALL dtypes): T=64. */
-    if(arch_is("gfx942") && p->head_size == 128)
+    if(arch_is(arch, "gfx942") && p->head_size == 128)
     {
         return 64;
     }
     /* bf16 transposed-combo sliding-window. */
-    if(enable_combo_2d(p) && p->sliding_window > 0)
+    if(enable_combo_2d(p, arch) && p->sliding_window > 0)
     {
         return p->block_size;
     }
     /* Single-batch d128 sliding-window combo: T=64. */
-    if(enable_single_batch_combo(p) && p->sliding_window > 0 && p->head_size == 128)
+    if(enable_single_batch_combo(p, arch) && p->sliding_window > 0 && p->head_size == 128)
     {
         return 64;
     }
     /* Single-batch d128/d64 prefill full-combo cohort: d128 -> 2*BS, d64 -> 128. */
-    if(enable_single_batch_combo(p))
+    if(enable_single_batch_combo(p, arch))
     {
         if(p->head_size == 64)
         {
@@ -596,7 +720,7 @@ static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
             return 64;
         }
         /* d128 occupancy lever: K-single-buffer (see enable_d128_small_tile). */
-        if(enable_d128_small_tile(p))
+        if(enable_d128_small_tile(p, arch))
         {
             return 2 * p->block_size;
         }
@@ -618,35 +742,50 @@ static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
     return 2 * p->block_size;
 }
 
-int rocke_unified_attn_select_2d_tile_size(const rocke_unified_attn_problem_t* p)
+int rocke_unified_attn_select_2d_tile_size(const rocke_unified_attention_problem_t* p,
+                                           const char* arch)
 {
-    return select_2d_tile_size(p);
+    return select_2d_tile_size(p, arch);
 }
 
 /* ----------------------------------------------------- select_2d_num_warps */
 
-int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p)
+int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem_t* p,
+                                           const char* arch)
 {
     int target;
+    gfx942_4warp_route_t route;
 
+    if(d256_gfx950_fast(p, arch))
+    {
+        return 2;
+    }
+    if(gfx942_4warp_route(p, arch, &route))
+    {
+        return route.num_warps;
+    }
+    if(arch_is(arch, "gfx1250"))
+    {
+        return 1;
+    }
     /* Small/medium gfx942 prefill light narrow path. */
-    if(enable_gfx942_small_q_narrow(p))
+    if(enable_gfx942_small_q_narrow(p, arch))
     {
         return (nqpk(p) == 1) ? 1 : 2;
     }
     /* gfx942 D128 fp16 flash/L4. */
-    if(enable_gfx942_l4(p))
+    if(enable_gfx942_l4(p, arch))
     {
-        return select_gfx942_flash_num_warps(p);
+        return select_gfx942_flash_num_warps(p, arch);
     }
     /* gfx942 full-causal sink prefill: nw2 (with mw16/T32/register_pv) beats the
        nw4 D64 oracle up to 1.46x. */
-    if(enable_gfx942_sink_prefill_tuned(p))
+    if(enable_gfx942_sink_prefill_tuned(p, arch))
     {
         return 2;
     }
     /* gfx942 D64 oracle. */
-    if(arch_is("gfx942") && p->head_size == 64)
+    if(arch_is(arch, "gfx942") && p->head_size == 64)
     {
         if(p->max_seqlen_q == 1 && !p->use_fp8)
         {
@@ -654,12 +793,12 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
         }
         return 4;
     }
-    if(enable_combo_2d(p))
+    if(enable_combo_2d(p, arch))
     {
         int t2 = (p->sliding_window > 0 && !p->use_fp8) ? 2 : 4;
         int HD = p->head_size;
         int BS = p->block_size;
-        int T = select_2d_tile_size(p);
+        int T = select_2d_tile_size(p, arch);
         while(t2 > 1)
         {
             if((T * HD) < 64 * t2 * 8)
@@ -680,12 +819,12 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
        joint num_warps x schedule sweep): d64 -> nw=4 (T=128); d128 -> nw=2
        (S<=1024, nw=2 + V-double-buffer OFF = 1.30x flash) / nw=4 (S>=2048,
        nw=4 wpe=2 lifts S=4096 to 0.885x). Subject to the same step-down. */
-    if(enable_single_batch_combo(p))
+    if(enable_single_batch_combo(p, arch))
     {
         int t2;
         int HD = p->head_size;
         int BS = p->block_size;
-        int T = select_2d_tile_size(p);
+        int T = select_2d_tile_size(p, arch);
         if(p->head_size == 64)
         {
             t2 = 4;
@@ -695,7 +834,7 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
            8 vs 4 waves/CU -- see enable_softmax_mfma_interleave), so the
            small-tile nw=2 reconciliation below does not apply. Overrides the
            _enable_d128_small_tile -> nw=2 rule for this cohort only. */
-        else if(enable_softmax_mfma_interleave(p))
+        else if(enable_softmax_mfma_interleave(p, arch))
         {
             t2 = 4;
         }
@@ -703,7 +842,7 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
            -> 2 WG/CU) REQUIRES num_warps=2 for ALL seqlens; nw=4 + T=32 is
            occupancy-WORSE (56 KB LDS -> 1 WG/CU). Override the S>=2048 -> nw=4
            rule when the small-tile cohort is active. */
-        else if(enable_d128_small_tile(p))
+        else if(enable_d128_small_tile(p, arch))
         {
             t2 = 2;
         }
@@ -764,7 +903,7 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
     {
         target = 2;
     }
-    else if(nqpk(p) == 1 && p->head_size == 64 && !enable_combo_2d(p))
+    else if(nqpk(p) == 1 && p->head_size == 64 && !enable_combo_2d(p, arch))
     {
         target = (p->max_seqlen_q <= 512 || p->max_seqlen_q >= 1536) ? 2 : 4;
     }
@@ -776,7 +915,7 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
     {
         int HD = p->head_size;
         int BS = p->block_size;
-        int T = select_2d_tile_size(p);
+        int T = select_2d_tile_size(p, arch);
         const int WORK_BYTES = 2;
         /* Step down until all constraints are satisfied. */
         while(target > 1)
@@ -810,25 +949,40 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attn_problem_t* p
 
 /* ------------------------------------------------ select_2d_block_m_per_warp */
 
-int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attn_problem_t* p)
+int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attention_problem_t* p,
+                                                  const char* arch)
 {
-    if(enable_gfx942_small_q_narrow(p))
-    {
-        return 16;
-    }
-    if(enable_gfx942_sink_prefill_tuned(p))
-    {
-        return 16;
-    }
-    if(arch_is("gfx942") && p->head_size == 64)
+    gfx942_4warp_route_t route;
+
+    if(d256_gfx950_fast(p, arch))
     {
         return 32;
     }
-    if(enable_gfx942_l4(p))
+    if(gfx942_4warp_route(p, arch, &route))
+    {
+        return route.block_m_per_warp;
+    }
+    if(arch_is(arch, "gfx1250"))
+    {
+        return 16;
+    }
+    if(enable_gfx942_small_q_narrow(p, arch) && !enable_gfx942_fp16_flash(p, arch))
+    {
+        return 16;
+    }
+    if(enable_gfx942_sink_prefill_tuned(p, arch))
+    {
+        return 16;
+    }
+    if(arch_is(arch, "gfx942") && p->head_size == 64)
     {
         return 32;
     }
-    if(enable_transposed_qk_32x32(p)) /* includes _enable_combo_2d */
+    if(enable_gfx942_l4(p, arch))
+    {
+        return 32;
+    }
+    if(enable_transposed_qk_32x32(p, arch)) /* includes _enable_combo_2d */
     {
         return 32;
     }
@@ -839,8 +993,7 @@ int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attn_probl
     /* Qwen3-30B-A3B prefill specialization. */
     if(p->head_size == 64 && p->block_size == 16 && p->num_seqs <= 1 && !p->use_fp8
        && strcmp(p->dtype, "bf16") == 0 && nqpk(p) >= 4 && p->max_seqlen_q > 768
-       && p->sliding_window == 0 && p->softcap == 0 && !p->use_sinks && !p->use_alibi
-       && !p->use_qq_bias)
+       && p->sliding_window == 0 && p->softcap == 0 && !p->use_sinks && !has_score_bias(p))
     {
         return 32;
     }
@@ -849,30 +1002,36 @@ int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attn_probl
 
 /* ----------------------------------------------------- kv_storage_dtype */
 
-const char* rocke_unified_attn_kv_storage_dtype(const rocke_unified_attn_problem_t* p)
+const char* rocke_unified_attn_kv_storage_dtype(const rocke_unified_attention_problem_t* p)
 {
     return p->use_fp8 ? "fp8e4m3" : NULL;
 }
 
 /* ------------------------------------------------- select_2d_waves_per_eu */
 
-/* Python: _select_2d_waves_per_eu(problem). The gfx1250 and the
- * problem.waves_per_eu host-pin branches are not reachable here (no gfx1250 in
- * this build path; the problem struct carries no waves_per_eu field), so this
- * mirrors the remaining branches: combo -> 4, fp8 long multi-seq prefill -> 3,
- * otherwise -> 2. Always returns a concrete int (Python only returns None on the
- * gfx1250 / host-pin branches this port elides), so out_wpe is always written. */
-bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attn_problem_t* p, int* out_wpe)
+/* Python: _select_2d_waves_per_eu(problem). Returns false (Python None) only on
+ * gfx1250 without a waves_per_eu pin; a pin wins on every arch. */
+bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attention_problem_t* p,
+                                               const char* arch,
+                                               int* out_wpe)
 {
     int wpe = 2;
-    if(enable_single_batch_combo(p))
+    if(arch_is(arch, "gfx1250") && !p->waves_per_eu_set)
+    {
+        return false;
+    }
+    if(p->waves_per_eu_set)
+    {
+        wpe = p->waves_per_eu;
+    }
+    else if(enable_single_batch_combo(p, arch))
     {
         /* Single-batch combo (re-tuned by the joint num_warps x schedule
            sweep): wpe=2 across all seqlens. The prior wpe=3-at-S>=4096 rule
            regressed the cohort (d128 S4096 nw=4: wpe=2 0.881 > wpe=3 0.856). */
         wpe = 2;
     }
-    else if(enable_combo_2d(p))
+    else if(enable_combo_2d(p, arch))
     {
         wpe = 4;
     }
@@ -883,7 +1042,7 @@ bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attn_problem_
     /* gfx950 full-causal sink prefill: wpe=3 is a consistent 1.07-1.15x at
        Sq>=1024 over the shipped wpe=2 (same nw4/mw16/T64 geometry). Occupancy
        hint only, output-preserving. */
-    else if(enable_gfx950_sink_prefill_wpe3(p))
+    else if(enable_gfx950_sink_prefill_wpe3(p, arch))
     {
         wpe = 3;
     }
@@ -897,13 +1056,13 @@ bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attn_problem_
 /* ----------------------------------------------- 2D feature-gate predicates */
 
 /* Python: _enable_register_pv(problem). */
-static bool enable_register_pv(const rocke_unified_attn_problem_t* p)
+static bool enable_register_pv(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     if(strcmp(p->dtype, "bf16") != 0)
     {
         return false;
     }
-    if(p->use_sinks && !enable_gfx942_sink_prefill_tuned(p))
+    if(p->use_sinks && !enable_gfx942_sink_prefill_tuned(p, arch))
     {
         return false;
     }
@@ -911,15 +1070,7 @@ static bool enable_register_pv(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
-    if(p->softcap > 0)
-    {
-        return false;
-    }
-    if(p->use_alibi)
-    {
-        return false;
-    }
-    if(p->use_qq_bias)
+    if(p->softcap > 0 || has_score_bias(p))
     {
         return false;
     }
@@ -928,96 +1079,154 @@ static bool enable_register_pv(const rocke_unified_attn_problem_t* p)
         return false;
     }
     /* use_register_pv requires the 16x16x32 path; conflicts with mfma_32x32. */
-    if(enable_transposed_qk_32x32(p)) /* == _enable_mfma_32x32 */
+    if(enable_transposed_qk_32x32(p, arch)) /* == _enable_mfma_32x32 */
     {
         return false;
     }
     return true;
 }
 
-bool rocke_unified_attn_enable_combo_2d(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_combo_2d(const rocke_unified_attention_problem_t* p,
+                                        const char* arch)
 {
-    return enable_combo_2d(p);
+    return enable_combo_2d(p, arch);
 }
 
-bool rocke_unified_attn_enable_transposed_qk_32x32(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_transposed_qk_32x32(const rocke_unified_attention_problem_t* p,
+                                                   const char* arch)
 {
-    return enable_transposed_qk_32x32(p);
+    return enable_transposed_qk_32x32(p, arch);
 }
 
-bool rocke_unified_attn_enable_mfma_32x32(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_mfma_32x32(const rocke_unified_attention_problem_t* p,
+                                          const char* arch)
 {
     /* Python: _enable_mfma_32x32(problem) == _enable_transposed_qk_32x32. */
-    return enable_transposed_qk_32x32(p);
+    return enable_transposed_qk_32x32(p, arch);
 }
 
-bool rocke_unified_attn_enable_transposed_half_local_pv(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_transposed_half_local_pv(const rocke_unified_attention_problem_t* p,
+                                                        const char* arch)
 {
     /* Python: _enable_transposed_half_local_pv == _enable_transposed_qk_32x32. */
-    return enable_transposed_qk_32x32(p);
+    return enable_transposed_qk_32x32(p, arch);
 }
 
-bool rocke_unified_attn_enable_register_pv(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem_t* p,
+                                           const char* arch)
 {
-    return enable_register_pv(p);
+    return enable_register_pv(p, arch);
 }
 
-bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,
+                                                  const char* arch)
 {
-    return enable_single_batch_combo(p);
+    return enable_single_batch_combo(p, arch);
 }
 
-bool rocke_unified_attn_enable_transposed_subflags(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_transposed_subflags(const rocke_unified_attention_problem_t* p,
+                                                   const char* arch)
 {
-    return enable_transposed_subflags(p);
+    return enable_transposed_subflags(p, arch);
 }
 
-bool rocke_unified_attn_enable_d128_small_tile(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_d128_small_tile(const rocke_unified_attention_problem_t* p,
+                                               const char* arch)
 {
-    return enable_d128_small_tile(p);
+    return enable_d128_small_tile(p, arch);
 }
 
-bool rocke_unified_attn_enable_softmax_mfma_interleave(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_softmax_mfma_interleave(const rocke_unified_attention_problem_t* p,
+                                                       const char* arch)
 {
-    return enable_softmax_mfma_interleave(p);
+    return enable_softmax_mfma_interleave(p, arch);
 }
 
-bool rocke_unified_attn_enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_v_double_buffer(const rocke_unified_attention_problem_t* p,
+                                               const char* arch)
 {
-    return enable_v_double_buffer(p);
+    return enable_v_double_buffer(p, arch);
 }
 
-bool rocke_unified_attn_enable_early_v_schedule(const rocke_unified_attn_problem_t* p)
+bool rocke_unified_attn_enable_early_v_schedule(const rocke_unified_attention_problem_t* p,
+                                                const char* arch)
 {
-    return enable_early_v_schedule(p);
+    return enable_early_v_schedule(p, arch);
+}
+
+/* --------------------------------------------------------- fp8 MFMA QK */
+
+bool rocke_unified_attn_fp8_qk_loader_fits(const rocke_unified_attention_problem_t* p,
+                                           const char* arch,
+                                           int tile_size,
+                                           int num_warps)
+{
+    /* The async fp8 K loader moves 16, 12 or 4 bytes per lane per call; one of
+     * those payloads must evenly tile the T*HD K bytes of an iteration. */
+    static const int bytes_per_lane[] = {16, 12, 4};
+    int tile_bytes;
+    int threads;
+    size_t i;
+
+    if(tile_size <= 0)
+    {
+        tile_size = rocke_unified_attn_select_2d_tile_size(p, arch);
+    }
+    if(num_warps <= 0)
+    {
+        num_warps = rocke_unified_attn_select_2d_num_warps(p, arch);
+    }
+    tile_bytes = tile_size * p->head_size;
+    threads = num_warps * 64;
+    for(i = 0; i < sizeof(bytes_per_lane) / sizeof(bytes_per_lane[0]); ++i)
+    {
+        int payload = threads * bytes_per_lane[i];
+        if(tile_bytes >= payload && tile_bytes % payload == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool rocke_unified_attn_enable_fp8_mfma_qk(const rocke_unified_attention_problem_t* p,
+                                           const char* arch,
+                                           int tile_size,
+                                           int num_warps)
+{
+    if(!p->use_fp8)
+    {
+        return false;
+    }
+    /* The combo reads K from LDS at the working dtype, so it needs the
+     * sync-dequant loader. */
+    if(enable_combo_2d(p, arch))
+    {
+        return false;
+    }
+    /* Long prefill stays on the sync-dequant path. */
+    if(p->max_seqlen_q > 256)
+    {
+        return false;
+    }
+    if(tile_size <= 0)
+    {
+        tile_size = rocke_unified_attn_select_2d_tile_size(p, arch);
+    }
+    if(!rocke_unified_attn_fp8_qk_loader_fits(p, arch, tile_size, num_warps))
+    {
+        return false;
+    }
+    return p->sliding_window > 0 || p->max_seqlen_k <= 16 * tile_size;
 }
 
 /* ----------------------------------------- tiled_spec_from_problem */
 
-/* Python: attention_spec_builder._tiled_spec_from_problem(problem).
- * Mirrors the gfx950 branch of the Python function: runs every selector and gate
- * predicate in the same order and assembles a rocke_attention_tiled_2d_spec_t.
- * The gfx942/gfx1250 branches of the Python function are not ported here -- those
- * use a different spec construction path (bf16-wide / fp16-flash / gfx1250) that
- * is covered by other C entry points; this function gates on gfx950 only and
- * returns a zeroed default for other arches.
- *
- * NOTE: the Python function also calls _resolve_lds_budget after building the spec.
- * The caller is responsible for calling rocke_unified_attn_resolve_lds_budget on the
- * returned spec when needed (the parity harness does this). */
-rocke_attention_tiled_2d_spec_t
-    rocke_unified_attn_tiled_spec_from_problem(const rocke_unified_attn_problem_t* p,
-                                               const char* arch)
+/* The problem-shape fields every spec builder copies (spec_builder). */
+static rocke_attention_tiled_2d_spec_t
+    spec_problem_fields(const rocke_unified_attention_problem_t* p)
 {
     rocke_attention_tiled_2d_spec_t s = rocke_attention_tiled_2d_spec_default();
-
-    /* Default spec is returned for non-gfx950 architectures */
-    if(arch == NULL || strcmp(arch, "gfx950") != 0)
-    {
-        return s;
-    }
-
-    /* Mirror the Python field assignments. */
     s.head_size = p->head_size;
     s.block_size = p->block_size;
     s.num_query_heads = p->num_query_heads;
@@ -1028,81 +1237,239 @@ rocke_attention_tiled_2d_spec_t
     s.has_softcap = (p->softcap > 0);
     s.use_alibi = p->use_alibi;
     s.use_qq_bias = p->use_qq_bias;
+    s.use_additive_bias = p->use_additive_bias; /* gfx950 only, like the Python tail */
     s.num_seqs = p->num_seqs;
+    return s;
+}
 
-    /* Selectors */
-    s.num_warps = rocke_unified_attn_select_2d_num_warps(p);
+static void spec_set_waves_per_eu(rocke_attention_tiled_2d_spec_t* s,
+                                  const rocke_unified_attention_problem_t* p,
+                                  const char* arch)
+{
+    int wpe = 2;
+    if(rocke_unified_attn_select_2d_waves_per_eu(p, arch, &wpe))
     {
-        int wpe = 2;
-        if(rocke_unified_attn_select_2d_waves_per_eu(p, &wpe))
-        {
-            s.has_waves_per_eu = true;
-            s.waves_per_eu = wpe;
-        }
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = wpe;
     }
-    s.kv_storage_dtype = rocke_unified_attn_kv_storage_dtype(p);
-    {
-        int ts = rocke_unified_attn_select_2d_tile_size(p);
-        s.has_tile_size = true;
-        s.tile_size = ts;
-    }
-    s.block_m_per_warp = rocke_unified_attn_select_2d_block_m_per_warp(p);
+}
 
-    /* Gate predicates mirroring Python _enable_* calls */
-    bool combo = enable_combo_2d(p);
+/* Python: spec_builder._base_2d_generic_fields(problem, arch) -- the generic
+ * (non-flash) fields every arch's generic builder shares. */
+static rocke_attention_tiled_2d_spec_t
+    spec_base_2d_generic(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    rocke_attention_tiled_2d_spec_t s = spec_problem_fields(p);
+    bool combo = enable_combo_2d(p, arch);
     bool combo_no_sw = combo && (p->sliding_window == 0);
-    bool subflags = enable_transposed_subflags(p);
-
-    s.use_mfma_32x32
-        = enable_transposed_qk_32x32(p); /* _enable_mfma_32x32 == transposed_qk_32x32 */
-    s.use_transposed_qk_32x32 = enable_transposed_qk_32x32(p);
-    s.use_transposed_half_local_pv = enable_transposed_qk_32x32(p);
-
-    /* Transposed sub-flags: mirrors Python scalar_state / skip_legacy_qreg / mask_opts */
+    bool subflags = enable_transposed_subflags(p, arch);
     /* Sinks on the transposed 32x32 path seed the running max per lane row, which
      * only the scalar-state layout maps correctly, so sinks always take it. */
-    bool scalar_state = combo || subflags || (p->use_sinks && enable_transposed_qk_32x32(p));
-    bool skip_legacy_qreg = combo || subflags;
-    bool bias_active = (p->softcap > 0) || p->use_alibi || p->use_qq_bias;
+    bool scalar_state = combo || subflags || (p->use_sinks && enable_transposed_qk_32x32(p, arch));
+    bool bias_active = (p->softcap > 0) || has_score_bias(p);
     bool mask_opts = (combo_no_sw && !bias_active) || subflags;
+    int tile_size = rocke_unified_attn_select_2d_tile_size(p, arch);
+
+    s.num_warps = rocke_unified_attn_select_2d_num_warps(p, arch);
+    spec_set_waves_per_eu(&s, p, arch);
+    s.kv_storage_dtype = rocke_unified_attn_kv_storage_dtype(p);
+    s.has_tile_size = true;
+    s.tile_size = tile_size;
+    s.block_m_per_warp = rocke_unified_attn_select_2d_block_m_per_warp(p, arch);
+    /* _enable_mfma_32x32 and _enable_transposed_half_local_pv are both
+     * _enable_transposed_qk_32x32. */
+    s.use_mfma_32x32 = enable_transposed_qk_32x32(p, arch);
+    s.use_transposed_qk_32x32 = s.use_mfma_32x32;
+    s.use_transposed_half_local_pv = s.use_mfma_32x32;
     s.use_transposed_scalar_state = scalar_state;
-    s.use_mfma32_skip_legacy_qreg = skip_legacy_qreg;
     s.use_transposed_mask_once = mask_opts;
     s.use_transposed_mask_limit = mask_opts;
-
-    /* V schedule flags (gfx950-specific) */
-    s.use_v_double_buffer = enable_v_double_buffer(p);
-    s.use_early_v_schedule = enable_early_v_schedule(p);
-
-    /* sched_barrier: mirrors Python _enable_sched_barrier -- fires for the
-     * V-double-buffer cohort AND head_size==128. */
-    s.use_sched_barrier = s.use_v_double_buffer && (p->head_size == 128);
-
-    /* fast_paged_kv_desc: combo_no_sw + bf16 + no-fp8 + exact 64/8 head counts.
-     * The bf16 guard mirrors the Python spec builder -- the descriptor is bf16-only
-     * (the spec validator enforces it), so an fp16 combo spec must not set it. */
+    s.use_mfma32_skip_legacy_qreg = combo || subflags;
+    s.use_early_v_schedule = enable_early_v_schedule(p, arch);
+    /* The fast descriptor is bf16-only (the spec validator enforces it). */
     s.use_fast_paged_kv_desc = combo_no_sw && (strcmp(p->dtype, "bf16") == 0) && !p->use_fp8
-                               && (p->num_query_heads == 64) && (p->num_kv_heads == 8);
-
-    s.use_register_pv = enable_register_pv(p);
-    /* i64_kv_addr: mirrors Python _enable_i64_kv_addr. */
+                               && (p->num_query_heads == 64) && (p->num_kv_heads == 8)
+                               && tile_size == 64;
+    s.use_register_pv = enable_register_pv(p, arch);
+    s.use_fp8_mfma_qk = rocke_unified_attn_enable_fp8_mfma_qk(p, arch, 0, 0);
     s.use_i64_kv_addr = enable_i64_kv_addr(p);
+    return s;
+}
 
-    /* k_single_buffer: mirrors Python _enable_k_single_buffer -- d128 small-tile
-     * cohort AND the geometry invariant block_m <= tile_size, DERIVED from the
-     * selectors already assigned above (num_warps * block_m_per_warp vs tile_size)
-     * rather than the stale block_size>=32 proxy. The proxy assumed nw=2
-     * (block_m=64) and went stale when enable_softmax_mfma_interleave widened this
-     * cohort to nw=4 (block_m=128 > T=64 at block_size=32 -> uncaught ValueError at
-     * build; block_size=64 held only by coincidence, T=2*64=128==block_m). */
+/* Python: spec_builder._spec_generic_2d_non_gfx950(problem, arch). */
+static rocke_attention_tiled_2d_spec_t
+    spec_generic_2d_non_gfx950(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return spec_base_2d_generic(p, arch);
+}
+
+/* Python: spec_builder._spec_gfx950_generic(problem, arch). */
+static rocke_attention_tiled_2d_spec_t
+    spec_gfx950_generic(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    rocke_attention_tiled_2d_spec_t s = spec_base_2d_generic(p, arch);
+
+    s.use_v_double_buffer = enable_v_double_buffer(p, arch);
+    /* _enable_sched_barrier: the V-double-buffer cohort at head_size 128. */
+    s.use_sched_barrier = s.use_v_double_buffer && (p->head_size == 128);
+    /* _enable_k_single_buffer: the d128 small-tile cohort, when Q fits the lone
+     * K slot (block_m <= tile_size). */
     {
         int block_m_ks = s.num_warps * s.block_m_per_warp;
         int t_eff_ks = s.has_tile_size ? s.tile_size : s.block_size;
-        s.use_k_single_buffer = enable_d128_small_tile(p) && (block_m_ks <= t_eff_ks);
+        s.use_k_single_buffer = enable_d128_small_tile(p, arch) && (block_m_ks <= t_eff_ks);
     }
+    if(enable_softmax_mfma_interleave(p, arch))
+    {
+        s.use_softmax_mfma_interleave = true;
+        s.softmax_interleave_mode = 1;
+    }
+    s.causal_top_left = p->causal_top_left;
+    s.right_bound = p->right_bound;
 
-    s.use_fp8_mfma_qk = enable_fp8_mfma_qk(p, s.tile_size, s.num_warps);
+    /* D256 bf16 prefill fast route: pin the 32x32 transposed stack, the
+     * direct-to-register Q gather, the mask phase split, the K-slab LDS pad and
+     * the mode-2 softmax<->MFMA interleave on top of the gated geometry
+     * (Python _d256_gfx950_spec_overrides). */
+    if(d256_gfx950_fast(p, arch))
+    {
+        s.use_mfma_32x32 = true;
+        s.use_transposed_qk_32x32 = true;
+        s.use_q_direct_reg = true;
+        s.use_transposed_half_local_pv = true;
+        s.use_transposed_scalar_state = true;
+        s.use_transposed_mask_once = true;
+        s.use_transposed_mask_limit = true;
+        s.use_mask_phase_split = true;
+        s.use_register_pv = false;
+        s.use_k_single_buffer = true;
+        s.use_v_double_buffer = false;
+        s.use_early_v_schedule = false;
+        s.use_sched_barrier = false;
+        s.use_softmax_mfma_interleave = true;
+        s.softmax_interleave_mode = 2;
+        s.softmax_interleave_groups = 4;
+        s.use_fast_paged_kv_desc = false;
+        s.use_mfma32_skip_legacy_qreg = false;
+        s.use_kq_lds_pad = true;
+        s.kq_lds_pad_halves = 16;
+        s.use_qblock_reverse = true;
+    }
     return s;
+}
+
+/* The gfx942 flash builders share everything but the geometry and K staging. */
+static rocke_attention_tiled_2d_spec_t spec_gfx942_flash(const rocke_unified_attention_problem_t* p,
+                                                         const char* arch,
+                                                         int num_warps,
+                                                         int tile_size,
+                                                         int block_m_per_warp,
+                                                         bool use_cfvst,
+                                                         bool use_k_single_buffer,
+                                                         bool use_k_sliced_ring)
+{
+    rocke_attention_tiled_2d_spec_t s = spec_problem_fields(p);
+    bool use_mask_limit = rocke_unified_attn_enable_gfx942_flash_mask_limit(p, arch);
+
+    s.num_warps = num_warps;
+    spec_set_waves_per_eu(&s, p, arch);
+    s.kv_storage_dtype = rocke_unified_attn_kv_storage_dtype(p);
+    s.has_tile_size = true;
+    s.tile_size = tile_size;
+    s.block_m_per_warp = block_m_per_warp;
+    s.use_mfma_32x32x8 = true;
+    s.use_transposed_qk_32x32 = true;
+    s.use_transposed_scalar_state = use_mask_limit;
+    s.use_transposed_invariant_hoist = use_mask_limit;
+    s.use_transposed_mask_once = use_mask_limit;
+    s.use_transposed_mask_limit = use_mask_limit;
+    s.use_conflict_free_v_store = use_cfvst;
+    s.use_k_single_buffer = use_k_single_buffer;
+    s.use_k_sliced_ring = use_k_sliced_ring;
+    s.ring_depth = rocke_unified_attn_select_gfx942_flash_ring_depth(p, arch);
+    s.k_slice_hd = rocke_unified_attn_select_gfx942_flash_k_slice_hd(p);
+    s.use_k_sliced_ldsseq = rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(p, arch);
+    s.use_q_direct_global = rocke_unified_attn_enable_gfx942_flash_q_direct(p, arch);
+    s.kv_cache_policy = rocke_unified_attn_gfx942_flash_kv_cache_policy(p);
+    s.use_i64_kv_addr = enable_i64_kv_addr(p);
+    return s;
+}
+
+/* Python: spec_builder._spec_gfx942_fp16_flash(problem, arch). */
+static rocke_attention_tiled_2d_spec_t
+    spec_gfx942_fp16_flash(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return spec_gfx942_flash(p,
+                             arch,
+                             select_gfx942_flash_num_warps(p, arch),
+                             rocke_unified_attn_select_2d_tile_size(p, arch),
+                             rocke_unified_attn_select_2d_block_m_per_warp(p, arch),
+                             rocke_unified_attn_gfx942_flash_use_cfvst(p),
+                             rocke_unified_attn_gfx942_flash_use_single_buffer(p),
+                             rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(p, arch));
+}
+
+/* Python: spec_builder._spec_gfx942_bf16_flash(problem, arch). With the sliced-K
+ * ring it takes the fp16 ring geometry (the wide warp count, cfvst, T=64);
+ * otherwise the bf16-wide geometry. */
+static rocke_attention_tiled_2d_spec_t
+    spec_gfx942_bf16_flash(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    bool use_ring = rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(p, arch);
+    int nw;
+    bool single_k;
+    bool use_cfvst;
+
+    if(use_ring)
+    {
+        nw = k_gfx942_flash_wide_num_warps;
+        single_k = false;
+        use_cfvst = true;
+    }
+    else
+    {
+        rocke_unified_attn_gfx942_bf16_wide_geometry(p, arch, &nw, &single_k);
+        use_cfvst = rocke_unified_attn_gfx942_bf16_wide_use_cfvst(p);
+    }
+    return spec_gfx942_flash(p,
+                             arch,
+                             nw,
+                             use_ring ? 64 : rocke_unified_attn_gfx942_bf16_wide_tile_size(p, arch),
+                             32,
+                             use_cfvst,
+                             single_k,
+                             use_ring);
+}
+
+/* Python: attention_spec_builder._tiled_spec_from_problem(problem, arch), branch
+ * for branch. gfx1250 (no C++ tiled-2D spec) and a NULL arch return the
+ * default spec. Python's caller (attention_unified._tiled_spec_from_problem)
+ * then runs _resolve_lds_budget; here the caller runs
+ * rocke_unified_attn_resolve_lds_budget, and on gfx942 the spec validator
+ * (Python runs __post_init__ when it constructs the spec). */
+rocke_attention_tiled_2d_spec_t
+    rocke_unified_attn_tiled_spec_from_problem(const rocke_unified_attention_problem_t* p,
+                                               const char* arch)
+{
+    if(arch == NULL || arch_is(arch, "gfx1250"))
+    {
+        return rocke_attention_tiled_2d_spec_default();
+    }
+    /* The gfx942 4-warp GQA cohort takes the generic spec, not the flash one. */
+    if(rocke_unified_attn_enable_gfx942_bf16_flash(p, arch)
+       && !rocke_unified_attn_gfx942_4warp_fast(p, arch))
+    {
+        return spec_gfx942_bf16_flash(p, arch);
+    }
+    if(enable_gfx942_fp16_flash(p, arch) && !rocke_unified_attn_gfx942_4warp_fast(p, arch))
+    {
+        return spec_gfx942_fp16_flash(p, arch);
+    }
+    if(arch_is(arch, "gfx950"))
+    {
+        return spec_gfx950_generic(p, arch);
+    }
+    return spec_generic_2d_non_gfx950(p, arch);
 }
 
 /* --------------------------------------------------- LDS-budget resolver */
@@ -1176,11 +1543,55 @@ static int attn_lds_bytes_regpv(const rocke_attention_tiled_2d_spec_t* s)
                                                  /*v_pad=*/0);
 }
 
+/* Python builds a gfx950 lever candidate with dataclasses.replace(), which re-runs
+ * the spec's __post_init__; a ValueError makes the lever n/a and any other error
+ * propagates. Returns the ValueError text, or "" when the candidate is valid. */
+static std::string attn_gfx950_lever_rejection(const rocke_attention_tiled_2d_spec_t* s)
+{
+    char reason[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t st
+        = rocke_gfx950_attention_tiled_2d_validate_spec(s, reason, sizeof(reason));
+    if(st == ROCKE_OK)
+        return "";
+    if(st != ROCKE_ERR_VALUE)
+        ckc::raise_status(st, reason);
+    return reason;
+}
+
+/* Python's lever helpers build each candidate with dataclasses.replace(), which
+ * re-runs the arch spec class's __post_init__; a ValueError makes the lever n/a.
+ * Returns the ValueError text, or "" when the candidate is valid. */
+static std::string attn_lever_rejection(const rocke_attention_tiled_2d_spec_t* c, const char* arch)
+{
+    if(!arch_is(arch, "gfx942"))
+        return attn_gfx950_lever_rejection(c);
+    rocke_ir_builder_t b;
+    if(rocke_ir_builder_init(&b, "resolve_lds_budget") != ROCKE_OK)
+        ckc::raise_status(ROCKE_ERR_OOM, "resolve_lds_budget: builder init failed");
+    std::string why;
+    try
+    {
+        if(!rocke_attention_tiled_2d_spec_validate(&b, c))
+            why = rocke_ir_builder_error(&b);
+    }
+    catch(const ckc::Error& e)
+    {
+        if(e.code() != ROCKE_ERR_VALUE)
+        {
+            rocke_ir_builder_free(&b);
+            throw;
+        }
+        why = e.what();
+    }
+    rocke_ir_builder_free(&b);
+    return why;
+}
+
 bool rocke_unified_attn_resolve_lds_budget(rocke_attention_tiled_2d_spec_t* spec,
+                                           const char* arch,
                                            char* reason,
                                            size_t reason_cap)
 {
-    const char* arch = rocke_unified_attn_resolve_arch();
     /* Arch-agnostic: key off the register-PV path + the target arch's LDS cap
      * read dynamically from the arch-target API (no hard-coded arch or capacity).
      * Validated on gfx950 (CDNA4); a strict no-op on other arches because their
@@ -1191,67 +1602,105 @@ bool rocke_unified_attn_resolve_lds_budget(rocke_attention_tiled_2d_spec_t* spec
     const rocke_arch_target_t* t = rocke_arch_target_from_gfx(arch);
     if(t == NULL)
         return true; /* arch has no declared LDS cap -> nothing to resolve against */
-    int cap = t->lds_capacity_bytes;
+    const int cap = t->lds_capacity_bytes;
     if(attn_lds_bytes_regpv(spec) <= cap)
         return true;
 
-    /* Cheapest-first ladder: single-buffer K, then T=64, then both. Each lever
-     * mirrors the Python precondition guards (single-K needs the lone K slot to
-     * hold Q: block_m <= tile_size; T=64 only shrinks a larger tile). The
-     * dataclass __post_init__ validate() is the builder's backstop at build
-     * time; these preconditions are what actually gate the levers here. */
-    int block_m = spec->num_warps * spec->block_m_per_warp;
-    int t_eff = attn_spec_tile_size_eff(spec);
-    bool single_k_ok = !spec->use_k_single_buffer && block_m <= t_eff;
+    std::vector<std::string> tried; /* per-lever diagnostics, reported if nothing fits */
+    /* Python _consider: true when the candidate fits; otherwise records why not. */
+    auto consider
+        = [&](const char* label, const rocke_attention_tiled_2d_spec_t* c, const std::string& why) {
+              if(c == NULL)
+              {
+                  tried.push_back(std::string(label) + " n/a (" + why + ")");
+                  return false;
+              }
+              const int used = attn_lds_bytes_regpv(c);
+              if(used <= cap)
+                  return true;
+              tried.push_back(std::string(label) + " still " + std::to_string(used) + " B > "
+                              + std::to_string(cap) + " B");
+              return false;
+          };
+    /* Python _ldsfix_tile64. */
+    auto tile64 = [&](const rocke_attention_tiled_2d_spec_t& from,
+                      rocke_attention_tiled_2d_spec_t& out,
+                      std::string& why) {
+        if(attn_spec_tile_size_eff(&from) <= 64)
+        {
+            why = "tile_size already <= 64";
+            return false;
+        }
+        out = from;
+        out.tile_size = 64;
+        out.has_tile_size = true;
+        why = attn_lever_rejection(&out, arch);
+        if(!why.empty())
+        {
+            why = "rejected by spec validation: " + why;
+            return false;
+        }
+        return true;
+    };
 
-    /* Lever 1: single-buffer K. */
-    if(single_k_ok)
+    /* Cheapest-first ladder: single-buffer K, then T=64, then both. */
+    rocke_attention_tiled_2d_spec_t single_k = *spec;
+    bool have_single_k = false;
+    std::string why;
+    if(spec->use_k_single_buffer)
+        why = "K already single-buffered";
+    else if(spec->num_warps * spec->block_m_per_warp > attn_spec_tile_size_eff(spec))
+        why = "block_m > tile_size (Q would not fit the lone K slot)";
+    else
     {
-        rocke_attention_tiled_2d_spec_t c = *spec;
-        c.use_k_single_buffer = true;
-        if(attn_lds_bytes_regpv(&c) <= cap)
-        {
-            *spec = c;
-            return true;
-        }
+        single_k.use_k_single_buffer = true;
+        why = attn_lever_rejection(&single_k, arch);
+        have_single_k = why.empty();
+        if(!have_single_k)
+            why = "rejected by spec validation: " + why;
     }
-    /* Lever 2: shrink the KV tile to T=64. */
-    if(t_eff > 64)
+    if(consider("single-K", have_single_k ? &single_k : NULL, why))
     {
-        rocke_attention_tiled_2d_spec_t c = *spec;
-        c.tile_size = 64;
-        c.has_tile_size = true;
-        if(attn_lds_bytes_regpv(&c) <= cap)
-        {
-            *spec = c;
-            return true;
-        }
+        *spec = single_k;
+        return true;
     }
-    /* Lever 3: single-K + T=64 (only when single-K's precondition held). */
-    if(single_k_ok && t_eff > 64)
+
+    rocke_attention_tiled_2d_spec_t t64;
+    bool have_t64 = tile64(*spec, t64, why);
+    if(consider("T=64", have_t64 ? &t64 : NULL, why))
     {
-        rocke_attention_tiled_2d_spec_t c = *spec;
-        c.use_k_single_buffer = true;
-        c.tile_size = 64;
-        c.has_tile_size = true;
-        if(attn_lds_bytes_regpv(&c) <= cap)
+        *spec = t64;
+        return true;
+    }
+
+    if(have_single_k)
+    {
+        rocke_attention_tiled_2d_spec_t both;
+        bool have_both = tile64(single_k, both, why);
+        if(consider("single-K+T=64", have_both ? &both : NULL, why))
         {
-            *spec = c;
+            *spec = both;
             return true;
         }
     }
 
     if(reason != NULL && reason_cap > 0)
+    {
+        std::string joined;
+        for(const std::string& entry : tried)
+            joined += (joined.empty() ? "" : "; ") + entry;
         snprintf(reason,
                  reason_cap,
                  "LDS budget: 2D register-PV D%d block_size=%d T=%d needs %d B > cap %d B "
-                 "on %s; no validated reduction (single-K, T=64) fits",
+                 "on %s; no validated reduction fits [%s].",
                  spec->head_size,
                  spec->block_size,
-                 t_eff,
+                 attn_spec_tile_size_eff(spec),
                  attn_lds_bytes_regpv(spec),
                  cap,
-                 arch);
+                 arch,
+                 joined.c_str());
+    }
     return false;
 }
 
@@ -1291,8 +1740,9 @@ bool rocke_unified_attn_magic_div_mod(rocke_ir_builder_t* b,
 
 /* --------------------------------------------------------- descriptors */
 
-rocke_tensor_descriptor_t* rocke_unified_attn_q_descriptor(rocke_ir_builder_t* b,
-                                                           const rocke_unified_attn_problem_t* p)
+rocke_tensor_descriptor_t*
+    rocke_unified_attn_q_descriptor(rocke_ir_builder_t* b,
+                                    const rocke_unified_attention_problem_t* p)
 {
     int lengths[3];
     static const char* const coord_names[3] = {"token", "head", "dim"};
@@ -1303,7 +1753,7 @@ rocke_tensor_descriptor_t* rocke_unified_attn_q_descriptor(rocke_ir_builder_t* b
 }
 
 rocke_unified_attn_paged_kv_descriptor_t
-    rocke_unified_attn_paged_kv_descriptor(const rocke_unified_attn_problem_t* p)
+    rocke_unified_attn_paged_kv_descriptor(const rocke_unified_attention_problem_t* p)
 {
     rocke_unified_attn_paged_kv_descriptor_t d;
     d.block_size = p->block_size;
@@ -1329,7 +1779,7 @@ rocke_value_t* rocke_unified_attn_paged_kv_offset(rocke_ir_builder_t* b,
 }
 
 bool rocke_unified_attn_segm_descriptors(rocke_ir_builder_t* b,
-                                         const rocke_unified_attn_problem_t* p,
+                                         const rocke_unified_attention_problem_t* p,
                                          int num_segments,
                                          rocke_tensor_descriptor_t** out_ml,
                                          rocke_tensor_descriptor_t** out_output)
@@ -1366,7 +1816,7 @@ bool rocke_unified_attn_segm_descriptors(rocke_ir_builder_t* b,
 /* ------------------------------------------------------- IR emit helpers */
 
 bool rocke_unified_attn_physical_block_and_token(rocke_ir_builder_t* b,
-                                                 const rocke_unified_attn_problem_t* p,
+                                                 const rocke_unified_attention_problem_t* p,
                                                  rocke_value_t* block_tables,
                                                  rocke_value_t* bt_stride,
                                                  rocke_value_t* seq_idx,
@@ -1400,7 +1850,7 @@ bool rocke_unified_attn_physical_block_and_token(rocke_ir_builder_t* b,
 }
 
 rocke_value_t* rocke_unified_attn_emit_qk_score(rocke_ir_builder_t* b,
-                                                const rocke_unified_attn_problem_t* p,
+                                                const rocke_unified_attention_problem_t* p,
                                                 const rocke_type_t* dtype,
                                                 rocke_value_t* query,
                                                 rocke_value_t* key,
@@ -1501,7 +1951,7 @@ rocke_value_t* rocke_unified_attn_emit_qk_score(rocke_ir_builder_t* b,
 }
 
 rocke_value_t* rocke_unified_attn_emit_v_load(rocke_ir_builder_t* b,
-                                              const rocke_unified_attn_problem_t* p,
+                                              const rocke_unified_attention_problem_t* p,
                                               const rocke_type_t* dtype,
                                               rocke_value_t* value,
                                               rocke_value_t* block_tables,

@@ -174,25 +174,6 @@ SdpaBwdSpec withSink(const SdpaBwdSpec& spec, bool withDsink)
     });
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 SdpaBwdSpec withHeadDims(const SdpaBwdSpec& spec, int64_t qk, int64_t v)
 {
     auto copy = spec;
@@ -810,6 +791,48 @@ TEST(TestFlydslSdpaBwdSplitGraphFp32, ServesTheGraphsTheMergedEngineDeclines)
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitGraphFp32, ServesUnequalQkAndVHeadDimsOnPaddedRowsDenseAndRagged)
+{
+    struct Case
+    {
+        int64_t qk;
+        int64_t v;
+        int64_t dkdvTile;
+        int64_t prepTile;
+        bool prepPadded;
+    };
+    for(const auto& c :
+        {Case{64, 32, 64, 32, false}, Case{64, 96, 96, 96, false}, Case{32, 24, 32, 32, true}})
+    {
+        SCOPED_TRACE(std::to_string(c.qk) + "/" + std::to_string(c.v));
+        const SdpaBwdSpec dense = withHeadDims(fp32Spec(), c.qk, c.v);
+        const SdpaBwdSpec ragged = raggedOf(dense);
+
+        RowSpec padded = plainRow(c.dkdvTile);
+        padded.dtype = "fp32";
+        padded.padded = 1;
+        padded.floorValue = "g1";
+
+        RowSpec unpadded = plainRow(c.dkdvTile);
+        unpadded.dtype = "fp32";
+        unpadded.padded = 0;
+
+        RowSpec prepRow = plainRow(c.prepTile);
+        prepRow.dtype = "fp32";
+        prepRow.padded = c.prepPadded ? 1 : 0;
+        // Keep plainRow()'s "tail" default: readRow() validates floorOf() even when padded == 0.
+
+        for(const auto& spec : {dense, ragged})
+        {
+            EXPECT_TRUE(serves(Slot::DKDV, spec, padded));
+            EXPECT_TRUE(serves(Slot::DQ, spec, padded));
+            EXPECT_FALSE(serves(Slot::DKDV, spec, unpadded));
+            EXPECT_FALSE(serves(Slot::DQ, spec, unpadded));
+            EXPECT_TRUE(serves(Slot::PREP, spec, prepRow));
+        }
+    }
+}
+
 TEST(TestFlydslSdpaBwdSplitGraph, DeclinesAForwardGraphWithoutBindingTokens)
 {
     const auto spec
@@ -1347,6 +1370,55 @@ TEST(TestFlydslSdpaBwdSplitKernel, DeclinesALaunchGridPastTheLimitsOfAnAxis)
     EXPECT_FALSE(serves(Slot::DKDV, longSequence, narrow));
     EXPECT_FALSE(serves(Slot::DQ, longSequence, narrow));
     EXPECT_TRUE(serves(Slot::DKDV, longSequence, plainRow()));
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, AdmitsBatch65536OnZAndDeclines65537AndReducePlanes65536)
+{
+    RowSpec fp32Padded = plainRow(32);
+    fp32Padded.dtype = "fp32";
+    fp32Padded.padded = 1;
+    fp32Padded.floorValue = "g1";
+
+    RowSpec fp32Prep = plainRow(32);
+    fp32Prep.dtype = "fp32";
+    fp32Prep.padded = 1;
+    fp32Prep.floorValue = "tail";
+
+    const auto makeFp32D8 = [](int64_t batch, bool ragged) {
+        SdpaBwdSpec spec = fp32Spec();
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqQ = 2;
+        spec.seqKv = 2;
+        spec.headDimQk = 8;
+        spec.headDimV = 8;
+        return ragged ? raggedOf(spec) : spec;
+    };
+
+    for(const bool ragged : {false, true})
+    {
+        SCOPED_TRACE(ragged ? "ragged" : "dense");
+        const auto admitted = makeFp32D8(65536, ragged);
+        EXPECT_TRUE(serves(Slot::PREP, admitted, fp32Prep));
+        EXPECT_TRUE(serves(Slot::DKDV, admitted, fp32Padded));
+        EXPECT_TRUE(serves(Slot::DQ, admitted, fp32Padded));
+        EXPECT_EQ(dumpOf(Slot::PREP, admitted, fp32Prep).grid[2], 65536U);
+        EXPECT_EQ(dumpOf(Slot::DKDV, admitted, fp32Padded).grid[2], 65536U);
+        EXPECT_EQ(dumpOf(Slot::DQ, admitted, fp32Padded).grid[2], 65536U);
+
+        const auto declined = makeFp32D8(65537, ragged);
+        EXPECT_FALSE(serves(Slot::PREP, declined, fp32Prep));
+        EXPECT_FALSE(serves(Slot::DKDV, declined, fp32Padded));
+        EXPECT_FALSE(serves(Slot::DQ, declined, fp32Padded));
+    }
+
+    // dBias reducePlanes keeps the 65535 y-grid limit: batch 65535 serves, 65536 declines.
+    const auto dbiasPlanes = [](int64_t batch) {
+        return withBias(dimsSpec(batch, 2, 16, 16, 64), true, {batch, 1, 16, 16});
+    };
+    EXPECT_TRUE(serves(Slot::DQ, dbiasPlanes(65535), biasRow()));
+    EXPECT_FALSE(serves(Slot::DQ, dbiasPlanes(65536), biasRow()));
 }
 
 TEST(TestFlydslSdpaBwdSplitKernel, DeclinesALaunchPastThirtyTwoBitWorkItemsOnX)
@@ -2132,12 +2204,19 @@ TEST(TestFlydslSdpaBwdSplitLaunch, ALaunchWithoutItsWorkspaceIsRefused)
 // Dispatch handlers
 // ---------------------------------------------------------------------------
 
-TEST(TestFlydslSdpaBwdSplitDispatch, NoSlotHandlerSupportsSaving)
+TEST(TestFlydslSdpaBwdSplitDispatch, EverySlotHandlerSupportsSavingAllLaunches)
 {
     for(const Slot slot : SLOTS)
     {
-        EXPECT_FALSE(dispatchHandler(splitSymbols(slot)).supportsSaving());
+        EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).supportsSaving());
+        EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).supportsSavingAllLaunches());
     }
+    EXPECT_TRUE(dispatchHandler(DQ_REDUCE).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DQ_REDUCE).supportsSavingAllLaunches());
+    EXPECT_TRUE(dispatchHandler(DKDV_U2).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DKDV_U2).supportsSavingAllLaunches());
+    EXPECT_TRUE(dispatchHandler(DQ_U2).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DQ_U2).supportsSavingAllLaunches());
 }
 
 TEST(TestFlydslSdpaBwdSplitDispatch, EachSlotsWorkspaceBytesAreItsScratchOnly)
@@ -2268,9 +2347,14 @@ TEST(TestFlydslSdpaBwdSplitDispatch, TheDqHandlersDeclareTheirLaunchesAndTheOthe
     {
         EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).launchNames().empty());
     }
+}
+
+TEST(TestFlydslSdpaBwdSplitDispatch, ThePrepSinkHandlerDeclaresItsLaunchesAndSavesThem)
+{
     EXPECT_EQ(dispatchHandler(PREP_SINK).launchNames(),
               (std::set<std::string>{"prep", "dsink_reduce"}));
-    EXPECT_FALSE(dispatchHandler(PREP_SINK).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(PREP_SINK).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(PREP_SINK).supportsSavingAllLaunches());
 }
 
 const char* const PREP_ENTRY_SYMBOL = "prep_entry_symbol";
@@ -2344,11 +2428,9 @@ TEST(TestFlydslSdpaBwdSplitDispatch, OnlyTheDqSlotsScratchIsAWorkspaceBytesEvenF
               0U);
 }
 
-TEST(TestFlydslSdpaBwdSplitDispatch, TheDqReduceAndDqU2HandlersDeclareTheirLaunchesAndDoNotSave)
+TEST(TestFlydslSdpaBwdSplitDispatch, TheDqU2HandlerDeclaresItsLaunches)
 {
-    EXPECT_FALSE(dispatchHandler(DQ_REDUCE).supportsSaving());
     EXPECT_EQ(dispatchHandler(DQ_U2).launchNames(), (std::set<std::string>{"dq", "tailzero"}));
-    EXPECT_FALSE(dispatchHandler(DQ_U2).supportsSaving());
 }
 
 TEST(TestFlydslSdpaBwdSplitDispatch, TheDqReduceHandlerHasTheDqHandlersScratch)
@@ -2926,7 +3008,6 @@ KernelDefinition dkdvSourcesRow(const RowSpec& row,
 TEST(TestFlydslSdpaBwdSplitDispatch, TheDkdvU2HandlerLaunchesTheDkOnlyAndTheDvOnlyObject)
 {
     EXPECT_EQ(dispatchHandler(DKDV_U2).launchNames(), (std::set<std::string>{"dkdv", "dvonly"}));
-    EXPECT_FALSE(dispatchHandler(DKDV_U2).supportsSaving());
 
     const auto spec = withValueHeads(baseSpec(), 4, 2);
     const GraphFixture fixture(buildSdpaBwdGraph(spec));

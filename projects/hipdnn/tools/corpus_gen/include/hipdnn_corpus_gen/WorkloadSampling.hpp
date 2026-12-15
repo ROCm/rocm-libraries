@@ -232,7 +232,7 @@ inline int64_t perturbOne(const Parameter& parameter,
 /// @brief Moves @p anchor within the declared neighbourhood, leaving categoricals alone.
 ///
 /// Parameters with no declared neighbourhood keep the anchor's value, so e.g. padding does not
-/// drift just because it is numeric.
+/// drift just because it is numeric; nor does one at a value its neighbourhood holds.
 inline ProblemPoint perturbWithinNeighbourhood(const OperationMetadata& metadata,
                                                const ProblemPoint& anchor,
                                                std::mt19937_64& rng)
@@ -254,7 +254,9 @@ inline ProblemPoint perturbWithinNeighbourhood(const OperationMetadata& metadata
         }
         const auto hood = metadata.neighbourhood.find(parameter.name);
         const auto base = integerAt(anchor, parameter.name);
-        if(hood == metadata.neighbourhood.end() || !base.has_value())
+        if(hood == metadata.neighbourhood.end() || !base.has_value()
+           || std::find(hood->second.hold.begin(), hood->second.hold.end(), *base)
+                  != hood->second.hold.end())
         {
             continue;
         }

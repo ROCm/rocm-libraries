@@ -209,6 +209,7 @@ jobs:
             -DTHEROCK_ROCM_LIBRARIES_SOURCE_DIR=rocm-libraries
             -DTHEROCK_DIST_AMDGPU_FAMILIES=${{ matrix.family }}
             -DTHEROCK_ENABLE_ALL=OFF
+            -DTHEROCK_ENABLE_COMPILER=ON
             -DTHEROCK_ENABLE_BLAS=ON
             -DTHEROCK_ENABLE_SPARSE=ON
             -Drocprofiler-sdk_CMAKE_ARGS=-DROCPROFILER_BUILD_TESTS=OFF
@@ -302,7 +303,7 @@ jobs:
         run: pip install --constraint build_tools/packaging/linux/requirements.txt boto3 pyzstd
 
       - name: Download and install TheRock artifacts
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           # Require fresh destinations: artifact_manager treats existing archives as cached.
           mkdir "${OUTPUT_ARTIFACTS_DIR}"

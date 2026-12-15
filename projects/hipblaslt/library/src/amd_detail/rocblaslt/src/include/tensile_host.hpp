@@ -72,6 +72,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
 
+// Acquire fresh or reset descriptor problem data. Returns the key for release, or -1
+// when the thread cache has already been destroyed.
+int  acquireTensileGemmData(hipDataType            dataType,
+                            rocblaslt_compute_type typeCompute,
+                            std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
+
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
  *******************************************************************************/
@@ -429,10 +436,8 @@ size_t adaptiveReselectionCount(std::shared_ptr<void> gemmData);
 
 TensileLite::ContractionProblemGemm* ExtractProblemGemm(std::shared_ptr<void>);
 
-// Push the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Defined in
-// tensile_host.cpp because gemmData's concrete type
-// (TensileDataGemm / TensileDataGroupedGemm) only exists there.
+// Apply a C++ instance or preference scheduling mode to every contraction problem.
+// A negative mode leaves the existing problem setting unchanged.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode);

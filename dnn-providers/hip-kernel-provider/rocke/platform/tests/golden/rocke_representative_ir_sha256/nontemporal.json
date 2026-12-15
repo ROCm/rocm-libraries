@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "7c6f4a65011a119098b10ae37d99c8d4499aa60a0c13cbcb6b1062aab7d01990",
+  "fingerprint": "9f03429cfb2605cd860d714ebc8482ceaeb74ba26bb6d2c86dbb643ee0251d6e",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -69,18 +69,18 @@
       "cases": {
         "nontemporal/gfx942/copy_bf16x8": {
           "arch": "gfx942",
-          "bytes": 1106,
+          "bytes": 1096,
           "family": "nontemporal",
           "kernel_name": "irhash_nontemporal_copy_gfx942",
-          "sha256": "436b67cc47594bab1f3acca49cf5373f7fb688f680dd577afbb1cd540f32b3fa",
+          "sha256": "b542411aae23a89b5c9ff9c17c3e7ebec19828351e1a7f240a491b3f2035559d",
           "status": "ok"
         },
         "nontemporal/gfx950/copy_bf16x8": {
           "arch": "gfx950",
-          "bytes": 1106,
+          "bytes": 1096,
           "family": "nontemporal",
           "kernel_name": "irhash_nontemporal_copy_gfx950",
-          "sha256": "c304f18ed58d6192a567e39480af99dbbc5095c92e4c90ce2825fbc1ec92c27b",
+          "sha256": "baf7a40c6cac70e15b393873cc2a08a05e8e07e603eee6cc9054bfa13bec1627",
           "status": "ok"
         }
       },
