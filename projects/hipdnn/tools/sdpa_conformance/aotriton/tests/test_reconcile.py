@@ -1148,3 +1148,18 @@ def test_every_vendored_skip_message_is_classed_and_the_summary_breaks_native_sk
     lines = reconcile.summarize(rows).splitlines()
     at = lines.index("native-skip by class:")
     assert lines[at + 1 : at + 3] == ["  kernel-limit 1", "  resource     2"]
+
+
+@pytest.mark.parametrize(
+    "nodeid, expected",
+    [
+        ("v/test_forward.py::test_a", "fwd"),
+        ("adversarial/test_fwd_kv_bounds.py::test_oob", "fwd"),
+        ("adversarial/test_fwd_grid_limits.py::test_65536[fp16]", "fwd"),
+        ("adversarial/test_bwd_kv_bounds.py::test_oob", "bwd"),
+        ("v/test_backward.py::test_b", "bwd"),
+        ("v/test_varlen.py::test_v", "bwd"),
+    ],
+)
+def test_direction_of_maps_forward_and_adversarial_files(nodeid, expected):
+    assert reconcile.direction_of(nodeid) == expected
