@@ -1577,8 +1577,9 @@ operand_traffic_t compute_operand_traffic(const problem_t& problem,
   traffic.b_iter_bytes = traffic.b_tile_bytes / traffic.k_iters;
 
   // MX block scales: one byte per mx_block_size elements of the WG's A (MT_M x K) and B
-  // (MT_N x K) panels. gfx1250 loads them as tensor-DMA rows that multicast with the operand,
-  // so this counts that payload, one byte per scale.
+  // (MT_N x K) panels. On gfx1250 TDM kernels (MXLoadInst=TDM, the default when TDMInst != 0)
+  // these load as tensor-DMA rows that multicast with the operand, so this counts that payload,
+  // one byte per scale. Buffer-load kernels move the same bytes, but not as DMA rows.
   // NOTE: this assumes every scale is one byte (E8M0, E4M3 and E5M3 scales are all 8 bits), so
   // the scale count is also the scale byte count.  A wider scale type would need a bytes-per-scale
   // factor here.
@@ -1969,9 +1970,9 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   const double a_l2_wg  = a_rows * std::ceil(a_row / line) * line;
   const double b_l2_wg  = b_rows * std::ceil(b_row / line) * line;
   const double cus      = static_cast<double>(context.active_cus);
-  // MX block scales are tensor-DMA rows that multicast with their operand: the operand's L2
-  // hit rate, and their bytes on that operand's L2 and DRAM traffic. The row-rate and refetch
-  // terms stay on the operand rows.
+  // On gfx1250 TDM kernels (MXLoadInst=TDM) the MX block scales are tensor-DMA rows that
+  // multicast with their operand: the operand's L2 hit rate, and their bytes on that operand's
+  // L2 and DRAM traffic. The row-rate and refetch terms stay on the operand rows.
   double Ld_a_l2        = cus * (a_l2_wg * std::min(1.0, problem.size.m * context.a_bytes / 128.0) +
                                  traffic.a_scale_iter_bytes);
   double Ld_b_l2        = cus * (b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0) +

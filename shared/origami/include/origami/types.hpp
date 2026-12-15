@@ -602,9 +602,10 @@ struct operand_traffic_t {
   double b_tile_bytes = 0.0;
   double a_iter_bytes = 0.0;
   double b_iter_bytes = 0.0;
-  /// MX block-scale bytes a WG reads per K-iteration (0 without block scales). On gfx1250 the
-  /// scales are tensor-DMA rows that multicast with their operand, so these are that payload
-  /// (one byte per scale) and the memory model adds them on top of the operand traffic.
+  /// MX block-scale bytes a WG reads per K-iteration (0 without block scales). On gfx1250 TDM
+  /// kernels (MXLoadInst=TDM, the default when TDMInst != 0) the scales are tensor-DMA rows that
+  /// multicast with their operand, so these are that payload (one byte per scale) and the memory
+  /// model adds them on top of the operand traffic. Buffer-load kernels move the same bytes.
   double a_scale_iter_bytes = 0.0;
   double b_scale_iter_bytes = 0.0;
   double k_iters      = 1.0;
