@@ -1538,9 +1538,28 @@ def _brot14_state(**ovr):
     kw.update(ovr)
     s = _vw8_state(**kw)
     s["LDSSegInterleaveOffsets"] = evaluate(s)["offsets"] or {}
-    s.update({"NumLdsBlk": 2, "1LDSBuffer": 0, "ExpandPointerSwap": 0, "HalfPLR": 0, "LocalSplitU": 1,
+    s.update({"NumLdsBlk": 2, "1LDSBuffer": 0, "ExpandPointerSwap": 0, "HalfPLR": 0,
+              "LocalSplitU": kw.get("LocalSplitU", 1),
               "StoreSwapAddr": False, "LdsOffsetA_Blk": 131072})
     return s
+
+def _brot12_lsu2_state(**ovr):
+    kw = dict(MIWaveGroup=[1, 2], MIWaveTile=[8, 4], VectorWidthA=4, VectorWidthB=2, LocalSplitU=2)
+    kw.update(ovr)
+    return _brot14_state(**kw)
+
+def test_brotate_12_lsu2_uses_14_layout_and_gate():
+    s = _brot12_lsu2_state()
+    r = evaluate(s)
+    assert r["applicable"] and r["aligned"] and r["reason"] == "brotate-1x4-aligned", r["reason"]
+    assert r["offsets"]["aBaseline"] is True and r["offsets"]["activeTC"] == "B"
+    assert b_rotate_reason(s) is None
+
+def test_brotate_12_lsu2_rejects_other_lsu_shapes():
+    assert b_rotate_reason(_brot12_lsu2_state(LocalSplitU=1)) is not None
+    assert b_rotate_reason(_brot12_lsu2_state(MIWaveGroup=[2, 1], MIWaveTile=[4, 8])) is not None
+    assert b_rotate_reason({**_brot14_state(), "LocalSplitU": 2}) is not None
+    assert "even" in evaluate(_brot12_lsu2_state(VectorWidthB=4))["reason"]
 
 def test_brotate_14_aligned_layout_and_gate():
     s = _brot14_state()
@@ -1624,6 +1643,16 @@ def test_abrotate_14_layout_and_gate():
     assert a_rotate_reason(s) is None
     assert b_rotate_reason(s) is None
     assert a_rotate_reason(_abrot14_state(VectorWidthA=2)) is None
+
+
+def test_abrotate_12_lsu2_layout_and_gate():
+    s = _brot12_lsu2_state(LDSSegmentARotate=1, VectorWidthA=4)
+    r = evaluate(s)
+    assert r["applicable"] and r["aligned"] and r["reason"] == "rotate-ab-1x4-aligned", r["reason"]
+    assert r["offsets"]["rotateAB"] is True
+    assert a_rotate_reason(s) is None and b_rotate_reason(s) is None
+    assert a_rotate_reason(_brot12_lsu2_state(LDSSegmentARotate=1, VectorWidthA=4, LocalSplitU=1)) is not None
+    assert a_rotate_reason(_brot12_lsu2_state(LDSSegmentARotate=1, VectorWidthA=8)) is not None
 
 
 def test_abrotate_14_off_keeps_b_only_layout():
