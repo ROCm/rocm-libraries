@@ -1619,7 +1619,9 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  singlePartition = ((pgr == 0) or (schedulerPlr in (0, 2, 3))) \
+  # PGR 3 supports one partition only, so a tile that does not fit is reported as a
+  # register overflow, like PLR 0/2/3, instead of tripping the scheduler assertion.
+  singlePartition = ((pgr in (0, 3)) or (schedulerPlr in (0, 2, 3))) \
       and not schedulerPartitionPrefetch
   if forcedPartition is not None:
       candidates = [forcedPartition]
