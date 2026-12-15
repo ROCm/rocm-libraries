@@ -710,7 +710,10 @@ constexpr int64_t NUM_XCDS = 8;
 /// gfx950-only, so it always applies here. Evidence (the Python constant's comment): a
 /// forced-degree verify sweep against a float64 reference passes fp16 and bf16 at 32, 64 and
 /// 128 on the cited and nearby shapes, bf16 using most of the bound at 128 and failing from
-/// 256 on, so 64 is a margin, not a measured boundary. Remaining risk: tiles, shapes and
+/// 256 on, so 64 is a precautionary margin, not a measured boundary (an earlier failure at 128
+/// was not reproduced). The performance cost of the cap (workspace or a lower degree instead of
+/// the atomic at 65..128) is not measured: no workspace-vs-atomic A/B has been run. Remaining
+/// risk: tiles, shapes and
 /// data the sweep did not sample can sit closer to the bound. The shared ATOMIC_16BIT_MAX_SPLIT_K (128) still
 /// governs dgrad and every other arch. Keep in sync with the Python constant (the golden
 /// vectors' digests cover the resolved degree).

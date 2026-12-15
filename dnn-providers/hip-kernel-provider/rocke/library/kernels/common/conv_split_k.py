@@ -131,16 +131,20 @@ __all__ = [
 ATOMIC_16BIT_MAX_SPLIT_K = 128
 
 # wgrad's own packed-atomic cap on gfx950, the only arch it has evidence for.
+# PRECAUTIONARY: no failing case below the old cap of 128 has been reproduced.
 # A forced-degree verify sweep on gfx950 (benchmark_implicit_gemm_conv.py
 # --direction wgrad --split-k N --two-stage never --verify, a sample of the
 # tile grid, against a float64 reference at the 5e-2 peak-relative bound) on
 # n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1 and nearby shapes shows the error
-# growing with the degree: fp16 passes 32, 64 and 128 with a wide margin; bf16
-# passes them too but uses most of the bound at 128, and fails from 256 on. An
-# earlier sweep's failure at 128 was not reproduced, so 64 is a margin below
-# the first measured failure, not a measured boundary. Remaining risk: tiles
-# outside the sample, larger reductions and other data distributions can sit
-# closer to the bound. It is scoped by
+# growing with the degree: fp16 and bf16 both pass 32, 64 and 128 (bf16 uses
+# most of the bound at 128) and bf16 fails from 256 on. An earlier report of a
+# failure at 128 was not reproduced, so 64 is a margin below the first measured
+# failure, not a measured boundary. Remaining risk: tiles outside the sample,
+# larger reductions and other data distributions can sit closer to the bound.
+# The performance cost of the cap -- the two-stage workspace (or a lower
+# degree) instead of the atomic at 65..128 -- is NOT measured: no A/B of
+# workspace against atomic has been run, and the kernels are not re-swept
+# against the previous cap of 128. It is scoped by
 # arch (:func:`wgrad_atomic_16bit_max_split_k`), not lowered in the shared
 # ATOMIC_16BIT_MAX_SPLIT_K, so dgrad and the gfx942/gfx1250/gfx90a wgrad
 # degrees are unchanged. On gfx950 it covers every wgrad resolution path of
@@ -150,8 +154,7 @@ ATOMIC_16BIT_MAX_SPLIT_K = 128
 # gfx950_wgrad.json is unaffected: its split_k field bakes only
 # "split-capable" (1 vs 2), never the degree. The C++ mirror is
 # WGRAD_ATOMIC_16BIT_MAX_SPLIT_K in the provider's
-# packs/ConvWgradAotGeometry.hpp (a gfx950-only pack). Not yet re-swept for
-# perf against the previous cap of 128.
+# packs/ConvWgradAotGeometry.hpp (a gfx950-only pack).
 WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64
 WGRAD_ATOMIC_16BIT_CAPPED_ARCHS = frozenset({"gfx950"})
 
