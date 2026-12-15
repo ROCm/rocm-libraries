@@ -547,7 +547,7 @@ TEST(HostNumericsDataInitializationBridge,
                  std::runtime_error);
 }
 
-TEST(HostNumericsMatrixTransformBridge, MapsLayoutsAndTransposes)
+TEST(HostNumericsMatrixTransformBridge_pre_checkin, MapsLayoutsAndTransposes)
 {
     constexpr size_t      rows        = 2;
     constexpr size_t      columns     = 3;
@@ -593,6 +593,69 @@ TEST(HostNumericsMatrixTransformBridge, MapsLayoutsAndTransposes)
         observedTensor, aTensor, bTensor, 2.0, -1.0, {});
     EXPECT_EQ(comparison.compared, rows * columns * batches);
     EXPECT_TRUE(comparison.passed());
+}
+
+TEST(HostNumericsMatrixTransformBridge_pre_checkin, ScalesInFloatBeforeAddingBroadcastInputs)
+{
+    using namespace roc::hostnumerics;
+    using hipblaslt::hostnumerics::referenceMatrixTransform;
+
+    // 1 + delta rounds to 1 in both 16-bit formats. Cancellation exposes the difference.
+    constexpr float delta = 0x1p-12f;
+    const Tensor    b
+        = Tensor::copyNativeValues<int8_t>(Shape{1, 2, 1}, std::array<int8_t, 2>{-2, -4});
+    const Tensor observed = Tensor::copyNativeValues<float>(
+        Shape{1, 2, 2}, std::array{delta, 1 + 2 * delta, 2 * delta, 2 + 4 * delta});
+    for(auto type : {ScalarType::Float16, ScalarType::BFloat16})
+    {
+        const Tensor a(type, Layout(Shape{1, 2, 2}, {1, 3, 4096}, 7));
+        a.storeFrom({0, 0, 0}, 1, truncateAndWrap);
+        a.storeFrom({0, 0, 1}, 2, truncateAndWrap);
+        a.storeFrom({0, 1, 0}, 2, truncateAndWrap);
+        a.storeFrom({0, 1, 1}, 4, truncateAndWrap);
+        const auto report = referenceMatrixTransform(observed, a, b, 1.0 + delta, 0.5, {});
+        EXPECT_EQ(report.compared, 4);
+        EXPECT_TRUE(report.passed());
+    }
+}
+
+TEST(HostNumericsMatrixTransformBridge_pre_checkin, OnlyScalesPresentInputsAndUsesCallerTolerance)
+{
+    using namespace roc::hostnumerics;
+    using hipblaslt::hostnumerics::referenceMatrixTransform;
+
+    const Tensor               input(int32_t{16777217}); // The next float after 2^24 is 2^24 + 2.
+    const std::complex<double> unused{0, 1};
+    const auto exact = referenceMatrixTransform(input, input, std::nullopt, 1.0, unused, {});
+    EXPECT_FALSE(exact.passed());
+    EXPECT_EQ(exact.maxAbsoluteDifference, 1.0);
+
+    ComparisonOptions options;
+    options.absoluteTolerance = 1.0;
+    const auto tolerant
+        = referenceMatrixTransform(input, std::nullopt, input, unused, 1.0, options);
+    EXPECT_TRUE(tolerant.passed());
+    EXPECT_EQ(tolerant.maxAbsoluteDifference, 1.0);
+
+    EXPECT_THROW(referenceMatrixTransform(input, input, std::nullopt, unused, 1.0, {}),
+                 std::runtime_error);
+}
+
+TEST(HostNumericsMatrixTransformBridge_pre_checkin, RejectsInvalidOperandsAndOutput)
+{
+    using namespace roc::hostnumerics;
+    using hipblaslt::hostnumerics::referenceMatrixTransform;
+
+    const Tensor scalar(1.0f);
+    const Tensor complexInput(std::complex<float>{1, 0});
+    const Tensor packed(ScalarType::Int4, Shape{});
+    const Tensor wrongShape(ScalarType::Float32, Shape{1});
+    EXPECT_THROW(referenceMatrixTransform(scalar, {}, {}, 1.0, 1.0, {}), std::runtime_error);
+    EXPECT_THROW(referenceMatrixTransform(scalar, complexInput, {}, 1.0, 1.0, {}),
+                 std::runtime_error);
+    EXPECT_THROW(referenceMatrixTransform(packed, scalar, {}, 1.0, 1.0, {}), std::runtime_error);
+    EXPECT_THROW(referenceMatrixTransform(scalar, scalar, wrongShape, 1.0, 1.0, {}),
+                 std::runtime_error);
 }
 
 TEST(HostNumericsTolerancePolicy, Gfx11ScalesComputeTypeEpsilon)
