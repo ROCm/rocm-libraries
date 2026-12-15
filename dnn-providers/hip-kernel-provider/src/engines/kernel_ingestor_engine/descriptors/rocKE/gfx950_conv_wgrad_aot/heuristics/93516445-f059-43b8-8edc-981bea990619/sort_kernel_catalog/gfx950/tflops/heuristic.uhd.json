@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "id": "0ab7cdc4-f728-4aec-bd4a-09a11f08f44e",
-  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 32 contribution(s))",
+  "id": "b1a72829-8c1b-4fac-b589-1d22870c1c9a",
+  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 64 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$device.memory_clock_rate",
@@ -162,7 +162,7 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "faf7ed5a9527f9fb9ba58c6643565a7162706c895be3b6cfc754653559e72483"
+    "hash": "a06c789beef221db108825c3d1e0bd291862a280b07062b575efada223feddfc"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {
