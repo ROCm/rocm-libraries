@@ -1,7 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Codegen check of the gfx1250 TDM prologue on existing test configs: the first tensor load is issued ahead of the
-PrefetchGL2 and LDS address setup it does not read, and cluster kernels carry no WG-unit WGM / WGMXCC block."""
+PrefetchGL2 and LDS address setup it does not read, and cluster kernels carry no WG-unit WGM / WGMXCC block.
+Persistent kernels without PrefetchAcrossPersistent do the same in every compute section (tile)."""
 import re
 from pathlib import Path
 
@@ -10,13 +11,21 @@ import pytest
 import config_harness
 
 pytestmark = pytest.mark.unit
-_DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
-# (config, BenchmarkProblems index): non-persistent TDM A+B kernels with shadow init, so the setup moves.
+_DIR = Path(__file__).resolve().parents[1] / "common"
+# (config, BenchmarkProblems index, size group index): TDM A+B kernels with shadow init, so the setup moves.
 _CASES = [
   # f32 NN, PrefetchGL2 0 / 1 / 2, no cluster
-  ("prefetch_gl2.yaml", 0),
+  ("gemm/gfx12/prefetch_gl2.yaml", 0, 0),
   # f8 TN, PrefetchGL2 1 / 2, ClusterDim 1x1 / 2x2 / 4x4, ClusterAIDMapping -1 / -2
-  ("tdm_multicast_gfx1250.yaml", 2),
+  ("gemm/gfx12/tdm_multicast_gfx1250.yaml", 2, 0),
+  # persistent: StreamK StaticGrid, PrefetchGL2 1, ClusterDim 1x1 / 2x2
+  ("streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml", 0, 4),
+  # persistent: DataParallel, PrefetchGL2 1 / 2, ClusterDim 2x2
+  ("streamk/gfx1250/data_parallel_cluster_multicast_boundaries.yaml", 0, 4),
+  # persistent: StreamK StaticGrid / DynamicWorkQueue / Hybrid
+  ("streamk/gfx1250/core/sk_tdm_general_batched.yaml", 0, 0),
+  # persistent: DataParallel + ReuseAcrossPersistent, two compute sections
+  ("gemm/gfx12/tdm_store_gfx1250.yaml", 14, 0),
 ]
 
 
@@ -37,16 +46,25 @@ def _check_prologue(kernel, name, source):
   lines = _instructions(source)
   start = _first(lines, r"^label_ASM_Start")
   firstLoad = _first(lines, r"^tensor_load_to_lds")
-  shadowInit = _first(lines, r"^label_ShadowInitStart:")
-  assert None not in (start, firstLoad, shadowInit), name
+  shadowInits = [i for i, line in enumerate(lines) if re.match(r"^label_ShadowInitStart(_RAPIterN)?:", line)]
+  assert None not in (start, firstLoad) and shadowInits, name
+  # One compute section per tile entry: the kernel start, or the persistent loop heads (PersistentLoopStart, and
+  # RAP_IterN for ReuseAcrossPersistent's second copy).
+  entries = [i for i, line in enumerate(lines) if re.match(r"^label_(PersistentLoopStart|RAP_IterN):", line)]
+  assert len(shadowInits) == (2 if kernel["ReuseAcrossPersistent"] else 1), name
   if kernel.get("UseLoopModel", False):
     # The GIR prologue issues the first loads after ShadowInitStart, so the setup stays in front of it.
-    assert any(re.search(r"vgprLocal(Read|Write)Addr", lines[i]) for i in range(start, shadowInit)), name
-  else:
-    assert firstLoad < shadowInit, name
-    # The PrefetchGL2 address setup and the LDS read/write addresses follow the first tensor load; nothing before
-    # ShadowInitStart reads or writes them, and they are ready before the first global_prefetch / LDS access.
-    for i in range(start, shadowInit):
+    assert any(re.search(r"vgprLocal(Read|Write)Addr", lines[i]) for i in range(start, shadowInits[0])), name
+    shadowInits = []
+  for shadowInit in shadowInits:
+    entry = max([i for i in entries if i < shadowInit], default=start)
+    sectionStart = start if shadowInit == shadowInits[0] else entry
+    sectionLoad = _first(lines, r"^tensor_load_to_lds", entry)
+    assert sectionLoad is not None and sectionLoad < shadowInit, name
+    # The PrefetchGL2 address setup and the LDS read/write addresses follow the section's first tensor load;
+    # nothing before ShadowInitStart reads or writes them, and they are ready before the first global_prefetch /
+    # LDS access.
+    for i in range(sectionStart, shadowInit):
       assert not re.search(r"vgprLocal(Read|Write)Addr|GL2Prefetch(Addr|Inc|Base)", lines[i]), (name, lines[i])
     lds = _first(lines, r"vgprLocal(Read|Write)Addr", shadowInit)
     assert lds is not None and lds < _first(lines, r"^ds_(load|store)", shadowInit), name
@@ -64,8 +82,8 @@ def _check_prologue(kernel, name, source):
   assert ("label_skip_WGMXCC" in source) == (not clustered), name
 
 
-@pytest.mark.parametrize("config,index", _CASES, ids=["%s:%u" % case for case in _CASES])
-def test_prologue_reorder_configuration_generates(config, index):
+@pytest.mark.parametrize("config,index,group", _CASES, ids=["%s:%u:%u" % case for case in _CASES])
+def test_prologue_reorder_configuration_generates(config, index, group):
   from tensilelite.BenchmarkBuild import runBuildStages
   from tensilelite.BenchmarkProblems import _candidateSolutionStages
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
@@ -79,7 +97,7 @@ def test_prologue_reorder_configuration_generates(config, index):
   problem = config_harness._select_benchmark_problem(yamlConfig["BenchmarkProblems"], path, index, None)
   debugConfig = makeDebugConfig(yamlConfig.get("GlobalParameters", {}))
   with config_harness._isolated_globals_with_isa(iim):
-    process = BenchmarkProcess(problem[0], problem[1], False)
+    process = BenchmarkProcess(problem[0], problem[1 + group], False)
     step = process[0]
     forks = list(constructForkPermutations(step.forkParams, step.paramGroups))
     stages = _candidateSolutionStages(process.problemType, step.constantParams, forks, assembler, debugConfig, iim)

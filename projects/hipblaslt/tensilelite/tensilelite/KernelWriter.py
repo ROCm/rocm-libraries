@@ -3267,15 +3267,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     everything in front of it delays the load. Setup the load does not need can
     run after it, at ShadowInitStart: the join of the paths with and without
     prefetch, which precedes every reader of that setup (PGR2 loads, GL2
-    prefetches, local reads). Only non-persistent kernels with TDM A and B whose
-    shadow init also initializes C (doShadowInit 2): there ShadowInitStart runs
-    once per work-group and ValuC is still in the VGPR pool, as it was where the
-    setup used to run. UseLoopModel issues the first loads in the GIR prologue
-    after ShadowInitStart, so there is nothing to hide there and the setup keeps
-    the original order.
+    prefetches, local reads). Only kernels with TDM A and B whose shadow init
+    also initializes C (doShadowInit 2): there ShadowInitStart runs once per
+    tile (once per work-group without a persistent loop) and ValuC is still in
+    the VGPR pool, as it was where the setup used to run. A persistent kernel
+    recomputes the setup for every tile at either place. PrefetchAcrossPersistent
+    issues the next tile's first loads in the previous tile, and UseLoopModel
+    issues them in the GIR prologue after ShadowInitStart, so there is nothing
+    to hide there and the setup keeps the original order.
     """
+    prefetchAcrossPersistent = isPersistent(kernel) and \
+        bool(kernel["PrefetchAcrossPersistent"] or self.isPrefetchAcrossPersistentEnabled(kernel))
     return bool(kernel["enableTDMA"] and kernel["enableTDMB"]) \
-        and not isPersistent(kernel) and not kernel["UseSubtileImpl"] \
+        and not kernel["UseSubtileImpl"] and not prefetchAcrossPersistent \
         and not kernel.get("UseLoopModel", False) \
         and kernel["PrefetchGlobalRead"] >= 1 and self.states.doShadowInit == 2
 
@@ -3294,6 +3298,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     them alone: no MX scales (mxPhaseLraFixup), no sparse metadata, no
     IncLdsBufSwitch, and one-offset local reads (localReadInitPointers then emits
     no instruction). With TDM A and B localWriteAddresses emits nothing for A/B.
+    A persistent kernel then also skips the local-read offset reset at tile
+    activation: the addresses are rebuilt from scratch every tile.
     """
     return self.deferSetupPastFirstTdm(kernel) \
         and not kernel["ProblemType"]["MXBlockA"] and not kernel["ProblemType"]["MXBlockB"] \
@@ -3334,7 +3340,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       tPMRef = tensorParametersB
 
     if isPersistent(kernel):
-      if not kernel["UseSubtileImpl"]:
+      # Rebuilt for every tile (the loop swaps them); at ShadowInitStart when deferLdsAddrs.
+      if not kernel["UseSubtileImpl"] and not self.states.deferLdsAddrs:
         module.add(self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
         module.add(self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
 
