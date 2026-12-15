@@ -197,16 +197,82 @@ inline bool isValidOrderForDatatype(hipDataType datatype, hipblasLtOrder_t order
        || (datatype == HIP_R_8F_E4M3 && order != HIPBLASLT_ORDER_COL16_4R16)
        || (datatype == HIP_R_8F_E4M3_FNUZ && order != HIPBLASLT_ORDER_COL16_4R16)
        || (datatype == HIP_R_4F_E2M1 && order != HIPBLASLT_ORDER_COL16_4R32)
-       || (isFp6Datatype(datatype) && order != HIPBLASLT_ORDER_COL256_R128_EXT))
+       || (isFp6Datatype(datatype) && order != HIPBLASLT_ORDER_COL256_R128_EXT
+           && order != HIPBLASLT_ORDER_COL16_R128_EXT))
     {
         return false;
     }
     return true;
 }
 
+/// HIPBLASLT_ORDER_COL16_R128_EXT: an FP6 TN GEMM with A in that order, B in
+/// HIPBLASLT_ORDER_COL and HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT on both.
+/// Returns rocblaslt_status_continue if the problem uses the order validly.
+inline rocblaslt_status validateFp6Col16Args(hipDataType                                typeA,
+                                             hipDataType                                typeB,
+                                             hipblasOperation_t                         opA,
+                                             hipblasOperation_t                         opB,
+                                             hipblasLtOrder_t                           orderA,
+                                             hipblasLtOrder_t                           orderB,
+                                             RocblasltContractionProblem::ScalingFormat scaleAType,
+                                             RocblasltContractionProblem::ScalingFormat scaleBType,
+                                             int64_t                                    m,
+                                             int64_t                                    k,
+                                             int64_t                                    lda)
+{
+    constexpr auto kScale = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT;
+    if(orderA != HIPBLASLT_ORDER_COL16_R128_EXT || orderB != HIPBLASLT_ORDER_COL
+       || scaleAType != kScale || scaleBType != kScale)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_ORDER_COL16_R128_EXT is supported on A only, with B in "
+                  "HIPBLASLT_ORDER_COL and HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT on "
+                  "both; got orderA=",
+                  static_cast<int>(orderA),
+                  " orderB=",
+                  static_cast<int>(orderB),
+                  " scaleAType=",
+                  rocblaslt_scaling_format_to_string(scaleAType),
+                  " scaleBType=",
+                  rocblaslt_scaling_format_to_string(scaleBType));
+        return rocblaslt_status_invalid_value;
+    }
+    if(!isFp6Datatype(typeA) || !isFp6Datatype(typeB))
+    {
+        log_error(__func__,
+                  "HIPBLASLT_ORDER_COL16_R128_EXT requires HIP_R_6F_E2M3 or HIP_R_6F_E3M2 A and "
+                  "B; got a_type=",
+                  static_cast<int>(typeA),
+                  " b_type=",
+                  static_cast<int>(typeB));
+        return rocblaslt_status_invalid_value;
+    }
+    if(opA != HIPBLAS_OP_T || opB != HIPBLAS_OP_N)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_ORDER_COL16_R128_EXT requires opA = HIPBLAS_OP_T and opB = "
+                  "HIPBLAS_OP_N");
+        return rocblaslt_status_invalid_value;
+    }
+    if(m % 16 != 0 || k % 128 != 0 || lda != k)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_ORDER_COL16_R128_EXT requires m to be a multiple of 16, k a "
+                  "multiple of 128 and lda = k; got m=",
+                  m,
+                  " k=",
+                  k,
+                  " lda=",
+                  lda);
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_continue;
+}
+
 /// HIPBLASLT_ORDER_COL256_R128_EXT and HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT
 /// describe one input layout: accepted only together, on both A and B of an FP6 TN GEMM,
-/// except that B may keep HIPBLASLT_ORDER_COL.
+/// except that B may keep HIPBLASLT_ORDER_COL.  HIPBLASLT_ORDER_COL16_R128_EXT is checked by
+/// validateFp6Col16Args.
 /// Shared by rocblaslt_matmul_valid_args and the ext and grouped setProblem paths.
 /// Returns rocblaslt_status_continue if the problem uses neither or uses them validly.
 inline rocblaslt_status
@@ -232,18 +298,23 @@ inline rocblaslt_status
     // isValidOrderForDatatype for FP6, which the ext and grouped paths do not call.
     auto fp6OrderOk = [](hipDataType type, hipblasLtOrder_t order) {
         return !isFp6Datatype(type) || order == HIPBLASLT_ORDER_COL
-               || order == HIPBLASLT_ORDER_ROW || order == HIPBLASLT_ORDER_COL256_R128_EXT;
+               || order == HIPBLASLT_ORDER_ROW || order == HIPBLASLT_ORDER_COL256_R128_EXT
+               || order == HIPBLASLT_ORDER_COL16_R128_EXT;
     };
     if(!fp6OrderOk(typeA, orderA) || !fp6OrderOk(typeB, orderB))
     {
         log_error(__func__,
                   "HIP_R_6F_E2M3 and HIP_R_6F_E3M2 support only HIPBLASLT_ORDER_COL, "
-                  "HIPBLASLT_ORDER_ROW and HIPBLASLT_ORDER_COL256_R128_EXT; got orderA=",
+                  "HIPBLASLT_ORDER_ROW, HIPBLASLT_ORDER_COL256_R128_EXT and "
+                  "HIPBLASLT_ORDER_COL16_R128_EXT; got orderA=",
                   static_cast<int>(orderA),
                   " orderB=",
                   static_cast<int>(orderB));
         return rocblaslt_status_invalid_value;
     }
+    if(orderA == HIPBLASLT_ORDER_COL16_R128_EXT || orderB == HIPBLASLT_ORDER_COL16_R128_EXT)
+        return validateFp6Col16Args(
+            typeA, typeB, opA, opB, orderA, orderB, scaleAType, scaleBType, m, k, lda);
     if(!tiledA && !tiledB && !scaleA && !scaleB)
         return rocblaslt_status_continue;
     if(!(tiledA && (tiledB || orderB == HIPBLASLT_ORDER_COL) && scaleA && scaleB))
