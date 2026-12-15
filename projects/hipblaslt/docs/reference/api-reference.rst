@@ -191,6 +191,12 @@ To use special data ordering for ``HIPBLASLT_ORDER_COL16_4R8`` and ``HIPBLASLT_O
 |  BF16 | BF16  |  BF16 | BF16  |  T   |   N   |  HIPBLASLT_ORDER_COL        |  HIPBLASLT_ORDER_COL16_4R8  | HIPBLASLT_ORDER_COL | HIPBLASLT_ORDER_COL |
 +-------+-------+-------+-------+------+-------+-----------------------------+-----------------------------+---------------------+---------------------+
 
+On gfx950, a pre-swizzled MX FP8 GEMM (``HIPBLASLT_ORDER_COL16_4R16`` with the scale modes
+``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT`` or ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT``)
+requires ``K`` to be a multiple of ``128`` and the swizzled operand's ``M`` (``A``) or ``N`` (``B``) to be a
+multiple of ``16``. Otherwise ``hipblasLtMatmul``, ``hipblaslt_ext::Gemm::setProblem`` and, for ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT`` on both, ``hipblaslt_ext::GroupedGemm::setProblem`` return
+``HIPBLAS_STATUS_INVALID_VALUE``, and the heuristic returns no algorithm.
+
 There are restrictions on the supported problem sizes for the ``HIP_R_4F_E2M1``,
 ``HIP_R_8F_E4M3``, and ``HIP_R_8F_E5M2`` data types.
 When ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE`` are both set
@@ -251,14 +257,16 @@ the following restrictions apply:
    of every scale.
 *  Atype and Btype must be ``HIP_R_8F_E4M3``.
 *  ``opA`` must be equal to ``T``, and ``opB`` must be equal to ``N``.
-*  ``M`` can be any value of ``1`` or more; it need not be a multiple of ``32``. ``K`` must be a multiple of ``32``.
+*  For an unswizzled ``A``, ``M`` can be any value of ``1`` or more; it need not be a multiple of ``32``. ``K`` must
+   be a multiple of ``32``. With a pre-swizzled ``A`` or ``B`` (``HIPBLASLT_ORDER_COL16_4R16``), ``K`` must be a multiple
+   of ``128`` and the swizzled operand's free dimension (``M`` for ``A``, ``N`` for ``B``) a multiple of ``16``.
 *  Only gfx950 has solutions for this mode.
 *  Grouped GEMM refuses the mode with ``HIPBLAS_STATUS_INVALID_VALUE``, and ``PartitionedGemm`` with
    ``HIPBLAS_STATUS_NOT_SUPPORTED``.
 *  The GEMM is not routed to rocRoller.
 
 ``hipblasLtMatmul``, ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblaslt_ext::Gemm::setProblem`` check the
-data types, ``opA``, ``opB`` and ``K`` above, and ``hipblasLtMatmul`` and ``setProblem`` return
+data types, ``opA``, ``opB`` and ``K`` (and ``M`` or ``N`` for a swizzled operand) above, and ``hipblasLtMatmul`` and ``setProblem`` return
 ``HIPBLAS_STATUS_INVALID_VALUE`` when one is not met; the heuristic returns ``HIPBLAS_STATUS_SUCCESS`` with no
 algorithm. On another architecture, or for a shape without a kernel, the heuristic also returns no algorithm,
 and ``hipblasLtMatmul`` without an algorithm returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.
