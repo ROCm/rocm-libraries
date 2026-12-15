@@ -418,6 +418,12 @@ class Gfx950ConvWgradProblem:
     groups: int = 1
     dtype: str = "fp16"
     layout: str = "NHWC"
+    #: ``ConvGroupedRequest.allow_16bit_atomic_split_k`` (the provider's
+    #: ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1`` is False): the default of
+    #: ``plan``/``serves``/``runtime_candidates`` when no explicit opt-out is
+    #: passed, so a problem built from a request selects what the dispatcher
+    #: admits for it.
+    allow_16bit_atomic_split_k: bool = True
 
     @property
     def cpg(self) -> int:
@@ -497,6 +503,8 @@ class Gfx950ConvWgradProblem:
 
 def _problem_error(problem: Gfx950ConvWgradProblem) -> str:
     """The graph contract's problem checks; "" when accepted."""
+    if type(problem.allow_16bit_atomic_split_k) is not bool:
+        return "allow_16bit_atomic_split_k must be a bool"
     for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW"):
         value = getattr(problem, name)
         if type(value) is not int or not 0 < value <= _INT32_MAX:
@@ -1584,13 +1592,12 @@ def _implicit_plan(
     needs, mirroring ``dispatch.grouped_convolution._grid``'s wgrad branch. A
     two-stage instance plans a real Stage 1 + Stage 2 launch
     (:func:`_implicit_two_stage_plan`)."""
+    from kernels.common.conv_split_k import wgrad_uses_packed_16bit_atomic
     from kernels.conv.kernel_identity import identity_supports_problem
 
-    if not allow_16bit_atomic_split_k and spec.split_k > 1 and not spec.two_stage:
-        # Every catalog dtype is fp16 or bf16, so a single-stage split-K
-        # instance always reduces through the packed 16-bit atomic.
-        return None, "16-bit atomic split-K disabled"
     identity = spec.to_identity()
+    if not allow_16bit_atomic_split_k and wgrad_uses_packed_16bit_atomic(identity):
+        return None, "16-bit atomic split-K disabled"
     p = problem.to_problem()
     ok, why = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
     if not ok:
@@ -1924,7 +1931,7 @@ def gfx950_conv_wgrad_aot_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
     *,
-    allow_16bit_atomic_split_k: bool = True,
+    allow_16bit_atomic_split_k: bool | None = None,
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
     """The launch of instance ``spec`` on ``problem``, or ``(None, why)`` when
     the instance does not compute it.
@@ -1941,6 +1948,8 @@ def gfx950_conv_wgrad_aot_plan(
     ``allow_16bit_atomic_split_k=False`` refuses the single-stage split-K
     instances (packed 16-bit atomic into dW), as the provider does under
     ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; the two-stage ones still split.
+    ``None`` (the default) takes the problem's own setting, which
+    :func:`gfx950_conv_wgrad_aot_problem_for_request` copies from the request.
     """
     error = _problem_error(problem)
     if error:
@@ -1949,6 +1958,8 @@ def gfx950_conv_wgrad_aot_plan(
         return None, f"dtype {problem.dtype} != instance dtype {spec.dtype}"
     if spec.is_helper:
         return None, "a helper instance is launched only by its pipeline"
+    if allow_16bit_atomic_split_k is None:
+        allow_16bit_atomic_split_k = problem.allow_16bit_atomic_split_k
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)
@@ -1962,19 +1973,35 @@ def gfx950_conv_wgrad_aot_plan(
 
 
 def gfx950_conv_wgrad_aot_serves(
-    spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
+    spec: Gfx950ConvWgradAotSpec,
+    problem: Gfx950ConvWgradProblem,
+    *,
+    allow_16bit_atomic_split_k: bool | None = None,
 ) -> tuple[bool, str]:
-    """Whether instance ``spec`` computes ``problem`` (a plan exists)."""
-    plan, why = gfx950_conv_wgrad_aot_plan(spec, problem)
+    """Whether instance ``spec`` computes ``problem`` (a plan exists); the
+    opt-out is :func:`gfx950_conv_wgrad_aot_plan`'s."""
+    plan, why = gfx950_conv_wgrad_aot_plan(
+        spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
+    )
     return plan is not None, why
 
 
 def gfx950_conv_wgrad_aot_runtime_candidates(
-    problem: Gfx950ConvWgradProblem, specs: Sequence[Gfx950ConvWgradAotSpec]
+    problem: Gfx950ConvWgradProblem,
+    specs: Sequence[Gfx950ConvWgradAotSpec],
+    *,
+    allow_16bit_atomic_split_k: bool | None = None,
 ) -> list[Gfx950ConvWgradAotSpec]:
     """The instances of ``specs`` hipkernel:Gfx950ConvWgradAot offers for
-    ``problem``: every serving one, in the order of ``specs``."""
-    return [spec for spec in specs if gfx950_conv_wgrad_aot_serves(spec, problem)[0]]
+    ``problem``: every serving one, in the order of ``specs``; the opt-out is
+    :func:`gfx950_conv_wgrad_aot_plan`'s."""
+    return [
+        spec
+        for spec in specs
+        if gfx950_conv_wgrad_aot_serves(
+            spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
+        )[0]
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2104,6 +2131,7 @@ def gfx950_conv_wgrad_aot_problem_for_request(
         groups=request.G,
         dtype=request.dtype.lower(),
         layout=request.layout.upper(),
+        allow_16bit_atomic_split_k=request.allow_16bit_atomic_split_k,
     )
     error = _problem_error(problem)
     if error:

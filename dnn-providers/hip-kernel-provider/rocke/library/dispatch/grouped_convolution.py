@@ -620,11 +620,10 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
             # width-folded view. A two_stage instance is admitted the same
             # way as any other -- Stage 2 (direct_wgrad_reduce) is wired into
             # _instance_helpers/launch_plan_for below, not a declared gap.
-            if (
-                not req.allow_16bit_atomic_split_k
-                and identity.split_k > 1
-                and not identity.two_stage
-                and identity.dtype_d in ("fp16", "bf16")
+            from kernels.common.conv_split_k import wgrad_uses_packed_16bit_atomic
+
+            if not req.allow_16bit_atomic_split_k and wgrad_uses_packed_16bit_atomic(
+                identity
             ):
                 return False, (
                     "the request refuses the packed 16-bit atomic split-K "

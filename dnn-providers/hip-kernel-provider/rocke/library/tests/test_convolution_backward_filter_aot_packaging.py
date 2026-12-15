@@ -168,12 +168,95 @@ def test_every_catalog_instance_is_packageable():
         assert ok, f"{spec.direct_variant} {spec.instance_id}: {why}"
 
 
-@pytest.mark.parametrize("problem", _PROBLEMS, ids=repr)
-def test_runtime_candidates_are_the_serving_instances_in_catalog_order(problem):
+# What hipkernel:Gfx950ConvWgradAot offers for each of _PROBLEMS, written down
+# rather than derived through the adapter's own filter: the candidate count, the
+# first and last instance ids in catalog order, and a digest of the whole ordered
+# id list. A change to the catalog, an admission rule or the order shows here and
+# is re-recorded on purpose.
+_EXPECTED_CANDIDATES = (
+    (
+        135,
+        (
+            "c9ec28f8cf69eb69d05eccc1e427034e2fa1170e",
+            "0c7fef8186464f616f472e6a34bd13205903a5a1",
+        ),
+        (
+            "873ff43049d5b03f745def26f1c3502c640e96c8",
+            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+        ),
+        "b266bb3ee5ee9248",
+    ),
+    (
+        109,
+        (
+            "fa01b41ccc8132a39a88a2b7f9f1e2d43c287b61",
+            "9a0112945d82e995d741efc2ddeb58a5a6742b5c",
+        ),
+        (
+            "873ff43049d5b03f745def26f1c3502c640e96c8",
+            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+        ),
+        "d4b60dbfd4e837f5",
+    ),
+    (
+        18,
+        (
+            "aebc74fe3469b297b49139b35e8a790b8eef3b53",
+            "9224051dfdf0723fb9cefdb8f9ddd466dd8c3f97",
+        ),
+        (
+            "1d862ee3ebe4521c688820399cd934c63a3cfcc5",
+            "293d7eb9fe9a99da74f80d1c26d11d2bd2e59dee",
+        ),
+        "df00c66f5c8a172c",
+    ),
+    (
+        114,
+        (
+            "f2fce11962b58620424ed8eb789113cdda921b14",
+            "aaaa8cd3b64bdbc89fe2f33345757bd69434a91e",
+        ),
+        (
+            "873ff43049d5b03f745def26f1c3502c640e96c8",
+            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+        ),
+        "46cd0b028e686057",
+    ),
+    (
+        135,
+        (
+            "4478c8d639d51b134f671434b0d3c7d4a80ddeca",
+            "48badf86bdd36485b5c0b68d0fa04bff8dc7da67",
+        ),
+        (
+            "2af0e355f8092da075a1698c0b475b19daa2c9f0",
+            "9efe28b5b88dbe4b1eb636e6e0a2a6cced830301",
+        ),
+        "3f8c4d09e24d0ac9",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("problem", "expected"), list(zip(_PROBLEMS, _EXPECTED_CANDIDATES)), ids=repr
+)
+def test_runtime_candidates_are_the_serving_instances_in_catalog_order(
+    problem, expected
+):
+    import hashlib
+
+    count, head, tail, digest = expected
     specs = _catalog()
-    want = [s for s in specs if gfx950_conv_wgrad_aot_plan(s, problem)[0]]
-    assert want, "no instance serves the problem"
-    assert gfx950_conv_wgrad_aot_runtime_candidates(problem, specs) == want
+    got = [
+        s.instance_id for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, specs)
+    ]
+    assert len(got) == count
+    assert tuple(got[: len(head)]) == head
+    assert tuple(got[-len(tail) :]) == tail
+    assert hashlib.sha256("\n".join(got).encode()).hexdigest()[:16] == digest
+    # Catalog order: the candidates are a subsequence of the catalog.
+    order = {s.instance_id: i for i, s in enumerate(specs)}
+    assert [order[i] for i in got] == sorted(order[i] for i in got)
 
 
 def test_helper_fields_name_a_helper_the_catalog_ships():
@@ -320,3 +403,60 @@ def test_a_dilated_direct_instance_is_refused():
         )
         assert not ok
         assert "dilation" in why
+
+
+def _request_for(problem, allow):
+    return gc.ConvGroupedRequest(
+        N=problem.N,
+        C=problem.C,
+        K=problem.K,
+        Hi=problem.Hi,
+        Wi=problem.Wi,
+        Y=problem.Y,
+        X=problem.X,
+        pad_h=problem.pH,
+        pad_w=problem.pW,
+        stride_h=problem.sH,
+        stride_w=problem.sW,
+        G=problem.groups,
+        dtype=problem.dtype,
+        arch="gfx950",
+        direction="wgrad",
+        allow_16bit_atomic_split_k=allow,
+    )
+
+
+@pytest.mark.parametrize("allow", (True, False))
+@pytest.mark.parametrize("problem", _PROBLEMS, ids=repr)
+def test_dispatcher_and_adapter_admit_the_same_instances(problem, allow):
+    """The dispatcher's admitted names are the adapter's candidates, with the
+    16-bit atomic opt-out on and off (the request carries the flag into the
+    adapter's problem)."""
+    req = _request_for(problem, allow)
+    adapter_problem = gfx950_conv_wgrad_aot_problem_for_request(req)
+    assert adapter_problem.allow_16bit_atomic_split_k is allow
+    registered = gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+    # The dispatcher selects the request's dtype before it asks _admits.
+    dispatcher = {
+        e.identity.stable_hash()
+        for e in registered
+        if e.identity.dtype_a == problem.dtype and gc._admits(e.identity, req)[0]
+    }
+    adapter = {
+        s.instance_id
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(
+            adapter_problem, [s for s in _catalog() if not s.is_helper]
+        )
+    }
+    assert dispatcher == adapter
+    assert dispatcher
+    # The opt-out is the explicit argument too, and the two spellings agree.
+    explicit = {
+        s.instance_id
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(
+            problem,
+            [s for s in _catalog() if not s.is_helper],
+            allow_16bit_atomic_split_k=allow,
+        )
+    }
+    assert explicit == adapter

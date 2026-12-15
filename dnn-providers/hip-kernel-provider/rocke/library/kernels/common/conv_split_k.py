@@ -1097,6 +1097,20 @@ def resolve_conv_split_k(
     )
 
 
+def wgrad_uses_packed_16bit_atomic(identity) -> bool:
+    """Whether an implicit-GEMM wgrad instance reduces through the packed
+    16-bit atomic: a single-stage instance with a split-K epilogue
+    (``split_k > 1``) and an fp16 or bf16 dW. The one predicate behind the
+    ``allow_16bit_atomic_split_k`` opt-out, read by the dispatcher
+    (``dispatch.grouped_convolution._admits``) and the AOT adapter
+    (``_implicit_plan``); the provider's C++ ``implicitAdmits`` mirrors it."""
+    return (
+        identity.split_k > 1
+        and not identity.two_stage
+        and identity.dtype_d in ("fp16", "bf16")
+    )
+
+
 def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
     """The split-K degree an AOT-cached implicit-GEMM wgrad instance runs
     ``problem`` at.
