@@ -99,6 +99,42 @@ def record(direction, kind, detail=""):
         entries.append((direction, kind, str(detail)))
 
 
+def record_subprocess_call(rec):
+    """Validate and record one ``SubprocessCallRecord`` dict from an adversarial child process."""
+    if not isinstance(rec, dict):
+        raise TypeError(
+            f"subprocess call record must be a dict, got {type(rec).__name__}"
+        )
+    direction = rec.get("direction")
+    if direction not in ("fwd", "bwd"):
+        raise ValueError(f"invalid subprocess record direction: {direction!r}")
+    kind = rec.get("kind")
+    if kind not in contract.SUBPROCESS_RECORD_KINDS:
+        raise ValueError(f"invalid subprocess record kind: {kind!r}")
+    with _LOCK:
+        if _CURRENT is None:
+            return
+    detail = rec.get("detail")
+    record(direction, kind, "" if detail is None else detail)
+    ranked = rec.get("ranked")
+    if ranked:
+        record(
+            direction,
+            "engines",
+            ranked if isinstance(ranked, str) else ";".join(ranked),
+        )
+    kernel = rec.get("kernel")
+    if kernel:
+        record(direction, "kernel", kernel)
+    candidates = rec.get("candidates")
+    if candidates:
+        record(
+            direction,
+            "candidates",
+            candidates if isinstance(candidates, str) else json.dumps(candidates),
+        )
+
+
 def _fold(entries):
     """Per direction: ``None`` (never called) or ``(kind, detail)``.
 
@@ -570,6 +606,13 @@ def _install_wrappers(fake):
 
     def make(direction, inner):
         def wrapper(*args, **kwargs):
+            if kwargs.get("engine") is None:
+                pin = os.environ.get(contract.ENGINE_ENV[direction])
+                if pin:
+                    if direction == "fwd" and pin == contract.REFERENCE_PIN:
+                        record("fwd", "declined", "pinned reference")
+                        raise declined_type("fwd", "pinned reference")
+                    kwargs["engine"] = pin
             try:
                 engine = inner(*args, **kwargs)
             except declined_type as declined:

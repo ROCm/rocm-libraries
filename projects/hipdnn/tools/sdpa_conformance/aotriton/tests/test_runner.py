@@ -1394,3 +1394,36 @@ def test_the_exit_status_is_the_first_non_zero_pytest_status_of_any_pass(
     )
     assert {r[0].name for r in sim.runs} >= {"B", "C"}  # every pass ran regardless
     assert result == expected
+
+
+def test_adversarial_suite_targets_adversarial_dir(runner, tmp_path):
+    ids = ["adversarial/test_fwd_x.py::a", "adversarial/test_bwd_y.py::b"]
+    status, commands = runner(
+        [ids],
+        "--workers",
+        "1",
+        "--out",
+        str(tmp_path),
+        "--suite",
+        "adversarial",
+        "--fake",
+        "always-decline",
+    )
+    collect, _ = commands
+    assert status == 0
+    assert str(layout.ADVERSARIAL_TESTS) in collect[0]
+    assert (tmp_path / "collected.txt").read_text() == "\n".join(ids) + "\n"
+
+
+def test_fwd_no_stats_refuses_adversarial_suite(runner, tmp_path):
+    with pytest.raises(SystemExit, match="--fwd-no-stats"):
+        runner(
+            [],
+            "--workers",
+            "1",
+            "--out",
+            str(tmp_path / "o"),
+            "--suite",
+            "adversarial",
+            "--fwd-no-stats",
+        )
