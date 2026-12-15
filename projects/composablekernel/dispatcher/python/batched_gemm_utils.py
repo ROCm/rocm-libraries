@@ -362,9 +362,9 @@ class BatchedGemmDispatcherLib:
         stride_A: int = 0,
         stride_B: int = 0,
         stride_C: int = 0,
-        batch_stride_A: int = 0,
-        batch_stride_B: int = 0,
-        batch_stride_C: int = 0,
+        batch_stride_A: int = -1,
+        batch_stride_B: int = -1,
+        batch_stride_C: int = -1,
         warmup: int = 50,
         repeat: int = 100,
         flush_cache: bool = True,
@@ -454,7 +454,8 @@ class GpuBatchedGemmRunner:
         (batch_stride = packed_slab + pad). When any pad is > 0 the host buffer
         is over-allocated to slab*batch + pad*(batch) and each logical slab is
         scattered into its padded slot, exercising the batch_stride path in the
-        .so (B2). With all pads 0 this is the packed case (batch stride 0).
+        .so (B2). With all pads 0 this is the packed case (the .so derives the
+        batch strides).
 
         ``warmup/repeat/flush_cache/rotating_count`` are threaded into the .so's
         stream_config so timing matches the Tile Engine batched_gemm profiler
@@ -553,7 +554,7 @@ class GpuBatchedGemmRunner:
                 C_h[b] = C_buf[b * bsc : b * bsc + slab_C]
             C_h = C_h.reshape(C_shape)
         else:
-            # PACKED: batch strides default (0) -> kernel/.so derive them.
+            # PACKED: batch strides default (-1) -> the .so derives them.
             C_h = np.zeros(C_shape, dtype=c_np)
             status, time_ms = self.lib.run(
                 A_h,
