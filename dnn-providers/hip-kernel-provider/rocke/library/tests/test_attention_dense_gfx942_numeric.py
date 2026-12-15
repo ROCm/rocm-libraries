@@ -1409,6 +1409,10 @@ _KNOB_AB_COHORT = [
     ("bf16", 64, True, dict(o_store_width=2)),
     ("fp16", 128, False, dict(pv_priority=2, pv_sched_fence_mask=0)),
     ("fp16", 128, False, dict(iglp=True, iglp_mode=1)),
+    # xcd_local is a pure work remap (which CTA decodes which item), so the
+    # persistent default body on it must not move one output bit.
+    ("bf16", 128, True, dict(persist_decode="xcd_local")),
+    ("fp16", 128, True, dict(persist_decode="xcd_local")),
 ]
 
 
@@ -1463,6 +1467,74 @@ def test_codegen_knob_is_bit_identical_to_default(dtype, d, persistent, override
     assert same_values(outs[0], outs[1]), (
         f"{dtype} D{d} {'persist' if persistent else 'default'} {overrides}: "
         f"diverged from the shipped default (max_abs={max_abs:.3e})"
+    )
+
+
+# (batch, S, Hq, Hkv) xcd_local layouts on the default body (qk_lookahead off), all
+# with Hq and NP 304 divisible by the 8 XCDs and more than one batch: Hkv 8 and 16
+# at the measured Hq 32, and Hq 48 (6 Q heads per XCD) with a GQA ratio that
+# divides it (Hkv 16) and one that does not (Hkv 6, ratio 8).
+_XCD_LOCAL_BIT_LAYOUTS = [
+    pytest.param(2, 1024, 32, 8, id="b2-s1024-hq32-hkv8"),
+    pytest.param(3, 768, 32, 16, id="b3-s768-hq32-hkv16"),
+    pytest.param(2, 512, 48, 16, id="b2-s512-hq48-hkv16"),
+    pytest.param(2, 512, 48, 6, id="b2-s512-hq48-hkv6"),
+]
+
+
+def _xcd_local_bit_specs(dtype, batch, sq, hq, hkv):
+    """The persistent default body on bt_hkv_minor (the baseline order) and the same
+    spec on xcd_local, at the dispatch-resolved NP."""
+    base = _as_gfx942_spec(
+        _spec(
+            dtype,
+            128,
+            hq,
+            hkv,
+            True,
+            batch=batch,
+            sq=sq,
+            persist_decode="bt_hkv_minor",
+        )
+    )
+    return base, dataclasses.replace(base, persist_decode="xcd_local")
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("batch,sq,hq,hkv", _XCD_LOCAL_BIT_LAYOUTS)
+def test_xcd_local_bit_layouts_are_legal(dtype, batch, sq, hq, hkv):
+    """Host check for the GPU test below: both specs build and pass the gate, the
+    xcd_local one on the default body at NP 304."""
+    base, xcd = _xcd_local_bit_specs(dtype, batch, sq, hq, hkv)
+    assert not xcd.qk_lookahead and xcd.num_persistent == 304
+    for spec in (base, xcd):
+        ok, why = supports_attention_dense(spec, arch="gfx942")
+        assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("batch,sq,hq,hkv", _XCD_LOCAL_BIT_LAYOUTS)
+def test_xcd_local_is_bit_identical_to_bt_hkv_minor(dtype, batch, sq, hq, hkv):
+    """xcd_local only changes which CTA decodes which (qb, hq, bt) item, so on the
+    default body its output must equal bt_hkv_minor's bit for bit (0 ULP)."""
+    base, xcd = _xcd_local_bit_specs(dtype, batch, sq, hq, hkv)
+    scale = 1.0 / math.sqrt(128)
+    rng = np.random.default_rng(7)
+    q = operand(rng, (batch, sq, hq, 128), dtype)
+    k = operand(rng, (batch, sq, hkv, 128), dtype)
+    v = operand(rng, (batch, sq, hkv, 128), dtype)
+    outs = []
+    for spec in (base, xcd):
+        out = filled((batch, sq, hq, 128), dtype)
+        run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+        outs.append(out)
+    assert np.isfinite(values(outs[1])).all(), "xcd_local left an item unwritten"
+    max_abs = max_abs_error(values(outs[0]), values(outs[1]))
+    assert same_values(outs[0], outs[1]), (
+        f"{dtype} b{batch} S{sq} Hq{hq} Hkv{hkv}: xcd_local diverged from "
+        f"bt_hkv_minor (max_abs={max_abs:.3e})"
     )
 
 
