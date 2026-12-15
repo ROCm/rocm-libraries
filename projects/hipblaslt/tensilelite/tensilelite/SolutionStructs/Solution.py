@@ -8063,11 +8063,13 @@ class Solution(collections.abc.Mapping):
       state["AssertSummationElementMultiple"] = max(
           state["AssertSummationElementMultiple"], rlpP * state["DepthU"])
       # A whole number of periods is not enough on its own: the permutation
-      # also needs the mainloop to run, and at PGR=2 a two-slice K is served
-      # entirely by the prologue and the drain, where the steady state the
-      # deltas describe never happens. One period of slack is the floor.
+      # also needs the mainloop to run, and a K the prologue and the drain can
+      # serve between them never reaches the steady state the deltas describe.
+      # The prologue consumes pgr slices, so the floor rises with the ring
+      # depth as well as the period -- at PGR=4 a four-slice K has no mainloop
+      # at all, which is exactly where K=1024 at DepthU 256 failed.
       kIdx = state["ProblemType"]["IndicesSummation"][0]
-      floor = rlpP * state["DepthU"]
+      floor = max(rlpP, state["PrefetchGlobalRead"]) * state["DepthU"]
       asgt = state.get("AssertSizeGreaterThan", -1)
       asgt = dict(asgt) if isinstance(asgt, dict) else {}
       asgt[kIdx] = max(asgt.get(kIdx, 0), floor)

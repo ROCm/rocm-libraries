@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
-    rlpFinalCounter, rlpFirstBytes, rlpPeriod,
+    rlpFinalCounter, rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpTakePreloopGap,
     rlpSliceBytes, rlpStepDelta)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
@@ -523,11 +523,21 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   inc = rlpSliceBytes(ti, tc)
   period = rlpPeriod(kernel)
   steady = period and rlpStep is not None and not holdOnLastIter
+  # The pre-loop advances pgr-1 times.  Only the first is the transient in
+  # _FIRST; the others are ordinary steps, and the mainloop resumes after them.
+  extraPreloopGap = (period and rlpStep is None and not holdOnLastIter
+                     and rlpPreloopSteps(kernel) > 0)
+  if extraPreloopGap:
+    steady = True
+    rlpStep = rlpTakePreloopGap(writer, tc)
+  elif steady:
+    rlpStep += rlpPreloopSteps(kernel)
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
                  rlpFirst=(rlpFirstBytes(period, inc)
                            if period and rlpStep is None else None),
-                 rlpFinal=rlpFinalCounter(kernel) if steady else None)
+                 rlpFinal=None if extraPreloopGap else (
+                     rlpFinalCounter(kernel) if steady else None))
   return module
 
 

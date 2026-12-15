@@ -185,6 +185,8 @@ def initRlpPhase(writer, module, kernel, period):
   """
   # Per-kernel: the advance select registers are handed out on demand.
   writer._rlpSelByTc = {}
+  # Per-kernel: the pre-loop gap counter rlpTakePreloopGap walks.
+  writer._rlpPreGap = {}
   if not period:
     return
   assert period == 2, "only the power-of-two phase reduction is implemented"
@@ -229,6 +231,35 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
                comment="%s: RLP start offset" % tc))
     module.add(SAddCU32(dst=sgpr("Srd%s" % tc + "+1"), src0=sgpr("Srd%s" % tc + "+1"),
                src1=0, comment="%s: carry" % tc))
+
+
+def rlpPreloopSteps(kernel: dict) -> int:
+  """Steady steps the pre-loop consumes after its first-gap transient.
+
+  The pre-loop issues ``pgr`` prefetch clusters, so it advances ``pgr - 1``
+  times.  The first of those is the transient in ``_FIRST``; the rest are
+  ordinary steps of the permutation, and the mainloop has to pick up where
+  they left off rather than restarting at step 0.  At PGR=2 there are none,
+  which is why nothing needed this until the ring went deeper.
+  """
+  return max(0, int(kernel["PrefetchGlobalRead"]) - 2)
+
+
+def rlpTakePreloopGap(writer, tc: str) -> int:
+  """Index of the pre-loop gap being emitted for this tensor.
+
+  The pre-loop's extra gaps have no index of their own: they come from
+  ``_preloopMt1Sequence``, which emits one ``GRIncOp`` per MT-level boundary
+  and carries no step number.  Codegen walks the pre-loop once, in order,
+  before the mainloop, so counting the gaps as they are emitted recovers it.
+  Plumbing an index through ``GRIncOp`` would be sturdier; this is a scaffold.
+  """
+  counts = getattr(writer, "_rlpPreGap", None)
+  if counts is None:
+    counts = writer._rlpPreGap = {}
+  n = counts.get(tc, 0)
+  counts[tc] = n + 1
+  return n
 
 
 def rlpStepDelta(tc: str, step: int, period: int) -> str:
