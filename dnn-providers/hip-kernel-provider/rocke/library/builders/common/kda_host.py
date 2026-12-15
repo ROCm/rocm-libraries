@@ -145,11 +145,11 @@ def check_i32_index_span(
         nt_eff = bh_eff * (int(tseq) // c)
 
     state_formed = bh_eff is not None and dv > 0
-    if c > 0 and nt_eff is None and not (raw_complete or state_formed):
+    if c > 0 and nt_eff is None:
         raise ValueError(
             f"check_i32_index_span: chunk={chunk} given but no packed form is "
-            "complete (need num_tiles, or bh/batch+heads with nc or tseq) and no "
-            "raw token-major or state family was supplied"
+            "complete (need num_tiles, or bh/batch+heads with nc or tseq); "
+            "pass chunk=0 for a launch with no packed tiles"
         )
 
     if nt_eff is not None:

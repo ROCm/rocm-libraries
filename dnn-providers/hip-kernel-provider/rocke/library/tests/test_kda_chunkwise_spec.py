@@ -631,6 +631,23 @@ class TestI32IndexSpanGuard:
             check_i32_index_span(bh=2, nc=2, head_k=128, head_v=0, chunk=0)
         with pytest.raises(ValueError, match="no packed form"):
             check_i32_index_span(bh=2, head_k=128, head_v=0, chunk=32)
+        # State with an incomplete packed family must not pass silently.
+        with pytest.raises(ValueError, match="no packed form"):
+            check_i32_index_span(bh=2, head_k=128, head_v=128, chunk=32)
+        with pytest.raises(ValueError, match="no packed form"):
+            check_i32_index_span(batch=2, heads=4, head_k=128, head_v=128, chunk=32)
+        # A state-only launch says so with chunk=0; the full forms still pass.
+        assert (
+            check_i32_index_span(bh=2, head_k=128, head_v=128, chunk=0) == 2 * 128 * 128
+        )
+        assert check_i32_index_span(num_tiles=2, head_k=128, head_v=0, chunk=32) > 0
+        assert check_i32_index_span(bh=2, nc=2, head_k=128, head_v=128, chunk=32) > 0
+        assert (
+            check_i32_index_span(
+                batch=2, heads=4, tseq=64, head_k=128, head_v=128, chunk=32
+            )
+            > 0
+        )
         with pytest.raises(ValueError, match="no span"):
             check_i32_index_span(head_k=128, head_v=0, chunk=0)
         with pytest.raises(ValueError, match="no span"):
