@@ -514,7 +514,7 @@ TEST(rocfft_UnitTest, log_levels)
         // the log system runs out of disk space
 #ifdef _WIN32
         static const char* log_output = "NUL";
-        static_const char* log_full   = "NUL";
+        static const char* log_full   = "NUL";
 #else
         static const char* log_output = "/dev/null";
         static const char* log_full   = "/dev/full";
