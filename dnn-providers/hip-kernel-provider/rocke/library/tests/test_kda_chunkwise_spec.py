@@ -1074,9 +1074,7 @@ def test_check_i32_index_span_refuses_non_positive_kv_group(kv_group):
 @pytest.mark.parametrize("cls", [KdaChunkPrepSpec, KdaChunkFusedSpec, KdaChunkScanSpec])
 def test_spec_int_fields_refuse_bool_and_float(cls, bad, field_name):
     """The strict-int check (``type(val) is not int``) refuses a bool or a float
-    for ``head_k``/``head_v`` with a TypeError naming the field and the type,
-    without needing the C++ engine."""
-    with pytest.raises(
-        TypeError, match=f"^{field_name} must be an int, got {type(bad).__name__}$"
-    ):
+    for ``head_k``/``head_v`` with a TypeError naming the field, the C++
+    bridge's text, without needing the C++ engine."""
+    with pytest.raises(TypeError, match=f"^{field_name} must be an int$"):
         cls(**{field_name: bad})

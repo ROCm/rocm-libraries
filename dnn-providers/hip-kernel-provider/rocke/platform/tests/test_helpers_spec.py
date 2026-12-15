@@ -43,6 +43,7 @@ from rocke.helpers.spec import (  # noqa: E402
     require_annotated_bool_fields,
     require_bool,
     require_bool_fields,
+    require_int_fields,
     salted_kernel_name,
 )
 from rocke.tests import bool_flags as expected_text  # noqa: E402
@@ -171,6 +172,40 @@ def test_require_bool_fields_names_the_owner_class_and_the_first_bad_field():
     assert str(refusal.value) == expected_text.bool_flag_refusal(
         "first", 1, what="_SubFlags"
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Ints:
+    head: object = 128
+    count: object = 2
+
+
+class _IntSub(int):
+    pass
+
+
+def test_require_int_fields_admits_plain_ints():
+    require_int_fields(_Ints(), "head", "count")
+    require_int_fields(_Ints(head=-1, count=0), "head", "count")
+    require_int_fields(_Ints(head=10**30))
+    require_int_fields(_Ints(head="not checked"))  # no names, nothing checked
+
+
+@pytest.mark.parametrize(
+    "value", (True, False, 1.0, 128.5, "4", None, _IntSub(4), np.int64(4))
+)
+def test_require_int_fields_refuses_anything_but_an_exact_int(value):
+    """A bool, a float, a str, None, an int subclass and a numpy int are not
+    exactly ``int``: refused with the C++ bridge's text, naming the field."""
+    with pytest.raises(TypeError) as refusal:
+        require_int_fields(_Ints(count=value), "head", "count")
+    assert str(refusal.value) == "count must be an int"
+
+
+def test_require_int_fields_names_the_first_bad_field():
+    with pytest.raises(TypeError) as refusal:
+        require_int_fields(_Ints(head=1.0, count=True), "head", "count")
+    assert str(refusal.value) == "head must be an int"
 
 
 @dataclasses.dataclass(frozen=True)

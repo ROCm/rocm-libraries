@@ -90,13 +90,8 @@ from rocke.helpers.spec import (
     SignatureBuilder,
     kernel_name_join,
     require_annotated_bool_fields,
+    require_int_fields,
 )
-
-
-def _require_int_fields(owner: object, *names: str) -> None:
-    for name in names:
-        if type(getattr(owner, name)) is not int:
-            raise TypeError(f"{name} must be an int")
 
 
 # Cumulative log decay is kept in the log2 domain so exp2 is a bare v_exp_f32.
@@ -300,7 +295,7 @@ class KdaTileSpec:
     waves_per_eu: int = 0  # 0 = leave the occupancy hint off
 
     def __post_init__(self) -> None:
-        _require_int_fields(
+        require_int_fields(
             self,
             "chunk",
             "block_size",
@@ -354,7 +349,7 @@ class KdaChunkPrepSpec:
     name: str = "rocke_kda_chunk_prep"
 
     def __post_init__(self) -> None:
-        _require_int_fields(self, "head_k", "head_v")
+        require_int_fields(self, "head_k", "head_v")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -1569,7 +1564,7 @@ class KdaChunkFusedSpec:
     name: str = "rocke_kda_chunk_fused"
 
     def __post_init__(self) -> None:
-        _require_int_fields(self, "head_k", "head_v")
+        require_int_fields(self, "head_k", "head_v")
         require_annotated_bool_fields(self)
 
     @property
@@ -2333,7 +2328,7 @@ class KdaChunkScanSpec:
     name: str = "rocke_kda_chunk_scan"
 
     def __post_init__(self) -> None:
-        _require_int_fields(self, "head_k", "head_v", "min_occupancy")
+        require_int_fields(self, "head_k", "head_v", "min_occupancy")
         require_annotated_bool_fields(self)
 
     @property
