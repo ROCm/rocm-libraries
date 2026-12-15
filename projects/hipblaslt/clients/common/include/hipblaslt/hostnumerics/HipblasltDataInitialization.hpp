@@ -15,12 +15,12 @@
 #include <hipblaslt_scaling_format.hpp>
 #include <optional>
 #include <roc/hostnumerics/generation.hpp>
+#include <span>
 #include <string_view>
 
 #include <TensileLite/Client/hostnumerics/MxScaleStorageLayout.hpp>
 #include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 #include <roc/hostnumerics/mx.hpp>
-#include <vector>
 
 namespace hipblaslt::hostnumerics
 {
@@ -103,17 +103,13 @@ namespace hipblaslt::hostnumerics
     MxScaleStorageLayout mxScaleStorageLayoutForFormat(hipblaslt_scaling_format scalingFormat,
                                                        std::string_view         archName);
 
-    // Returns the scale bytes a kernel reads for generated MX data. blockAxis is the
-    // data axis that generateMxData blocked. The device tile layouts take the natural
-    // scales as [MN, K blocks], so scales blocked along axis 1 are transposed first.
-    // The plan's natural shape must match the oriented scales. Tile128x4 applies the
-    // plan, which must be natural, and then shuffles the bytes into 128-row by
-    // 4-K-block tiles; it requires MN % 128 == 0 and K blocks % 4 == 0.
-    std::vector<std::byte>
-        mxScaleBytesForDevice(const ::roc::hostnumerics::MxTensor& generated,
-                              size_t                               blockAxis,
-                              const ::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan& plan,
-                              MxScaleStorageLayout layout);
+    // Without a plan, keep the generated scale order. A plan always consumes
+    // [M or N, K blocks], even for square shapes. The output must hold exactly
+    // one batch of scale bytes, including any padding, and not overlap the input.
+    void copyMxScalesForDevice(
+        const ::roc::hostnumerics::MxTensor&                                          generated,
+        const std::optional<::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan>& kMajorPlan,
+        std::span<std::byte>                                                          output);
 
     // Translates a product-level initialization mode into a tensor recipe.
     // The caller supplies the complete seed; no implicit stream is added.

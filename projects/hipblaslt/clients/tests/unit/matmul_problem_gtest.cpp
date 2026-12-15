@@ -523,14 +523,44 @@ TEST(HostUnitMatmulPreparation, smoke_UsesPhysicalMxScaleStoragePlansForEveryTra
                                              MxScaleStorageLayout::Tile32x8);
             ASSERT_EQ(preparation.problems.size(), 1);
             const auto& prepared = preparation.problems.front();
-            ASSERT_TRUE(prepared.a.mxScaleStorage);
-            ASSERT_TRUE(prepared.b.mxScaleStorage);
-            EXPECT_EQ(prepared.a.mxScaleStorage->naturalShape(), (std::array<size_t, 2>{17, 8}));
-            EXPECT_EQ(prepared.b.mxScaleStorage->naturalShape(), (std::array<size_t, 2>{33, 8}));
+            ASSERT_TRUE(prepared.a.mxKMajorScalePlan);
+            ASSERT_TRUE(prepared.b.mxKMajorScalePlan);
+            EXPECT_EQ(prepared.a.mxKMajorScalePlan->naturalShape(), (std::array<size_t, 2>{17, 8}));
+            EXPECT_EQ(prepared.b.mxKMajorScalePlan->naturalShape(), (std::array<size_t, 2>{33, 8}));
             EXPECT_EQ(prepared.a.scaleElements, 256);
             EXPECT_EQ(prepared.b.scaleElements, 512);
         }
     }
+}
+
+TEST(HostUnitMatmulPreparation, smoke_Selects128x4TilesIndependentlyForEachOperand)
+{
+    using hipblaslt::hostnumerics::MxScaleStorageLayout;
+    auto arg   = baseArguments();
+    arg.transA = 'T';
+    arg.M[0]   = 256;
+    arg.N[0]   = 127;
+    arg.K[0]   = 256;
+    arg.lda[0] = arg.ldb[0] = arg.K[0];
+    arg.ldc[0] = arg.ldd[0] = arg.M[0];
+    arg.scaleA              = hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT;
+    arg.scaleB              = hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
+    const auto preparation  = prepare(
+        arg, false, false, MxScaleStorageLayout::Tile128x4, MxScaleStorageLayout::Tile32x8);
+    const auto& problem = preparation.problems.front();
+    ASSERT_TRUE(problem.a.mxKMajorScalePlan);
+    ASSERT_TRUE(problem.b.mxKMajorScalePlan);
+    EXPECT_EQ(problem.a.scaleElements, 256 * 8);
+    EXPECT_EQ(problem.b.scaleElements, 128 * 8);
+    EXPECT_EQ(problem.a.mxKMajorScalePlan->transform().physicalIndex(4), 256 * 4);
+    EXPECT_EQ(problem.b.mxKMajorScalePlan->transform().physicalIndex(4), 2);
+
+    // The partial row tile is legal only with the padded 32x8 layout.
+    arg.scaleB = arg.scaleA;
+    EXPECT_THROW(
+        prepare(
+            arg, false, false, MxScaleStorageLayout::Tile128x4, MxScaleStorageLayout::Tile128x4),
+        std::invalid_argument);
 }
 
 TEST(HostUnitMatmulPreparation, smoke_CountsEveryBatchOfByteEncodedMxScales)
@@ -553,6 +583,10 @@ TEST(HostUnitMatmulPreparation, smoke_CountsEveryBatchOfByteEncodedMxScales)
         arguments, false, false, MxScaleStorageLayout::Natural, MxScaleStorageLayout::Natural);
     const auto&  problem       = problems.front();
     const auto&  prepared      = preparation.problems.front();
+    EXPECT_FALSE(prepared.a.mxKMajorScalePlan);
+    EXPECT_FALSE(prepared.b.mxKMajorScalePlan);
+    EXPECT_EQ(prepared.a.scaleElements, 3u);
+    EXPECT_EQ(prepared.b.scaleElements, 5u);
     const size_t expectedBytes = prepared.a.elements * realDataTypeSize(arguments.a_type)
                                  + prepared.b.elements * realDataTypeSize(arguments.b_type)
                                  + problem.d.allocationElements * realDataTypeSize(arguments.d_type)
@@ -587,7 +621,7 @@ TEST(HostUnitMatmulPreparation, smoke_PreservesInt4GroupScaleModesAndAllocation)
                     = w4a16::scaleBytes(9, 384 / w4a16GroupSize(arguments.scaleA), zeroPoint);
                 EXPECT_EQ(hipblaslt::client::matmulScaleMode(arguments.scaleA), mode);
                 EXPECT_EQ(preparation.problems.front().a.scaleElements, scaleBytes);
-                EXPECT_FALSE(preparation.problems.front().a.mxScaleStorage);
+                EXPECT_FALSE(preparation.problems.front().a.mxKMajorScalePlan);
                 arguments.scaleA = hipblaslt_scaling_format::none;
                 EXPECT_EQ(preparation.rotatingBytes - prepare(arguments).rotatingBytes, scaleBytes);
             }

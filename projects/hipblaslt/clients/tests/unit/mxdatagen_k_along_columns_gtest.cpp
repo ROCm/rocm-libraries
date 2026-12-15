@@ -4,6 +4,12 @@
 #include <gtest/gtest.h>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <optional>
+#include <vector>
+
 namespace
 {
     namespace hn     = roc::hostnumerics;
@@ -95,12 +101,8 @@ namespace
                                                        client::MatrixRole::A);
                 const auto      plan  = gfx950 ? Plan::tile32x8({mn, blocks})
                                                : Plan::fastDimensionTiles({mn, blocks}, dimk);
-                const auto      bytes = client::mxScaleBytesForDevice(
-                    mx,
-                    axis,
-                    plan,
-                    gfx950 ? client::MxScaleStorageLayout::Tile32x8
-                                : client::MxScaleStorageLayout::FastDimensionTiles);
+                std::vector<std::byte> bytes(plan.physicalByteCount(), std::byte{0xff});
+                client::copyMxScalesForDevice(mx, plan, bytes);
                 const auto             natural = mx.scales.rawEncodedBackingStorage();
                 std::vector<std::byte> expected((gfx950 ? 64 : mn) * 8);
                 for(size_t m = 0; m < mn; ++m)
@@ -114,5 +116,20 @@ namespace
                     }
                 EXPECT_EQ(bytes, expected);
             }
+    }
+
+    TEST(HostUnitMXDataGenKAlongColumns, smoke_SquareScalesKeepTheirOrientation)
+    {
+        // Both orders have shape [2, 2]. Block axis 1 puts K blocks first in
+        // the generated storage, while a device plan always takes them last.
+        auto mx = hn::MxTensor::allocate(
+            {2, 64}, hn::ScalarType::Float8E4M3, hn::ScalarType::E8M0, 2, 1, 32);
+        const std::array natural{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+        std::ranges::copy(natural, mx.scales.rawEncodedBackingStorage().begin());
+        std::array<std::byte, 4> output{};
+        client::copyMxScalesForDevice(mx, std::nullopt, output);
+        EXPECT_EQ(output, natural);
+        client::copyMxScalesForDevice(mx, Plan::natural({2, 2}), output);
+        EXPECT_EQ(output, (std::array{std::byte{1}, std::byte{3}, std::byte{2}, std::byte{4}}));
     }
 }

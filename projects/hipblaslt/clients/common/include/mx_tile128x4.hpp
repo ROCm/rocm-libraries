@@ -3,8 +3,7 @@
 
 #pragma once
 
-// Host-side layouts of HIPBLASLT_ORDER_COL256_R128_EXT (FP6 data) and
-// HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT (E8M0 scales), from a
+// HIPBLASLT_ORDER_COL256_R128_EXT packs FP6 data in two byte planes, from a
 // K-contiguous operand: transposed A or non-transposed B, one row per M (N) index.
 
 #include <cstddef>
@@ -12,7 +11,6 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace mx_tile128x4
 {
@@ -22,8 +20,6 @@ namespace mx_tile128x4
     constexpr size_t kGroupBytes    = kGroupK * 6 / 8;
     constexpr size_t kTileBytes     = kTileRows * kTileK * 6 / 8;
     constexpr size_t kLowPlaneBytes = 16; // leading bytes of a group, in the first plane
-    constexpr size_t kScaleRows     = 128; // rows per scale tile
-    constexpr size_t kScaleBlocks   = 4; // K blocks per scale tile
 
     inline void checkDataShape(size_t rows, size_t k)
     {
@@ -31,15 +27,6 @@ namespace mx_tile128x4
             throw std::invalid_argument("HIPBLASLT_ORDER_COL256_R128_EXT needs rows % 256 == 0 "
                                         "and K % 128 == 0; got rows="
                                         + std::to_string(rows) + " K=" + std::to_string(k));
-    }
-
-    inline void checkScaleShape(size_t rows, size_t kBlocks)
-    {
-        if(rows % kScaleRows != 0 || kBlocks % kScaleBlocks != 0)
-            throw std::invalid_argument("HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT needs "
-                                        "rows % 128 == 0 and K blocks % 4 == 0; got rows="
-                                        + std::to_string(rows)
-                                        + " K blocks=" + std::to_string(kBlocks));
     }
 
     // Byte offset of the 24-byte group (row, k / 32): bytes [0, 16) of the group go to
@@ -79,29 +66,5 @@ namespace mx_tile128x4
                             kGroupBytes - kLowPlaneBytes);
             }
         }
-    }
-
-    // Byte offset of the scale of row `row` and K block `kBlock`.
-    inline size_t shuffledScaleOffset(size_t row, size_t kBlock, size_t rows)
-    {
-        size_t const tile = (kBlock / kScaleBlocks) * (rows / kScaleRows) + row / kScaleRows;
-        return ((tile * 64 + 16 * (kBlock % kScaleBlocks) + row % 16) * 8)
-               + (row % kScaleRows) / 16;
-    }
-
-    // src is [rows][kBlocks], K block fastest.
-    inline std::vector<uint8_t>
-        shuffleScales(std::vector<uint8_t> const& src, size_t rows, size_t kBlocks)
-    {
-        checkScaleShape(rows, kBlocks);
-        if(src.size() != rows * kBlocks)
-            throw std::invalid_argument("128x4 scale shuffle: expected "
-                                        + std::to_string(rows * kBlocks) + " scales, got "
-                                        + std::to_string(src.size()));
-        std::vector<uint8_t> dst(src.size());
-        for(size_t r = 0; r < rows; ++r)
-            for(size_t kb = 0; kb < kBlocks; ++kb)
-                dst[shuffledScaleOffset(r, kb, rows)] = src[r * kBlocks + kb];
-        return dst;
     }
 } // namespace mx_tile128x4

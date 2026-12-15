@@ -37,6 +37,12 @@ class MxScaleStoragePlan {
     // For example, natural shape [2, 3] needs 256 bytes for six natural scales.
     static MxScaleStoragePlan tile32x8(std::array<size_t, 2> naturalShape);
 
+    // Reshape [R rows, S K blocks] to [R/128, 8, 16, S/4, 4], then permute
+    // (3, 0, 4, 2, 1), slowest first. Row tiles change faster than K tiles.
+    // Within a tile, rows 0, 16, ..., 112 of the first block occupy bytes 0..7.
+    // No padding: partial tiles throw std::invalid_argument.
+    static MxScaleStoragePlan tile128x4(std::array<size_t, 2> naturalShape);
+
     // Pad the fast extent to F, a multiple of q = scalesPerTile, reshape to
     // [slow, F/q, q], then permute (1, 0, 2), slowest first. Each group of q
     // scales is contiguous. q must be nonzero; it counts scales, not data values.

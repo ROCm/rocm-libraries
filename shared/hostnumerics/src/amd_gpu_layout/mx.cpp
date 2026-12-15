@@ -35,6 +35,16 @@ MxScaleStoragePlan MxScaleStoragePlan::tile32x8(std::array<size_t, 2> shape) {
                                Permutation{0, 3, 5, 2, 4, 1}}};
 }
 
+MxScaleStoragePlan MxScaleStoragePlan::tile128x4(std::array<size_t, 2> shape) {
+    const auto [rows, blocks] = shape;
+    if (rows % 128 != 0 || blocks % 4 != 0)
+        throw std::invalid_argument(
+            "MX 128x4 scale tiles require multiples of 128 rows and 4 K blocks.");
+    const Shape natural{rows, blocks};
+    return MxScaleStoragePlan{
+        {natural, natural, Shape{rows / 128, 8, 16, blocks / 4, 4}, Permutation{3, 0, 4, 2, 1}}};
+}
+
 MxScaleStoragePlan MxScaleStoragePlan::fastDimensionTiles(std::array<size_t, 2> shape,
                                                           size_t scalesPerTile) {
     if (scalesPerTile == 0) throw std::runtime_error("MX scale tile width must be nonzero.");
