@@ -1,12 +1,12 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 #include <roc/hostnumerics/axis_reduction.hpp>
 
@@ -18,13 +18,13 @@ namespace roc::hostnumerics {
 namespace {
 enum class Operation { Sum, Mean, Maximum };
 
-template <typename T, typename Visit>
-T compensatedSum(Visit visit) {
-    T sum = 0;
-    T error = 0;
-    visit([&](T value) {
+template <typename Visit>
+double compensatedSum(Visit visit) {
+    double sum = 0;
+    double error = 0;
+    visit([&](double value) {
         if (std::abs(sum) < std::abs(value)) std::swap(sum, value);
-        const T next = sum + value;
+        const double next = sum + value;
         // FastTwoSum recovers small terms even when larger terms later cancel.
         // Do not form infinity minus infinity when an operand is nonfinite.
         if (!std::isfinite(next)) {
@@ -39,6 +39,8 @@ T compensatedSum(Visit visit) {
     return sum;
 }
 
+// Compute in double. Float32 values and counts below 2^53 convert exactly, so a
+// Float32 sum or mean rounds only once, when it is converted back to Float32.
 template <typename T>
 Tensor reduce(const Tensor& input, size_t axis, bool keepDims, Operation op) {
     constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
@@ -51,33 +53,34 @@ Tensor reduce(const Tensor& input, size_t axis, bool keepDims, Operation op) {
     plan.forEachSlice([&](auto destination, auto visit) {
         const auto values = [&](auto consume) {
             visit([&](auto index) {
-                consume(
-                    detail::preparedDecodeScalarKnown<detail::ScalarTag<nativeScalarType<T>>, T>(
-                        input.rawEncodedBackingStorage(),
-                        detail::preparedElementOffset(input.layout(), index)));
+                consume(detail::preparedDecodeScalarKnown<detail::ScalarTag<nativeScalarType<T>>,
+                                                          double>(
+                    input.rawEncodedBackingStorage(),
+                    detail::preparedElementOffset(input.layout(), index)));
             });
         };
-        T value;
+        double value;
         if (op == Operation::Maximum) {
-            value = -std::numeric_limits<T>::infinity();
-            values([&](T x) {
+            value = -std::numeric_limits<double>::infinity();
+            values([&](double x) {
                 if (x > value || std::isnan(x)) value = x;
             });
         } else {
-            value = compensatedSum<T>(values);
+            value = compensatedSum(values);
             if (!std::isfinite(value)) {
-                // An intermediate sum can overflow even when the result is finite.
+                // An intermediate Float64 sum can overflow even when the result is finite.
                 // Divide by a power of two so rounding x / count cannot itself
                 // cause overflow (e.g. the mean of three copies of DBL_MAX).
-                const T scale = std::ldexp(T{1}, std::bit_width(count));
-                value = compensatedSum<T>([&](auto add) { values([&](T x) { add(x / scale); }); });
+                const double scale = std::ldexp(1.0, std::bit_width(count));
                 value =
-                    op == Operation::Mean ? value / (static_cast<T>(count) / scale) : value * scale;
+                    compensatedSum([&](auto add) { values([&](double x) { add(x / scale); }); });
+                value = op == Operation::Mean ? value / (static_cast<double>(count) / scale)
+                                              : value * scale;
             } else if (op == Operation::Mean) {
-                value /= static_cast<T>(count);
+                value /= static_cast<double>(count);
             }
         }
-        result.storeFrom(destination, value, conversion);
+        result.storeFrom(destination, static_cast<T>(value), conversion);
     });
     return keepDims ? result.expandDims(axis) : result;
 }
