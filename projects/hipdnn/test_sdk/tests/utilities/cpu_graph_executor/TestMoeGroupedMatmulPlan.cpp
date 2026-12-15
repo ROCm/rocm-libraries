@@ -536,6 +536,97 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
     }
 }
 
+TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidShapesAndPassByValue)
+{
+    const MoeGroupedMatmulPlanBuilder patient;
+
+    const auto buildShapedGraph = [](const std::vector<int64_t>& tokenDims,
+                                     const std::vector<int64_t>& tokenStrides,
+                                     const std::vector<int64_t>& weightDims,
+                                     const std::vector<int64_t>& offsetDims,
+                                     const std::vector<int64_t>& outputDims,
+                                     MoeGroupedMatmulMode mode = MoeGroupedMatmulMode::NONE,
+                                     bool tokenPbv = false) {
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<int64_t> weightStrides = generateStrides(weightDims);
+        const std::vector<int64_t> offsetStrides = generateStrides(offsetDims);
+        const std::vector<int64_t> outputStrides = generateStrides(outputDims);
+
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                       1,
+                                                       "token",
+                                                       DataType::FLOAT,
+                                                       &tokenStrides,
+                                                       &tokenDims,
+                                                       false,
+                                                       TensorValue::NONE,
+                                                       0,
+                                                       false,
+                                                       tokenPbv));
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, 2, "weight", DataType::FLOAT, &weightStrides, &weightDims));
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, 3, "first_token_offset", DataType::INT32, &offsetStrides, &offsetDims));
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, 6, "output", DataType::FLOAT, &outputStrides, &outputDims));
+        const auto moeAttrs = CreateMoeGroupedMatmulAttributes(
+            builder, 1, 2, 3, flatbuffers::nullopt, flatbuffers::nullopt, 6, mode, 0);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "moe_grouped_matmul",
+                                         DataType::FLOAT,
+                                         NodeAttributes::MoeGroupedMatmulAttributes,
+                                         moeAttrs.Union()));
+        builder.Finish(CreateGraphDirect(
+            builder, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+        return builder;
+    };
+
+    // Rank != 3.
+    {
+        const auto g = buildShapedGraph({4, 3}, {3, 1}, {2, 3, 5}, {2, 1, 1}, {1, 4, 5});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+    // Mismatched stride rank.
+    {
+        const auto g = buildShapedGraph({1, 4, 3}, {3, 1}, {2, 3, 5}, {2, 1, 1}, {1, 4, 5});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+    // Non-singleton leading dim on token.
+    {
+        const auto g = buildShapedGraph({2, 4, 3}, {12, 3, 1}, {2, 3, 5}, {2, 1, 1}, {1, 4, 5});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+    // K mismatch.
+    {
+        const auto g = buildShapedGraph({1, 4, 3}, {12, 3, 1}, {2, 4, 5}, {2, 1, 1}, {1, 4, 5});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+    // Offset count not a multiple of expert count.
+    {
+        const auto g = buildShapedGraph({1, 4, 3}, {12, 3, 1}, {2, 3, 5}, {3, 1, 1}, {1, 4, 5});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+    // Runtime PBV operand.
+    {
+        const auto g = buildShapedGraph({1, 4, 3},
+                                        {12, 3, 1},
+                                        {2, 3, 5},
+                                        {2, 1, 1},
+                                        {1, 4, 5},
+                                        MoeGroupedMatmulMode::NONE,
+                                        true);
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
 TEST(TestMoeGroupedMatmulPlanBuilder, BuildNodePlan)
 {
     const MoeGroupedMatmulPlanBuilder patient;

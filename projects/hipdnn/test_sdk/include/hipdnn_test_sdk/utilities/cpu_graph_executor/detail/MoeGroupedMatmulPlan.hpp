@@ -6,6 +6,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/MoeGroupedMatmulValidation.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMoeGroupedMatmul.hpp>
+#include <hipdnn_test_sdk/utilities/MoeGroupedMatmulPlanValidation.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
@@ -173,7 +174,20 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* tokenIndexTensor
+            = hasTokenIndex ? tensorMap.at(nodeAttributes->token_index_tensor_uid().value())
+                            : nullptr;
+        const auto* tokenKsTensor
+            = hasTokenKs ? tensorMap.at(nodeAttributes->token_ks_tensor_uid().value()) : nullptr;
+
+        return utilities::isValidMoeGroupedMatmulForwardLayout(
+            tensorMap.at(nodeAttributes->token_tensor_uid()),
+            weightTensor,
+            tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
+            tensorMap.at(nodeAttributes->output_tensor_uid()),
+            tokenIndexTensor,
+            tokenKsTensor,
+            nodeAttributes->mode());
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

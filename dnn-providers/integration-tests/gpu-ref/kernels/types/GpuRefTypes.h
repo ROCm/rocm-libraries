@@ -20,6 +20,7 @@
 #include "GpuRefConvArgs.h"
 #include "GpuRefLayernormArgs.h"
 #include "GpuRefMatmulArgs.h"
+#include "GpuRefMoeGroupedMatmulArgs.h"
 #include "GpuRefPointwiseArgs.h"
 #include "GpuRefRMSNormArgs.h"
 #include "GpuRefReductionArgs.h"

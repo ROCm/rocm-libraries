@@ -5,6 +5,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMoeGroupedMatmulBwd.hpp>
+#include <hipdnn_test_sdk/utilities/MoeGroupedMatmulPlanValidation.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
@@ -113,7 +114,11 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        return utilities::isValidMoeGroupedMatmulBackwardLayout(
+            tensorMap.at(nodeAttributes->doutput_tensor_uid()),
+            tensorMap.at(nodeAttributes->token_tensor_uid()),
+            tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
+            tensorMap.at(nodeAttributes->dweight_tensor_uid()));
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

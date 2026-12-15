@@ -1329,8 +1329,8 @@ TEST(TestGpuReferenceGraphExecutorDevice, UnsupportedNodeTypeThrows)
 {
     SKIP_IF_NO_DEVICES();
 
-    // MoE grouped matmul has no GPU plan yet.
-    const auto builder = hipdnn_test_sdk::utilities::createValidMoeGroupedMatmulGraph();
+    // GDN has no GPU plan yet.
+    const auto builder = hipdnn_test_sdk::utilities::createValidGdnGraph();
 
     const std::unordered_map<int64_t, void*> variantPack;
 

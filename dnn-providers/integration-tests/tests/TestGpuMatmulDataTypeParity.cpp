@@ -60,13 +60,14 @@ flatbuffers::FlatBufferBuilder matmulGraph(
                              computeType);
 }
 
-// A forward MoE grouped matmul in NONE routing: token [1, 4, 3], weight [2, 3, 5],
-// first_token_offset [2, 1, 1], output [1, 4, 5].
+// A forward MoE grouped matmul: token [1, 4, 3], weight [2, 3, 5], first_token_offset [2, 1, 1],
+// output [1, 4, 5], with optional token_index / token_ks [1, 4, 1] per routing mode.
 flatbuffers::FlatBufferBuilder moeGraph(DataType tokenType,
                                         DataType weightType,
                                         DataType outputType,
                                         DataType firstTokenOffsetType,
-                                        DataType computeType)
+                                        DataType computeType,
+                                        MoeGroupedMatmulMode mode = MoeGroupedMatmulMode::NONE)
 {
     const std::vector<int64_t> tokenDims = {1, 4, 3};
     const std::vector<int64_t> tokenStrides = {12, 3, 1};
@@ -74,8 +75,14 @@ flatbuffers::FlatBufferBuilder moeGraph(DataType tokenType,
     const std::vector<int64_t> weightStrides = {15, 5, 1};
     const std::vector<int64_t> offsetDims = {2, 1, 1};
     const std::vector<int64_t> offsetStrides = {1, 1, 1};
+    const std::vector<int64_t> routingDims = {1, 4, 1};
+    const std::vector<int64_t> routingStrides = {4, 1, 1};
     const std::vector<int64_t> outputDims = {1, 4, 5};
     const std::vector<int64_t> outputStrides = {20, 5, 1};
+
+    const bool hasTokenIndex = mode != MoeGroupedMatmulMode::NONE;
+    const bool hasTokenKs = mode == MoeGroupedMatmulMode::SCATTER;
+    const int32_t topK = (mode == MoeGroupedMatmulMode::SCATTER) ? 2 : 0;
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
@@ -85,17 +92,28 @@ flatbuffers::FlatBufferBuilder moeGraph(DataType tokenType,
         builder, 2, "weight", weightType, &weightStrides, &weightDims));
     tensors.push_back(CreateTensorAttributesDirect(
         builder, 3, "first_token_offset", firstTokenOffsetType, &offsetStrides, &offsetDims));
+    if(hasTokenIndex)
+    {
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, 4, "token_index", DataType::INT32, &routingStrides, &routingDims));
+    }
+    if(hasTokenKs)
+    {
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, 5, "token_ks", DataType::INT32, &routingStrides, &routingDims));
+    }
     tensors.push_back(CreateTensorAttributesDirect(
         builder, 6, "output", outputType, &outputStrides, &outputDims));
-    const auto attributes = CreateMoeGroupedMatmulAttributes(builder,
-                                                             1,
-                                                             2,
-                                                             3,
-                                                             flatbuffers::nullopt,
-                                                             flatbuffers::nullopt,
-                                                             6,
-                                                             MoeGroupedMatmulMode::NONE,
-                                                             0);
+    const auto attributes = CreateMoeGroupedMatmulAttributes(
+        builder,
+        1,
+        2,
+        3,
+        hasTokenIndex ? flatbuffers::Optional<int64_t>(4) : flatbuffers::nullopt,
+        hasTokenKs ? flatbuffers::Optional<int64_t>(5) : flatbuffers::nullopt,
+        6,
+        mode,
+        topK);
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "moe_grouped_matmul",
@@ -146,13 +164,6 @@ flatbuffers::FlatBufferBuilder moeBwdGraph(DataType doutputType,
     return builder;
 }
 
-// The GPU executor has no MoE grouped matmul plan, so it accepts none of these graphs whatever
-// their data types. A plan added later replaces this limit with its own capability checks.
-bool noGpuMoePlan(const TypeCombo& /*combo*/)
-{
-    return false;
-}
-
 } // namespace
 
 // Both executors accept a matmul graph exactly when the shared rule accepts its data types, so
@@ -171,10 +182,9 @@ TEST(TestGpuMatmulDataTypeParity, MatmulBothExecutorsFollowRule)
     EXPECT_EQ(accepted, 5U * 5U * 5U * 4U);
 }
 
-// The CPU executor accepts a forward MoE grouped matmul graph exactly when the shared rule
-// accepts its data types; the GPU executor has no plan and accepts none. A combination is
-// (token, weight, output, first_token_offset, compute).
-TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
+// Both executors accept a forward MoE grouped matmul graph exactly when the shared rule
+// accepts its data types. A combination is (token, weight, output, first_token_offset, compute).
+TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBothExecutorsFollowRule)
 {
     const auto accepted = expectExecutorsFollowRule(
         {commonProbedTypes(),
@@ -193,8 +203,7 @@ TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
                                             DataType::UNSET,
                                             combo[2],
                                             combo[4]});
-        },
-        noGpuMoePlan);
+        });
 
     // Five storage types in each of three roles, INT32 offsets and four compute types.
     EXPECT_EQ(accepted, 5U * 5U * 5U * 4U);
@@ -202,7 +211,7 @@ TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
 
 // As above for the backward node. A combination is (doutput, token, dweight, first_token_offset,
 // compute).
-TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdCpuOnlyFollowsRule)
+TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdBothExecutorsFollowRule)
 {
     const auto accepted = expectExecutorsFollowRule(
         {commonProbedTypes(),
@@ -215,8 +224,7 @@ TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdCpuOnlyFollowsRule)
         },
         [](const TypeCombo& combo) {
             return acceptsMoeGroupedMatmulBwd({combo[0], combo[1], combo[3], combo[2], combo[4]});
-        },
-        noGpuMoePlan);
+        });
 
     EXPECT_EQ(accepted, 5U * 5U * 5U * 4U);
 }
@@ -387,3 +395,402 @@ INSTANTIATE_TEST_SUITE_P(
                             2e-1,
                             1e-1}),
     matmulAgreementCaseName);
+
+namespace
+{
+
+struct MoeFwdAgreementCase
+{
+    const char* name;
+    MoeGroupedMatmulMode mode;
+    DataType token;
+    DataType weight;
+    DataType output;
+    DataType compute;
+    double atol;
+    double rtol;
+};
+
+std::ostream& operator<<(std::ostream& os, const MoeFwdAgreementCase& testCase)
+{
+    return os << "(mode=" << EnumNameMoeGroupedMatmulMode(testCase.mode)
+              << ", token=" << testCase.token << ", weight=" << testCase.weight
+              << ", output=" << testCase.output << ", compute=" << testCase.compute << ")";
+}
+
+std::string moeFwdAgreementCaseName(const ::testing::TestParamInfo<MoeFwdAgreementCase>& info)
+{
+    return info.param.name;
+}
+
+struct MoeBwdAgreementCase
+{
+    const char* name;
+    DataType doutput;
+    DataType token;
+    DataType dweight;
+    DataType compute;
+    double atol;
+    double rtol;
+};
+
+std::ostream& operator<<(std::ostream& os, const MoeBwdAgreementCase& testCase)
+{
+    return os << "(doutput=" << testCase.doutput << ", token=" << testCase.token
+              << ", dweight=" << testCase.dweight << ", compute=" << testCase.compute << ")";
+}
+
+std::string moeBwdAgreementCaseName(const ::testing::TestParamInfo<MoeBwdAgreementCase>& info)
+{
+    return info.param.name;
+}
+
+std::vector<uint8_t> int32Bytes(const std::vector<int32_t>& values)
+{
+    std::vector<uint8_t> bytes(values.size() * sizeof(int32_t));
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    return bytes;
+}
+
+void expectMoeExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
+                             int64_t outputUid,
+                             const std::unordered_map<int64_t, std::vector<int32_t>>& routingValues,
+                             const AgreementOptions& options)
+{
+    auto* buffer = graph.GetBufferPointer();
+    const size_t size = graph.GetSize();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(buffer, size);
+
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor(options.policy);
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor(
+        options.policy);
+    ASSERT_TRUE(cpuExecutor.isApplicable(buffer, size));
+    ASSERT_TRUE(gpuExecutor.isApplicable(buffer, size));
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+    {
+        GTEST_SKIP() << "no device";
+    }
+
+    std::unordered_map<int64_t, std::vector<uint8_t>> host;
+    std::unordered_map<int64_t, void*> cpuPack;
+    std::unordered_map<int64_t, void*> gpuPack;
+    std::vector<hipdnn_data_sdk::utilities::Workspace<>> device;
+    device.reserve(wrapper.getTensorMap().size());
+
+    for(const auto& [uid, tensor] : wrapper.getTensorMap())
+    {
+        const auto count = elementSpace(*tensor);
+        std::vector<uint8_t> bytes;
+        if(uid == outputUid)
+        {
+            bytes.assign(static_cast<size_t>(count) * elementBytes(tensor->data_type()), 0);
+        }
+        else if(const auto routingIt = routingValues.find(uid); routingIt != routingValues.end())
+        {
+            bytes = int32Bytes(routingIt->second);
+            ASSERT_EQ(bytes.size(), static_cast<size_t>(count) * sizeof(int32_t));
+        }
+        else
+        {
+            bytes = randomBytes(tensor->data_type(),
+                                count,
+                                options.seed + static_cast<uint32_t>(uid),
+                                options.low,
+                                options.high);
+        }
+
+        device.emplace_back(std::max<size_t>(bytes.size(), 1));
+        ASSERT_EQ(hipMemcpy(device.back().get(), bytes.data(), bytes.size(), hipMemcpyHostToDevice),
+                  hipSuccess);
+        gpuPack[uid] = device.back().get();
+        host[uid] = std::move(bytes);
+        cpuPack[uid] = host[uid].data();
+    }
+
+    gpuExecutor.execute(buffer, size, gpuPack);
+    cpuExecutor.execute(buffer, size, cpuPack);
+
+    const auto* outputTensor = wrapper.getTensorMap().at(outputUid);
+    const auto& cpuBytes = host.at(outputUid);
+    std::vector<uint8_t> gpuBytes(cpuBytes.size());
+    ASSERT_EQ(
+        hipMemcpy(gpuBytes.data(), gpuPack.at(outputUid), gpuBytes.size(), hipMemcpyDeviceToHost),
+        hipSuccess);
+    const auto expected = toDoubles(outputTensor->data_type(), cpuBytes);
+    const auto actual = toDoubles(outputTensor->data_type(), gpuBytes);
+    size_t reported = 0;
+    for(size_t i = 0; i < expected.size(); ++i)
+    {
+        const double e = expected[i];
+        const double a = actual[i];
+        const bool same = (std::isnan(e) && std::isnan(a)) || e == a
+                          || std::fabs(e - a) <= options.atol + options.rtol * std::fabs(e);
+        if(!same && reported++ < 10)
+        {
+            ADD_FAILURE() << "output " << outputUid << " element " << i << ": CPU " << e << ", GPU "
+                          << a;
+        }
+    }
+}
+
+} // namespace
+
+class TestGpuMoeGroupedMatmulDataTypeParityDevice
+    : public ::testing::TestWithParam<MoeFwdAgreementCase>
+{
+};
+
+TEST_P(TestGpuMoeGroupedMatmulDataTypeParityDevice, ExecutorsAgree)
+{
+    const auto& testCase = GetParam();
+    SCOPED_TRACE(::testing::PrintToString(testCase));
+
+    const auto graph = moeGraph(testCase.token,
+                                testCase.weight,
+                                testCase.output,
+                                DataType::INT32,
+                                testCase.compute,
+                                testCase.mode);
+
+    std::unordered_map<int64_t, std::vector<int32_t>> routingValues;
+    routingValues[3] = {0, 2};
+    if(testCase.mode == MoeGroupedMatmulMode::GATHER)
+    {
+        routingValues[4] = {3, 1, 0, 2};
+    }
+    else if(testCase.mode == MoeGroupedMatmulMode::SCATTER)
+    {
+        routingValues[4] = {1, 0, 0, 1};
+        routingValues[5] = {1, 0, 1, 0};
+    }
+
+    AgreementOptions options;
+    options.low = -1.0;
+    options.high = 1.0;
+    options.atol = testCase.atol;
+    options.rtol = testCase.rtol;
+    expectMoeExecutorsAgree(graph, 6, routingValues, options);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuMoeGroupedMatmulDataTypeParityDevice,
+                         ::testing::Values(MoeFwdAgreementCase{"NoneFloatStorageDoubleCompute",
+                                                               MoeGroupedMatmulMode::NONE,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::DOUBLE,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeFwdAgreementCase{"GatherFp8InputsFloatOutput",
+                                                               MoeGroupedMatmulMode::GATHER,
+                                                               DataType::FP8_E4M3,
+                                                               DataType::FP8_E5M2,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeFwdAgreementCase{
+                                               "ScatterHalfBfloat16InputsFp8FnuzOutput",
+                                               MoeGroupedMatmulMode::SCATTER,
+                                               DataType::HALF,
+                                               DataType::BFLOAT16,
+                                               DataType::FP8_E4M3_FNUZ,
+                                               DataType::FLOAT,
+                                               1e-2,
+                                               3e-1}),
+                         moeFwdAgreementCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuMoeGroupedMatmulDataTypeParityDevice,
+                         ::testing::Values(MoeFwdAgreementCase{"NoneFloatStorage",
+                                                               MoeGroupedMatmulMode::NONE,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeFwdAgreementCase{"GatherHalfStorage",
+                                                               MoeGroupedMatmulMode::GATHER,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               2e-3,
+                                                               2e-3},
+                                           MoeFwdAgreementCase{"ScatterBfloat16Storage",
+                                                               MoeGroupedMatmulMode::SCATTER,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               1e-2,
+                                                               1e-2},
+                                           MoeFwdAgreementCase{"NoneHalfInputsFloatOutput",
+                                                               MoeGroupedMatmulMode::NONE,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeFwdAgreementCase{"GatherBfloat16InputsFloatOutput",
+                                                               MoeGroupedMatmulMode::GATHER,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeFwdAgreementCase{"ScatterFloatInputsHalfOutput",
+                                                               MoeGroupedMatmulMode::SCATTER,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               2e-3,
+                                                               2e-3},
+                                           MoeFwdAgreementCase{"NoneFloatInputsBfloat16Output",
+                                                               MoeGroupedMatmulMode::NONE,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               1e-2,
+                                                               1e-2},
+                                           MoeFwdAgreementCase{"GatherHalfStorageHalfCompute",
+                                                               MoeGroupedMatmulMode::GATHER,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               4e-2,
+                                                               4e-2},
+                                           MoeFwdAgreementCase{
+                                               "ScatterBfloat16StorageBfloat16Compute",
+                                               MoeGroupedMatmulMode::SCATTER,
+                                               DataType::BFLOAT16,
+                                               DataType::BFLOAT16,
+                                               DataType::BFLOAT16,
+                                               DataType::BFLOAT16,
+                                               2e-1,
+                                               1e-1}),
+                         moeFwdAgreementCaseName);
+
+class TestGpuMoeGroupedMatmulBwdDataTypeParityDevice
+    : public ::testing::TestWithParam<MoeBwdAgreementCase>
+{
+};
+
+TEST_P(TestGpuMoeGroupedMatmulBwdDataTypeParityDevice, ExecutorsAgree)
+{
+    const auto& testCase = GetParam();
+    SCOPED_TRACE(::testing::PrintToString(testCase));
+
+    const auto graph = moeBwdGraph(
+        testCase.doutput, testCase.token, testCase.dweight, DataType::INT32, testCase.compute);
+
+    const std::unordered_map<int64_t, std::vector<int32_t>> routingValues = {{3, {0, 2}}};
+
+    AgreementOptions options;
+    options.low = -1.0;
+    options.high = 1.0;
+    options.atol = testCase.atol;
+    options.rtol = testCase.rtol;
+    expectMoeExecutorsAgree(graph, 4, routingValues, options);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuMoeGroupedMatmulBwdDataTypeParityDevice,
+                         ::testing::Values(MoeBwdAgreementCase{"FloatStorageDoubleCompute",
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::DOUBLE,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeBwdAgreementCase{"Fp8InputsFloatOutput",
+                                                               DataType::FP8_E4M3,
+                                                               DataType::FP8_E5M2,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeBwdAgreementCase{"HalfBfloat16InputsFp8FnuzOutput",
+                                                               DataType::HALF,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FP8_E4M3_FNUZ,
+                                                               DataType::FLOAT,
+                                                               1e-2,
+                                                               3e-1}),
+                         moeBwdAgreementCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuMoeGroupedMatmulBwdDataTypeParityDevice,
+                         ::testing::Values(MoeBwdAgreementCase{"FloatStorage",
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeBwdAgreementCase{"HalfStorage",
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               2e-3,
+                                                               2e-3},
+                                           MoeBwdAgreementCase{"Bfloat16Storage",
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               1e-2,
+                                                               1e-2},
+                                           MoeBwdAgreementCase{"HalfInputsFloatOutput",
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeBwdAgreementCase{"Bfloat16InputsFloatOutput",
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               1e-4,
+                                                               1e-4},
+                                           MoeBwdAgreementCase{"FloatInputsHalfOutput",
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::HALF,
+                                                               DataType::FLOAT,
+                                                               2e-3,
+                                                               2e-3},
+                                           MoeBwdAgreementCase{"FloatInputsBfloat16Output",
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::BFLOAT16,
+                                                               DataType::FLOAT,
+                                                               1e-2,
+                                                               1e-2},
+                                           MoeBwdAgreementCase{"HalfStorageHalfCompute",
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               DataType::HALF,
+                                                               4e-2,
+                                                               4e-2},
+                                           MoeBwdAgreementCase{"Bfloat16StorageBfloat16Compute",
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               DataType::BFLOAT16,
+                                                               2e-1,
+                                                               1e-1}),
+                         moeBwdAgreementCaseName);

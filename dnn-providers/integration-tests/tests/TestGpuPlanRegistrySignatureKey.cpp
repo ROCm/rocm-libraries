@@ -35,9 +35,9 @@ TEST(TestGpuPlanRegistrySignatureKey, KeysCompareByOperationAndVariant)
     EXPECT_NE(hasher(dense), hasher(ragged));
 }
 
-// Every operation the GPU reference implements has one builder; one it does not implement (MoE
-// grouped matmul, a custom op) is a capability miss, so the bundle harness falls through to the
-// CPU reference.
+// Every operation the GPU reference implements has one builder; one it does not implement (e.g.
+// GDN, a custom op) is a capability miss, so the bundle harness falls through to the CPU
+// reference.
 TEST(TestGpuPlanRegistrySignatureKey, RegistryHasABuilderForEveryReferenceOperation)
 {
     const GpuPlanBuilderRegistry registry;
@@ -53,6 +53,8 @@ TEST(TestGpuPlanRegistrySignatureKey, RegistryHasABuilderForEveryReferenceOperat
                                NodeAttributes::LayernormAttributes,
                                NodeAttributes::LayernormBackwardAttributes,
                                NodeAttributes::MatmulAttributes,
+                               NodeAttributes::MoeGroupedMatmulAttributes,
+                               NodeAttributes::MoeGroupedMatmulBwdAttributes,
                                NodeAttributes::PointwiseAttributes,
                                NodeAttributes::ReductionAttributes,
                                NodeAttributes::ResampleFwdAttributes,
@@ -67,7 +69,9 @@ TEST(TestGpuPlanRegistrySignatureKey, RegistryHasABuilderForEveryReferenceOperat
     }
     EXPECT_NO_THROW(registry.getPlanBuilder(
         GpuOperationSignatureKey{NodeAttributes::SdpaAttributes, GpuPlanVariant::RAGGED}));
-    EXPECT_THROW(registry.getPlanBuilder(
-                     GpuOperationSignatureKey{NodeAttributes::MoeGroupedMatmulAttributes}),
+    EXPECT_THROW(registry.getPlanBuilder(GpuOperationSignatureKey{NodeAttributes::GdnAttributes}),
                  hipdnn_integration_tests::ReferenceCapabilityError);
+    EXPECT_THROW(
+        registry.getPlanBuilder(GpuOperationSignatureKey{NodeAttributes::CustomOpAttributes}),
+        hipdnn_integration_tests::ReferenceCapabilityError);
 }

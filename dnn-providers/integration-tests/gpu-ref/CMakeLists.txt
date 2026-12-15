@@ -35,6 +35,7 @@ add_library(
     src/GpuFpReferenceConvolution.cpp
     src/GpuFpReferenceLayernorm.cpp
     src/GpuFpReferenceMatmul.cpp
+    src/GpuFpReferenceMoeGroupedMatmul.cpp
     src/GpuFpReferenceSdpa.cpp
     src/GpuFpReferenceReduction.cpp
     src/GpuFpReferenceResample.cpp

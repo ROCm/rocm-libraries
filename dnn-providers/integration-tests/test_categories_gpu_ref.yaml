@@ -41,6 +41,8 @@ test_categories:
       - "TestGpuReductionRefChannelLast.MatchesCpuRefDifferentIOLayouts"
       - "TestGpuResampleFwdRefChannelLast.AvgPoolMatchesCpuRef5D"
       - "TestGpuResampleBwdRefOverlap.AvgPoolOverlappingWindowsMatchesCpuRef"
+      - "TestGpuMoeGroupedMatmulFwdRef.MatchesCpuRef"
+      - "TestGpuMoeGroupedMatmulBwdRef.MatchesCpuRef"
     exclude:
       - "*DISABLED*"
     labels:
@@ -72,6 +74,8 @@ test_categories:
       - "TestGpuReductionRefChannelLast.MatchesCpuRefDifferentIOLayouts"
       - "TestGpuResampleFwdRefChannelLast.AvgPoolMatchesCpuRef5D"
       - "TestGpuResampleBwdRefOverlap.AvgPoolOverlappingWindowsMatchesCpuRef"
+      - "TestGpuMoeGroupedMatmulFwdRef.MatchesCpuRef"
+      - "TestGpuMoeGroupedMatmulBwdRef.MatchesCpuRef"
     labels:
       - "standard"
       - "comprehensive"
