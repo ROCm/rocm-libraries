@@ -385,7 +385,7 @@ public:
                 _table.destroy(_table.user_data);
             }
         }
-        catch(...)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
         }
     }
@@ -406,7 +406,7 @@ public:
                 }
             }
         }
-        catch(...)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
         }
         return _fallbackDescription;
@@ -558,7 +558,7 @@ public:
             const auto cAddr = makeAddress(address);
             _table.touch(_table.user_data, &cAddr);
         }
-        catch(...)
+        catch(...) // NOLINT(bugprone-empty-catch)
         {
         }
     }
@@ -1017,9 +1017,10 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
         for(const auto& [scheme, entry] : registry.schemes)
         {
             const auto* loaded = static_cast<const LoadedCachePlugin*>(entry.libraryToken);
-            auto found = std::find_if(groups.begin(), groups.end(), [loaded](const PluginGroup& g) {
-                return g.plugin == loaded;
-            });
+            const auto found
+                = std::find_if(groups.begin(), groups.end(), [loaded](const PluginGroup& g) {
+                      return g.plugin == loaded;
+                  });
             if(found == groups.end())
             {
                 groups.push_back(PluginGroup{loaded, {scheme}});

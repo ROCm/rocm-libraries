@@ -192,10 +192,10 @@ TEST_F(IntegrationCacheControlExt, ValidatesCacheConfigArgumentsAndCpuActiveHand
     unknownScheme.storeUrl = "unloadedscheme://bucket";
     EXPECT_EQ(hipdnnSetCacheConfig_ext(&unknownScheme), HIPDNN_STATUS_NOT_SUPPORTED);
 
-    char buf[4]{};
-    EXPECT_EQ(hipdnnGetCacheConfig_ext(nullptr, buf, nullptr, nullptr, nullptr, nullptr),
+    std::array<char, 4> buf{};
+    EXPECT_EQ(hipdnnGetCacheConfig_ext(nullptr, buf.data(), nullptr, nullptr, nullptr, nullptr),
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
-    EXPECT_EQ(hipdnnGetCacheConfig_ext(nullptr, nullptr, nullptr, buf, nullptr, nullptr),
+    EXPECT_EQ(hipdnnGetCacheConfig_ext(nullptr, nullptr, nullptr, buf.data(), nullptr, nullptr),
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 
     const auto dirA = makeTempDir() / "a";
@@ -212,8 +212,9 @@ TEST_F(IntegrationCacheControlExt, ValidatesCacheConfigArgumentsAndCpuActiveHand
 
     size_t schemeCap = 1;
     size_t urlCap = 1;
-    EXPECT_EQ(hipdnnGetCacheConfig_ext(nullptr, buf, &schemeCap, buf, &urlCap, nullptr),
-              HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(
+        hipdnnGetCacheConfig_ext(nullptr, buf.data(), &schemeCap, buf.data(), &urlCap, nullptr),
+        HIPDNN_STATUS_BAD_PARAM);
 
     // Isolate engine plugins so hipdnnCreate succeeds on GPU-less hosts too.
     ASSERT_EQ(hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),

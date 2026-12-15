@@ -126,7 +126,7 @@ bool buildRmsnormPlan(hipdnnHandle_t handle,
 
 std::vector<float> readOutput(BuiltRmsnormPlan& plan)
 {
-    auto& tensor = plan.bundle.tensors.at(plan.yAttr->get_uid());
+    const auto& tensor = plan.bundle.tensors.at(plan.yAttr->get_uid());
     tensor->markDeviceModified();
     const auto* hostData = static_cast<const float*>(tensor->rawHostData());
     return {hostData, hostData + tensor->elementCount()};
@@ -214,7 +214,7 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
             hipdnnSetUserLogCallback_ext(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &token),
             HIPDNN_STATUS_SUCCESS);
         ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
-        struct RestoreLog
+        const struct RestoreLog
         {
             hipdnnUserLogCallback_t callback;
             void* userToken;
@@ -347,7 +347,7 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
                 "scale", affineDims, generateStrides(affineDims, TensorLayout::NCHW.strideOrder)));
             const auto bias = std::make_shared<TensorAttributes>(makeTensorAttributes(
                 "bias", affineDims, generateStrides(affineDims, TensorLayout::NCHW.strideOrder)));
-            auto eps = std::make_shared<TensorAttributes>();
+            const auto eps = std::make_shared<TensorAttributes>();
             eps->set_name("eps")
                 .set_dim({1})
                 .set_stride({1})
@@ -435,7 +435,7 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
     // Poison both output device buffers before concurrent replay.
     for(auto& lane : lanes)
     {
-        auto& outTensor = lane.plan.bundle.tensors.at(lane.plan.yAttr->get_uid());
+        const auto& outTensor = lane.plan.bundle.tensors.at(lane.plan.yAttr->get_uid());
         ASSERT_EQ(hipMemsetAsync(lane.pack.at(lane.plan.yAttr->get_uid()),
                                  0,
                                  outTensor->elementCount() * sizeof(float),

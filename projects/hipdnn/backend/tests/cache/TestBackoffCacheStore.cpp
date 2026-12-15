@@ -208,33 +208,36 @@ TEST(TestBackoffCacheStore, ReadOnlyAndUnsupportedStatusesDoNotResetFailureCount
         {
             return {};
         }
-        StoreStatus get(const CacheAddress&, std::vector<uint8_t>&) override
+        StoreStatus get(const CacheAddress& /*address*/, std::vector<uint8_t>& /*out*/) override
         {
             ++gets;
             return StoreStatus::TIMEOUT;
         }
-        StoreStatus put(const CacheAddress&, ConstBytes, PutMode) override
+        StoreStatus
+            put(const CacheAddress& /*address*/, ConstBytes /*framed*/, PutMode /*mode*/) override
         {
             return StoreStatus::READ_ONLY;
         }
-        StoreStatus merge(const CacheAddress&, const MergeResolver&) override
+        StoreStatus merge(const CacheAddress& /*address*/,
+                          const MergeResolver& /*resolve*/) override
         {
             return StoreStatus::UNSUPPORTED;
         }
-        StoreStatus remove(const CacheAddress&) override
+        StoreStatus remove(const CacheAddress& /*address*/) override
         {
             return StoreStatus::READ_ONLY;
         }
-        void touch(const CacheAddress&) override {}
-        StoreStatus enumerate(std::string_view, std::vector<Sha256Digest>&) override
+        void touch(const CacheAddress& /*address*/) override {}
+        StoreStatus enumerate(std::string_view /*nameSpace*/,
+                              std::vector<Sha256Digest>& /*out*/) override
         {
             return StoreStatus::UNSUPPORTED;
         }
-        StoreStatus usage(StoreUsage&) override
+        StoreStatus usage(StoreUsage& /*out*/) override
         {
             return StoreStatus::UNSUPPORTED;
         }
-        StoreStatus prune(const PruneTarget&, PruneResult&) override
+        StoreStatus prune(const PruneTarget& /*target*/, PruneResult& /*result*/) override
         {
             return StoreStatus::UNSUPPORTED;
         }

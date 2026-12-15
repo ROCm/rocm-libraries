@@ -121,6 +121,7 @@ inline const std::filesystem::path& filesystemPath(const std::filesystem::path& 
 {
     return path;
 }
+const std::filesystem::path& filesystemPath(const std::filesystem::path&&) = delete;
 #endif
 
 /// Creates one directory, mode 0700 on POSIX. Its parent must exist. An existing directory is

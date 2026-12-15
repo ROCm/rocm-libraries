@@ -7,6 +7,7 @@
 #include <hipdnn_plugin_sdk/PluginCacheApi.h>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include <array>
 #include <gtest/gtest.h>
 
 namespace hip_kernel_provider::compilation
@@ -98,9 +99,9 @@ TEST(TestHiprtcModuleCache, RoutesLoadThroughPluginCodeObjectCacheCallbacks)
                    size_t /*keySize*/,
                    hipdnnPluginCacheValue_t* out) -> hipdnnPluginCacheStatus_t {
         ++static_cast<ScopedFakeCallbacks*>(userData)->gets;
-        static constexpr uint8_t K_TINY[4] = {0, 1, 2, 3};
-        out->data = K_TINY;
-        out->size = sizeof(K_TINY);
+        static constexpr std::array<uint8_t, 4> K_TINY = {0, 1, 2, 3};
+        out->data = K_TINY.data();
+        out->size = K_TINY.size();
         out->release_context = nullptr;
         return HIPDNN_PLUGIN_CACHE_HIT;
     };

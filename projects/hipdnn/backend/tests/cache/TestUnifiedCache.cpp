@@ -1354,7 +1354,7 @@ TEST(TestUnifiedCache, MergeResetsResolverStateAcrossRetriesAndReplaceableIfAbse
         std::shared_ptr<MemoryCacheStore> _inner;
     };
 
-    auto backing = std::make_shared<MemoryCacheStore>();
+    const auto backing = std::make_shared<MemoryCacheStore>();
     UnifiedCache cache(
         [] {
             CacheConfig cfg;

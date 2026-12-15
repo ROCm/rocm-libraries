@@ -28,9 +28,6 @@ test_categories:
       - "IntegrationCacheControlApi.ActiveHandleBlocksMutatingPluginPathsOrCacheConfigUntilDestroyed"
     labels:
       - "quick"
-      - "standard"
-      - "comprehensive"
-      - "full"
 
   ffm-quick:
     description: "Fast-feedback mechanism (FFM) quick tier - mirrors the quick tier minus tests that cannot pass on the simulator"

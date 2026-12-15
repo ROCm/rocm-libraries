@@ -241,7 +241,7 @@ TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
         logging::setUserLogCallback(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &callbackToken),
         HIPDNN_STATUS_SUCCESS);
     ASSERT_EQ(logging::setGlobalLogLevel(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
-    struct RestoreLogGuard
+    const struct RestoreLogGuard
     {
         hipdnnUserLogCallback_t callback;
         void* token;
@@ -254,7 +254,8 @@ TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
         }
     } restore{cb, &callbackToken, originalLevel};
 
-    auto store = CacheStorePluginManager::defaultInstance().open("testmem://loglevel-check", true);
+    const auto store
+        = CacheStorePluginManager::defaultInstance().open("testmem://loglevel-check", true);
     ASSERT_NE(store, nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "opening fixture cache store"))
         << recorder.getRecordedLogsAsString();

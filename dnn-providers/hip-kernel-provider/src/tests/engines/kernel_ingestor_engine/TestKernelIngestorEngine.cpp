@@ -828,7 +828,7 @@ TEST(TestKernelIngestorEngine,
     }
 
     // Duplicate and reordered missing-artifact rankers produce identical ";awaiting=" suffixes.
-    auto makeMissingRanker = [](uint8_t tag) {
+    const auto makeMissingRanker = [](uint8_t tag) {
         hipdnn_plugin_sdk::ingestor::HeuristicDescriptor r;
         r.id.fill(tag);
         r.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::TREE_DATA;
