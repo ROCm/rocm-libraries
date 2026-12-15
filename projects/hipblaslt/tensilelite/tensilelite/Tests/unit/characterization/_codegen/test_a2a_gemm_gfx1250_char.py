@@ -49,6 +49,8 @@ _SWITCH_START = "flag slot = flag row + segment"
 _SWITCH_END = "segment short -> poll again"
 # Barriers of the A2AGemm protocol, matched on their comments.
 _A2A_BARRIERS = ("ticket published", "ticket read", "every wave passed its last flag wait")
+_RING_SHARE_LABELS = ("label_a2a_ring_share_loop:", "label_a2a_settle_shared:",
+                      "label_a2a_shared_ring_done:", "label_a2a_own_ring:")
 
 
 def _instructions(src):
@@ -138,7 +140,8 @@ def test_a2a_gemm_gfx1250_emits_assembly(results):
     for base, src, _err in results:
         assert_assembles(src, base)
         assert "gfx1250" in src, f"Kernel {base!r} missing gfx1250 arch marker"
-        missing = [m for m in _A2A_MARKERS + _GFX12_PACKET_CONSTANTS if m not in src]
+        missing = [m for m in _A2A_MARKERS + _GFX12_PACKET_CONSTANTS + _RING_SHARE_LABELS
+                   if m not in src]
         assert not missing, f"Kernel {base!r}: missing {missing}"
 
 
