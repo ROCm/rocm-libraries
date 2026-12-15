@@ -15,8 +15,10 @@ label with those knobs removed), except that
 
 * ``instance_id`` holds the full rocKE label (the kernel the AOT cache builds);
 * ``threads`` holds a catalog ordinal >= 1 (no tiled / gather / grouped-MFMA
-  knob; the engine's parser ignores it for those variants), so the enrolled
-  knob tuple never equals another instance's.
+  knob; the engine's parser ignores it for those variants and for helpers), so
+  the metadata tuple never equals another instance's. The helpers copied into
+  the pack carry an ordinal too (the engine drops a pack whose metadata tuple
+  repeats one of another pack).
 
 The engine reads the label's ``pk16`` / ``slab`` tokens for the launch plan
 (``ConvWgradAotGeometry.hpp``). A slab-fold helper is packaged as a fold helper
@@ -176,7 +178,9 @@ def supports_gfx950_conv_wgrad_aot_c2b(
         return (not why), (why or "ok")
     if not spec.is_helper:
         return False, "only helpers keep a hash instance_id"
-    return _cbf.supports_gfx950_conv_wgrad_aot(spec, arch=arch)
+    if spec.threads < 1:
+        return False, "a copied helper needs an ordinal >= 1 in threads"
+    return _cbf.supports_gfx950_conv_wgrad_aot(dataclasses.replace(spec, threads=0), arch=arch)
 
 
 def build_gfx950_conv_wgrad_aot_c2b(
@@ -193,5 +197,5 @@ def build_gfx950_conv_wgrad_aot_c2b(
         full = _identity(spec.instance_id)
         kernel, _meta = direct_kernel_for_job(direct_job_for_identity(full), arch, full.dtype_a)
     else:
-        kernel = _cbf.build_gfx950_conv_wgrad_aot(spec, arch=arch)
+        kernel = _cbf.build_gfx950_conv_wgrad_aot(dataclasses.replace(spec, threads=0), arch=arch)
     return dataclasses.replace(kernel, name=kernel_symbol(spec))
