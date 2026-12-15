@@ -76,7 +76,7 @@ from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
   mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
-from .Components.LraTileAssignment import mx2dFreeOffset
+from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
@@ -7979,6 +7979,14 @@ class KernelWriterAssembly(KernelWriter):
     tile01    = tP["tile01Idx"]
     miWaveGroup = kernel["MIWaveGroup"]
     num1DWaves  = miWaveGroup[tile01]                     # N-axis wave count for B
+    dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
+    if (kernel.get("_WaveTileContiguousA") or kernel.get("_WaveTileContiguousB")) and kernel["ProblemType"]["Gradient"]:
+      # Swizzled TDM bypasses the normal LRA setup. Bias reduction needs the
+      # same wave and K coordinates for both operands, including the masked axis.
+      self.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(
+          dividendForKId=geom.mi, num1DBlocks=1, num1DWaves=num1DWaves,
+          dividedForBlkId=geom.mi, dividedForWaveId=dividedForWaveId,
+          vectorWidth=geom.vw, maxKId=geom.kM)
     tReg    = self.vgprPool.checkOut(1, "lroSwizTDM")     # result, kept for lraFinalOffset
     lReg    = self.vgprPool.checkOut(1, "laneSwizTDM")
     dummy   = self.vgprPool.checkOut(1, "dummySwizTDM")
@@ -8004,17 +8012,12 @@ class KernelWriterAssembly(KernelWriter):
         self.vgprPool.checkIn(nOReg)
       else:
         module.add(vectorStaticMultiplyAdd(vgpr(tReg), vgpr(lReg), innerK, vgpr(tReg), tmpSgprInfo, "lro = nIdx*innerK + kM*blockOff"))
-      # Multi-wave N split: this wave's nO band. Mirror LraTileAssignment's wtid0 term.
-      # wtid0 = (Serial // (waveWidth*MIWaveGroup[0])) % MIWaveGroup[1]. N-waves interleave at
-      # MI_N granularity (strideWave == one nO), and a wave's MIWaveTile sub-tiles stride by
-      # MIWaveGroup[N] nO (applied in _localReadSwizzledTDM) -> lro += wtid0 * nOStride.
+      # Select the wave's free-dimension band with the same coordinates as the
+      # ordinary local reader. The swizzle geometry supplies the per-wave stride.
       if num1DWaves > 1:
-        # VectorWidth>1 widens each wave's tile span to VW nO-tiles, so the N-waves interleave at
-        # VW*MI_N (VW nO-tiles) granularity -> the per-wave nO-band offset scales by VW. vw==1 -> nOStride.
         strideWaveN = geom.waveBase(1)
-        dividedForWaveId = waveWidth if tile01 == 0 else waveWidth * miWaveGroup[0]
         wReg = self.vgprPool.checkOut(1, "waveSwizTDM")
-        module.add(vectorStaticDivide(wReg, "Serial", dividedForWaveId, tmpVgprRes, "wtid = Serial // (waveWidth*MIWaveGroup[0])"))
+        module.add(vectorStaticDivide(wReg, "Serial", dividedForWaveId, tmpVgprRes, "logical wave coordinate quotient"))
         module.add(vectorStaticRemainder(dummy, wReg, wReg, num1DWaves, tmpVgprRes, tmpSgprInfo, "wtid0 = wtid %% MIWaveGroup[N]"))
         # LDSSegmentInterleave: when B spans its whole LDS component (segment_interleave gates this to the
         # tight MIWaveGroup=[2,2] case), the wave's segment jump REPLACES the swizzle nO-band term -- mirror

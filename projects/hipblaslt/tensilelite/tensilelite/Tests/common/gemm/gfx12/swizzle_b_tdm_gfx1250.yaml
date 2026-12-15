@@ -1259,9 +1259,9 @@ BenchmarkProblems:
           - Exact: [256, 64, 1, 512]
           - Exact: [256, 40, 1, 400]
   -
-    - # ProblemType, TN, F8 swizzle-B, LDSSegmentInterleave=1 with B-rotate 0/1, MIWaveGroup=[2,2], VWB=2 < MIWaveTile[1]=4.
-      # MIWaveTile[1]/VWB = 2: B does not span its LDS component, so the vIdx group selects the component
-      # (vIdx h -> LocalReadAddrB+h, as in the normal reader); B-rotate swaps +0/+1 per SIMD pair.
+    - # FP8 swizzle-B with WTCA, WTCB and BRotate.
+      # WT[2,6] uses three B vector groups and selects WTCB with BRotate=0.
+      # WT[4,8] selects WTCA for both BRotate settings.
       # K=400 exercises the tail K-step, which must advance every LocalReadAddrB+i.
       OperationType: GEMM
       DataType: F8
@@ -1284,8 +1284,19 @@ BenchmarkProblems:
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
-        - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 2, 4, 2, 2]
+        - Groups:
+          - - MatrixInstruction: [16, 16, 128, 1, 1, 2, 4, 2, 2]
+              VectorWidthB: [2]
+              LDSSegmentBRotate: [0, 1]
+              SourceSwap: [True]
+            - MatrixInstruction: [16, 16, 128, 1, 1, 2, 6, 2, 2]
+              VectorWidthB: [2]
+              LDSSegmentBRotate: [0]
+              SourceSwap: [False, True]
+            - MatrixInstruction: [16, 16, 128, 1, 1, 4, 8, 2, 2]
+              VectorWidthB: [4]
+              LDSSegmentBRotate: [0, 1]
+              SourceSwap: [False, True]
         - DepthU: [256]
         - TDMInst: [3]
         - HalfPLR: [0]
@@ -1307,12 +1318,9 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [2]
-        - VectorWidthB: [2]
         - LDSSegmentInterleave: [1]
-        - LDSSegmentBRotate: [0, 1]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
-        - SourceSwap: [True]
         - ClusterDim: [[1,1]]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]

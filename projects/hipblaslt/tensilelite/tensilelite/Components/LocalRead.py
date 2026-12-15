@@ -725,7 +725,7 @@ class LocalReadMFMA(LocalRead):
                 "localReadMX: invalid MX scale unit for tc=%s "
                 "(MatrixInstK=%s < MXBlock%s=%s => mxUnit=%s)"
                 % (tc, kernel["MatrixInstK"], mxTc, mxBlock, mxUnit))
-        contiguousA = kernel.get("_WaveTileContiguousA", False) and mxTc == "A"
+        contiguous = kernel.get("_WaveTileContiguous" + mxTc, False)
         stridePerRead    = instruction.blockWidth * bpr
         tilePerRead      = stridePerRead // mxUnit
         if tilePerRead == 0:
@@ -816,8 +816,9 @@ class LocalReadMFMA(LocalRead):
                 # wave-split), so the per-group stride is twice the per-vector stride.
                 blockStep = (2 * vIdx) if (mxsTileSpan and not rotateGroups) else vIdx
                 mStep = MIWaveGroupShape[tile01]
-                if contiguousA:
-                    mStep = kernel["MatrixInstM"] * vectorWidth
+                if contiguous:
+                    matrixDim = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
+                    mStep = matrixDim * vectorWidth
                 if mxPhase:
                     pass
                 elif mx2d:
@@ -1976,7 +1977,7 @@ class LocalReadMFMA(LocalRead):
                                 _componentSplit = (_segOff.get("componentSplit", False)
                                              and _segOff.get("activeTC") == tc
                                              and numVectorsPerTile > 1)
-                                if kernel.get("_WaveTileContiguousA") and tc == "A":
+                                if kernel.get("_WaveTileContiguous" + tc):
                                     vCols = (vIdx * numOffsets + oIdx) * matrixInstT * vectorWidth
                                 elif _portSplit:
                                     # Drop the wave-group factor from the per-vIdx column stride so the

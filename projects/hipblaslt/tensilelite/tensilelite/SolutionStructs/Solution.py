@@ -95,7 +95,8 @@ from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
-  b_rotate_reason as segBRotateReason, \
+  b_rotate_reason as segBRotateReason, b_contiguous_reason as segBContiguousReason, \
+  contiguous_mi_supported as segContiguousMISupported, \
   paired_buffer_reason as segPairedReason, paired_buffer_offsets as segPairedOffsets, \
   paired_buffer_layout_reason as segPairedLayoutReason, \
   persistent_keeps_unpaired as segPersistentKeepsUnpaired
@@ -1185,6 +1186,32 @@ def _defaultVectorWidth(regPerElem):
   while vw & (vw - 1):
     vw //= 2
   return vw
+
+
+def _resolveStoreRemapVectorWidth(state):
+  """Resolve the requested width without changing the solution state."""
+  width = state["StoreRemapVectorWidth"]
+  if width != -1:
+    return width
+
+  pt = state["ProblemType"]
+  destBytes = pt["DestDataType"].numBytes()
+  # Default to ds_read_b64 in store remap to avoid bank conflicts.
+  defaultRemap = max(8 // int(destBytes), state["MacroTile0"] // state["WavefrontSize"])
+  if state["EnableMatrixInstruction"]:
+    ldsRemapPad = max(defaultRemap, state["MIOutputVectorWidth"])
+    ldsNumElementsRemapC = (state["MacroTile0"] + ldsRemapPad) * state["MatrixInstN"] * state["MIWaveGroup"][1]
+    computeBytes = int(pt["ComputeDataType"].numBytes())
+    # Account for both the GlobalAccumulation and non-GlobalAccumulation cases.
+    ldsSize = max(ldsNumElementsRemapC, ldsNumElementsRemapC * (computeBytes / destBytes)) * destBytes
+    if (not math.log(state["MacroTile0"], 2).is_integer()
+        or ldsSize > state["MaxLDS"]
+        or state["SourceSwap"]
+        or ((state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1)
+            and state["_GlobalAccumulation"] != "MultipleBuffer")
+        or (state["MatrixInstBN"] > 1 and state["MatrixInstN"] == 4)):
+      return 0
+  return defaultRemap
 
 
 def tailFoldMixedSets(state):
@@ -3497,6 +3524,7 @@ class Solution(collections.abc.Mapping):
         return
     state["AssignedDerivedParameters"] = False
     state["_WaveTileContiguousA"] = False
+    state["_WaveTileContiguousB"] = False
 
     for s in Solution.InternalKeys:
       if '_'+s not in state:
@@ -5695,7 +5723,7 @@ class Solution(collections.abc.Mapping):
     requested = inputs["LDSSegmentInterleave"]
     depthU = baseline["DepthU"]
 
-    def derive(candidate):
+    def derive(candidate, allowContiguousB=True):
       retryInputs = {key: candidate[key] for key in (
         "StaggerUStride", "LocalReadVectorWidth", "LocalReadVectorWidthA",
         "LocalReadVectorWidthB", "GlobalReadVectorWidthA", "GlobalReadVectorWidthB")}
@@ -5707,7 +5735,7 @@ class Solution(collections.abc.Mapping):
         Solution.depthUIteration(
           candidate, index, [depthU], candidate["ProblemType"], isa, bufferLoad,
           packedC0, packedC1, printRejectionReason, isaInfoMap, rocmVersion,
-          layoutInfo=info)
+          layoutInfo=info, allowContiguousB=allowContiguousB)
       if index[0] > 0:
         # The inner search requested another DU; let the outer loop retry.
         candidate["ValidDepthU"] = False
@@ -5718,21 +5746,35 @@ class Solution(collections.abc.Mapping):
     trial = copy.deepcopy(inputs)
     trial["DepthU"] = depthU
     trialInfo, trialOutput = derive(trial)
-    if requested == 1:
-      return trial, trialOutput
 
     # Only auto needs an ordinary layout for its budget and fallback.
-    baseline["LDSSegmentInterleave"] = 0
-    baseline["_WaveTileContiguousA"] = False
-    baseline["LDSSegmentBRotate"] = 0
-    baseInfo, baseOutput = derive(baseline)
+    if requested != 1:
+      baseline["LDSSegmentInterleave"] = 0
+      baseline["_WaveTileContiguousA"] = False
+      baseline["_WaveTileContiguousB"] = False
+      baseline["LDSSegmentBRotate"] = 0
+      baseInfo, baseOutput = derive(baseline)
 
-    if trial["Valid"] and trial["LDSSegmentInterleave"] == 1:
-      withinBudget = all(key in baseInfo and key in trialInfo
-                         and trialInfo[key] <= baseInfo[key]
-                         for key in ("ldsBytesAB", "ldsBytes"))
-      if withinBudget:
-        return trial, trialOutput
+    def acceptsInterleave(candidate, info):
+      return candidate["Valid"] and (requested == 1 or (
+        candidate["LDSSegmentInterleave"] == 1
+        and all(key in baseInfo and key in info and info[key] <= baseInfo[key]
+                for key in ("ldsBytesAB", "ldsBytes"))))
+
+    if acceptsInterleave(trial, trialInfo):
+      return trial, trialOutput
+
+    # Persistent kernels can keep their original mapping if WTCB cannot pair
+    # or its paired layout exceeds the automatic LDS budget.
+    if trial.get("_WaveTileContiguousB") and isPersistent(trial):
+      original = copy.deepcopy(inputs)
+      original["DepthU"] = depthU
+      originalInfo, originalOutput = derive(original, allowContiguousB=False)
+      if acceptsInterleave(original, originalInfo):
+        return original, originalOutput
+
+    if requested == 1:
+      return trial, trialOutput
 
     # Explicit B rotation cannot be satisfied by an interleave-off fallback.
     if inputs["LDSSegmentBRotate"]:
@@ -5877,6 +5919,7 @@ class Solution(collections.abc.Mapping):
       isaInfoMap: Dict[IsaVersion, IsaInfo],
       rocmVersion: SemanticVersion,
       layoutInfo=None,
+      allowContiguousB=True,
     ):
     ########################################
     # Auto search for DepthU starts here
@@ -6164,19 +6207,28 @@ class Solution(collections.abc.Mapping):
             if state["ProblemType"].get("MXBlock%s" % tc) and not state.get("DirectToVgpr%s" % tc):
               state["VectorWidthMXS%s" % tc] = vw
 
-      # Select the gfx1250 mapping after the ordinary iterate/VW policy resolves widths.
-      # The split term is kernel-wide and `any_split`: this layout needs PAIRED LDS buffers, and
-      # pairing is skipped for a split on either operand.  A split A takes `portSplitA` instead.
-      state["_WaveTileContiguousA"] = (tuple(state["ISA"]) == (12, 5, 0)
-                                    and state["LDSSegmentInterleave"] != 0
-                                    and state["EnableMatrixInstruction"]
-                                    and state["MIWaveGroup"] == [2, 2]
-                                    and not TDMSplit.any_split(state)
+      # Use the final widths, after ordinary iterate/VW resolution. Preserve
+      # A priority; only consider B when A already spans its wave tile.
+      # An explicit BRotate request or active store remap keeps the original B mapping.
+      # Either operand splitting prevents paired LDS placement.
+      contiguousMapping = (tuple(state["ISA"]) == (12, 5, 0)
+                           and state["LDSSegmentInterleave"] != 0
+                           and state["EnableMatrixInstruction"]
+                           and state["MIWaveGroup"] == [2, 2]
+                           and not TDMSplit.any_split(state))
+      state["_WaveTileContiguousA"] = (contiguousMapping
                                     and state["MIWaveTile"][0] > state["VectorWidthA"])
-      if state["TDMInst"] and state["_WaveTileContiguousA"] and autoTdmIterateMode:
-        # Recompute auto A from its actual padding block below; keep VW fixed.
-        state.pop("_TDMIterateModeA", None)
-        state["TDMIterateMode"] &= ~1
+      state["_WaveTileContiguousB"] = (allowContiguousB and contiguousMapping
+                                    and not state["_WaveTileContiguousA"]
+                                    and state["MIWaveTile"][1] > state["VectorWidthB"]
+                                    and segBContiguousReason(state) is None
+                                    and _resolveStoreRemapVectorWidth(state) == 0)
+      if state["TDMInst"] and autoTdmIterateMode:
+        for tc, bit in (("A", 1), ("B", 2)):
+          if state["_WaveTileContiguous" + tc]:
+            # Recompute auto from the actual padding block below; keep VW fixed.
+            state.pop("_TDMIterateMode" + tc, None)
+            state["TDMIterateMode"] &= ~bit
 
       for tc in ["A", "B"]:
         if state.get("_TDMIterateMode%s" % tc, False) and state["ProblemType"]["TLU%s" % tc]:
@@ -6473,19 +6525,22 @@ class Solution(collections.abc.Mapping):
 
       def checkLdsBlockSizePerPadForTDM(ldsBlockSizePerPadA: int, ldsBlockSizePerPadB: int, ldsBlockSizePerPadMXSA: int, ldsBlockSizePerPadMXSB: int, ldsBlockSizePerPadMetadata: int = 0):
         if state["TDMInst"]:
-          if state.get("_WaveTileContiguousA") and autoTdmIterateMode:
-            # WTCA changes the row mapping, not whether TDM may walk rows.
+          if autoTdmIterateMode and (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")):
+            # Contiguous tiles change the row mapping, not whether TDM may walk rows.
             # Explicit iterate bits are preserved; auto uses the recomputed
             # padding block at the already-fixed vector width.
-            if (state["UnrollMajorLDSA"] and state["LdsPadA"] != 0
-                and ldsBlockSizePerPadA > TDM_PAD_INTERVAL_LIMIT):
-              if state["ProblemType"]["TLUA"]:
-                reject(state, printRejectionReason,
-                       "TDMIterateMode A requires TLUA to be False")
-                return
-              state["_TDMIterateModeA"] = True
-            else:
-              state.pop("_TDMIterateModeA", None)
+            for tc, block in (("A", ldsBlockSizePerPadA), ("B", ldsBlockSizePerPadB)):
+              if not state.get("_WaveTileContiguous" + tc):
+                continue
+              if (state["UnrollMajorLDS" + tc] and state["LdsPad" + tc] != 0
+                  and block > TDM_PAD_INTERVAL_LIMIT):
+                if state["ProblemType"]["TLU" + tc]:
+                  reject(state, printRejectionReason,
+                         "TDMIterateMode %s requires TLU%s to be False" % (tc, tc))
+                  return
+                state["_TDMIterateMode" + tc] = True
+              else:
+                state.pop("_TDMIterateMode" + tc, None)
             state["TDMIterateMode"] = ((1 if state.get("_TDMIterateModeA", False) else 0)
                                        | (2 if state.get("_TDMIterateModeB", False) else 0))
           pads = {"A": ldsBlockSizePerPadA, "B": ldsBlockSizePerPadB, "MXSA": ldsBlockSizePerPadMXSA, "MXSB": ldsBlockSizePerPadMXSB}
@@ -6595,7 +6650,7 @@ class Solution(collections.abc.Mapping):
           return calcMXSLdsBlockSizePerPad(tc, lrvw)
         if tc == "Metadata":
           return calcMetadataLdsBlockSizePerPad()
-        if tc == "A" and state.get("_WaveTileContiguousA") and state["LdsPadA"] == 0:
+        if state.get("_WaveTileContiguous" + tc) and state["LdsPad" + tc] == 0:
           # Resolve before the pad_interval check, not only after LDS sizing.
           return 0
         mt = state["MacroTile0"] if ("A" in tc) else state["MacroTile1"]
@@ -8455,17 +8510,22 @@ class Solution(collections.abc.Mapping):
         return
 
       state["LdsPad%s" % tc] = 0
-      state["LdsBlockSizePerPad%s" % tc] = 0
-      if isIterate:
-        state.pop("_TDMIterateMode%s" % tc, None)
-        state["TDMIterateMode"] = (
-            (1 if state.get("_TDMIterateModeA", False) else 0)
-            | (2 if state.get("_TDMIterateModeB", False) else 0))
 
-    # set ldsbspp = 0 for ldspad = 0
-    for tc in ['A', 'B']:
-      if state["LdsPad%s"%tc] == 0:
-        state["LdsBlockSizePerPad%s"%tc] = 0
+    # Clear the pad block and its auto iterate bit together when padding resolves to zero.
+    for tc, bit in (("A", 1), ("B", 2)):
+      if state["LdsPad" + tc] != 0:
+        continue
+      state["LdsBlockSizePerPad" + tc] = 0
+      iterateKey = "_TDMIterateMode" + tc
+      if not state.get(iterateKey):
+        continue
+      if not autoTdmIterateMode:
+        reject(state, printRejectionReason,
+               f"TDMIterateMode set for {tc} but LdsBlockSizePerPad{tc}=0; "
+               "iterate-mode needs a non-zero pad block.")
+        return
+      del state[iterateKey]
+      state["TDMIterateMode"] &= ~bit
 
     if state["TDMInst"]:
       for tc in ['A', 'B']:
@@ -8887,8 +8947,8 @@ class Solution(collections.abc.Mapping):
       offsetBlk = state["LdsOffsetB"] + ldsNumBytesAlignedB
       # Aligned interleave grows the per-buffer block; keep it only if it still double-buffers
       # within MaxLDS, else disable (a too-tight forced kernel is rejected below, not run baseline).
-      # Contiguous A uses the paired-buffer budget checked below.
-      if _segAligned and not state.get("_WaveTileContiguousA"):
+      # Contiguous A/B use the paired-buffer budget checked below.
+      if _segAligned and not (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")):
         _ok, _inflated = segAlignedBudget(_segRes["blockSpan"], numLdsBlk, offsetBlk, state["MaxLDS"])
         if _ok:
           offsetBlk = _inflated   # already a power of two -> roundup below is a no-op
@@ -9070,7 +9130,7 @@ class Solution(collections.abc.Mapping):
     # kernels retain their existing unpaired interleave if pairing is unavailable;
     # those that cannot afford the swap-mask SGPRs skip the attempt entirely.
     _pairedCapacityExceeded = False
-    if state["LDSSegmentInterleave"] == 1 and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA")) \
+    if state["LDSSegmentInterleave"] == 1 and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
       _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
@@ -9092,15 +9152,15 @@ class Solution(collections.abc.Mapping):
         # Non-persistent auto mode disables interleave when pairing fails. Persistent
         # kernels keep the unpaired interleave offsets, swaps and byte count above.
         state["LDSSegmentInterleave"] = 0
-    # Contiguous A skips the aligned unpaired buffer-stride reservation above.
+    # Contiguous A/B skip the aligned unpaired buffer-stride reservation above.
     # Reject both a failed pairing attempt and persistent paths that skip it.
-    if state.get("_WaveTileContiguousA") and state["LDSSegmentInterleave"] == 1 \
+    if (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) and state["LDSSegmentInterleave"] == 1 \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
       if _pairedCapacityExceeded:
         state["ValidDepthU"] = False
       reject(state, printRejectionReason,
-             "_WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
-             "unpaired fallback is not supported")
+             "_WaveTileContiguous%s with LDSSegmentInterleave requires paired LDS buffers; "
+             "unpaired fallback is not supported" % ("B" if state.get("_WaveTileContiguousB") else "A"))
       return
     # Likewise tight B rotation, which persistent MX kernels with shadow init reach unpaired.
     if state["LDSSegmentBRotate"] and not _segAligned \
@@ -9154,26 +9214,7 @@ class Solution(collections.abc.Mapping):
           state["NumElementsPerBatchStore"] = state["NumMbskPrefetchElements"]
 
     if state["StoreRemapVectorWidth"] == -1:
-      # use de_read_b64 as default in storeRemap to avoid bank conflict
-      defaultRemap = 8 // int(state["ProblemType"]["DestDataType"].numBytes())
-      defaultRemap = max(defaultRemap, state["MacroTile0"]//state["WavefrontSize"])
-      if state["EnableMatrixInstruction"]:
-        ldsRemapPad = max(defaultRemap, state["MIOutputVectorWidth"])
-        ldsNumElementsRemapC = (state["MacroTile0"]+ldsRemapPad)* state["MatrixInstN"] * state["MIWaveGroup"][1]
-        computeBytes = int(state["ProblemType"]["ComputeDataType"].numBytes())
-        # max(GlobalAccumulation case, non-GlobalAccumulation)
-        ldsNumElementsRemapC = max(ldsNumElementsRemapC, ldsNumElementsRemapC * (computeBytes / state["ProblemType"]["DestDataType"].numBytes()))
-        ldsSize = ldsNumElementsRemapC * state["ProblemType"]["DestDataType"].numBytes()
-        if not math.log(state["MacroTile0"],2).is_integer() or \
-            ldsSize > state["MaxLDS"] or \
-            state["SourceSwap"] or \
-            (state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1) and (state["_GlobalAccumulation"] != 'MultipleBuffer') or \
-            state["MatrixInstBN"] > 1 and state["MatrixInstN"] == 4 :
-          state["StoreRemapVectorWidth"] = 0
-        else:
-          state["StoreRemapVectorWidth"] = defaultRemap
-      else:
-        state["StoreRemapVectorWidth"] = defaultRemap
+      state["StoreRemapVectorWidth"] = _resolveStoreRemapVectorWidth(state)
 
       if not state["SourceSwap"]:
         if not state["StoreRemapVectorWidth"]:
@@ -9504,41 +9545,49 @@ class Solution(collections.abc.Mapping):
     state["LdsBytesNoAmax"] = ldsNumBytes
     ldsNumBytes += ldsAmaxDBytes
 
-    if state.get("_WaveTileContiguousA"):
+    if state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB"):
+      contiguousTc = "A" if state.get("_WaveTileContiguousA") else "B"
+      contiguousIdx = 0 if contiguousTc == "A" else 1
       pt = state["ProblemType"]
+      if contiguousTc == "B" and pt["Gradient"] and pt["UseBias"] and pt["BiasSrc"] in ("A", "B"):
+        # LoopModel omits the main-loop sum. The legacy sum reads linear VGPRs,
+        # so only the operand being reduced must keep its full register layout.
+        if state["UseLoopModel"] or state["HalfPLR" + pt["BiasSrc"]]:
+          reject(state, printRejectionReason,
+                 "WTCB bias gradient requires UseLoopModel=False and HalfPLR disabled for BiasSrc=%s" % pt["BiasSrc"])
+          return
       supported = (tuple(state["ISA"]) == (12, 5, 0)
-                   and (state["MatrixInstM"], state["MatrixInstN"]) in
-                       ((16, 16), (16, 32) if state["SourceSwap"] else (32, 16))
-                   and state["MatrixInstBM"] == state["MatrixInstBN"] == 1
+                   and segContiguousMISupported(state)
                    and state["WavefrontSize"] == 32 and state["MIWaveGroup"] == [2, 2]
                    and state["MIArchVgpr"] and state["LocalSplitU"] == 1
-                   and state["TDMInst"] == 3 and not state["TDMSplit"] and not state.get("TDMFuse")
+                   and state["TDMInst"] == 3 and not _tdmSplit and not state.get("TDMFuse")
                    and state["UnrollMajorLDSA"] and state["UnrollMajorLDSB"]
                    and not state["LDSTrInst"] and not pt["Sparse"]
                    and not state["StoreRemapVectorWidth"]
                    and not state.get("UseSubtileImpl"))
-      if pt.get("MXBlockA"):
-        width = state["VectorWidthMXSA"]
+      if pt.get("MXBlock" + contiguousTc):
+        scaleTc = "MXS" + contiguousTc
+        width = state["VectorWidth" + scaleTc]
         # LRA and DS immediates apply padding separately; their phases must agree.
-        scaleBlock = state["LdsBlockSizePerPadMXSA"]
-        if scaleBlock and state["LdsPadMXSA"]:
-          matrixDim = state["MatrixInstM"]
-          scaleUnit = state["MatrixInstK"] // pt["MXBlockA"]
+        scaleBlock = state["LdsBlockSizePerPad" + scaleTc]
+        if scaleBlock and state["LdsPad" + scaleTc]:
+          matrixDim = state["MatrixInstM"] if contiguousIdx == 0 else state["MatrixInstN"]
+          scaleUnit = state["MatrixInstK"] // pt["MXBlock" + contiguousTc]
           scaleTile = matrixDim * scaleUnit
           laneBytes = width * scaleUnit
-          vectors = state["MIWaveTile"][0] // width
+          vectors = state["MIWaveTile"][contiguousIdx] // width
           tileSpan = matrixDim == state["WavefrontSize"] // 2 and vectors >= 2 and vectors % 2 == 0
           groupTiles = width * (2 if tileSpan else 1)
           # A lane's row group must not straddle a separately padded DS offset.
           supported &= (scaleTile > 0 and (scaleTile % scaleBlock == 0 or scaleBlock % scaleTile == 0)
                         and (laneBytes % scaleBlock == 0 or scaleBlock % laneBytes == 0)
                         and scaleTile * groupTiles % scaleBlock == 0
-                        and scaleTile * state["MIWaveTile"][0] % scaleBlock == 0)
+                        and scaleTile * state["MIWaveTile"][contiguousIdx] % scaleBlock == 0)
         supported &= (state["MXScaleFormat"] == "InMemorySwizzle"
-                      and pt.get("MXBlockFreeA", 1) == 1
-                      and not state.get("DirectToVgprMXSA"))
+                      and pt.get("MXBlockFree" + contiguousTc, 1) == 1
+                      and not state.get("DirectToVgpr" + scaleTc))
       if not supported:
-        reject(state, printRejectionReason, "_WaveTileContiguousA: unsupported read/store layout or padding phase")
+        reject(state, printRejectionReason, "_WaveTileContiguous%s: unsupported read/store layout or padding phase" % contiguousTc)
         return
 
     state["LdsNumBytes"] = ldsNumBytes

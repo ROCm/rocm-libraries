@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-# FP8, MXFP8, MXFP4 and NVFP4 with contiguous A rows.
+# FP8, MXFP8, MXFP4 and NVFP4 with contiguous A rows or B columns.
 # Cover multiple workgroups in M/N, edges, K tails, beta and batching.
 # Per batch: 2x3 full tiles; edge cases add a partial row and column of tiles.
 TestParameters:
@@ -636,7 +636,7 @@ BenchmarkProblems:
       - Exact: [514, 962, 1, 1056]
       - Exact: [512, 960, 2, 1024]
 
-# VectorWidthA=4: stores, A iterate, no A padding and MX scales.
+# VectorWidthA=4: WTA=8 selects WTCA, and WTA=4 with WTB>1 selects WTCB.
 - - OperationType: GEMM
     DataType: F8
     DestDataType: F8
@@ -667,7 +667,7 @@ BenchmarkProblems:
     - ScheduleIterAlg: [4]
     - PrefetchLocalRead: [1]
     - PrefetchGlobalRead: [2]
-    - StoreRemapVectorWidth: [0]
+    - StoreRemapVectorWidth: [-1]  # SourceSwap resolves auto remap to 0.
     - GlobalSplitU: [1]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
     - GlobalReadVectorWidthA: [-1]
@@ -686,6 +686,8 @@ BenchmarkProblems:
     - PreloadKernArgs: [true]
     - MatrixInstruction:
       - [16, 16, 128, 1, 1, 8, 1, 2, 2]
+      - [16, 16, 128, 1, 1, 4, 2, 2, 2]
+      - [16, 16, 128, 1, 1, 4, 3, 2, 2]
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -759,6 +761,7 @@ BenchmarkProblems:
     - PreloadKernArgs: [true]
     - MatrixInstruction:
       - [16, 16, 32, 1, 1, 8, 1, 2, 2]
+      - [16, 16, 32, 1, 1, 4, 3, 2, 2]
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -807,6 +810,7 @@ BenchmarkProblems:
     - ForceDisableShadowInit: [true]
     - DepthU: [1024]
     - TDMInst: [3]
+    - TDMStoreInst: [false, true]
     - TDMPlusLdsBuf: [-1]
     - PrefetchGL2: [1]
     - TransposeLDS: [-1]
@@ -834,6 +838,7 @@ BenchmarkProblems:
     - PreloadKernArgs: [true]
     - MatrixInstruction:
       - [16, 16, 128, 1, 1, 8, 1, 2, 2]
+      - [16, 16, 128, 1, 1, 4, 3, 2, 2]
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -851,6 +856,14 @@ BenchmarkProblems:
     - LdsPadB: [-1]
     - TDMIterateMode: [-1]
     - MXScaleFormat: [InMemorySwizzle]
+    - Groups:
+      - - {}  # Keep the square WMMA cases above.
+        - MatrixInstruction: [32, 16, 128, 1, 1, 4, 6, 2, 2]
+          DepthU: 256
+          VectorWidthB: 2
+          HalfPLR: 0
+          SourceSwap: [false, true]
+          TDMStoreInst: false
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
@@ -859,3 +872,234 @@ BenchmarkProblems:
       - Exact: [512, 96, 1, 2048]
       - Exact: [520, 98, 1, 2080]
       - Exact: [512, 96, 2, 2048]
+      - Exact: [256, 384, 1, 512]
+      - Exact: [260, 388, 1, 544]
+# MXFP8 with A 2D scales and B 1D scales.
+- - OperationType: GEMM
+    DataType: F8
+    DestDataType: S
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    MXBlockA: 128
+    MXBlockFreeA: 128
+    MXBlockB: 128
+    DataTypeMXSA: E8
+    DataTypeMXSB: E8
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - WavefrontSize: [32]
+    - VectorWidthB: [2]
+    - SourceSwap: [false, true]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - LDSSegmentBRotate: [0]
+    - HalfPLR: [0]
+    - PrefetchGlobalRead: [2]
+    - PrefetchLocalRead: [1]
+    - 1LDSBuffer: [0]
+    - ExpandPointerSwap: [false]
+    - ForceDisableShadowInit: [true]
+    - StoreRemapVectorWidth: [0]
+    - StoreVectorWidth: [-1]
+    - ScheduleIterAlg: [4]
+    - StaggerU: [0]
+    - StreamK: [0]
+    - GlobalSplitU: [1]
+    - WorkGroupMapping: [1]
+    - PrefetchAcrossPersistent: [0]
+    - MXScaleFormat: [InMemorySwizzle]
+    - Groups:
+      - - MatrixInstruction: [16, 16, 128, 1, 1, 2, 6, 2, 2]
+          DepthU: 256
+          VectorWidthA: 2
+        - MatrixInstruction: [16, 16, 128, 1, 1, 8, 6, 2, 2]
+          DepthU: [128, 256]
+          VectorWidthA: 8
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 384, 1, 512]
+      - Exact: [384, 388, 1, 640]
+
+# WTCB bias gradients. One wave per M or N half writes the K partial sums.
+- - &wtcb_gradient
+    OperationType: GEMM
+    DataType: H
+    DestDataType: S
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Gradient: true
+    UseBias: 1
+    BiasSrc: A
+    BiasDataTypeList: [S]
+  - &wtcb_gradient_fp16
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    - WavefrontSize: [32]
+    - VectorWidthA: [2]
+    - VectorWidthB: [2]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - LDSSegmentBRotate: [0]
+    - HalfPLR: [0]
+    - PrefetchGlobalRead: [2]
+    - PrefetchLocalRead: [1]
+    - 1LDSBuffer: [0]
+    - ExpandPointerSwap: [false]
+    - ForceDisableShadowInit: [true]
+    - StoreRemapVectorWidth: [0]
+    - GroupLoadStore: [false]
+    - ScheduleIterAlg: [4]
+    - StaggerU: [0]
+    - GlobalSplitU: [1]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 32, 1, 1, 2, 8, 2, 2]]
+    - DepthU: [128]
+    - SourceSwap: [false, true]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [64, 256, 1, 512]
+      - Exact: [128, 512, 1, 1024]
+    - BiasTypeArgs: [S]
+- - <<: *wtcb_gradient
+    BiasSrc: B
+  - *wtcb_gradient_fp16
+- - <<: *wtcb_gradient
+    DataType: F8
+  - &wtcb_gradient_fp8
+    <<: *wtcb_gradient_fp16
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 128, 1, 1, 2, 8, 2, 2]]
+    - DepthU: [256]
+    - SourceSwap: [false, true]
+- - <<: *wtcb_gradient
+    DataType: F8
+    BiasSrc: B
+  - *wtcb_gradient_fp8
+# Swizzled A and B use a separate local-read setup. WT[2,6] has three B vectors.
+- - &wtcb_gradient_swizzled
+    <<: *wtcb_gradient
+    DataType: F8
+    SwizzleTensorA: true
+    SwizzleTensorB: true
+  - &wtcb_gradient_swizzled_fp8
+    <<: *wtcb_gradient_fp8
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 128, 1, 1, 2, 6, 2, 2]]
+    - DepthU: [256]
+    - SourceSwap: [false, true]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [64, 192, 1, 512]
+      - Exact: [128, 384, 1, 1024]
+    - BiasTypeArgs: [S]
+- - <<: *wtcb_gradient_swizzled
+    BiasSrc: B
+  - *wtcb_gradient_swizzled_fp8
+
+# WTCA gradients keep the original wave numbering and use contiguous A rows.
+- - &wtca_gradient
+    <<: *wtcb_gradient
+    DataType: F8
+  - &wtca_gradient_fp8
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    - WavefrontSize: [32]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - HalfPLR: [0]
+    - PrefetchGlobalRead: [2]
+    - PrefetchLocalRead: [1]
+    - 1LDSBuffer: [0]
+    - ExpandPointerSwap: [false]
+    - ForceDisableShadowInit: [true]
+    - StoreRemapVectorWidth: [0]
+    - GroupLoadStore: [false]
+    - ScheduleIterAlg: [4]
+    - StaggerU: [0]
+    - GlobalSplitU: [1]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 128, 1, 1, 4, 8, 2, 2]]
+    - DepthU: [256]
+    - VectorWidthA: [2]
+    - VectorWidthB: [4]
+    - LDSSegmentBRotate: [0, 1]
+    - SourceSwap: [false, true]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [128, 256, 1, 512]
+      - Exact: [256, 512, 1, 1024]
+    - BiasTypeArgs: [S]
+- - <<: *wtcb_gradient
+    DataType: F8
+    BiasSrc: B
+  - *wtca_gradient_fp8
+- - <<: *wtcb_gradient
+    DataType: F8
+  - <<: *wtca_gradient_fp8
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 128, 1, 1, 6, 8, 2, 2]]
+    - DepthU: [256]
+    - VectorWidthA: [1]
+    - VectorWidthB: [4]
+    - LDSSegmentBRotate: [1]
+    - SourceSwap: [false, true]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [192, 256, 1, 512]
+      - Exact: [384, 512, 1, 1024]
+    - BiasTypeArgs: [S]
+
+# Swizzle A, B, or both. BRotate is supported when only B is swizzled.
+- - &wtca_gradient_swizzle_a
+    <<: *wtca_gradient
+    SwizzleTensorA: true
+  - &wtca_gradient_fp8_no_brotate
+    <<: *wtca_gradient_fp8
+    ForkParameters:
+    - MatrixInstruction: [[16, 16, 128, 1, 1, 4, 8, 2, 2]]
+    - DepthU: [256]
+    - VectorWidthA: [2]
+    - VectorWidthB: [4]
+    - LDSSegmentBRotate: [0]
+    - SourceSwap: [false, true]
+- - <<: *wtca_gradient_swizzle_a
+    BiasSrc: B
+  - *wtca_gradient_fp8_no_brotate
+- - &wtca_gradient_swizzle_b
+    <<: *wtca_gradient
+    SwizzleTensorB: true
+  - *wtca_gradient_fp8
+- - <<: *wtca_gradient_swizzle_b
+    BiasSrc: B
+  - *wtca_gradient_fp8
+- - &wtca_gradient_swizzle_ab
+    <<: *wtca_gradient_swizzle_a
+    SwizzleTensorB: true
+  - *wtca_gradient_fp8_no_brotate
+- - <<: *wtca_gradient_swizzle_ab
+    BiasSrc: B
+  - *wtca_gradient_fp8_no_brotate

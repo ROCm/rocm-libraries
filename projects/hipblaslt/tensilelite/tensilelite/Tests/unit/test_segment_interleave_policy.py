@@ -123,7 +123,10 @@ def test_mxsa_m_halves_separate_both_buffer_phases(derive, tile, pad, rotate, pg
     o = sol["LDSSegInterleaveOffsets"]
     assert o["mxsSplitA"] is True
     assert sol["MIWaveGroup"] == [2, 2]
-    assert bool(o.get("pairedBuffers")) is (tile == 8)
+    assert sol["_WaveTileContiguousB"] is (rotate == 0)
+    assert bool(o.get("pairedBuffers")) is (tile == 8 or rotate == 0)
+    if rotate == 0:
+        _check_split_mxsa_addresses(sol)
     stride = o.get("bufferStrideMXSA", sol["LdsOffsetA_Blk"])
     for phase in (0, 1):
         starts = [o["ldsBaseMXSA"] + half * o["mxsaStrideBytes"] + phase * stride
@@ -281,7 +284,7 @@ def test_mxsa_split_leaves_incompatible_layouts_unchanged(derive, overrides):
 @pytest.mark.parametrize("pgr", [1, 2])
 @pytest.mark.parametrize("streamk", [0, 3])
 @pytest.mark.parametrize("mode", [-1, 1])
-def test_mxsa_split_with_whole_b(derive, pad, pgr, streamk, mode):
+def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
     from tensilelite.SolutionStructs.segment_interleave import SEG, paired_buffer_layout_reason
 
     overrides = dict(mi=[16, 16, 128, 1, 1, 8, 6, 2, 2],
@@ -292,8 +295,19 @@ def test_mxsa_split_with_whole_b(derive, pad, pgr, streamk, mode):
                      ProblemType={"MXBlockA": 32, "MXBlockB": 32})
     sol, out = derive(mode, **overrides)
     assert sol["Valid"], out
+    off, out = derive(0, **overrides)
+    assert off["Valid"], out
+    if mode == -1 and streamk == 0:
+        # Split B makes the one-buffer component smaller than a segment;
+        # auto retains its aligned-layout exclusion and restores ordinary LDS.
+        assert not sol["_WaveTileContiguousB"] and sol["LDSSegmentInterleave"] == 0
+        assert _lds_configuration(sol) == _lds_configuration(off)
+        return
     o = sol["LDSSegInterleaveOffsets"]
-    assert o["bBaseline"] and o["mxsSplitA"]
+    # Persistent kernels retain whole B; ordinary GEMM now selects WTCB and splits B.
+    assert sol["_WaveTileContiguousB"] is (streamk == 0)
+    assert bool(o.get("bBaseline")) is (streamk != 0)
+    assert o["mxsSplitA"]
     assert bool(o.get("pairedBuffers")) is (streamk == 0)
     stride = o.get("bufferStrideMXSA", sol["LdsOffsetA_Blk"])
     for phase in (0, 1):
@@ -303,12 +317,11 @@ def test_mxsa_split_with_whole_b(derive, pad, pgr, streamk, mode):
         second = set(range(other // SEG, (other + o["mxsaHalfFootprintBytes"] - 1) // SEG + 1))
         assert first.isdisjoint(second)
         assert other + o["mxsaHalfBytes"] <= sol["LdsNumBytes"]
-    off, out = derive(0, **overrides)
-    assert off["Valid"], out
     if streamk:
         assert sol["LdsNumBytes"] == off["LdsNumBytes"]
     else:
         assert paired_buffer_layout_reason(sol._state, o) is None
+        _check_split_mxsa_addresses(sol)
         assert sol["LdsNumBytes"] == (241664 if pad else 240640)
         # The final split can grow beyond old paired while still fitting ordinary.
         assert sol["LdsNumBytes"] < off["LdsNumBytes"]
@@ -401,29 +414,34 @@ def test_rectangular_mxf4_splits_b_without_growing_lds(derive, mode):
     assert sol["LdsNumBytes"] == 282624
 
 
-def test_rectangular_mxf4_keeps_incomplete_b_groups_whole(derive):
-    # N=192 has 96 columns/half, which a 64-column vIdx group cannot divide.
+@pytest.mark.parametrize("width_a,contiguous_b", [(4, False), (8, True)])
+def test_rectangular_mxf4_b_placement_with_incomplete_groups(derive, width_a, contiguous_b):
+    # N=192 has 96 columns/half. M-first waves cannot split a 64-column vIdx
+    # group across that boundary. Contiguous B keeps each wave inside its half.
     sol, out = derive(1, mi=[32, 16, 128, 1, 1, 8, 3, 2, 2],
-                      VectorWidthB=1, DepthU=512, HalfPLR=1, ProblemType={
+                      VectorWidthA=width_a, VectorWidthB=1, DepthU=512, HalfPLR=1, ProblemType={
                           "DataType": "F4", "DestDataType": "F8",
                           "MXBlockA": 32, "MXBlockB": 32,
                       })
     assert sol["Valid"], out
     assert sol["MacroTile1"] == 192
+    assert sol["_WaveTileContiguousB"] is contiguous_b
     o = sol["LDSSegInterleaveOffsets"]
-    assert o["bBaseline"] and o["pairedBuffers"]
+    assert o["pairedBuffers"]
+    assert bool(o.get("bBaseline")) is not contiguous_b
 
 
 @pytest.mark.parametrize("pgr", [1, 2])
 @pytest.mark.parametrize("a,b", [("F4", "F8"), ("F8", "F4")])
-def test_mixed_fp4_retains_aligned_placement(derive, pgr, a, b):
+def test_mixed_fp4_selects_paired_b_placement(derive, pgr, a, b):
     sol, out = derive(1, PrefetchGlobalRead=pgr, ProblemType={
         "DataType": "F8", "DestDataType": "s", "MXBlockA": 32, "MXBlockB": 32,
         "DataTypeA": a, "DataTypeB": b, "MacDataTypeA": a, "MacDataTypeB": b,
     })
     assert sol["Valid"], out
     assert sol["LDSSegmentInterleave"] == 1
-    assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+    assert sol["_WaveTileContiguousB"] and not sol["_WaveTileContiguousA"]
+    _check_split_mxsa_addresses(sol)
 
 
 @pytest.mark.parametrize("pgr", [1, 2])
@@ -437,47 +455,70 @@ def test_auto_aligned_layout_matches_off(derive, pgr):
     assert _lds_configuration(auto) == _lds_configuration(off)
     forced, out = derive(1, **overrides)
     assert forced["Valid"], out
-    assert not forced["LDSSegInterleaveOffsets"].get("pairedBuffers")
-    assert forced["LdsNumBytes"] == 230656
+    # WTA == VWA, WTB > VWB: forced mode now selects paired B. Auto retains
+    # its existing aligned-layout exclusion, before the full LDS budget check.
+    assert forced["_WaveTileContiguousB"]
+    assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert not forced["LDSSegInterleaveOffsets"].get("aBaseline")
+    assert not forced["LDSSegInterleaveOffsets"].get("bBaseline")
+    # Existing A/B split pairs: A half=16640, B half=17408, component stride=80384.
+    assert forced["LdsNumBytes"] == 148480
+    assert auto._state == off._state
 
 
 @pytest.mark.parametrize("pgr", [1, 2])
 @pytest.mark.parametrize("rotate", [0, 1])
 @pytest.mark.parametrize("vwb,expected", [(1, 230656), (2, 230144)])
-def test_aligned_retains_component_offsets_and_separate_buffers(
+def test_aligned_selects_b_unless_explicit_rotation_keeps_original_layout(
     derive, monkeypatch, pgr, rotate, vwb, expected
 ):
     import importlib
     solution_module = importlib.import_module("tensilelite.SolutionStructs.Solution")
-    monkeypatch.setattr(solution_module, "segPairedOffsets",
-                        lambda state: pytest.fail("aligned placement must not be paired"))
+    if rotate:
+        monkeypatch.setattr(solution_module, "segPairedOffsets",
+                            lambda state: pytest.fail("rotated aligned placement must not be paired"))
     sol, out = derive(1, mi=[16, 16, 128, 1, 1, 4, 4, 2, 2],
                       VectorWidthA=4, VectorWidthB=vwb, HalfPLR=0,
                       PrefetchGlobalRead=pgr, LDSSegmentBRotate=rotate)
     assert sol["Valid"], out
+    assert sol["LDSSegmentBRotate"] == rotate
+    assert sol["NumLdsBlk"] == 2
+    assert sol["_WaveTileContiguousB"] == (not rotate)
+    if not rotate:
+        from tensilelite.SolutionStructs.segment_interleave import paired_buffer_layout_reason
+        offsets = sol["LDSSegInterleaveOffsets"]
+        assert offsets["pairedBuffers"]
+        assert not offsets.get("aBaseline") and not offsets.get("bBaseline")
+        assert paired_buffer_layout_reason(sol._state, offsets) is None
+        assert offsets["pairedUsedBytes"] <= sol["LdsNumBytes"] <= sol["MaxLDS"]
+        return
     assert sol["LDSSegInterleaveOffsets"] == {
         "ldsBaseB": 16640, "writeStrideBytes": 65536, "footprintPacked": True,
     }
     assert sol["StoreSwapAddr"] is False
-    assert sol["NumLdsBlk"] == 2
     assert sol["LdsOffsetA_Blk"] == 131072
     assert sol["LdsNumBytes"] == expected
 
 
-@pytest.mark.parametrize("tile,wg,shared", [
-    ([4, 7], [2, 2], "bBaseline"),
-    ([4, 4], [4, 1], "bBaseline"),
-    ([4, 4], [1, 4], "aBaseline"),
+@pytest.mark.parametrize("tile,wg,shared,paired", [
+    ([4, 7], [2, 2], None, True),
+    ([4, 4], [4, 1], "bBaseline", False),
+    ([4, 4], [1, 4], "aBaseline", False),
 ])
-def test_aligned_contiguous_operands_retain_their_grouping(derive, tile, wg, shared):
+def test_aligned_contiguous_operands_retain_their_grouping(derive, tile, wg, shared, paired):
     from tensilelite.SolutionStructs.segment_interleave import evaluate
     mi = [16, 16, 128, 1, 1, *tile, *wg]
     sol, out = derive(1, mi=mi, DepthU=128, HalfPLR=0,
                       VectorWidthA=4, VectorWidthB=1 if tile[1] == 7 else 4)
     assert sol["Valid"], out
     assert evaluate(sol._state)["aligned"] is True
-    assert sol["LDSSegInterleaveOffsets"][shared] is True
-    assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+    if shared:
+        assert sol["LDSSegInterleaveOffsets"][shared] is True
+    else:
+        assert not sol["LDSSegInterleaveOffsets"].get("aBaseline")
+        assert not sol["LDSSegInterleaveOffsets"].get("bBaseline")
+    assert bool(sol["LDSSegInterleaveOffsets"].get("pairedBuffers")) is paired
+    assert sol["_WaveTileContiguousB"] is paired
 
 
 def test_paired_budget_failure_obeys_requested_mode(derive, monkeypatch):
@@ -582,6 +623,7 @@ def test_streamk_pairs_unless_mx_with_shadow_init(derive, mode, mx, shadow_init,
         assert sol["StoreSwapAddr"] is True
         assert offsets["pairedUsedBytes"] <= sol["LdsNumBytes"] <= sol["MaxLDS"]
     else:
+        assert not sol["_WaveTileContiguousB"]
         # The paired swap masks would push these kernels past the SGPR limit.
         # Keep unpaired buffers. The 64-byte M-half row keeps MXSA unsplit.
         assert offsets == {
@@ -646,10 +688,11 @@ def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monk
     sol, out = _derive_shipped_streamk(derive, mode, mx=False)
     assert sol["Valid"], out
     assert sol["LDSSegmentInterleave"] == 1
+    assert not sol["_WaveTileContiguousB"]
     assert _lds_configuration(sol) == _lds_configuration(reference)
 
 
-@pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8-shared-B", "mxfp8"])
+@pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8", "mxfp8"])
 def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
     import importlib
     from pathlib import Path
@@ -671,6 +714,7 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
         (strategy, pgr) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2)
     }
     for sol in solutions:
+        assert sol["_WaveTileContiguousB"] is True
         assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
         assert sol["PrefetchAcrossPersistent"] == 0
         # MX scales require block-aligned K, but must still retain a K tail.
@@ -1115,13 +1159,28 @@ def test_contiguous_a_auto_iterate_checks_operands_independently(
 
 
 
+@pytest.mark.parametrize("interleave", [0, 1])
+def test_fp16_zero_lds_pad_clears_auto_iterate(derive, interleave):
+    sol, out = derive(interleave, mi=[16, 16, 32, 1, 1, 4, 3, 2, 2],
+                      SourceSwap=True, VectorWidthA=4, VectorWidthB=1, DepthU=256,
+                      HalfPLR=1, TDMIterateMode=-1, LdsPadA=0,
+                      ProblemType={"DataType": "H", "DestDataType": "H",
+                                   "MXBlockA": 0, "MXBlockB": 0})
+    assert sol["Valid"], out
+    assert sol["_WaveTileContiguousB"] == bool(interleave)
+    assert sol["LdsPadA"] == sol["LdsBlockSizePerPadA"] == 0
+    assert sol["TDMIterateMode"] == 0
+    assert not sol.get("_TDMIterateModeA", False)
+
+
+@pytest.mark.parametrize("wta,wtb", [(8, 1), (4, 3)])
 @pytest.mark.parametrize("mode", [1, 3])
-def test_contiguous_a_explicit_iterate_rejects_no_padding(derive, mode):
-    sol, out = derive(1, mi=[16, 16, 32, 1, 1, 8, 1, 2, 2],
+def test_explicit_iterate_rejects_no_padding(derive, mode, wta, wtb):
+    sol, out = derive(1, mi=[16, 16, 32, 1, 1, wta, wtb, 2, 2],
                       SourceSwap=True, VectorWidthA=4, VectorWidthB=1, DepthU=256,
                       HalfPLR=1, TDMIterateMode=mode,
                       LdsPadA=0, LdsBlockSizePerPadA=2048,
-                      LdsPadB=16, LdsBlockSizePerPadB=2048,
+                      LdsPadB=16, LdsBlockSizePerPadB=2048 if mode & 2 else 512,
                       ProblemType={"DataType": "H", "DestDataType": "S",
                                    "MXBlockA": 0, "MXBlockB": 0})
     assert not sol["Valid"]
@@ -1223,6 +1282,9 @@ def _execute_scale_addresses(source, serial):
         values = [value(s) for s in src]
         if op in ("s_mov_b32", "v_mov_b32"):
             result = values[0]
+        elif op == "v_cmp_eq_u32":
+            # This interpreter evaluates the predicate for one lane at a time.
+            result = int(values[0] == values[1])
         elif op in ("v_and_b32", "s_and_b32"):
             result = values[0] & values[1]
         elif op in ("v_xor_b32", "s_xor_b32"):
