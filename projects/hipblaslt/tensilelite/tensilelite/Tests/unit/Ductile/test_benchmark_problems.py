@@ -41,12 +41,15 @@ def _debug_config(silent_rejection=True):
 
 class _ValidSolution:
     """Minimal Solution-like that is always valid."""
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, xcc=1, **kwargs):
         self._valid = True
+        self._xcc = xcc
 
     def __getitem__(self, key):
         if key == "Valid":
             return self._valid
+        if key == "WorkGroupMappingXCC":
+            return self._xcc
         return None
 
     def __hash__(self):
@@ -316,6 +319,51 @@ class TestGenerateGaSolutions:
         # First is kept; second has same base → None
         assert result[0] is not None
         assert result[1] is None
+
+    @staticmethod
+    def _run_with(dbmod, monkeypatch, solutions):
+        it = iter(solutions)
+        monkeypatch.setattr(dbmod, "_generate_single_solution_with_groups", lambda *a, **kw: next(it))
+        monkeypatch.setattr(dbmod, "getKernelFileBase", lambda splitGSU, sol: "same_base")
+        return dbmod._generate_ga_solutions(
+            types.SimpleNamespace(state={}),
+            {},
+            [{"a": i} for i in range(len(solutions))],
+            object(),
+            types.SimpleNamespace(splitGSU=False),
+            {"gfx942": {}},
+        )
+
+    def test_same_base_different_xcc_both_kept(self, monkeypatch):
+        import tensilelite.backends.ductile_backend as dbmod
+
+        sols = [_ValidSolution(xcc=1), _ValidSolution(xcc=2)]
+        result = self._run_with(dbmod, monkeypatch, sols)
+        assert result == sols
+
+    def test_same_base_same_xcc_different_solution_dropped(self, monkeypatch):
+        import tensilelite.backends.ductile_backend as dbmod
+
+        first, second = _ValidSolution(xcc=2), _ValidSolution(xcc=2)
+        result = self._run_with(dbmod, monkeypatch, [first, second])
+        assert result == [first, None]
+
+    def test_identical_solution_object_dropped_even_with_new_base(self, monkeypatch):
+        import tensilelite.backends.ductile_backend as dbmod
+
+        shared = _ValidSolution(xcc=1)
+        bases = iter(["base_a", "base_b"])
+        monkeypatch.setattr(dbmod, "_generate_single_solution_with_groups", lambda *a, **kw: shared)
+        monkeypatch.setattr(dbmod, "getKernelFileBase", lambda splitGSU, sol: next(bases))
+        result = dbmod._generate_ga_solutions(
+            types.SimpleNamespace(state={}),
+            {},
+            [{"a": 0}, {"a": 1}],
+            object(),
+            types.SimpleNamespace(splitGSU=False),
+            {"gfx942": {}},
+        )
+        assert result == [shared, None]
 
     def test_empty_individuals_returns_empty_list(self, monkeypatch):
         import tensilelite.backends.ductile_backend as dbmod

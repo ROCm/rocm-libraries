@@ -93,7 +93,8 @@ def _generate_ga_solutions(problemType, constantParams, individuals, assembler, 
         )
 
         if solutionObject is not None:
-            base = getKernelFileBase(debugConfig.splitGSU, solutionObject)
+            # Fixed WorkGroupMappingXCC values share a kernel name but are distinct solutions.
+            base = (getKernelFileBase(debugConfig.splitGSU, solutionObject), solutionObject["WorkGroupMappingXCC"])
             if solutionObject not in solutionSet and base not in baseSet:
                 solutionSet.add(solutionObject)
                 baseSet.add(base)
