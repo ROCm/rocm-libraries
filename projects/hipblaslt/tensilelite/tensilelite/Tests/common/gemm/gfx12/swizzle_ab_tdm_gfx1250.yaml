@@ -454,9 +454,18 @@ BenchmarkProblems:
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  2, 2,  2, 2]
-          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - Groups:
+          - - MatrixInstruction:
+                - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+                - [16, 16, 128, 1, 1, 4, 4, 2, 2]
+              VectorWidthA: [1, 2]
+              VectorWidthB: [1, 2]
+              SourceSwap: [True]
+            - MatrixInstruction: [16, 16, 128, 1, 1, 2, 6, 2, 2]
+              VectorWidthA: [2]
+              VectorWidthB: [2]
+              LDSSegmentInterleave: [1]
+              SourceSwap: [False, True]
         - DepthU: [256]
         - TDMInst: [3]
         - HalfPLR: [0]
@@ -477,11 +486,8 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: [MultipleBuffer]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [1, 2]
-        - VectorWidthB: [1, 2]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
-        - SourceSwap: [True]
         - ClusterDim: [[1,1]]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
@@ -566,9 +572,8 @@ BenchmarkProblems:
           - Exact: [64, 64, 1, 512]
           - Exact: [40, 40, 1, 400]
   -
-    - # ProblemType, TN, F8 swizzle A+B, LDSSegmentInterleave=1, MIWaveGroup=[2,2], VWA=VWB=2, K tail, M/N edges.
-      # LDSSegmentInterleave=1: swizzle-A is the coarse case (VWA = MIWaveTile[0], so the LDS tile gets the VW>1
-      # pad via TDM iterate mode); each M-wave reads its own LDS component (+ wtid0 * component stride).
+    - # ProblemType, TN, F8 swizzle A+B with LDSSegmentInterleave, K tail and M/N edges.
+      # WT[4,8] selects WTCA with VWA=2 and VWB=4.
       OperationType: GEMM
       DataType: F8
       DestDataType: B
@@ -591,8 +596,13 @@ BenchmarkProblems:
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
-        - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+        - Groups:
+          - - MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2]
+              VectorWidthB: [2]
+              SourceSwap: [True]
+            - MatrixInstruction: [16, 16, 128, 1, 1, 4, 8, 2, 2]
+              VectorWidthB: [4]
+              SourceSwap: [False, True]
         - DepthU: [256]
         - TDMInst: [3]
         - HalfPLR: [0]
@@ -614,11 +624,9 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [2]
-        - VectorWidthB: [2]
         - LDSSegmentInterleave: [1]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
-        - SourceSwap: [True]
         - ClusterDim: [[1,1]]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]

@@ -855,6 +855,7 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [True]
         - MatrixInstruction:
           - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 128, 1, 1, 2, 6, 2, 2]
         - DepthU: [256]
         - TDMInst: [3]
         - HalfPLR: [0]
@@ -880,7 +881,7 @@ BenchmarkProblems:
         - LDSSegmentInterleave: [1]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
-        - SourceSwap: [True]
+        - SourceSwap: [False, True]
         - ClusterDim: [[1,1]]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]

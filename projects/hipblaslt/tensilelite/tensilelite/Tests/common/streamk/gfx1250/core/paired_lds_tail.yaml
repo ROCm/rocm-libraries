@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # Paired LDS tails for StreamK and Persistent DataParallel, PGR1/PGR2.
-# BF16 and MXFP8 split both operands; FP8 keeps B whole. Every fork must
-# resolve pairedBuffers=True (checked by test_segment_interleave_policy.py).
+# BF16, FP8, and MXFP8 use contiguous B with both operands split. Every fork
+# must resolve pairedBuffers=True (checked by test_segment_interleave_policy.py).
 # K includes tail-only, complete unrolls, odd/even unroll counts plus a tail,
 # M/N edges, and a larger tile grid under normal runtime grid selection.
 # Random MX scales expose misplaced scale-buffer writes. Uniform summation order

@@ -132,7 +132,8 @@ for side in ("A", "B", "AB"):
 _LRA = re.compile(r"vgprLocalReadAddr([AB])\+(\d+)")
 _TILE = re.compile(r"set tile([01]) to (\d+)")
 _TAIL_STEP = re.compile(r"lr([AB])\+(\d+) \+= \d+ \(swizzledTDM tail K-step")
-_SWZ_READ = re.compile(r"ds_load_b128 [^\n]*vgprLocalReadAddrB\+(\d+)\][^\n]*swizzledTDM L->Reg nt=(\d+) r=\d+")
+# Register-file placement can append a negative base adjustment after the index.
+_SWZ_READ = re.compile(r"ds_load_b128 [^\n]*vgprLocalReadAddrB(?:\+(\d+))?(?:-\d+)?\][^\n]*swizzledTDM L->Reg nt=(\d+) r=\d+")
 
 
 def _generate(cfg, gfx1250_iim, assembler):
@@ -169,13 +170,18 @@ def check_source(sol, src, kwa):
         assert steps[tc] == set(range(_numLra(kwa, tc))), \
             "swizzled %s tail K-step advances LocalReadAddr%s+%s, expected all %d" \
             % (tc, tc, sorted(steps[tc]), _numLra(kwa, tc))
-    # 4. LSI, B not spanning its component: vIdx group -> component -> LocalReadAddrB+component.
-    if sol["LDSSegmentInterleave"] == 1 and sol["ProblemType"]["SwizzleTensorB"]:
+    # 4. WTCB chooses the B component in the wave base. Ordinary narrow B
+    # selects the component through the vIdx group's local-read address.
+    if sol.get("_WaveTileContiguousB") and sol["ProblemType"]["SwizzleTensorB"]:
+        if sol["LDSSegInterleaveOffsets"].get("readAddressWindowsB") == [0]:
+            reads = [int(m.group(1) or 0) for m in _SWZ_READ.finditer(src)]
+            assert reads and set(reads) == {0}, "swizzled WTCB should read from its component base"
+    elif sol["LDSSegmentInterleave"] == 1 and sol["ProblemType"]["SwizzleTensorB"]:
         vw, wgN = sol["VectorWidthB"], sol["MIWaveGroup"][1]
         numComp = sol["NumWaves"] // 2
         compNO = sol["MacroTile1"] // sol["MatrixInstN"] // numComp
         if sol["MIWaveTile"][1] // vw > 1 and compNO % (vw * wgN) == 0:
-            reads = [(int(m.group(2)), int(m.group(1))) for m in _SWZ_READ.finditer(src)]
+            reads = [(int(m.group(2)), int(m.group(1) or 0)) for m in _SWZ_READ.finditer(src)]
             assert reads, "no swizzled B reads found"
             for nt, reg in reads:
                 comp = (nt // vw) * vw * wgN // compNO

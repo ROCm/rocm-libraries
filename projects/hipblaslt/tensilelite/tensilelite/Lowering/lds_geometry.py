@@ -123,11 +123,11 @@ def free_position(ctx, t: int) -> int:
     business (`tile_row`); the position itself is not, which is why `wave_region_span`,
     `localReadDo` and this module can all ask for it and get one answer.
 
-    _WaveTileContiguousA gives the wave its own run of instruction rows rather than a share of
-    each wave-group's, which moves only the GROUP JUMP: the within-group step stays 1, so this
+    A contiguous operand gives the wave its own run of instruction rows or columns instead of
+    a share of each wave-group, which moves only the GROUP JUMP: the within-group step stays 1, so this
     is the same expression with `matrixInstT * vw` for the row shape.  That is `localReadDo`'s
     contiguous arm (`vCols = vIdx*matrixInstT*vw`, `offset_val = (eIdx + vCols)*tileStride`) and
-    `localReadMX`'s (`mStep = MatrixInstM*vw`) stated once -- both take that arm BEFORE the
+    `localReadMX`'s (`mStep = matrixDim*vw`) stated once -- both take that arm BEFORE the
     segment-interleave ones, which is why the caller zeroes the seg terms alongside.
     """
     vw = max(1, ctx.vectorWidth)

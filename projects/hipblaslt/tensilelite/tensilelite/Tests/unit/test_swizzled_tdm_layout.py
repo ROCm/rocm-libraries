@@ -15,7 +15,7 @@ independent reference, written here without it:
 * WMMA operand -- lane L of a 16-row operand holds row L % 16, and K bytes
   r*32 + (L // 16)*16 + [0, 16) of its r-th 16-byte read; with VectorWidth vw,
   tile nt = vIdx*vw + eIdx of wave w covers free index
-  (vIdx*vw*numWaves + w*vw)*MI + vw*(L % MI) + eIdx. Contiguous A waves
+  (vIdx*vw*numWaves + w*vw)*MI + vw*(L % MI) + eIdx. Contiguous waves
   instead start at w*waveTile*MI and keep adjacent vw rows per lane in both
   SourceSwap modes.
 
@@ -103,8 +103,8 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
     tile01 = 0 if tc == "A" else 1
     wgM, wgN = sol["MIWaveGroup"]
     brot = tc == "B" and sol.get("LDSSegmentBRotate")
-    contiguousA = tc == "A" and sol.get("_WaveTileContiguousA", False)
-    spans = bool(seg) and (contiguousA or (g.vw * mi * g.stack >= g.macroTile // numComp
+    contiguous = sol.get("_WaveTileContiguous" + tc, False)
+    spans = bool(seg) and (contiguous or (g.vw * mi * g.stack >= g.macroTile // numComp
                                           and not seg.get("bBaseline")))
     compNO = None
     if seg and not spans and g.waveTile // g.vw > 1:
@@ -157,11 +157,9 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
                             vIdx, eIdx = divmod(ntE, g.vw)
                             f = wg * g.macroTile + ((vIdx * g.numWaves + w) * g.stack * g.vw + sub * g.vw) * mi \
                                 + g.vw * nIdx + eIdx
-                            if contiguousA:
-                                waveBase = wg * sol["MacroTile0"] + w * sol["MIWaveTile"][0] * sol["MatrixInstM"]
-                                width = sol["VectorWidthA"]
-                                tile, rowInLane = divmod(nt, width)
-                                f = waveBase + (tile * sol["MatrixInstM"] + sub * 16 + nIdx) * width + rowInLane
+                            if contiguous:
+                                waveBase = wg * g.macroTile + w * g.waveTile * mi * g.stack
+                                f = waveBase + (vIdx * mi * g.stack + sub * mi + nIdx) * g.vw + eIdx
                             k0 = kIter * int(du * bpe) + u * int(miK * bpe) + r * 16 * g.kM + kMl * 16
                             for b in range(16):
                                 a = addr + b
@@ -175,8 +173,8 @@ def simulate(sol, tc, sizeFree, sizeK, wg):
     return checked
 
 
-def _c(name, side, dtype, wt=(2, 2), wg=(2, 2), sizes=None, **fork):
-    return pytest.param(dict(side=side, dtype=dtype, wt=wt, wg=wg, sizes=sizes, fork=fork), id=name)
+def _c(name, side, dtype, wt=(2, 2), wg=(2, 2), sizes=None, wtcb=False, **fork):
+    return pytest.param(dict(side=side, dtype=dtype, wt=wt, wg=wg, sizes=sizes, wtcb=wtcb, fork=fork), id=name)
 
 
 # (sizeM, sizeN, K): K covers full iterations plus a tail that is not a multiple of swzK
@@ -217,6 +215,12 @@ CASES = [
     _c("A_mxf4_lsi", "A", "mxf4", VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
     _c("A_f4_lsi_wt4", "A", "f4", wt=(4, 2), VectorWidthA=4, VectorWidthB=2, LDSSegmentInterleave=1),
     _c("AB_f8_lsi", "AB", "f8", VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
+    _c("A_f8_wtcb", "A", "f8", wt=(2, 6), wtcb=True,
+       VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1, SourceSwap=False),
+    _c("B_f8_wtcb", "B", "f8", wt=(2, 6), wtcb=True,
+       VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
+    _c("AB_mxf4_wtcb", "AB", "mxf4", wt=(2, 6), wtcb=True,
+       VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
     _c("A_bf16_lsi_window", "A", "bf16", DepthU=512, VectorWidthA=2, LDSSegmentInterleave=1, TDMIterateMode=1),
     _c("B_bf16_lsi_window", "B", "bf16", DepthU=512, VectorWidthA=2, LDSSegmentInterleave=1, TDMIterateMode=1),
     _c("B_bf16_lsi_window_brot", "B", "bf16", DepthU=512, VectorWidthA=2, LDSSegmentInterleave=1,
@@ -254,6 +258,8 @@ def test_swizzled_tdm_layout(_gp_gfx1250, gfx1250_iim, assembler, cfg):
     params = H.swizzled_params(gfx1250_iim, cfg["side"], cfg["dtype"], wt=cfg["wt"], wg=cfg["wg"], **cfg["fork"])
     sol = H.derive(params, assembler, gfx1250_iim)
     assert sol["Valid"], "configuration rejected"
+    if cfg["wtcb"]:
+        assert sol["_WaveTileContiguousB"]
     du = sol["DepthU"]
     swzK = SwizzledTdmGeometry.fromKernel(sol, "B" if cfg["side"] != "A" else "A").swzK
     sizeK = 2 * du + du // 2 + swzK // 2 + 2           # two full iterations + a tail not a swzK multiple
