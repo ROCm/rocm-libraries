@@ -947,8 +947,7 @@ namespace
             // variant is the base arch with a "-strict" suffix. Libraries are
             // cached per catalog_key so that same-arch devices of different
             // revisions in one process do not share a library.
-            std::string strict_catalog = processor + "-strict";
-            std::string catalog_key    = rocblas_tensile_catalog_key(
+            std::string catalog_key = rocblas_tensile_catalog_key(
                 processor, rocblas_internal_is_strict_target(deviceId), [&](const std::string& n) {
                     return TestPath(base_path + "/" + n);
                 });
@@ -996,9 +995,11 @@ namespace
 #endif
                     if(!TestPath(tensileLibraryPath))
                     {
-                        // A missing library is fatal unless Tensile skipped this architecture.
+                        // A missing library is fatal unless Tensile skipped this architecture
+                        // or its strict variant (a skipped strict catalog is never laid down,
+                        // so catalog_key falls back to processor and cannot be used here).
                         if(rocblas_internal_tensile_arch_skipped(processor)
-                           || rocblas_internal_tensile_arch_skipped(strict_catalog))
+                           || rocblas_internal_tensile_arch_skipped(processor + "-strict"))
                         {
                             rocblas_internal_ostream msg;
                             print_if_verbose(msg << "Tensile skipped for GPU architecture '"
