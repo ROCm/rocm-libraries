@@ -902,6 +902,15 @@ class GdnDecodeSpec:
         if self.gate_kind != "gdn":
             parts += (self.gate_kind,)
             if self.fuse_gate:
+                # A str or bool must not be coerced into a name (``"-5"`` would
+                # share the default kernel's cache key): refuse it with the
+                # validator's text, as the engine's spec reader does.
+                if isinstance(self.lower_bound, bool) or not isinstance(
+                    self.lower_bound, numbers.Real
+                ):
+                    raise ValueError(
+                        f"lower_bound must be a real number, got {self.lower_bound!r}"
+                    )
                 if float(self.lower_bound) != -5.0:
                     parts += (f"lb{float(self.lower_bound):g}",)
             else:

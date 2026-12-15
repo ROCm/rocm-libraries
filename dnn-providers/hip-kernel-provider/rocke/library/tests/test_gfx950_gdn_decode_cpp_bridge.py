@@ -35,6 +35,7 @@ from kernels.gfx950.gdn_decode import (  # noqa: E402
     GdnDecodeSpec,
     build_gdn_decode,
     gdn_decode_spec_to_dict,
+    is_valid_spec,
     lower_gdn_decode,
 )
 from rocke.core.ir_serialize import serialize  # noqa: E402
@@ -333,6 +334,23 @@ def test_binding_strict_real_str_and_unexpected_fields():
     huge = dict(base, num_k_heads=1 << 40)
     with pytest.raises(ValueError, match="32-bit int range"):
         native.gfx950_gdn_decode_serialize_ir(huge, "gfx950")
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "both"])
+@pytest.mark.parametrize("bad_lb", ["-5", "-5.0", "nan", "abc", True, False])
+def test_str_or_bool_lower_bound_refused_alike(backend, bad_lb):
+    """A str or bool lower_bound is refused with one text by every engine and
+    never coerced into a kernel name (``"-5"`` must not name the default kernel).
+    """
+    spec = GdnDecodeSpec(gate_kind="kda", lower_bound=bad_lb)
+    want = f"lower_bound must be a real number, got {bad_lb!r}"
+    assert is_valid_spec(spec) == (False, want)
+    with pytest.raises(ValueError) as exc:
+        lower_gdn_decode(spec, arch="gfx950", backend=backend)
+    assert str(exc.value) == f"invalid gdn_decode spec for gfx950: {want}"
+    with pytest.raises(ValueError) as name_exc:
+        spec.kernel_name()
+    assert str(name_exc.value) == want
 
 
 def test_concurrent_thread_safety():
