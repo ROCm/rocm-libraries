@@ -81,7 +81,5 @@ Tensor operator/(Number value, const Tensor& tensor) {
     return detail::scalarOperand(tensor.type(), value) / tensor;
 }
 
-inline Tensor operator-(const Tensor& tensor) {
-    return tensor * -1;
-}
+Tensor operator-(const Tensor& tensor);
 }  // namespace roc::hostnumerics

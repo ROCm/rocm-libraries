@@ -56,10 +56,21 @@ class ArithmeticTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 op()
 
+    def test_negation_preserves_independent_complex_components(self):
+        # Multiplying by complex(-1, 0) would also multiply infinity by zero.
+        for dtype in (np.complex64, np.complex128):
+            a = np.array([complex(np.inf, 2), complex(3, -np.inf), 0j], dtype)
+            x = hn.copy_from_numpy(a, layout="compact")
+            actual = hn.decode_to_numpy(-x)
+            np.testing.assert_array_equal(actual, -a)
+            np.testing.assert_array_equal(np.signbit(actual.real), np.signbit(-a.real))
+            np.testing.assert_array_equal(np.signbit(actual.imag), np.signbit(-a.imag))
+
     def test_complex_and_int32(self):
         a = np.array([1 + 2j, -2j], np.complex64)
         x = hn.copy_from_numpy(a, layout="compact")
         np.testing.assert_array_equal(hn.decode_to_numpy((x + 1j) * x), (a + 1j) * a)
         b = np.array([2**31 - 1, -(2**31)], np.int32)
         y = hn.copy_from_numpy(b, layout="compact")
+        np.testing.assert_array_equal(hn.decode_to_numpy(-y), -b)
         np.testing.assert_array_equal(hn.decode_to_numpy(2 * y - 1), 2 * b - 1)
