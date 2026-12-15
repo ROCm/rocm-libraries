@@ -363,6 +363,7 @@ kernels on CPU and hands an artifact to a GPU stage for the run phase.
 | --- | --- | --- | --- |
 | `quick` | smoke | ~5 min | 600 s |
 | `standard` | smoke + quick + pre_checkin | ~30 min | 3600 s |
+| `rocjitsu-standard` | standard minus the hardware-only tests below, for runs under a GPU emulator | ~30 min per shard on an emulator | 3600 s, stretched by `ROCM_TEST_TIMEOUT_MULTIPLIER` |
 | `comprehensive` | standard + nightly | ~2 h | 7200 s |
 | `full` | comprehensive + HMM (needs a managed-memory capable host) | up to 24 h | 86400 s |
 | `stress` | stress only: size-threshold and address-overflow cases needing up to about 33 GiB of device memory (the 2^32 C and D batch-stride case) and, for the unit_check cases, up to about 48 GiB of host memory on gfx90a; for large-memory runners or a weekly run. A case that does not fit skips with the amounts (see below). The fast_check cases among them skip in a run whose gtest filter selects nothing in particular (no filter, `*`, or exclusions only), such as Math CI's unfiltered `precheckin`. No CI lane runs the ctest `stress` tier today. Math CI's `precheckin` and the gfx1250 workflow run the older unit_check stress cases but skip the fast_check ones; outside CI, a weekly QA suite that runs `--gtest_filter=*matmul*` runs the fast_check cases | ~10 min on gfx90a for the fast_check cases, longer with more solutions; the older stress cases add their host-reference time | 14400 s |
@@ -370,6 +371,32 @@ kernels on CPU and hands an artifact to a GPU stage for the run phase.
 The `sdc_hunt` cases are in no tier. Their fast_check cases run only when a positive pattern of the
 gtest filter contains `sdc_hunt`, so a broad filter such as `*matmul*` skips them; see
 [`clients/scripts/sdc_hunt/README.md`](clients/scripts/sdc_hunt/README.md).
+
+**Hardware-only tests under emulation.** TheRock also runs hipBLASLt on CPU runners under
+rocjitsu, a GPU emulator, for architectures with few or no hardware runners (gfx1250 first).
+Some tests cannot pass or finish there for reasons unrelated to the architecture under test, so the
+emulator categories leave them out. The list is the `&hardware_only` anchor in
+[`clients/tests/test_categories.yaml`](clients/tests/test_categories.yaml):
+
+| Pattern | Why it is hardware-only |
+| --- | --- |
+| `*TuningCache*`, `*TuningOnline*`, `*TuningScratch*`, `*TuningTune*`, `*OnlineTuner*` | These tune on the device: they pick kernels by measured speed, which an emulator does not reproduce, and `TuningTune` and `TuningOnline` each take over 3 h emulated. `TuningStore` stays: it tests the tuning file's format and store on the host only, without a device |
+| `*fast_check*` | Multi-GiB buffers: cases that take 0.3 to 48 s on hardware take over 300 s each emulated |
+| `AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace` | 15 to 17 min emulated, about half of the 30 min an emulated job may take, so a standard shard that drew it would run over. The quick tier keeps it. Remove this entry once the test runs in a few minutes under emulation (ROCM-36305) |
+| `MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses`, `MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check` | They measure the test process's resident memory, which the emulator, running in the same process, inflates |
+| `RowUniformity_pre_checkin.Control_*` | About 5 min emulated, then skip on their precondition |
+
+`*known_bug*` is excluded too, as in every tier. The rules for these categories:
+
+- The list does not depend on the emulated architecture: every reason above is the emulator's
+  speed or memory, not a missing instruction. A test that fails on one architecture only is an
+  architecture exclusion (`exclude_gpu`) or a known bug, not an entry here.
+- Every emulator category reuses the list with `exclude: *hardware_only` (`rocjitsu-standard`
+  today; a later `ffm-standard` does the same), so the emulators skip the same
+  tests and a fix lands once.
+- To add a test, add its pattern to `&hardware_only` and a row to the table above with the
+  measured reason (emulated time, or what it measures that the emulator changes). A test that
+  gives a wrong result under emulation is an emulator or library bug to file, not an entry here.
 
 The clients check host memory before pinning a host buffer, against the smaller of `MemAvailable`
 and the headroom under the container's memory limit. On a machine with no container limit, set
