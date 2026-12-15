@@ -115,6 +115,8 @@ def build_conv(
     split_k_cluster=0,
     dtype="fp16",
     tf32=False,
+    num_load_waves=None,
+    tdm_gather=False,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm import (
@@ -145,6 +147,10 @@ def build_conv(
             group_merge=group_merge,
             split_k=split_k,
             split_k_cluster=split_k_cluster,
+            **(
+                {"num_load_waves": num_load_waves} if num_load_waves is not None else {}
+            ),
+            tdm_gather=tdm_gather,
         )
         return build_implicit_gemm_conv(spec, arch=arch)
 
@@ -234,6 +240,9 @@ def build_dgrad(
     tf32=False,
     epilogue="default",
     vector_size_c=None,
+    pipeline="mem",
+    num_load_waves=None,
+    tdm_gather=False,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -267,6 +276,11 @@ def build_dgrad(
             tap_outer_k=tap_outer_k,
             epilogue=epilogue,
             vector_size_c=vector_size_c,
+            pipeline=pipeline,
+            tdm_gather=tdm_gather,
+            **(
+                {"num_load_waves": num_load_waves} if num_load_waves is not None else {}
+            ),
             **(halo or {}),
         )
         return build_implicit_gemm_conv_dgrad(spec, arch=arch)
@@ -1984,6 +1998,48 @@ def cases():
             tile_m=64,
             tile_n=64,
             tile_k=64,
+        ),
+    )
+    # TDM gather of the wavelet A tile (gfx1250): the register-staged wavelet
+    # twin of each case is the parity config without tdm_gather.
+    add(
+        "conv",
+        "conv/gfx1250/wavelet_tdm_gather_n1h8c64k64r3",
+        "gfx1250",
+        build_conv(
+            "irhash_conv_1250_tdm",
+            "gfx1250",
+            (1, 8, 8, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1),
+            wave_size=32,
+            wtm=16,
+            wtn=16,
+            wtk=32,
+            tile_m=64,
+            tile_n=32,
+            tile_k=32,
+            pipeline="wavelet",
+            epilogue="cshuffle",
+            tdm_gather=True,
+        ),
+    )
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx1250/wavelet_tdm_gather_n1h8c64k64r3",
+        "gfx1250",
+        build_dgrad(
+            "irhash_dgrad_1250_tdm",
+            "gfx1250",
+            (1, 8, 8, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1),
+            wave_size=32,
+            wtm=16,
+            wtn=16,
+            wtk=32,
+            tile_m=64,
+            tile_n=32,
+            tile_k=32,
+            pipeline="wavelet",
+            vector_size_c=1,
+            tdm_gather=True,
         ),
     )
     add(

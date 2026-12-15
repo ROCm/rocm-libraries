@@ -141,6 +141,13 @@ typedef struct rocke_dgrad_conv_spec
      * launch_block_size = block_size + num_load_waves * wave_size. */
     int num_load_waves; /* default 4 */
 
+    /* wavelet pipeline on gfx1250: load the dY (A) tile with TDM gather
+     * (tensor_load_to_lds in gather mode) instead of staging it through
+     * registers. Needs output channels per group % tile_k == 0 (checked per
+     * problem by the dispatcher), 16-bit elements and a padded LDS layout.
+     * Default false. */
+    bool tdm_gather; /* default false */
+
     /* AOT: upper bound on the sub-GEMM record count the kernel can search.
      * The tilde decomposition produces a different record count per
      * stride/dilation, so the count itself is a kernarg, and the binary

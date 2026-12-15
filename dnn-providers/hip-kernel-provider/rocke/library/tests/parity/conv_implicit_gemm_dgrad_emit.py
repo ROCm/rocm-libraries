@@ -8,6 +8,8 @@
 # build_implicit_gemm_conv_dgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm(arch=<cfg arch>) to stdout so it can be byte-compared
 # with the C emitter conv_implicit_gemm_dgrad_emit.c.
+from dataclasses import replace
+
 from kernels.common.conv_implicit_gemm_dgrad import (
     DgradConvSpec,
     build_implicit_gemm_conv_dgrad,
@@ -1244,6 +1246,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
+    if 71 <= idx <= 74:
+        return _wavelet_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1391,6 +1395,39 @@ def _split_k_cshuffle_spec(idx: int):
     )
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"
+
+
+# The wavelet pipeline (gfx1250 WMMA, a load-wave group beside the math waves),
+# without and with the TDM gather of the dY tile. N=8 56x56 C=K=64 3x3 pad 1,
+# 64x64x32 tile, 2x2 warps, 16x16x32 atom, direct epilogue (the wavelet +
+# cshuffle epilogue is not covered: the C++ engine's differs). Keep in lockstep
+# with make_cfg_wavelet() in conv_implicit_gemm_dgrad_emit.c.
+#   71: wavelet, 2 load waves
+#   72: config 71 with tdm_gather
+#   73: config 71 with tdm_gather, 4 load waves (tile_m 64 = 8 rows * 4 waves * 2)
+#   74: config 71 with tdm_gather on the mem pipeline: rejected by both
+def _wavelet_spec(idx: int):
+    spec = DgradConvSpec(
+        problem=_cp(N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=32,
+        wave_size=32,
+        pipeline="wavelet",
+        epilogue="default",
+        vector_size_c=1,
+        num_load_waves=4 if idx == 73 else 2,
+    )
+    if idx >= 72:
+        spec = replace(spec, tdm_gather=True)
+    if idx == 74:
+        spec = replace(spec, pipeline="mem")
+    return spec, "gfx1250"
 
 
 def main() -> int:

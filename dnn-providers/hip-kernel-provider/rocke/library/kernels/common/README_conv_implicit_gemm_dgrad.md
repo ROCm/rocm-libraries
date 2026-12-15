@@ -50,6 +50,26 @@ satisfied. Each group becomes one independent sub-GEMM.
 | `mem` | Single-buffer LDS, synchronous loads, no scheduler hints. Default. |
 | `wavelet` | Load/math wave specialization for **gfx1250/WMMA only**. Extra `num_load_waves` waves handle all DRAM→LDS transfers while the `warp_m × warp_n` math waves run WMMA exclusively. Requires gfx1250's separate VMEM and WMMA issue slots to achieve true hardware concurrency. Incompatible with `async_dma=True`, `split_k > 1` and `lds_k_outer=True`. Single-buffer LDS shared by both roles; synchronization via a `barrier_0 / barrier_A / barrier_B` protocol. |
 
+### TDM gather of the dY tile (`tdm_gather=True`)
+
+With `pipeline="wavelet"` on gfx1250 the load waves can fill the dY (A) tile with
+`tensor_load_to_lds` in gather mode instead of staging it through registers; see
+"TDM gather of the A tile" in
+[README_conv_implicit_gemm.md](README_conv_implicit_gemm.md) for the mechanism.
+dY rows are indexed through the tilde decomposition's descriptor, so a row of a
+sub-GEMM tap that falls outside the output is zero-filled by the out-of-bounds
+index. A K tile must stay inside one filter tap: **output channels per group %
+`tile_k` == 0**. Default off, byte-identical when off; the name gains `_tdm`.
+Numerics have not been run on a device.
+
+The C++ engine's wavelet K loop now matches the Python one (the runtime
+`[k_lo, k_hi)` loop of `emit_wavelet_kloop_dynamic`, the W loader vectorised
+along the axis the sync loader chose). Before, it unrolled the loop over a
+compile-time tile count and the two engines differed; no parity config covered
+it. The direct epilogue is pinned by `conv_implicit_gemm_dgrad_emit` configs
+71-74. The wavelet + `cshuffle` epilogue is **not** covered: the C++ engine's
+differs from Python's (LDS pool size and the store width) and is left as it was.
+
 On MFMA targets `compv3` / `compv4` are schedule policies only (hint
 placement, `s_setprio`): the K loop stays single-buffered and is charged one A
 and one B tile (`_dgrad_lds_charge`, `dgrad_lds_bytes`).

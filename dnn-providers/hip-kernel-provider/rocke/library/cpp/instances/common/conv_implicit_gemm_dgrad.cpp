@@ -37,6 +37,7 @@
 #include "rocke/instance_conv_implicit_gemm.h" /* rocke_conv_acc_epilogue_default */
 #include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_implicit_gemm_internal.h" /* rocke_conv_build_ctx_t, phase fns */
+#include "rocke/instance_conv_tdm_gather_internal.h" /* TdmGatherLoader */
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 #include "rocke/lower_llvm.h"
@@ -113,6 +114,7 @@ rocke_dgrad_conv_spec_t rocke_dgrad_conv_spec_default(void)
     s.acc_epilogue = rocke_conv_acc_epilogue_default();
     s.split_k = 1;
     s.num_load_waves = 4;
+    s.tdm_gather = false;
     s.max_sub_gemms = 1024;
     s.xcd_tile_order = true;
     return s;
@@ -349,6 +351,9 @@ rocke_status_t
      * TF32 kernel with a 16-bit one (Python flag "tf32"). */
     if(rocke_conv_data_is_tf32(s->mma_dtype))
         ROCKE_DGRAD_NAME_APPEND("_tf32");
+    /* dY loaded by TDM gather is a different load branch (Python flag "tdm"). */
+    if(s->tdm_gather)
+        ROCKE_DGRAD_NAME_APPEND("_tdm");
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -916,6 +921,76 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      launch_bs,
                      max_tpb,
                      arch);
+            return false;
+        }
+    }
+
+    /* TDM gather of the dY tile (Python _dgrad_tdm_gather_reason). */
+    if(s->tdm_gather)
+    {
+        rocke_conv_lds_layout_t gather_layout = _dgrad_effective_lds_layout(s);
+        rocke_conv_tdm_gather_t gather;
+        char gather_why[256];
+        int pad_interval, pad_amount;
+
+        if(!is_wavelet)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tdm_gather requires pipeline='wavelet' (the load waves issue the gathers)");
+            return false;
+        }
+        if(!tgt->memory.has_tdm)
+        {
+            snprintf(
+                reason, reason_cap, "tdm_gather needs the tensor data mover; %s has none", arch);
+            return false;
+        }
+        if(!s->dtype_a || (strcmp(s->dtype_a, "fp16") != 0 && strcmp(s->dtype_a, "bf16") != 0))
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tdm_gather supports 16-bit A elements (got dtype_a=%s)",
+                     s->dtype_a ? s->dtype_a : "");
+            return false;
+        }
+        if(rocke_conv_problem_kpg(&s->problem) % s->tile_k != 0)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tdm_gather needs output channels per group %d divisible by tile_k %d",
+                     rocke_conv_problem_kpg(&s->problem),
+                     s->tile_k);
+            return false;
+        }
+        if(s->tile_m % (ROCKE_TDM_GATHER_ROWS * s->num_load_waves) != 0)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tdm_gather needs tile_m %d divisible by %d rows * num_load_waves %d",
+                     s->tile_m,
+                     ROCKE_TDM_GATHER_ROWS,
+                     s->num_load_waves);
+            return false;
+        }
+        if(gather_layout.swizzle != NULL || gather_layout.requires_packed_async)
+        {
+            snprintf(reason, reason_cap, "tdm_gather needs the padded (unswizzled) LDS layout");
+            return false;
+        }
+        gather.tile_rows = s->tile_m;
+        gather.tile_cols = s->tile_k;
+        gather.num_waves = s->num_load_waves;
+        gather.wave_size = s->wave_size;
+        gather.elem_bytes = 2;
+        gather.row_pitch_elems = gather_layout.row_stride;
+        if(!rocke_conv_tdm_gather_pad_fields(
+               &gather, &pad_interval, &pad_amount, gather_why, sizeof(gather_why)))
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tdm_gather cannot encode the A tile's LDS row pad: %s",
+                     gather_why);
             return false;
         }
     }
@@ -3432,42 +3507,44 @@ static rocke_kernel_def_t*
     // ---- wavelet loaders (pipeline="wavelet" only) ----
     rocke_coalesced_tile_loader_t a_wavelet_loader;
     rocke_coalesced_tile_loader_t b_wavelet_loader;
-    rocke_value_t* wavelet_is_math = NULL;
-    rocke_value_t* wavelet_load_tid = NULL;
     int wavelet_epi_barriers = 0;
-    int wavelet_K_iters = 0;
     if(is_wavelet)
     {
         int load_threads = spec->num_load_waves * spec->wave_size;
         rocke_status_t sa = rocke_coalesced_tile_loader_from_tile(
             block_m, block_k, load_threads, load_vec_a, true, &a_wavelet_loader);
-        rocke_status_t sb = rocke_coalesced_tile_loader_from_tile(
-            block_n, block_k, load_threads, load_vec_b, true, &b_wavelet_loader);
+        /* Python _build_wavelet_loaders(..., vector_axis_b=axis_b): the W loader
+         * vectorises along the axis the sync loader chose (rows for a free-axis
+         * width > 1), with a width picked for the load-wave thread count. */
+        int wavelet_vec_b = 1;
+        rocke_status_t sb = rocke_coalesced_tile_loader_choose_vec_axis(
+            block_n, block_k, load_threads, load_vec_b, axis_b_row, &wavelet_vec_b);
         if(sa != ROCKE_OK || sb != ROCKE_OK)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "dgrad: wavelet tile loader from_tile failed");
             return NULL;
         }
         a_wavelet_loader.elem_dtype = ab_ir;
+        b_wavelet_loader.tile_rows = block_n;
+        b_wavelet_loader.tile_cols = block_k;
+        b_wavelet_loader.block_size = load_threads;
+        b_wavelet_loader.load_vec = wavelet_vec_b;
+        b_wavelet_loader.use_buffer_rsrc = true;
+        b_wavelet_loader.oob_sentinel = 2147483647;
+        b_wavelet_loader.vector_axis_row = axis_b_row;
+        b_wavelet_loader.has_inner_dim = false;
+        b_wavelet_loader.inner_dim = 0;
+        b_wavelet_loader.has_col_xor = false;
         b_wavelet_loader.elem_dtype = b_ir;
-        int n_math_warps = spec->warp_m * spec->warp_n;
-        rocke_value_t* c_nmath = rocke_b_const_i32(b, n_math_warps);
-        rocke_value_t* warp_id_s = rocke_b_readfirstlane(b, warp_id);
-        wavelet_is_math = rocke_b_cmp_lt(b, warp_id_s, c_nmath);
-        wavelet_load_tid = rocke_b_sub(b, tid, rocke_b_const_i32(b, block_size));
-
+        /* Python emits is_math / load_tid at the top of
+         * emit_wavelet_kloop_dynamic, after the epilogue setup: they are
+         * emitted there (below), not here. */
         /* epi_barriers mirrors compute_wavelet_epi_barriers(spec.epilogue, no_alias).
          * no_alias=true for wavelet (A/B live across both branches). */
         bool no_alias = true;
         const int war_barriers = 2;
         bool use_cshuffle = (spec->epilogue && strcmp(spec->epilogue, "cshuffle") == 0);
         wavelet_epi_barriers = use_cshuffle ? (no_alias ? 0 : war_barriers) + 1 : 0;
-
-        /* K_iters uses dg_K_padded (worst-case across sub-GEMMs) so it is a
-         * compile-time constant that wavelet can unroll. */
-        int dg_K_padded = rocke_dgrad_conv_spec_dg_K_padded(spec);
-        int slice_k = (spec->split_k <= 1) ? dg_K_padded : (dg_K_padded / spec->split_k);
-        wavelet_K_iters = _ceil_div(slice_k, block_k);
     }
 
     tilde_dy_ctx_t dy_tctx;
@@ -3792,113 +3869,6 @@ static rocke_kernel_def_t*
         }
     };
 
-    // ---- wavelet K-loop (pipeline="wavelet", WMMA/gfx1250 only) ----
-    if(is_wavelet)
-    {
-        /* WMMA path: scf_if_else with a shared join block (gfx1250).
-         * Barrier protocol mirrors rocke_conv_emit_kloop_wavelet WMMA branch. */
-        rocke_ctl_staged_t a_staged;
-        rocke_ctl_staged_t b_staged;
-        rocke_if_else_t ife = rocke_b_scf_if_else(b, wavelet_is_math);
-
-        // ---- MATH WAVE branch ----
-        rocke_value_t* current_accs[ROCKE_CONV_MAX_ACCS];
-        rocke_value_t* new_accs_wv[ROCKE_CONV_MAX_ACCS];
-        for(int i = 0; i < num_accs; i++)
-            current_accs[i] = iter_args[i].init;
-
-        rocke_b_region_enter(b, ife.then_region);
-        {
-            rocke_b_sync(b); /* barrier_0 */
-            for(int it = 0; it < wavelet_K_iters - 1; it++)
-            {
-                dy_tctx.k_off = rocke_b_const_i32(b, it * block_k);
-                w_tctx.k_off = rocke_b_const_i32(b, it * block_k);
-                emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv);
-                for(int i = 0; i < num_accs; i++)
-                    current_accs[i] = new_accs_wv[i];
-                rocke_b_sync(b); /* barrier_A */
-                rocke_b_sync(b); /* barrier_B */
-            }
-            /* tail MFMA -- no barriers */
-            dy_tctx.k_off = rocke_b_const_i32(b, (wavelet_K_iters - 1) * block_k);
-            w_tctx.k_off = rocke_b_const_i32(b, (wavelet_K_iters - 1) * block_k);
-            emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv);
-            for(int i = 0; i < num_accs; i++)
-                current_accs[i] = new_accs_wv[i];
-
-            /* epilogue (inside math branch, no iter-var yield) */
-            rocke_value_t* epi_accs[ROCKE_CONV_MAX_ACCS];
-            rocke_conv_apply_accumulator_epilogue(
-                b, &spec->acc_epilogue, current_accs, num_accs, epi_accs);
-            dispatch_dgrad_epilogue(epi_accs, num_accs);
-        }
-        rocke_b_region_leave(b);
-
-        // ---- LOAD WAVE branch ----
-        rocke_b_region_enter(b, ife.else_region);
-        {
-            /* fetch tile 0 -> regs, store -> LDS, barrier_0 */
-            dy_tctx.k_off = c0;
-            w_tctx.k_off = c0;
-            rocke_coalesced_tile_loader_load_global(b,
-                                                    &a_wavelet_loader,
-                                                    wavelet_load_tid,
-                                                    _tilde_dy_descriptor,
-                                                    &dy_tctx,
-                                                    dy_rsrc,
-                                                    NULL,
-                                                    &a_staged);
-            rocke_coalesced_tile_loader_load_global(b,
-                                                    &b_wavelet_loader,
-                                                    wavelet_load_tid,
-                                                    _tilde_w_descriptor,
-                                                    &w_tctx,
-                                                    w_rsrc,
-                                                    NULL,
-                                                    &b_staged);
-            rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
-            rocke_coalesced_tile_loader_store_lds(b, &a_wavelet_loader, A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &b_wavelet_loader, B_smem, &b_staged);
-            rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
-            rocke_b_sync(b); /* barrier_0 */
-
-            for(int it = 0; it < wavelet_K_iters - 1; it++)
-            {
-                dy_tctx.k_off = rocke_b_const_i32(b, (it + 1) * block_k);
-                w_tctx.k_off = rocke_b_const_i32(b, (it + 1) * block_k);
-                rocke_coalesced_tile_loader_load_global(b,
-                                                        &a_wavelet_loader,
-                                                        wavelet_load_tid,
-                                                        _tilde_dy_descriptor,
-                                                        &dy_tctx,
-                                                        dy_rsrc,
-                                                        NULL,
-                                                        &a_staged);
-                rocke_coalesced_tile_loader_load_global(b,
-                                                        &b_wavelet_loader,
-                                                        wavelet_load_tid,
-                                                        _tilde_w_descriptor,
-                                                        &w_tctx,
-                                                        w_rsrc,
-                                                        NULL,
-                                                        &b_staged);
-                rocke_b_sync(b); /* barrier_A */
-                rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
-                rocke_coalesced_tile_loader_store_lds(b, &a_wavelet_loader, A_smem, &a_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &b_wavelet_loader, B_smem, &b_staged);
-                rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
-                rocke_b_sync(b); /* barrier_B */
-            }
-            /* epilogue stub: epi_barriers bare barriers matching math branch */
-            for(int i = 0; i < wavelet_epi_barriers; i++)
-                rocke_b_sync(b);
-        }
-        rocke_b_region_leave(b);
-
-        return b->kernel;
-    }
-
     // ---- MFMA phase (shared by every synchronous K loop below) ----
     // Emits exactly the ops of the former inline loop body, so a spec with
     // a single K loop lowers byte-identically.
@@ -4003,6 +3973,164 @@ static rocke_kernel_def_t*
     auto emit_mfma_phase = [&](rocke_value_t* const* in_vars, rocke_value_t** new_accs) {
         emit_mfma_phase_src(in_vars, new_accs, B_smem, NULL);
     };
+
+    // ---- wavelet K-loop (pipeline="wavelet", WMMA/gfx1250 only) ----
+    // Mirrors emit_wavelet_kloop_dynamic (conv_implicit_gemm_dgrad.py): both wave
+    // groups walk the same runtime [k_lo, k_hi) slice and every iteration emits
+    // the full barrier pair, so the two branches' barrier counts stay equal.
+    // With spec->tdm_gather the dY tile is not staged through registers: the
+    // load waves index its rows alongside the W fetch, issue the gather loads
+    // right after barrier_A and wait for them (s_wait_tensorcnt) before
+    // barrier_B.
+    if(is_wavelet)
+    {
+        const int n_math_warps = spec->warp_m * spec->warp_n;
+        rocke_conv_tdm_gather_t a_tdm_gather;
+        rocke_conv_tdm_gather_staged_t a_gather_staged;
+        rocke_ctl_staged_t a_staged;
+        rocke_ctl_staged_t b_staged;
+        const bool tdm_gather = spec->tdm_gather;
+        rocke_value_t* c_block_k_w;
+        rocke_value_t* c_nmath;
+        rocke_value_t* warp_id_s;
+        rocke_value_t* is_math;
+        rocke_value_t* load_tid;
+        rocke_if_else_t ife;
+
+        memset(&a_tdm_gather, 0, sizeof(a_tdm_gather));
+        memset(&a_gather_staged, 0, sizeof(a_gather_staged));
+        if(tdm_gather)
+        {
+            a_tdm_gather.tile_rows = block_m;
+            a_tdm_gather.tile_cols = block_k;
+            a_tdm_gather.num_waves = spec->num_load_waves;
+            a_tdm_gather.wave_size = spec->wave_size;
+            a_tdm_gather.elem_bytes = 2;
+            a_tdm_gather.row_pitch_elems = lds_layout.row_stride;
+        }
+
+        c_block_k_w = rocke_b_const_i32(b, block_k);
+        c_nmath = rocke_b_const_i32(b, n_math_warps);
+        warp_id_s = rocke_b_readfirstlane(b, warp_id);
+        is_math = rocke_b_cmp_lt(b, warp_id_s, c_nmath);
+        load_tid = rocke_b_sub(b, tid, rocke_b_const_i32(b, block_size));
+
+        // Python _fetch: A (the gather's row indices, or the register tile) then W.
+        auto wavelet_fetch = [&](rocke_value_t* k_off) {
+            dy_tctx.k_off = k_off;
+            w_tctx.k_off = k_off;
+            if(tdm_gather)
+                rocke_conv_tdm_gather_prepare(b,
+                                              &a_tdm_gather,
+                                              load_tid,
+                                              _tilde_dy_descriptor,
+                                              &dy_tctx,
+                                              dY_bytes,
+                                              &a_gather_staged);
+            else
+                rocke_coalesced_tile_loader_load_global(b,
+                                                        &a_wavelet_loader,
+                                                        load_tid,
+                                                        _tilde_dy_descriptor,
+                                                        &dy_tctx,
+                                                        dy_rsrc,
+                                                        NULL,
+                                                        &a_staged);
+            rocke_coalesced_tile_loader_load_global(b,
+                                                    &b_wavelet_loader,
+                                                    load_tid,
+                                                    _tilde_w_descriptor,
+                                                    &w_tctx,
+                                                    w_rsrc,
+                                                    NULL,
+                                                    &b_staged);
+        };
+        auto wavelet_issue_a = [&]() {
+            if(tdm_gather)
+                rocke_conv_tdm_gather_issue(b, &a_tdm_gather, &a_gather_staged, dY, A_smem);
+        };
+        auto wavelet_store = [&]() {
+            if(!tdm_gather)
+                rocke_coalesced_tile_loader_store_lds(b, &a_wavelet_loader, A_smem, &a_staged);
+            rocke_coalesced_tile_loader_store_lds(b, &b_wavelet_loader, B_smem, &b_staged);
+        };
+        auto wavelet_wait_a = [&]() {
+            if(tdm_gather)
+                rocke_b_s_wait_tensorcnt(b, 0);
+        };
+
+        ife = rocke_b_scf_if_else(b, is_math);
+
+        // ---- MATH WAVE branch ----
+        rocke_b_region_enter(b, ife.then_region);
+        {
+            rocke_value_t* new_accs_wv[ROCKE_CONV_MAX_ACCS];
+            rocke_value_t* m_vars[ROCKE_CONV_MAX_ACCS];
+            rocke_for_t for_m;
+
+            rocke_b_sync(b); /* barrier_0 */
+            for_m = rocke_b_scf_for_iter(
+                b, k_lo, k_hi, c_block_k_w, iter_args, num_accs, "k_math", false, true);
+            for(int i = 0; i < for_m.num_iter_vars; i++)
+                m_vars[i] = for_m.iter_vars[i];
+            rocke_b_region_enter(b, for_m.body);
+            {
+                dy_tctx.k_off = for_m.iv;
+                w_tctx.k_off = for_m.iv;
+                emit_mfma_phase(m_vars, new_accs_wv);
+                rocke_b_sync(b); /* barrier_A */
+                rocke_b_sync(b); /* barrier_B */
+                rocke_b_scf_yield(b, new_accs_wv, for_m.num_iter_vars);
+            }
+            rocke_b_region_leave(b);
+
+            /* epilogue (inside the math branch, on the loop's results) */
+            rocke_value_t* epi_accs[ROCKE_CONV_MAX_ACCS];
+            rocke_conv_apply_accumulator_epilogue(
+                b, &spec->acc_epilogue, for_m.op->results, for_m.op->num_results, epi_accs);
+            dispatch_dgrad_epilogue(epi_accs, for_m.op->num_results);
+        }
+        rocke_b_region_leave(b);
+
+        // ---- LOAD WAVE branch ----
+        rocke_b_region_enter(b, ife.else_region);
+        {
+            rocke_for_t for_l;
+
+            /* fetch tile k_lo -> LDS, barrier_0 */
+            wavelet_fetch(k_lo);
+            wavelet_issue_a();
+            rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
+            wavelet_store();
+            rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
+            wavelet_wait_a();
+            rocke_b_sync(b); /* barrier_0 */
+
+            /* The trailing iteration prefetches a tile past the slice; its
+             * coordinates fall outside the descriptor bounds, so the buffer
+             * resource (or the gather's out-of-bounds index) yields zeros. */
+            for_l = rocke_b_scf_for(b, k_lo, k_hi, c_block_k_w, "k_load");
+            rocke_b_region_enter(b, for_l.body);
+            {
+                wavelet_fetch(rocke_b_add(b, for_l.iv, c_block_k_w));
+                rocke_b_sync(b); /* barrier_A */
+                wavelet_issue_a();
+                rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
+                wavelet_store();
+                rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
+                wavelet_wait_a();
+                rocke_b_sync(b); /* barrier_B */
+            }
+            rocke_b_region_leave(b);
+
+            /* epilogue stub: epi_barriers bare barriers matching the math branch */
+            for(int i = 0; i < wavelet_epi_barriers; i++)
+                rocke_b_sync(b);
+        }
+        rocke_b_region_leave(b);
+
+        return b->kernel;
+    }
 
     // ---- plain K-loop body: per-element descriptors, read+write per chunk ----
     auto emit_plain_body = [&](rocke_value_t* kv, rocke_value_t* const* in_vars) {

@@ -56,6 +56,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from rocke.core.ir import (
     F16,
     I32,
+    TDM_GATHER_ROWS,
     IRBuilder,
     KernelDef,
     PtrType,
@@ -103,6 +104,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _mfma_issues_per_mma,
     _tf32_conv_spec_reason,
     _build_wavelet_loaders,
+    TdmGatherLoader,
     compute_wavelet_epi_barriers,
     emit_param_block,
     emit_wavelet_kloop_dynamic,
@@ -764,6 +766,13 @@ class DgradConvSpec:
     # Number of extra load waves for pipeline="wavelet" (gfx1250/WMMA only).
     # Ignored for all other pipelines.
     num_load_waves: int = 4
+    # pipeline="wavelet" on gfx1250: load the dY (A) tile with TDM gather
+    # (tensor_load_to_lds in gather mode, 8 rows per instruction, an invalid row
+    # zero-filled by an out-of-bounds index) instead of staging it through
+    # registers. Needs output channels per group % tile_k == 0 (a K tile stays
+    # inside one filter tap), 16-bit elements and a padded LDS layout. Off by
+    # default.
+    tdm_gather: bool = False
     # cshuffle LDS aliasing — same semantics as ImplicitGemmConvSpec.cshuffle_no_alias.
     # Wavelet forces additive (no_alias=True) because A/B stay live across both branches.
     cshuffle_no_alias: bool = False
@@ -1125,6 +1134,9 @@ class DgradConvSpec:
                 # its shape with the bf16 one, so the cache would otherwise
                 # collide an fp32-storage TF32 kernel with a 16-bit one.
                 "tf32": self.data.is_tf32,
+                # dY loaded by TDM gather is a different load branch. Last, and
+                # only when set, so every existing name is unchanged.
+                "tdm": self.tdm_gather,
             },
         )
 
@@ -1620,6 +1632,47 @@ def _kouter_frag_reason(spec: DgradConvSpec, arch: str) -> str | None:
     return None
 
 
+def _dgrad_tdm_gather_reason(spec: DgradConvSpec, target, arch: str) -> Optional[str]:
+    """Why ``spec.tdm_gather`` cannot build on ``arch``, or ``None``."""
+    if spec.pipeline != "wavelet":
+        return (
+            "tdm_gather requires pipeline='wavelet' (the load waves issue the gathers)"
+        )
+    if not target.memory.has_tdm:
+        return f"tdm_gather needs the tensor data mover; {arch} has none"
+    if spec.data.dtype_a not in ("fp16", "bf16"):
+        return (
+            f"tdm_gather supports 16-bit A elements (got dtype_a={spec.data.dtype_a})"
+        )
+    if spec.problem.kpg % spec.tile_k != 0:
+        # A gathered row is tile_k contiguous output channels of one filter tap,
+        # read without clipping: a K tile may not straddle two taps.
+        return (
+            f"tdm_gather needs output channels per group {spec.problem.kpg} divisible "
+            f"by tile_k {spec.tile_k}"
+        )
+    if spec.tile_m % (TDM_GATHER_ROWS * spec.num_load_waves) != 0:
+        return (
+            f"tdm_gather needs tile_m {spec.tile_m} divisible by "
+            f"{TDM_GATHER_ROWS} rows * num_load_waves {spec.num_load_waves}"
+        )
+    layout = spec.effective_lds_layout()
+    if layout.swizzle is not None or layout.requires_packed_async:
+        return "tdm_gather needs the padded (unswizzled) LDS layout"
+    try:
+        TdmGatherLoader(
+            tile_rows=spec.tile_m,
+            tile_cols=spec.tile_k,
+            num_waves=spec.num_load_waves,
+            wave_size=spec.wave_size,
+            elem_bytes=2,
+            row_pitch_elems=layout.row_stride,
+        ).pad_fields()
+    except ValueError as exc:
+        return f"tdm_gather cannot encode the A tile's LDS row pad: {exc}"
+    return None
+
+
 def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for ``spec`` on ``arch``."""
     from rocke.core.arch import ArchTarget
@@ -1845,6 +1898,11 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
                 f"launch_block_size {_launch_block} > {target.max_threads_per_block} "
                 f"(hardware cap) on {arch}"
             )
+
+    if spec.tdm_gather:
+        _why = _dgrad_tdm_gather_reason(spec, target, arch)
+        if _why is not None:
+            return False, _why
 
     if family == "wmma":
         # gfx1250 (wavelet-capable) supports 16x16x32; other RDNA (mem-only) supports 16x16x16.
@@ -2655,6 +2713,18 @@ def _build_tilde_dgrad(
     else:
         a_wavelet_loader = None
         b_wavelet_loader = None
+    a_tdm_gather = (
+        TdmGatherLoader(
+            tile_rows=block_m,
+            tile_cols=block_k,
+            num_waves=spec.num_load_waves,
+            wave_size=spec.wave_size,
+            elem_bytes=2,
+            row_pitch_elems=lds_layout.row_stride,
+        )
+        if spec.tdm_gather
+        else None
+    )
 
     schedule = SchedulePolicy.for_pipeline(spec.pipeline)
     schedule.emit_prologue(b)
@@ -3437,6 +3507,9 @@ def _build_tilde_dgrad(
             emit_mfma_phase=emit_mfma_phase,
             emit_epilogue_fn=_dgrad_wavelet_epilogue,
             epi_barriers=_epi_barriers,
+            a_gather=a_tdm_gather,
+            a_ptr=dY,
+            a_num_bytes=dY_bytes,
         )
         return b.kernel
 

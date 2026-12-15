@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "3466fb0cd685c0a84200b95d1252e566dda925cad555be2c9a9e2deb3bcc8c14",
+  "fingerprint": "91b58f90f454d138d674d945da0bf26ac4190faf088df4e65313dcdac71cca06",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -133,7 +133,12 @@
           "status": "ok"
         }
       },
-      "expected_failures": {}
+      "expected_failures": {
+        "conv_dgrad/gfx1250/wavelet_tdm_gather_n1h8c64k64r3": {
+          "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm20",
+          "type": "ValueError"
+        }
+      }
     },
     "llvm22": {
       "cases": {
@@ -266,7 +271,12 @@
           "status": "ok"
         }
       },
-      "expected_failures": {}
+      "expected_failures": {
+        "conv_dgrad/gfx1250/wavelet_tdm_gather_n1h8c64k64r3": {
+          "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm22",
+          "type": "ValueError"
+        }
+      }
     },
     "llvm23": {
       "cases": {
@@ -292,6 +302,14 @@
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
           "sha256": "6c313e177ab1b923a1017b5cc3ab68d8293018ebfea9d5b94dfc0d13eeb236d7",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx1250/wavelet_tdm_gather_n1h8c64k64r3": {
+          "arch": "gfx1250",
+          "bytes": 112077,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_1250_tdm_N1H8W8C64_K64Y3X3_t64x32x32_w2x1_a16x16x32_wavelet_default_tdm",
+          "sha256": "af862e81b935a516900300a47a4bf5bd9899333462fd323ff913983bbbd0ca49",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {
@@ -425,6 +443,14 @@
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
           "sha256": "6c313e177ab1b923a1017b5cc3ab68d8293018ebfea9d5b94dfc0d13eeb236d7",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx1250/wavelet_tdm_gather_n1h8c64k64r3": {
+          "arch": "gfx1250",
+          "bytes": 112077,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_1250_tdm_N1H8W8C64_K64Y3X3_t64x32x32_w2x1_a16x16x32_wavelet_default_tdm",
+          "sha256": "af862e81b935a516900300a47a4bf5bd9899333462fd323ff913983bbbd0ca49",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {

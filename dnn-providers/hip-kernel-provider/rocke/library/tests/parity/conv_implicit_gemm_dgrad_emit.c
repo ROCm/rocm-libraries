@@ -138,6 +138,34 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* The wavelet pipeline (gfx1250 WMMA), without and with the TDM gather of the
+ * dY tile; the direct epilogue (the wavelet + cshuffle epilogue is not
+ * covered: this engine's differs). Keep in lockstep with _wavelet_spec() in
+ * conv_implicit_gemm_dgrad_emit.py.
+ *   71: wavelet, 2 load waves
+ *   72: config 71 with tdm_gather
+ *   73: config 71 with tdm_gather, 4 load waves
+ *   74: config 71 with tdm_gather on the mem pipeline: rejected by both */
+static int make_cfg_wavelet(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    spec->problem = rocke_conv_problem_make(8, 56, 56, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    spec->tile_k = 32;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 32;
+    spec->wave_size = 32;
+    spec->pipeline = "wavelet";
+    spec->epilogue = "default";
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 1;
+    spec->num_load_waves = (idx == 73) ? 4 : 2;
+    spec->tdm_gather = (idx >= 72);
+    if(idx == 74)
+        spec->pipeline = "mem";
+    *arch = "gfx1250";
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -156,6 +184,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 74)
+        return make_cfg_wavelet(idx, spec, arch);
 
     switch(idx)
     {
