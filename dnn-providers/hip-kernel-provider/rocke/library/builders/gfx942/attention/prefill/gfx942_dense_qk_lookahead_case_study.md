@@ -206,16 +206,19 @@ MFMA, the body emits one fenced chunk of independent VALU/LDS work: max, mask,
 `alpha`, O rescale, exp, P pack, the V(j+1) load and store, or a K DMA row. Chunk
 sizes come from per-operation issue-cycle estimates read from the compiled ISA.
 Each chunk's fixed work (its K reads, V(j+1) loads and stores, K DMA rows and
-their SALU) counts against the chunk's share, so its VALU gets what is left. No
-two MFMAs are emitted back to back. The estimate decides only where work goes,
-not what work is done.
+their SALU) counts against the chunk's share, so its VALU gets what is left. In
+the emitted IR, no two MFMAs are emitted back to back, and `sched_barrier` /
+`sched_group_barrier` fences are emitted to request that the backend preserve
+that interleaving (no automated disassembly test verifies the final ISA order).
+The estimate decides only where work goes, not what work is done.
 
 A deadline-first scheduler (`DeadlinePacer` in `rocke/helpers/schedule.py`) places the units:
 
-- every `v_exp` goes right after an MFMA, at most one per chunk, in the order
-  MFMA → memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the
-  V(j+1) store chunks take no exp; a chunk that reads V takes one only when it is
-  due;
+- each `v_exp` is emitted and fenced (`sched_group_barrier`) to request
+  placement right after an MFMA, at most one per chunk, in the order MFMA →
+  memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the
+  V(j+1) store chunks take no exp; a chunk that reads V takes one only when it
+  is due;
 - the bf16 rounding of P (3-source VALU) goes as late as its pack allows;
 - each pack's V^T read address and the next K DMA row's offset are built one
   chunk before their use;
