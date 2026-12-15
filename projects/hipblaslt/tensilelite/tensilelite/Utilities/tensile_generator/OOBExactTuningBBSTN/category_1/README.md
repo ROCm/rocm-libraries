@@ -5,7 +5,128 @@ the sections below that describe them are history (last version: commit 8b3eaa0a
 category, use the fused problem type (Bias + ScaleAlphaVec, ActivationFuncCall true on every solution), and key
 ExactLogic on [M, N, 1, K] only (no strides).
 
-## 2026-12-04 update: phase-1 retune on develop + #17162 (`pure_LdaPadded/` and `fused_ldaPadded/` logic + tuning)
+## 2026-12-14 update: LocalSplitU / LDSSegment fork retune, 1 of 10 sizes changed (`fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: develop 54619ebbb9a + #17758 (c126a266e51, pure-gemm bit) + #17665 (b3fecbcfaaa) + #17751 (501eecbbdac).
+- **New forks** (appended to `tuning/<size>.yaml`, the previous full set is kept): LocalSplitU {1,2} (4-wave bases: MIWaveGroup halved, MIWaveTile
+  doubled or kept; LSU2 + SourceSwap 0 needs StoreVectorWidth <= VectorWidthA -> SVW = VWA or SourceSwap 1) x (LDSSegmentInterleave,
+  LDSSegmentBRotate) {(0,0),(1,0),(1,1)} (LSI1 also with the active tensor's VectorWidth = MIWaveTile) x ClusterDim [x ClusterAIDMapping {-1,-2}].
+- **Method**: fused kernels benched as the pure problem (`PureGemmCall: [Pure]`), I$ rotation 16, RotatingBufferSize 384, LDA/LDB/LDC/LDD padded,
+  MEAN; 3 interleaved confirm rounds vs the current winner, replace only with >= +0.5 % in every round (> +1 % if AssertFree0ElementMultiple > 1).
+- Category 1 also re-ran the full 12/13 candidate set on this codegen (#17665 keeps PLR >= 1 NLLs DsSpread, which cost the 12/13 M688 winner ~7 %).
+- **688x768x912**: 5.137 -> 4.794 us (+7.15 %; rounds +6.9 / +7.7 / +6.9 %), %MAIDAS 48.1 % -> 51.5 %. Change: LocalSplitU 1 -> 2 (WorkGroup [32,1,2]),
+  ClusterDim 4x2 -> 2x1, SourceSwap 0 -> 1, StoreVectorWidth 2 -> 1. WHY (inferred): same MT 64x48; LSU2 turns the 2-wave WG into 4 waves that split
+  each k-tile, so twice the waves hide the LDS-read latency that #17665 leaves exposed in the PLR1 NLL; the partial sums are reduced in LDS. Validation (fused EPI + NOEPI,
+  all elements): 20 PASSED, 0 FAILED. TensileCreateLibrary: 0 rejects.
+- The other 9 sizes keep their winner (best candidates +0.5..+0.6 % mean but under +0.5 % in at least one round).
+- Mean %MAIDAS (this confirm) 60.3 % -> 60.6 %.
+
+## 2026-12-13 update: retune v3 on develop + full pure bit + #17665 + #17751, 8 of 10 sizes changed (`fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: develop 87bffb55637 + purebit_persistent (f0b6b87b448: pure-gemm kernarg bit in persistent / OutputPeerD / grouped / MBSK kernels)
+  + #17665 (6f438b6525e, no DsSpread in loops without local-read prefetch) + #17751 (501eecbbdac, gfx1250 TDM prologue reorder).
+- **Tuning in the delivered form**: FUSED kernels (Bias [s,B] + ScaleAlphaVec + hipblaslt_all, ActivationFuncCall true, CompactLoopStore true)
+  benched as the pure problem (`PureGemmCall: [Pure]`), so the fused kernel's code size counts under I$ rotation 16 (RotatingBufferSize 384,
+  LDA/LDB/LDC/LDD padded, MEAN of benchmarks 1..2). `tuning/<size>.yaml` = the full set as run: the previous full set + new forks on up to
+  6 bases: ClusterDim x SourceSwap x StoreVectorWidth x {TDMStoreInst 0 + AdaptiveGemm 1/0, TDMStoreInst 1} (+ StoreRemap, ClusterAIDMapping),
+  LDS knobs for category 2 (PrefetchLocalRead / HalfPLR / 1LDSBuffer / LdsPad / LdsBlockSizePerPad / TransposeLDS / LocalReadVectorWidth /
+  DepthU / VectorWidthA), tile shapes for M832 / M608 / M720.
+- **Selection**: 3 interleaved confirm rounds against the current winner (REF: the 12/11 update-2 pick where there is one, else update 1),
+  >= +0.5 % in every round. Validation of the changed winners (fused EPI + NOEPI, all elements, real size + 1031/1032x517 at K and DU+1,
+  LDA = K / padded): 0 FAILED. TensileCreateLibrary: 0 rejects; built kernel names equal the benched ones.
+- Category geomean +2.91% vs REF; mean %MAIDAS 58.7% -> 60.3%.
+
+### Results (GPU1, 2026-12-13; Tensile client, I$ rotation 16, fused kernel + pure problem, MEAN; + = faster)
+
+| size (MxNxK) | MAIDAS us | REF | new winner | REF -> new us (gain; 3 rounds) | %MAIDAS | key change |
+|---|---|---|---|---|---|---|
+| 688x768x912 | 2.47 | RD | B1:S:CD4x2:CA-1:SS0:SVW2:SR0:SI1:AG0 | 5.160 -> 5.100 (+1.18%; +1.0%, +1.1%, +1.5%) | 47.9% -> 48.4% | CD: 2x2->4x2; PGL2: 0->2; SVW: 8->2; SIP: 1->0 |
+| 832x896x16 | 1.75 | RD | RD:H:MT128x16x32:WT4x1:WG2x1:VWA1:SS0:SVW8:SI1:CD4x1 | 3.687 -> 3.171 (+16.27%; +16.0%, +16.5%, +16.4%) | 47.5% -> 55.2% | AG: 1->0; SS: 1->0; SVW: 1->8; TDMSI: 0->1; VWB: 4->1; MT [MIWT,MIWG]: 32x128x32 [2, 4, 1, 2]->128x16x32 [4, 1, 2, 1] |
+| 720x432x352 | 1.98 | RD | B1:S:CD4x2:CA-1:SS0:SVW4:SR0:SI0:AG1 | 3.596 -> 3.489 (+3.07%; +2.8%, +3.9%, +2.5%) | 55.1% -> 56.8% | CD: 4x1->4x2; PLR: 1->3; SS: 1->0; SVW: 1->4 |
+| 576x208x736 | 2.05 | RP | B2:S:CD4x1:CA-1:SS0:SVW4:SR0:SI0:AG0 | 3.511 -> 3.469 (+1.21%; +0.9%, +1.6%, +1.1%) | 58.5% -> 59.2% | AG: 1->0; LSI: 0->1; SVW: 8->4; SIP: 1->0; MT [MIWT,MIWG]: 32x16x512 [1, 1, 2, 1]->32x32x512 [1, 1, 2, 2] |
+| 256x224x144 | 1.70 | RD | T3908 | 2.823 -> 2.780 (+1.55%; +1.4%, +1.7%, +1.6%) | 60.1% -> 61.0% | SVW: 8->4; MT [MIWT,MIWG]: 64x16x256 [2, 1, 2, 1]->32x16x256 [1, 1, 2, 1] |
+| 224x464x608 | 2.06 | RD | RD:S:CD4x1:CA-1:SS0:SVW4:SR0:SI0:AG0 | 3.462 -> 3.362 (+2.96%; +3.9%, +2.2%, +2.8%) | 59.6% -> 61.3% | AG: 1->0; CD: 4x2->4x1; SVW: 8->4 |
+| 160x224x976 | 1.99 | RP | RD:S:CD4x1:CA-1:SS0:SVW4:SR0:SI0:AG0 | 3.236 -> 3.211 (+0.78%; +0.9%, +0.5%, +0.9%) | 61.6% -> 62.0% | AG: 1->0 |
+| 608x432x32 | 1.86 | RP | RD:H:MT128x16x32:WT4x1:WG2x1:VWA2:SS0:SVW2:SI1:CD4x1 | 3.045 -> 2.954 (+3.07%; +3.3%, +2.9%, +3.1%) | 61.2% -> 63.1% | SVW: 8->2; SIP: 0->1; TDMSI: 0->1; VWA: 1->2; MT [MIWT,MIWG]: 32x16x32 [1, 1, 2, 1]->128x16x32 [4, 1, 2, 1] |
+| 96x224x240 | 1.70 | RD | (keep) | 2.632 -> 2.632 (+0.00%; +0.0%, +0.0%, +0.0%) | 64.6% -> 64.6% | - |
+| 656x112x32 | 1.91 | RD | (keep) | 2.699 -> 2.699 (+0.00%; +0.0%, +0.0%, +0.0%) | 70.9% -> 70.9% | - |
+
+## 2026-12-11 update 2: prologue-reorder codegen, 3 of 10 sizes changed (`fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: develop 67edf03bb1d + the NLL no-DsSpread fix + the gfx1250 TDM prologue reorder (branch users/mengzcai/prologue_c125:
+  PrefetchGL2 address setup and LDS read/write address VALU emitted after the first TDM load; no dead WG-unit WGM / WGMXCC blocks in cluster
+  kernels). On this codegen the 10 delivered 12/11 winners of this category are +2.11 % geomean faster than on develop + NLL fix (all 10 faster
+  in 3/3 rounds; %MAIDAS 57.7 % -> 58.9 %, same method as below).
+- **Candidates** (appended as an extra section to `tuning/<size>.yaml` of the changed sizes): 12 bases per size (12/11 winner, 12/04 winner,
+  12/11 tuning top 10) x ClusterDim {own, 1x1, 2x2, 4x2, 4x4 (+2x1, 1x2, 4x1, 1x4 for category 1 / small grids)} x ClusterAIDMapping {-1, -2}.
+- **Selection (delivered form)**: fused kernel + pure problem (`PureGemmCall: [Pure]`), I$ rotation 16, RotatingBufferSize 384, MEAN of
+  benchmarks 1..4, 3 interleaved rounds against the 12/11 winner in the same client run; a candidate replaces it only with >= 0.5 % mean and all
+  3 rounds > 0. Re-confirmed on the final codegen (numbers below). No size moves back to ClusterAIDMapping -2.
+- `fused_ldaPadded/logic`: only the changed sizes' solutions replaced (same SolutionIndex), fused build state, name stamps / SolutionUID dropped,
+  ActivationFuncCall true. TensileCreateLibrary: 0 rejects, 0 codegen failures; built kernel names equal the benched / validated ones.
+- Validation (Tensile client, BoundsCheck GuardPageBack, all elements) of all 20 winners of categories 1-2 on the final codegen: fused EPI
+  (bias + ScaleAlphaVec + relu, beta 1) and fused NOEPI (pure call) on the real size and 1031/1032x517 at K = real, DepthU+1, DepthU/2+3,
+  LDA = K / padded: 0 FAILED (DID_NOT_SATISFY_ASSERTS only on the M = 1031 rows of the AF0EM>1 kernels of M1744 / M2016, as before).
+
+### Results (GPU2, 2026-12-11; Tensile client, I$ rotation 16, fused kernel + pure problem, MEAN; + = faster)
+
+| size (MxNxK) | MAIDAS us | 12/11 winner | new winner | 12/11 -> new us (gain; 3 rounds) | %MAIDAS | key change |
+|---|---|---|---|---|---|---|
+| 576x208x736 | 2.05 | B2:N1:CD4x4:SS0:SVW4:SI0 | T2:CD4x1:CA-1 | 3.529 -> 3.485 (+1.26%; +1.4%, +1.0%, +1.4%) | 58.1% -> 58.8% | CD: 4x4->4x1; SVW: 4->8 |
+| 608x432x32 | 1.86 | F26 | T4:CD4x1:CA-1 | 3.204 -> 3.042 (+5.31%; +5.5%, +5.1%, +5.3%) | 58.1% -> 61.1% | CD: 4x2->4x1; SS: 1->0; SVW: 1->8; SIP: 1->0 |
+| 160x224x976 | 1.99 | RULER (12/04) | T1:W:N1:CD4x1:SS0:SVW4:SI0 | 3.210 -> 3.181 (+0.89%; +0.8%, +0.9%, +0.9%) | 62.0% -> 62.6% | SVW: 8->4 |
+
+The other 7 sizes keep the 12/11 winner.
+
+## 2026-12-11 update 1: retune with I$ code-object rotation on develop + the NLL no-DsSpread fix (`fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: develop 4ee45ec3def + the NLL/NGLL no-DsSpread fix (ba6bba964c2, branch users/mengzcai/nll_no_dsspread_1210). develop already has
+  TailFolding, persistent + TailFolding, the pure-GEMM runtime bit (#17324), SIP MODE, #16961, the TDMStoreInst LDS pad (#16679), #17184 and #17427.
+  No other codegen change.
+- **Setup**: LDA = LDB = ceil(K/128)*128 and LDC = LDD = ceil(M/128)*128 (256 B aligned D). Tensile client with **I$ code-object rotation**
+  (IcacheRotateCopies 16: every launch runs from another copy of the code object, i.e. a new PC; no I$ flush anywhere), RotatingBufferSize 384.
+  The client resolves each rotation copy's kernel handle on its first use inside the timed loop of benchmark 0, so benchmark 0 is always
+  dropped (tuning: NumBenchmarks 3, confirm: 5; time = MEAN of the remaining benchmarks). Measured: benchmark 0 / mean(benchmarks 1..) is
+  -0.13..+0.08 % (median per size), so the bias is small, but it is excluded anyway. GPU1 of g04-2; perf_setup_BPC21 was not applied after the
+  last reboot, so compare only within a run (every run holds the RULER).
+- **Tuning (winner selection)**: PURE kernels on the pure problem type, one client run per size. Candidates (`tuning/<size>.yaml`, 23042 fused
+  groups in this category after the conversion): RULER (the 12/04 winner) + the full 12/04 candidate set + the 12/04 phase-2 candidates + new forks
+  on up to 6 base structures: ClusterDim {1x1, 2x2, 4x2, 4x4} (+ 2x1/1x2/4x1/1x4 for category 1 and small grids) x SourceSwap {0, 1} x
+  StoreVectorWidth {1, 2, 4, 8} x TDMStoreInst {0, 1} (TDMSI1 gets the #16679 LDS pad).
+  ActivationFuncCall true everywhere; no GlobalSplitU > 1, TDMSplit or 8-wave workgroups (old hang / launch rules).
+- **Confirm**: RULER + the top 4 distinct kernels of the tuning run (+ the best new-fork kernel when within 5 %), 3 interleaved rounds
+  (forward / reverse / forward order), each round (a) the PURE kernels on the pure problem and (b) the same groups as FUSED kernels
+  (fused problem type, CompactLoopStore true, AFC1) called as the pure problem through BenchmarkFinalParameters `PureGemmCall: [Pure]`
+  (PureGemmArgBit 1 checked; persistent kernels report capability 0 and run the full fused epilogue).
+  A candidate replaces RULER only if the pure gain is >= 1 % on the 3-round mean with all 3 rounds > 0, **and** the fused gain is >= 0.5 %
+  with all 3 rounds > 0 (the delivered kernel is the fused one). Among those the best pure mean wins.
+- **This category: 9 of 10 sizes changed.** Mean %MAIDAS, fused kernel + pure problem: 53.4% -> 57.7%; pure kernel + pure problem: 56.0% -> 59.6%.
+  Geomean gain vs the 12/04 winner: fused + pure +8.11%, pure + pure +6.68% (+ = faster).
+- `fused_ldaPadded/logic`: the fused build state of each winner on this codegen (12/04 winners rebuilt where kept), name stamps / SolutionUID
+  dropped, ActivationFuncCall true. TensileCreateLibrary on this tree: 0 rejects, 0 codegen failures; the built kernel names equal the benched ones.
+- `fused_ldaPadded/tuning/<size>.yaml`: the full candidate config as run, converted to the fused problem type (CompactLoopStore true, AFC1, groups
+  that became identical merged), with `PureGemmCall: [Pure]` so that a Tensile run benches the fused kernels as the pure problem, and the
+  I$ rotation settings above. All files parse through Tensile's BenchmarkProcess.
+- Validation of every changed winner (GPU1, Tensile client, BoundsCheck GuardPageBack, all elements): pure (beta 1), fused EPI (bias +
+  ScaleAlphaVec + relu, beta 1) and fused NOEPI (pure call) on the real size and 1031/1032x517 at K = real K and DepthU+1, each with
+  LDA = K / LDC = M and padded: 0 FAILED (DID_NOT_SATISFY_ASSERTS only on M = 1031 rows of AF0EM>1 kernels; their 1032 rows pass).
+
+### Results (GPU1, 2026-12-11; Tensile client, I$ rotation 16, MEAN; + = faster)
+
+| size (MxNxK) | MAIDAS us | 12/04 winner (RULER) | new winner | pure kernel + pure problem: RULER -> new us (gain; 3 rounds) | fused kernel + pure problem: RULER -> new us (gain; 3 rounds) | %MAIDAS fused+pure old -> new | key change |
+|---|---|---|---|---|---|---|---|
+| 96x224x240 | 1.70 | 32x16 CD4x4 SS0 SVW-1 TDMSI0 | W:N1:CD4x1:SS0:SVW4:SI0 | 2.699 -> 2.662 (+1.39%; +2.3%, +1.2%, +0.7%) | 2.957 -> 2.696 (+9.66%; +18.5%, +3.8%, +6.8%) | 57.5% -> 63.0% | CD: 4x4->4x1; SVW: -1->4; CLS: 0->1 |
+| 160x224x976 | 1.99 | 32x16 CD4x1 SS0 SVW-1 TDMSI0 | RULER (kept) | 3.169 -> 3.169 (+0.00%; +0.0%, +0.0%, +0.0%) | 3.227 -> 3.227 (+0.00%; +0.0%, +0.0%, +0.0%) | 61.7% -> 61.7% | - |
+| 224x464x608 | 2.06 | 64x16 CD4x2 SS0 SVW8 TDMSI0 | F286 | 3.617 -> 3.384 (+6.90%; +7.2%, +7.3%, +6.2%) | 3.675 -> 3.424 (+7.33%; +7.4%, +7.5%, +7.1%) | 56.1% -> 60.2% | MT: 64x16->32x16; VWA: 2->1; MIWT: 2x1/2x1->1x1/2x1 |
+| 256x224x144 | 1.70 | 32x16 CD4x1 SS1 SVW1 TDMSI0 | B3:N1:CD4x1:SS0:SVW8:SI0 | 2.846 -> 2.808 (+1.35%; +1.7%, +1.4%, +1.0%) | 3.054 -> 2.890 (+5.69%; +5.7%, +6.3%, +5.0%) | 55.5% -> 58.7% | MT: 32x16->64x16; DU: 128->256; SS: 1->0; SVW: 1->8; CLS: 0->1; SIP: 1->0; MIWT: 1x1/2x1->2x1/2x1 |
+| 576x208x736 | 2.05 | 32x32 CD4x4 SS1 SVW1 TDMSI0 | B2:N1:CD4x4:SS0:SVW4:SI0 | 3.575 -> 3.513 (+1.75%; +1.1%, +2.7%, +1.4%) | 3.791 -> 3.588 (+5.68%; +5.2%, +5.9%, +5.9%) | 54.2% -> 57.3% | MT: 32x32->32x16; SS: 1->0; SVW: 1->4; CLS: 0->1; LSI: 1->0; MIWT: 1x1/2x2->1x1/2x1 |
+| 608x432x32 | 1.86 | 16x128 CD4x4 SS1 SVW1 TDMSI0 | F26 | 3.701 -> 3.054 (+21.18%; +21.9%, +21.4%, +20.3%) | 3.827 -> 3.260 (+17.38%; +17.6%, +19.0%, +15.5%) | 48.7% -> 57.1% | MT: 16x128->32x16; CD: 4x4->4x2; VWB: 2->1; LSI: 1->0; MIWT: 1x2/1x4->1x1/2x1 |
+| 656x112x32 | 1.91 | 192x16 CD4x1 SS1 SVW1 TDMSI0 | F556 | 3.072 -> 2.711 (+13.30%; +13.2%, +13.3%, +13.5%) | 3.275 -> 2.801 (+16.94%; +17.3%, +16.4%, +17.1%) | 58.4% -> 68.3% | MT: 192x16->32x16; SS: 1->0; SVW: 1->-1; VWA: 1->2; PLR: 1->0; WGM: 4->8; SIP: 1->0; MIWT: 3x1/4x1->2x1/1x1 |
+| 688x768x912 | 2.47 | 32x48 CD1x4 SS1 SVW1 TDMSI0 | B1:N1:CD2x2:SS0:SVW8:SI1 | 5.225 -> 4.727 (+10.54%; +10.9%, +10.6%, +10.2%) | 5.338 -> 4.879 (+9.41%; +9.4%, +9.7%, +9.2%) | 46.3% -> 50.6% | MT: 32x48->64x48; DU: 256->512; CD: 1x4->2x2; SS: 1->0; SVW: 1->8; TDMSI: 0->1; MIWT: 1x3/2x1->2x3/2x1 |
+| 720x432x352 | 1.98 | 64x16 CD4x1 SS1 SVW1 TDMSI0 | F1283 | 3.616 -> 3.496 (+3.44%; +3.3%, +3.6%, +3.4%) | 3.813 -> 3.690 (+3.33%; +3.3%, +3.2%, +3.5%) | 52.0% -> 53.7% | MT: 64x16->32x16; SIP: 1->0; MIWT: 2x1/2x1->1x1/2x1 |
+| 832x896x16 | 1.75 | 16x128 CD4x1 SS1 SVW1 TDMSI0 | F750 | 3.887 -> 3.573 (+8.80%; +8.6%, +9.0%, +8.8%) | 3.999 -> 3.741 (+6.89%; +6.8%, +7.1%, +6.8%) | 43.8% -> 46.8% | MT: 16x128->32x128; SIP: 1->0; MIWT: 1x4/1x2->2x4/1x2 |
+
+## 2026-12-04 update (superseded by the 2026-12-11 update above): phase-1 retune on develop + #17162 (`pure_LdaPadded/` and `fused_ldaPadded/` logic + tuning)
 
 - **Codegen**: origin/develop 1904ba4513e + PR #17162 (TailFolding for MX / NN / NT / TT / one-wave; merged into develop as a3b17cd4b6d).
   Logic, tuning and every number below come from that tree. Nothing here needs the unmerged PRs #17246 (PLRwhenLoopIters1) or #17248 (persistent TailFolding).

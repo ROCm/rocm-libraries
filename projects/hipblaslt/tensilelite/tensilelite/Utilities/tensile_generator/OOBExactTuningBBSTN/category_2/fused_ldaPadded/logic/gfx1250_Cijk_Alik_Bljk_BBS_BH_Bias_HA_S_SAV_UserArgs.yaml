@@ -286,7 +286,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 2]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -306,37 +306,17 @@ Solutions:
   ForceUnrollSubIter: false
   GlobalReadVectorWidthA: 1
   GlobalReadVectorWidthB: 1
+  GlobalSplitUWorkGroupMappingRoundRobin: true
   GlobalWriteVectorWidth: 8
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
-  HalfPLR: 1
-  HalfPLRA: true
-  HalfPLRB: false
+  HalfPLR: 2
+  HalfPLRA: false
+  HalfPLRB: true
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets:
-    bufferStrideA: 33024
-    bufferStrideB: 43520
-    footprintPacked: true
-    ldsBaseA: 0
-    ldsBaseB: 66048
-    pairedBuffers: true
-    pairedOperandIsolation: false
-    pairedUsedBytes: 306176
-    readStrideBytesB: 76544
-    writeStrideBytes: 153088
   LDSSegmentBRotate: 1
   LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
@@ -404,6 +384,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 320
   MacroTileA: 256
@@ -443,8 +424,9 @@ Solutions:
   PackedC1IdxChars: [J]
   PackedC1IndicesX: [1]
   PostLoopStoreInNll: false
+  PrefetchGL2: 2
   PrefetchGL2Inc64Bit: false
-  PrefetchGL2SAddr: false
+  PrefetchGL2SAddr: true
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
@@ -545,7 +527,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 512
@@ -575,18 +557,8 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets: null
+  LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 512
   LSCB: 512
@@ -652,6 +624,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 64
   MacroTile1: 64
   MacroTileA: 64
@@ -709,6 +682,7 @@ Solutions:
   SubGroupA: 2
   SubGroupB: 16
   SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
   TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
@@ -756,7 +730,7 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 2048
-  _TDMStoreLdsPad: 2
+  _TDMStoreLdsPad: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -793,8 +767,9 @@ Solutions:
   CUCount: null
   CUOccupancy: 1
   ClusterBarrier: true
-  ClusterDim: [4, 4]
-  CodeObjectVersion: '4'
+  ClusterDim: [4, 2]
+  ClusterLocalRead: 0
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -819,22 +794,13 @@ Solutions:
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
-  HalfPLRA: false
+  HalfPLR: 1
+  HalfPLRA: true
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets: null
+  LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 128
   LSCB: 128
@@ -849,9 +815,9 @@ Solutions:
   LdsBlockSizePerPadMXSA: 0
   LdsBlockSizePerPadMXSB: 0
   LdsBlockSizePerPadMetadata: 0
-  LdsBytesNoAmax: 225280
+  LdsBytesNoAmax: 188416
   LdsInitCVgprs: false
-  LdsNumBytes: 225280
+  LdsNumBytes: 188416
   LdsNumElementsAlignedA: 33280
   LdsNumElementsAlignedB: 60928
   LdsNumElementsAlignedMXSA: 0
@@ -900,6 +866,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 128
   MacroTile1: 224
   MacroTileA: 128
@@ -946,16 +913,17 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 2
-  SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
   StoreCachelineAlign: true
-  StoreSwapAddr: false
-  StoreVectorWidth: 4
+  StoreSwapAddr: true
+  StoreVectorWidth: 8
   SubGroup0: 4
   SubGroup1: 32
   SubGroupA: 4
   SubGroupB: 32
+  SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
   TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
@@ -1003,7 +971,7 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 1024
-  _TDMStoreLdsPad: 0
+  _TDMStoreLdsPad: 8
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -1043,7 +1011,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 256
@@ -1072,16 +1040,6 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
   LDSSegInterleaveOffsets: null
   LDSTrStoreShuffle: 0
@@ -1149,6 +1107,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 192
   MacroTile1: 112
   MacroTileA: 192
@@ -1291,7 +1250,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [1, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 512
@@ -1321,18 +1280,8 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets: null
+  LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 512
   LSCB: 512
@@ -1398,6 +1347,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 64
   MacroTile1: 64
   MacroTileA: 64
@@ -1455,6 +1405,7 @@ Solutions:
   SubGroupA: 2
   SubGroupB: 16
   SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
   TDMFuse: 0
   TDMInst: 3
   TDMStoreInst: true
@@ -1502,7 +1453,7 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 2048
-  _TDMStoreLdsPad: 2
+  _TDMStoreLdsPad: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -1542,7 +1493,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 64
@@ -1572,21 +1523,7 @@ Solutions:
   HalfPLRB: true
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets:
-    footprintPacked: true
-    ldsBaseB: 16640
-    writeStrideBytes: 65536
   LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 64
@@ -1653,6 +1590,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 256
   MacroTileA: 256
@@ -1788,6 +1726,7 @@ Solutions:
   tailLoopOptB: false
 - A2APeerGroups: 0
   A2ASubRounds: 1
+  AdaptiveGemm: 1
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
@@ -1795,7 +1734,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -1815,7 +1754,6 @@ Solutions:
   ForceUnrollSubIter: false
   GlobalReadVectorWidthA: 1
   GlobalReadVectorWidthB: 1
-  GlobalSplitUWorkGroupMappingRoundRobin: true
   GlobalWriteVectorWidth: 8
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
@@ -1825,28 +1763,7 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets:
-    bBaseline: true
-    bufferStrideA: 33280
-    bufferStrideB: 78336
-    footprintPacked: true
-    ldsBaseA: 0
-    ldsBaseB: 66560
-    pairedBuffers: true
-    pairedOperandIsolation: false
-    pairedUsedBytes: 289792
-    writeStrideBytes: 223232
   LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 128
@@ -1913,6 +1830,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 288
   MacroTileA: 256
@@ -1952,9 +1870,8 @@ Solutions:
   PackedC1IdxChars: [J]
   PackedC1IndicesX: [1]
   PostLoopStoreInNll: false
-  PrefetchGL2: 1
   PrefetchGL2Inc64Bit: false
-  PrefetchGL2SAddr: true
+  PrefetchGL2SAddr: false
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
@@ -1970,10 +1887,9 @@ Solutions:
   SubGroupA: 4
   SubGroupB: 32
   SuppressNoLoadLoop: true
-  SwInstructionPrefetch: 0
   TDMFuse: 0
   TDMInst: 3
-  TDMStoreInst: true
+  TDMStoreInst: false
   ThreadTile: [1, 1]
   ThreadTile0: 64
   ThreadTile1: 9
@@ -2017,8 +1933,7 @@ Solutions:
   _ScheduleIterAlg: 0
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
-  _TDMStoreLdsOffset: 2048
-  _TDMStoreLdsPad: 0
+  _TDMStoreLdsOffset: 0
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -2059,7 +1974,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [1, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -2089,28 +2004,7 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets:
-    bBaseline: true
-    bufferStrideA: 33024
-    bufferStrideB: 43520
-    footprintPacked: true
-    ldsBaseA: 0
-    ldsBaseB: 66048
-    pairedBuffers: true
-    pairedOperandIsolation: false
-    pairedUsedBytes: 219136
-    writeStrideBytes: 153088
   LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 128
@@ -2177,6 +2071,7 @@ Solutions:
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 160
   MacroTileA: 256
@@ -2314,17 +2209,14 @@ Solutions:
   tailLoopOptB: false
 - A2APeerGroups: 0
   A2ASubRounds: 1
-  AdaptiveGemm: 1
-  AssertFree0ElementMultiple: 8
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
   CUOccupancy: 1
-  ClusterAIDMapping: -2
   ClusterBarrier: true
   ClusterDim: [4, 4]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -2345,27 +2237,18 @@ Solutions:
   GlobalReadVectorWidthA: 1
   GlobalReadVectorWidthB: 1
   GlobalSplitUWorkGroupMappingRoundRobin: true
-  GlobalWriteVectorWidth: 8
+  GlobalWriteVectorWidth: 4
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
-  HalfPLR: 1
-  HalfPLRA: true
-  HalfPLRB: false
+  HalfPLR: 2
+  HalfPLRA: false
+  HalfPLRB: true
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets: null
+  LDSSegmentBRotate: 1
+  LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 128
   LSCB: 128
@@ -2375,33 +2258,33 @@ Solutions:
   LVCB: 128
   LVPA: 256
   LVPB: 192
-  LdsBlockSizePerPadA: 2048
+  LdsBlockSizePerPadA: 1024
   LdsBlockSizePerPadB: 256
   LdsBlockSizePerPadMXSA: 0
   LdsBlockSizePerPadMXSB: 0
   LdsBlockSizePerPadMetadata: 0
-  LdsBytesNoAmax: 249344
+  LdsBytesNoAmax: 256000
   LdsInitCVgprs: false
-  LdsNumBytes: 249344
-  LdsNumElementsAlignedA: 66048
+  LdsNumBytes: 256000
+  LdsNumElementsAlignedA: 66560
   LdsNumElementsAlignedB: 52224
   LdsNumElementsAlignedMXSA: 0
   LdsNumElementsAlignedMXSB: 0
   LdsNumElementsAlignedMetadata: 0
   LdsOffsetA: 0
   LdsOffsetA_Blk: 131072
-  LdsOffsetB: 66048
-  LdsOffsetB_Blk: 197120
+  LdsOffsetB: 66560
+  LdsOffsetB_Blk: 197632
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
   LdsOffsetLSU: 0
-  LdsOffsetMXSA: 66048
-  LdsOffsetMXSA_Blk: 197120
-  LdsOffsetMXSB: 66048
-  LdsOffsetMXSB_Blk: 197120
-  LdsOffsetMetadata: 66048
-  LdsOffsetMetadata_Blk: 197120
+  LdsOffsetMXSA: 66560
+  LdsOffsetMXSA_Blk: 197632
+  LdsOffsetMXSB: 66560
+  LdsOffsetMXSB_Blk: 197632
+  LdsOffsetMetadata: 66560
+  LdsOffsetMetadata_Blk: 197632
   LdsPadA: 8
   LdsPadB: 8
   LdsPadMXSA: 0
@@ -2424,13 +2307,14 @@ Solutions:
   MIInputPerThreadMetadata: 16
   MIOutputVectorWidth: 8
   MIRegPerOut: 1
-  MIWaveGroup: [1, 4]
-  MIWaveTile: [16, 3]
-  MIWaveTileA: 16
-  MIWaveTileB: 3
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [4, 12]
+  MIWaveTileA: 4
+  MIWaveTileB: 12
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 256
   MacroTile1: 192
   MacroTileA: 256
@@ -2454,7 +2338,7 @@ Solutions:
   NonDTLTailLoopB: false
   NonDTLTailLoopMetadata: false
   NumElementsPerThread: 384
-  NumGlobalWriteVectorsPerThread: 48
+  NumGlobalWriteVectorsPerThread: 96
   NumLdsBlk: 2
   NumLoadsA: 1
   NumLoadsB: 1
@@ -2472,31 +2356,30 @@ Solutions:
   PostLoopStoreInNll: false
   PrefetchGL2: 1
   PrefetchGL2Inc64Bit: false
-  PrefetchGL2SAddr: true
+  PrefetchGL2SAddr: false
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 8
-  SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
   StoreCachelineAlign: true
   StoreSwapAddr: false
-  StoreVectorWidth: 8
-  SubGroup0: 2
-  SubGroup1: 64
-  SubGroupA: 2
-  SubGroupB: 64
+  StoreVectorWidth: 4
+  SubGroup0: 8
+  SubGroup1: 16
+  SubGroupA: 8
+  SubGroupB: 16
   SuppressNoLoadLoop: true
+  SwInstructionPrefetch: 0
   TDMFuse: 0
   TDMInst: 3
-  TDMIterateMode: 1
-  TDMStoreInst: false
+  TDMStoreInst: true
   ThreadTile: [1, 1]
-  ThreadTile0: 128
-  ThreadTile1: 3
-  ThreadTileA: 128
-  ThreadTileB: 3
+  ThreadTile0: 32
+  ThreadTile1: 12
+  ThreadTileA: 32
+  ThreadTileB: 12
   TransposeLDS: 1
   ULSGRODoubleG2L: 0
   UnrollMajorLDSA: true
@@ -2513,10 +2396,10 @@ Solutions:
   UseGeneralizedNLCOneMetadata: false
   UseMFMAF32XEmulation: false
   Valid: true
-  VectorWidthA: 8
+  VectorWidthA: 4
   VectorWidthB: 1
   WavefrontSize: 32
-  WorkGroup: [16, 8, 1]
+  WorkGroup: [64, 2, 1]
   WorkGroupMapping: 1
   WorkspaceCheck: [4, 0, 1]
   _DepthU: 128
@@ -2536,8 +2419,8 @@ Solutions:
   _ScheduleIterAlg: 0
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
-  _TDMIterateModeA: true
-  _TDMStoreLdsOffset: 0
+  _TDMStoreLdsOffset: 2048
+  _TDMStoreLdsPad: 4
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -2557,7 +2440,7 @@ Solutions:
   enableTDMA: true
   enableTDMB: true
   enableTDMMetadata: false
-  ldsNumBytesA: 66048
+  ldsNumBytesA: 66560
   ldsNumBytesB: 52224
   ldsNumBytesMXSA: 0
   ldsNumBytesMXSB: 0
@@ -2572,11 +2455,11 @@ Solutions:
   AssignedDerivedParameters: false
   AssignedProblemIndependentDerivedParameters: true
   CUCount: null
-  CUOccupancy: 2
+  CUOccupancy: 1
   ClusterBarrier: true
-  ClusterDim: [4, 4]
+  ClusterDim: [4, 2]
   ClusterLocalRead: 0
-  CodeObjectVersion: '4'
+  CodeObjectVersion: '5'
   CompactLoopStore: true
   DebugDisableInstrMask: 0
   DepthU: 128
@@ -2606,54 +2489,44 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams:
-    KernArgsVersion: 3
-    PersistentLoopArgsVersion: 0
-    SupportCustomStaggerU: false
-    SupportCustomWGM: true
-    SupportOccupancyProbe: false
-    SupportStreamKPerTileExtraIters: false
-    SupportUserGSU: true
-    UseSFC: false
-    UseUniversalArgs: true
   Kernel: true
-  LDSSegInterleaveOffsets: null
+  LDSSegmentInterleave: 1
   LDSTrStoreShuffle: 0
   LSCA: 128
   LSCB: 128
   LSPA: 128
-  LSPB: 80
+  LSPB: 160
   LVCA: 128
   LVCB: 128
   LVPA: 128
-  LVPB: 80
+  LVPB: 160
   LdsBlockSizePerPadA: 1024
   LdsBlockSizePerPadB: 256
   LdsBlockSizePerPadMXSA: 0
   LdsBlockSizePerPadMXSB: 0
   LdsBlockSizePerPadMetadata: 0
-  LdsBytesNoAmax: 120576
+  LdsBytesNoAmax: 213248
   LdsInitCVgprs: false
-  LdsNumBytes: 120576
+  LdsNumBytes: 213248
   LdsNumElementsAlignedA: 33280
-  LdsNumElementsAlignedB: 21760
+  LdsNumElementsAlignedB: 43520
   LdsNumElementsAlignedMXSA: 0
   LdsNumElementsAlignedMXSB: 0
   LdsNumElementsAlignedMetadata: 0
   LdsOffsetA: 0
-  LdsOffsetA_Blk: 65536
+  LdsOffsetA_Blk: 131072
   LdsOffsetB: 33280
-  LdsOffsetB_Blk: 98816
+  LdsOffsetB_Blk: 164352
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
   LdsOffsetLSU: 0
   LdsOffsetMXSA: 33280
-  LdsOffsetMXSA_Blk: 98816
+  LdsOffsetMXSA_Blk: 164352
   LdsOffsetMXSB: 33280
-  LdsOffsetMXSB_Blk: 98816
+  LdsOffsetMXSB_Blk: 164352
   LdsOffsetMetadata: 33280
-  LdsOffsetMetadata_Blk: 98816
+  LdsOffsetMetadata_Blk: 164352
   LdsPadA: 8
   LdsPadB: 8
   LdsPadMXSA: 0
@@ -2676,17 +2549,18 @@ Solutions:
   MIInputPerThreadMetadata: 16
   MIOutputVectorWidth: 8
   MIRegPerOut: 1
-  MIWaveGroup: [2, 1]
+  MIWaveGroup: [2, 2]
   MIWaveTile: [4, 5]
   MIWaveTileA: 4
   MIWaveTileB: 5
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
+  MXScaleVgprInterleaveExtraVgpr: false
   MacroTile0: 128
-  MacroTile1: 80
+  MacroTile1: 160
   MacroTileA: 128
-  MacroTileB: 80
+  MacroTileB: 160
   MathClocksUnrolledLoop: 0
   MatrixInstB: 1
   MatrixInstBM: 1
@@ -2712,11 +2586,11 @@ Solutions:
   NumLoadsB: 1
   NumLoadsPerpendicularA: 1
   NumLoadsPerpendicularB: 1
-  NumThreads: 64
+  NumThreads: 128
   NumTotalPackedLoadsA: -1
   NumTotalPackedLoadsB: -1
   NumWaveSplitK: 1
-  NumWaves: 2
+  NumWaves: 4
   PackedC0IdxChars: [I]
   PackedC0IndicesX: [0]
   PackedC1IdxChars: [J]
@@ -2724,21 +2598,20 @@ Solutions:
   PostLoopStoreInNll: false
   PrefetchGL2: 2
   PrefetchGL2Inc64Bit: false
-  PrefetchGL2SAddr: true
+  PrefetchGL2SAddr: false
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 9
-  SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
   StoreCachelineAlign: true
   StoreSwapAddr: false
-  StoreVectorWidth: 4
+  StoreVectorWidth: 8
   SubGroup0: 4
-  SubGroup1: 16
+  SubGroup1: 32
   SubGroupA: 4
-  SubGroupB: 16
+  SubGroupB: 32
   SuppressNoLoadLoop: true
   SwInstructionPrefetch: 0
   TDMFuse: 0
@@ -2768,7 +2641,7 @@ Solutions:
   VectorWidthA: 4
   VectorWidthB: 1
   WavefrontSize: 32
-  WorkGroup: [32, 2, 1]
+  WorkGroup: [32, 4, 1]
   WorkspaceCheck: [4, 0, 1]
   _DepthU: 128
   _DepthUA: 128
@@ -2788,7 +2661,7 @@ Solutions:
   _SeparateEpilogueLds: false
   _StinkyTofuOptLevel: 3
   _TDMStoreLdsOffset: 1024
-  _TDMStoreLdsPad: 0
+  _TDMStoreLdsPad: 8
   _TailFolding: true
   _UseSgprForGRO: 1
   _VectorStore: 1
@@ -2809,7 +2682,7 @@ Solutions:
   enableTDMB: true
   enableTDMMetadata: false
   ldsNumBytesA: 33280
-  ldsNumBytesB: 21760
+  ldsNumBytesB: 43520
   ldsNumBytesMXSA: 0
   ldsNumBytesMXSB: 0
   ldsNumBytesMetadata: 0
