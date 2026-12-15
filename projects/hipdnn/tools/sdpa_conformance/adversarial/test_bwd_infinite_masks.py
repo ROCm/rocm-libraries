@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Backward fast-math (-inf / +inf) mask stress tests against manual FP32 reference."""
+"""Backward fast-math (-inf) mask stress tests against manual FP32 reference."""
 
 from __future__ import annotations
 
@@ -23,10 +23,11 @@ from adversarial._ref import (
     "pattern",
     ["scattered_ninf", "single_live_tail", "dead_rows_cols", "dead_plane"],
 )
+@pytest.mark.parametrize("sk", [72, 73])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_bwd_infinite_additive_bias(sdpa_device, pattern, dtype):
-    torch.manual_seed(1212 + len(pattern))
-    b, h, sq, sk, d = 2, 4, 67, 73, 64
+def test_bwd_infinite_additive_bias(sdpa_device, pattern, sk, dtype):
+    torch.manual_seed(1212 + len(pattern) + sk)
+    b, h, sq, d = 2, 4, 67, 64
     scale = 1.0 / math.sqrt(d)
 
     q = torch.randn((b, h, sq, d), dtype=dtype, device=sdpa_device)
@@ -47,8 +48,10 @@ def test_bwd_infinite_additive_bias(sdpa_device, pattern, dtype):
     elif pattern == "dead_plane":
         bias[0, :, :, :] = float("-inf")
 
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    o = torch.full((b, h, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
+    stats = torch.full(
+        (b, h, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
     if (
         fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
         is not None
@@ -57,9 +60,9 @@ def test_bwd_infinite_additive_bias(sdpa_device, pattern, dtype):
             q, k, v, o=o, stats=stats, scale=scale, bias=bias, allow_dead_rows=True
         )
 
-    dq = torch.empty_like(q)
-    dk = torch.empty_like(k)
-    dv = torch.empty_like(v)
+    dq = torch.full_like(q, float("nan"))
+    dk = torch.full_like(k, float("nan"))
+    dv = torch.full_like(v, float("nan"))
 
     try:
         hipdnn_sdpa.sdpa_bwd(
@@ -92,7 +95,7 @@ def test_bwd_infinite_additive_bias(sdpa_device, pattern, dtype):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_bwd_infinite_band_masks(sdpa_device, mask, dtype):
     torch.manual_seed(1313)
-    b, h, sq, sk, d = 2, 4, 130, 67, 64
+    b, h, sq, sk, d = 2, 4, 325, 67, 64
     scale = 1.0 / math.sqrt(d)
 
     q = torch.randn((b, h, sq, d), dtype=dtype, device=sdpa_device)
@@ -100,8 +103,10 @@ def test_bwd_infinite_band_masks(sdpa_device, mask, dtype):
     v = torch.randn((b, h, sk, d), dtype=dtype, device=sdpa_device)
     do = torch.randn((b, h, sq, d), dtype=dtype, device=sdpa_device)
 
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    o = torch.full((b, h, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
+    stats = torch.full(
+        (b, h, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
     if (
         fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
         is not None
@@ -110,9 +115,9 @@ def test_bwd_infinite_band_masks(sdpa_device, mask, dtype):
             q, k, v, o=o, stats=stats, scale=scale, mask=mask, allow_dead_rows=True
         )
 
-    dq = torch.empty_like(q)
-    dk = torch.empty_like(k)
-    dv = torch.empty_like(v)
+    dq = torch.full_like(q, float("nan"))
+    dk = torch.full_like(k, float("nan"))
+    dv = torch.full_like(v, float("nan"))
 
     try:
         hipdnn_sdpa.sdpa_bwd(

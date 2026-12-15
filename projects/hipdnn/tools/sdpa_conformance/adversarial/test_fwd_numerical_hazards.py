@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import math
+
 import hipdnn_sdpa
 import pytest
 import torch
@@ -12,15 +14,15 @@ import torch
 from adversarial._ref import Mask, reference_attention
 
 
+@pytest.mark.parametrize("s", [289, 512])
 @pytest.mark.parametrize("d", [64, 128, 256])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("with_stats", [True, False])
-def test_fwd_lazy_rescale_unit_scale(sdpa_device, d, dtype, with_stats):
+def test_fwd_lazy_rescale_unit_scale(sdpa_device, s, d, dtype, with_stats):
     """Mistake 17: ``sm_scale=1.0`` catches lazy running-max fp16 infs and ~2x bf16 max error."""
     torch.manual_seed(404 + d)
-    b, h, s = 1, 4, 289
+    b, h = 1, 4
     scale = 1.0
-
     q = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
     k = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
     v = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
@@ -41,17 +43,96 @@ def test_fwd_lazy_rescale_unit_scale(sdpa_device, d, dtype, with_stats):
         q, k, v, scale, work_dtype=torch.float64, out_dtype=torch.float64
     )
     max_err = (o.to(torch.float64) - ref_o).abs().max().item()
-    bound = 1.4e-2 if dtype is torch.bfloat16 else 2.5e-3
+    fp16_bounds = {64: 1.5e-3, 128: 2.2e-3, 256: 2.2e-3}
+    bf16_bound = 1.4e-2 if s == 289 else 1.6e-2
+    bound = bf16_bound if dtype is torch.bfloat16 else fp16_bounds[d]
     assert (
         max_err <= bound
     ), f"Mistake 17 max |err|={max_err:.6g} exceeds bound {bound:.6g}"
+
+
+@pytest.mark.parametrize("d", [64, 128])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("with_stats", [True, False])
+def test_fwd_lazy_rescale_skip_branch_drift(sdpa_device, d, dtype, with_stats):
+    """Mistake 17 skip branch: monotonic +4.5/tile score shifts keep (m_tile - m_row)*log2(e) <= 8.0."""
+    torch.manual_seed(454 + d)
+    b, h, s = 1, 4, 512
+    scale = 1.0 / math.sqrt(d)
+
+    q = 0.25 * torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    k = 0.25 * torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    q[:, :, :, 0] = math.sqrt(d)
+    for tile_idx in range(s // 64):
+        k[:, :, tile_idx * 64 : (tile_idx + 1) * 64, 0] = 4.5 * tile_idx
+    v = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    o = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device)
+    stats = (
+        torch.empty((b, h, s, 1), dtype=torch.float32, device=sdpa_device)
+        if with_stats
+        else None
+    )
+
+    try:
+        hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale)
+    except hipdnn_sdpa.EngineDeclined as exc:
+        pytest.skip(f"declined: {exc.direction} {exc.reason}")
+
+    assert torch.isfinite(o).all(), "Mistake 17 skip branch: non-finite output"
+    ref_o, _ = reference_attention(
+        q, k, v, scale, work_dtype=torch.float64, out_dtype=torch.float64
+    )
+    max_err = (o.to(torch.float64) - ref_o).abs().max().item()
+    bound = 1.4e-2 if dtype is torch.bfloat16 else 2.0e-3
+    assert (
+        max_err <= bound
+    ), f"Mistake 17 skip branch max |err|={max_err:.6g} exceeds bound {bound:.6g}"
+
+
+@pytest.mark.parametrize("d", [64, 128])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("with_stats", [True, False])
+def test_fwd_causal_wave_row_independence(sdpa_device, d, dtype, with_stats):
+    """Causal wave-row independence: perturbing key s-1 must not change output rows 0..s-2."""
+    torch.manual_seed(484 + d)
+    b, h, s = 1, 2, 512
+    scale = 1.0 / math.sqrt(d)
+    mask = Mask(alignment="tl", left=None, right=0)
+
+    q = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    k = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    v = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    o1 = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device)
+    o2 = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device)
+    stats1 = (
+        torch.empty((b, h, s, 1), dtype=torch.float32, device=sdpa_device)
+        if with_stats
+        else None
+    )
+    stats2 = (
+        torch.empty((b, h, s, 1), dtype=torch.float32, device=sdpa_device)
+        if with_stats
+        else None
+    )
+
+    try:
+        hipdnn_sdpa.sdpa_fwd(q, k, v, o=o1, stats=stats1, scale=scale, mask=mask)
+        k2 = k.clone()
+        k2[:, :, -1, :] = 16.0 * torch.where(q[:, :, -1, :] >= 0, 1.0, -1.0).to(dtype)
+        hipdnn_sdpa.sdpa_fwd(q, k2, v, o=o2, stats=stats2, scale=scale, mask=mask)
+    except hipdnn_sdpa.EngineDeclined as exc:
+        pytest.skip(f"declined: {exc.direction} {exc.reason}")
+
+    assert torch.equal(
+        o1[:, :, :-1, :], o2[:, :, :-1, :]
+    ), "causal rows 0..s-2 changed when only key s-1 was perturbed"
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_fwd_null_stats_dead_tiles(sdpa_device, dtype):
     """Mistake 15: ``stats=None`` on wholly-masked dead tiles must output finite zeros."""
     torch.manual_seed(505)
-    b, h, sq, sk, d = 2, 4, 128, 64, 64
+    b, h, sq, sk, d = 2, 4, 384, 64, 64
     scale = 1.0 / (d**0.5)
     mask = Mask(alignment="br", left=None, right=0)
 
@@ -75,7 +156,41 @@ def test_fwd_null_stats_dead_tiles(sdpa_device, dtype):
 
 
 @pytest.mark.parametrize("d", [64, 128])
-def test_fwd_bf16_one_signed_values_mean_bias(sdpa_device, d):
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fwd_null_stats_dead_tiles_bshd_bias(sdpa_device, d, dtype):
+    """Mistake 15 for rocKE dense: BSHD layout + stats=None + fp32 -inf bias on rows 0..63."""
+    torch.manual_seed(555 + d)
+    b, h, sq, sk = 2, 4, 128, 64
+    scale = 1.0 / (d**0.5)
+
+    q = torch.randn((b, sq, h, d), dtype=dtype, device=sdpa_device).transpose(1, 2)
+    k = torch.randn((b, sk, h, d), dtype=dtype, device=sdpa_device).transpose(1, 2)
+    v = torch.randn((b, sk, h, d), dtype=dtype, device=sdpa_device).transpose(1, 2)
+    o = torch.full(
+        (b, sq, h, d), float("nan"), dtype=dtype, device=sdpa_device
+    ).transpose(1, 2)
+    bias = torch.zeros((b, h, sq, sk), dtype=torch.float32, device=sdpa_device)
+    bias[:, :, :64, :] = float("-inf")
+
+    try:
+        hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=None, scale=scale, bias=bias)
+    except hipdnn_sdpa.EngineDeclined as exc:
+        pytest.skip(f"declined: {exc.direction} {exc.reason}")
+
+    assert torch.isfinite(o).all(), "Mistake 15 BSHD+bias: NaN/inf with stats=None"
+    assert torch.all(
+        o[:, :, :64, :] == 0
+    ), "Mistake 15 BSHD+bias: non-zero output on masked rows 0..63"
+    ref_o, _ = reference_attention(q, k, v, scale, bias=bias)
+    atol = 2e-2 if dtype == torch.bfloat16 else 5e-3
+    torch.testing.assert_close(
+        o[:, :, 64:, :], ref_o[:, :, 64:, :], atol=atol, rtol=atol
+    )
+
+
+@pytest.mark.parametrize("d", [64, 128])
+@pytest.mark.parametrize("with_stats", [True, False])
+def test_fwd_bf16_one_signed_values_mean_bias(sdpa_device, d, with_stats):
     """Mistake 16: one-signed ``V ~ U[0, 1)`` catches bf16 ``P`` truncation bias."""
     torch.manual_seed(606 + d)
     b, h, sq, sk = 2, 4, 128, 128
@@ -85,7 +200,11 @@ def test_fwd_bf16_one_signed_values_mean_bias(sdpa_device, d):
     k = torch.randn((b, h, sk, d), dtype=torch.bfloat16, device=sdpa_device)
     v = torch.rand((b, h, sk, d), dtype=torch.bfloat16, device=sdpa_device)
     o = torch.empty((b, h, sq, d), dtype=torch.bfloat16, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    stats = (
+        torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+        if with_stats
+        else None
+    )
 
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale)

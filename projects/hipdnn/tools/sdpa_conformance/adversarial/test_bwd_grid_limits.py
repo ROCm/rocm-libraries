@@ -45,7 +45,9 @@ def test_bwd_grid_limits(sdpa_device, batch, heads):
         do[sl].copy_(torch.randn((1, 1, sq, d), dtype=dtype, device=sdpa_device))
 
     o = torch.full((batch, heads, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((batch, heads, sq, 1), dtype=torch.float32, device=sdpa_device)
+    stats = torch.full(
+        (batch, heads, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
 
     fwd_ran = True
     try:
@@ -80,6 +82,9 @@ def test_bwd_grid_limits(sdpa_device, batch, heads):
         pytest.skip(f"declined: {exc.direction} {exc.reason}")
 
     try:
+        assert torch.isfinite(dq).all(), "grid-limit backward dQ contains NaN/inf"
+        assert torch.isfinite(dk).all(), "grid-limit backward dK contains NaN/inf"
+        assert torch.isfinite(dv).all(), "grid-limit backward dV contains NaN/inf"
         for sl in ((slice(0, 1), slice(0, 1)), (slice(-1, None), slice(-1, None))):
             _, _, ref_dq, ref_dk, ref_dv, _ = manual_fp32_attention_fwd_bwd(
                 q[sl], k[sl], v[sl], do[sl], scale

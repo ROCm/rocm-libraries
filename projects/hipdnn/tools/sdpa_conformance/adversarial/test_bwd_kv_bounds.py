@@ -28,30 +28,32 @@ def _child_bwd_kv_bounds(payload: dict) -> None:
         )
     else:
         data = payload["tensors"]
-    q, k_in, v_in = data["q"], data["k"], data["v"]
-    o, do, stats = data["o"], data["do"], data["stats"]
+    q_in, k_in, v_in = data["q"], data["k"], data["v"]
+    o, do_in, stats = data["o"], data["do"], data["stats"]
     scale = float(payload["scale"])
-    device = q.device
+    device = q_in.device
 
     if device.type == "cuda":
         from adversarial.guard_page import guarded_copy
 
+        q = guarded_copy(q_in)
         k = guarded_copy(k_in)
         v = guarded_copy(v_in)
+        do = guarded_copy(do_in)
         dk = guarded_copy(torch.empty_like(k_in))
         dv = guarded_copy(torch.empty_like(v_in))
     else:
-        k, v = k_in, v_in
+        q, k, v, do = q_in, k_in, v_in, do_in
         dk = torch.empty_like(k_in)
         dv = torch.empty_like(v_in)
-    dq = torch.empty_like(q)
+    dq = torch.empty_like(q_in)
 
     hipdnn_sdpa.sdpa_bwd(q, k, v, o, do, stats, dq=dq, dk=dk, dv=dv, scale=scale)
     if device.type == "cuda":
         torch.cuda.synchronize()
 
     _, _, ref_dq, ref_dk, ref_dv, _ = manual_fp32_attention_fwd_bwd(
-        q, k_in, v_in, do, scale
+        q_in, k_in, v_in, do_in, scale
     )
     atol = 5e-2 if q.dtype == torch.bfloat16 else 2e-2
     rtol = 5e-2 if q.dtype == torch.bfloat16 else 2e-2
@@ -60,13 +62,13 @@ def _child_bwd_kv_bounds(payload: dict) -> None:
     torch.testing.assert_close(dv, ref_dv.to(q.dtype), atol=atol, rtol=rtol)
 
 
-@pytest.mark.parametrize("sk", [17, 33, 63, 65, 129])
+@pytest.mark.parametrize("sk", [17, 63, 129, 250, 257])
 @pytest.mark.parametrize("d", [64, 128])
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
 def test_bwd_kv_bounds_guarded(vmm_guard_canary, sdpa_device, fake_mode, sk, d, dtype):
     torch_dtype = getattr(torch, dtype)
     torch.manual_seed(808 + sk + d)
-    b, h, sq = 2, 4, 16
+    b, h, sq = 1, 1, 200
     scale = 1.0 / math.sqrt(d)
 
     q = torch.randn((b, h, sq, d), dtype=torch_dtype, device=sdpa_device)
@@ -84,6 +86,7 @@ def test_bwd_kv_bounds_guarded(vmm_guard_canary, sdpa_device, fake_mode, sk, d, 
         run_in_subprocess(
             "adversarial.test_bwd_kv_bounds:_child_bwd_kv_bounds",
             fake_mode=True,
+            direction="bwd",
             payload={"tensors": tensors, "scale": scale, "device": str(sdpa_device)},
         )
         return
@@ -97,6 +100,7 @@ def test_bwd_kv_bounds_guarded(vmm_guard_canary, sdpa_device, fake_mode, sk, d, 
         run_in_subprocess(
             "adversarial.test_bwd_kv_bounds:_child_bwd_kv_bounds",
             fake_mode=False,
+            direction="bwd",
             payload={
                 "tensors_pt": str(pt_path),
                 "scale": scale,

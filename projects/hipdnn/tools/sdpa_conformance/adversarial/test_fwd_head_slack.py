@@ -18,7 +18,7 @@ def _ceil8(x: int) -> int:
     return ((x + 7) // 8) * 8
 
 
-@pytest.mark.parametrize("d", [29, 53, 65, 121])
+@pytest.mark.parametrize("d", [24, 29, 53, 56, 65, 72, 120, 121])
 @pytest.mark.parametrize("sk", [17, 33, 65, 129])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_fwd_head_and_seq_slack_nan_poisoned(sdpa_device, d, sk, dtype):

@@ -37,7 +37,9 @@ def test_fwd_grid_limits(sdpa_device, batch, heads):
     v[-1:, -1:].copy_(torch.randn((1, 1, sk, d), dtype=dtype, device=sdpa_device))
 
     o = torch.full((batch, heads, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((batch, heads, sq, 1), dtype=torch.float32, device=sdpa_device)
+    stats = torch.full(
+        (batch, heads, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
 
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale)
@@ -46,6 +48,7 @@ def test_fwd_grid_limits(sdpa_device, batch, heads):
         pytest.skip(f"declined: {exc.direction} {exc.reason}")
 
     try:
+        assert torch.isfinite(o).all(), "grid-limit forward output contains NaN/inf"
         for sl in ((slice(0, 1), slice(0, 1)), (slice(-1, None), slice(-1, None))):
             ref_o, ref_lse = reference_attention(q[sl], k[sl], v[sl], scale)
             torch.testing.assert_close(o[sl], ref_o, atol=5e-3, rtol=5e-3)

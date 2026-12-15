@@ -23,7 +23,7 @@ def _child_fwd_kv_bounds(payload: dict) -> None:
     device = torch.device(device_name)
 
     torch.manual_seed(42 + sk + d)
-    b, h, sq = 2, 4, 16
+    b, h, sq = 1, 1, 200
     scale = 1.0 / math.sqrt(d)
 
     q = torch.randn((b, h, sq, d), dtype=dtype, device=device)
@@ -52,12 +52,13 @@ def _child_fwd_kv_bounds(payload: dict) -> None:
     torch.testing.assert_close(stats.squeeze(-1), ref_lse, atol=1e-2, rtol=1e-2)
 
 
-@pytest.mark.parametrize("sk", [17, 33, 63, 65, 129, 257])
+@pytest.mark.parametrize("sk", [17, 63, 129, 250, 257])
 @pytest.mark.parametrize("d", [64, 128])
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
 def test_fwd_kv_bounds_guarded(vmm_guard_canary, sdpa_device, fake_mode, sk, d, dtype):
     run_in_subprocess(
         "adversarial.test_fwd_kv_bounds:_child_fwd_kv_bounds",
         fake_mode=fake_mode,
+        direction="fwd",
         payload={"sk": sk, "d": d, "dtype": dtype, "device": str(sdpa_device)},
     )

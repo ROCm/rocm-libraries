@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Forward fast-math (-inf / +inf) mask stress tests against manual FP32 reference."""
+"""Forward fast-math (-inf) mask stress tests against manual FP32 reference."""
 
 from __future__ import annotations
 
@@ -41,8 +41,10 @@ def test_fwd_infinite_additive_bias(sdpa_device, pattern, dtype):
     elif pattern == "dead_plane":
         bias[0, :, :, :] = float("-inf")
 
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    o = torch.full((b, h, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
+    stats = torch.full(
+        (b, h, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
 
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
@@ -60,6 +62,10 @@ def test_fwd_infinite_additive_bias(sdpa_device, pattern, dtype):
         torch.testing.assert_close(
             stats.squeeze(-1)[live], ref_lse[live], atol=1e-2, rtol=1e-2
         )
+    dead = ~torch.isfinite(ref_lse)
+    if dead.any():
+        assert torch.all(o[dead] == 0), "dead row output must be 0"
+        assert torch.isinf(stats.squeeze(-1)[dead]).all(), "dead row stats must be inf"
 
 
 @pytest.mark.parametrize(
@@ -73,14 +79,16 @@ def test_fwd_infinite_additive_bias(sdpa_device, pattern, dtype):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_fwd_infinite_band_masks(sdpa_device, mask, dtype):
     torch.manual_seed(303)
-    b, h, sq, sk, d = 2, 4, 130, 67, 64
+    b, h, sq, sk, d = 2, 4, 325, 67, 64
     scale = 1.0 / math.sqrt(d)
 
     q = torch.randn((b, h, sq, d), dtype=dtype, device=sdpa_device)
     k = torch.randn((b, h, sk, d), dtype=dtype, device=sdpa_device)
     v = torch.randn((b, h, sk, d), dtype=dtype, device=sdpa_device)
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    o = torch.full((b, h, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
+    stats = torch.full(
+        (b, h, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
 
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
@@ -98,3 +106,7 @@ def test_fwd_infinite_band_masks(sdpa_device, mask, dtype):
         torch.testing.assert_close(
             stats.squeeze(-1)[live], ref_lse[live], atol=1e-2, rtol=1e-2
         )
+    dead = ~torch.isfinite(ref_lse)
+    if dead.any():
+        assert torch.all(o[dead] == 0), "dead row output must be 0"
+        assert torch.isinf(stats.squeeze(-1)[dead]).all(), "dead row stats must be inf"

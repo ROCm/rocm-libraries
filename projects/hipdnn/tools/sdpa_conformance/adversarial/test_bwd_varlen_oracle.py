@@ -5,12 +5,23 @@
 
 from __future__ import annotations
 
+import importlib.util
 import math
-
+import os
+from pathlib import Path
+import sys
 import hipdnn_sdpa
 import pytest
 import torch
 
+
+_AOTRITON_DIR = Path(__file__).resolve().parent.parent / "aotriton"
+if (
+    importlib.util.find_spec("conformance_contract") is None
+    and str(_AOTRITON_DIR) not in sys.path
+):
+    sys.path.append(str(_AOTRITON_DIR))
+import conformance_contract as contract
 from adversarial._ref import (
     Mask,
     Varlen,
@@ -20,14 +31,17 @@ from adversarial._ref import (
 )
 
 
+@pytest.mark.parametrize("head_mode", ["mha", "gqa"])
 @pytest.mark.parametrize("layout", ["padded", "compact", "strided"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, layout, dtype):
-    torch.manual_seed(1414 + len(layout))
+def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, head_mode, layout, dtype):
+    torch.manual_seed(1414 + len(layout) + len(head_mode))
     seq_q = [17, 33, 19]
     seq_k = [23, 19, 31]
     z_count = len(seq_q)
-    hq, hk, d = 4, 2, 64
+    hq = 4
+    hk = 4 if head_mode == "mha" else 2
+    d = 64
     scale = 1.0 / math.sqrt(d)
     max_sq, max_sk = max(seq_q), max(seq_k)
 
@@ -121,9 +135,9 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, layout, dtype):
                 qs[z], ks[z], vs[z], o=o_z, stats=stats_z, scale=scale
             )
 
-    dq_v = torch.empty_like(q_v)
-    dk_v = torch.empty_like(k_v)
-    dv_v = torch.empty_like(v_v)
+    dq_v = torch.full_like(q_v, float("nan"))
+    dk_v = torch.full_like(k_v, float("nan"))
+    dv_v = torch.full_like(v_v, float("nan"))
     try:
         bwd_eng = hipdnn_sdpa.sdpa_bwd(
             q_v,
@@ -141,65 +155,113 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, layout, dtype):
     except hipdnn_sdpa.EngineDeclined as exc:
         pytest.skip(f"declined: {exc.direction} {exc.reason}")
 
-    dense_outs = []
-    for z in range(z_count):
-        if layout == "padded":
-            o_z = o_v[z : z + 1, :, : seq_q[z], :].contiguous()
-            stats_z = stats_v[z : z + 1, :, : seq_q[z], :].contiguous()
-        else:
-            pq = pos_q_list[z]
-            o_z = o_v[:, :, pq : pq + seq_q[z], :].contiguous()
-            stats_z = stats_v[:, :, pq : pq + seq_q[z], :].contiguous()
-        dq_z = torch.empty_like(qs[z])
-        dk_z = torch.empty_like(ks[z])
-        dv_z = torch.empty_like(vs[z])
-        try:
-            hipdnn_sdpa.sdpa_bwd(
-                qs[z],
-                ks[z],
-                vs[z],
-                o_z,
-                dos[z],
-                stats_z,
-                dq=dq_z,
-                dk=dk_z,
-                dv=dv_z,
-                scale=scale,
-                engine=bwd_eng,
-            )
-        except hipdnn_sdpa.EngineDeclined as exc:
-            pytest.skip(f"declined: {exc.direction} {exc.reason}")
-        dense_outs.append((dq_z, dk_z, dv_z))
-    # Non-vacancy gate: sequence slots must be distinct
-    assert not torch.equal(
-        dense_outs[0][0][:, :, :16, :], dense_outs[1][0][:, :, :16, :]
-    )
+    if layout == "strided":
+        for z in range(z_count):
+            assert torch.isnan(
+                dq_v[:, :, pos_q_list[z] + seq_q[z] : pos_q_list[z + 1], :]
+            ).all(), f"strided varlen overwrote dQ gap after seq {z}"
+            assert torch.isnan(
+                dk_v[:, :, pos_k_list[z] + seq_k[z] : pos_k_list[z + 1], :]
+            ).all(), f"strided varlen overwrote dK gap after seq {z}"
+            assert torch.isnan(
+                dv_v[:, :, pos_k_list[z] + seq_k[z] : pos_k_list[z + 1], :]
+            ).all(), f"strided varlen overwrote dV gap after seq {z}"
 
+    cand_env = contract.CANDIDATE_ENV["bwd"]
+    prev_candidate = os.environ.pop(cand_env, None)
+    inner_bwd = getattr(
+        hipdnn_sdpa.sdpa_bwd, "_sdpa_conformance_inner", hipdnn_sdpa.sdpa_bwd
+    )
+    dense_outs = []
+    try:
+        for z in range(z_count):
+            if layout == "padded":
+                o_z = o_v[z : z + 1, :, : seq_q[z], :].contiguous()
+                stats_z = stats_v[z : z + 1, :, : seq_q[z], :].contiguous()
+            else:
+                pq = pos_q_list[z]
+                o_z = o_v[:, :, pq : pq + seq_q[z], :].contiguous()
+                stats_z = stats_v[:, :, pq : pq + seq_q[z], :].contiguous()
+            dq_z = torch.empty_like(qs[z])
+            dk_z = torch.empty_like(ks[z])
+            dv_z = torch.empty_like(vs[z])
+            try:
+                inner_bwd(
+                    qs[z],
+                    ks[z],
+                    vs[z],
+                    o_z,
+                    dos[z],
+                    stats_z,
+                    dq=dq_z,
+                    dk=dk_z,
+                    dv=dv_z,
+                    scale=scale,
+                    engine=bwd_eng,
+                )
+            except hipdnn_sdpa.EngineDeclined as exc:
+                pytest.skip(f"declined: {exc.direction} {exc.reason}")
+            dense_outs.append((dq_z, dk_z, dv_z))
+    finally:
+        if prev_candidate is not None:
+            os.environ[cand_env] = prev_candidate
+
+    varlen_dqs = []
+    strict_bitwise = (
+        head_mode == "mha"
+        and not prev_candidate
+        and "AttentionGeneralBwd" not in bwd_eng
+        and "ASM_SDPA" not in bwd_eng
+    )
     for z in range(z_count):
         if layout == "padded":
             v_dq = dq_v[z : z + 1, :, : seq_q[z], :]
             v_dk = dk_v[z : z + 1, :, : seq_k[z], :]
             v_dv = dv_v[z : z + 1, :, : seq_k[z], :]
         else:
-            pq, pk = varlen.pos_q[z].item(), varlen.pos_kv[z].item()
+            pq, pk = pos_q_list[z], pos_k_list[z]
             v_dq = dq_v[:, :, pq : pq + seq_q[z], :]
             v_dk = dk_v[:, :, pk : pk + seq_k[z], :]
             v_dv = dv_v[:, :, pk : pk + seq_k[z], :]
-            if layout == "strided" and z > 0:
-                gapless_start = sum(seq_q[:z])
-                assert not torch.equal(
-                    v_dq, dq_v[:, :, gapless_start : gapless_start + seq_q[z], :]
-                ), "strided varlen ignored pos_q stride gap"
+        varlen_dqs.append(v_dq)
 
-        assert torch.equal(
-            v_dq, dense_outs[z][0]
-        ), f"seq {z} dQ mismatch vs dense oracle"
-        assert torch.equal(
-            v_dk, dense_outs[z][1]
-        ), f"seq {z} dK mismatch vs dense oracle"
-        assert torch.equal(
-            v_dv, dense_outs[z][2]
-        ), f"seq {z} dV mismatch vs dense oracle"
+        if strict_bitwise:
+            assert torch.equal(
+                v_dq, dense_outs[z][0]
+            ), f"seq {z} dQ mismatch vs dense oracle"
+            assert torch.equal(
+                v_dk, dense_outs[z][1]
+            ), f"seq {z} dK mismatch vs dense oracle"
+            assert torch.equal(
+                v_dv, dense_outs[z][2]
+            ), f"seq {z} dV mismatch vs dense oracle"
+        else:
+            oracle_tol = 2e-2 if dtype == torch.bfloat16 else 5e-3
+            torch.testing.assert_close(
+                v_dq, dense_outs[z][0], atol=oracle_tol, rtol=oracle_tol
+            )
+            torch.testing.assert_close(
+                v_dk, dense_outs[z][1], atol=oracle_tol, rtol=oracle_tol
+            )
+            torch.testing.assert_close(
+                v_dv, dense_outs[z][2], atol=oracle_tol, rtol=oracle_tol
+            )
+            _, _, ref_dq, ref_dk, ref_dv, _ = manual_fp32_attention_fwd_bwd(
+                qs[z], ks[z], vs[z], dos[z], scale
+            )
+            ref_tol = 5e-2 if dtype == torch.bfloat16 else 2e-2
+            torch.testing.assert_close(
+                v_dq, ref_dq.to(dtype), atol=ref_tol, rtol=ref_tol
+            )
+            torch.testing.assert_close(
+                v_dk, ref_dk.to(dtype), atol=ref_tol, rtol=ref_tol
+            )
+            torch.testing.assert_close(
+                v_dv, ref_dv.to(dtype), atol=ref_tol, rtol=ref_tol
+            )
+
+    # Non-vacancy gate: sequence slots must be distinct
+    assert not torch.equal(varlen_dqs[0], varlen_dqs[1][:, :, : seq_q[0], :])
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

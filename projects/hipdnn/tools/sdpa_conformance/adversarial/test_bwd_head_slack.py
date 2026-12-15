@@ -22,7 +22,7 @@ def _ceil8(x: int) -> int:
     return ((x + 7) // 8) * 8
 
 
-@pytest.mark.parametrize("d", [29, 53, 65, 121])
+@pytest.mark.parametrize("d", [24, 29, 53, 65, 121])
 @pytest.mark.parametrize("sk", [17, 33, 65])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("with_bias", [False, True])
@@ -66,12 +66,21 @@ def test_bwd_head_and_seq_slack_nan_poisoned(sdpa_device, d, sk, dtype, with_bia
     if bias is not None:
         bias.copy_(torch.randn((b, h, sq, sk), dtype=dtype, device=sdpa_device))
 
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
+    o_buf = torch.full(
+        (b, h, sq_pad, d_pad), float("nan"), dtype=dtype, device=sdpa_device
+    )
+    o = o_buf[:, :, :sq, :d]
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
     if (
         fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
         is not None
     ):
+        assert torch.isnan(
+            o_buf[:, :, :, d:]
+        ).all(), "O trailing col slack overwritten by fwd"
+        assert torch.isnan(
+            o_buf[:, :, sq:, :]
+        ).all(), "O trailing seq slack overwritten by fwd"
         assert_fwd_matches_ref(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
 
     dq_buf = torch.full(

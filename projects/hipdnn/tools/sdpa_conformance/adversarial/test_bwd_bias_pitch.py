@@ -35,16 +35,17 @@ def _child_bwd_bias_pitch(payload: dict) -> None:
     q, k, v = data["q"], data["k"], data["v"]
     o, do, stats, bias_in = data["o"], data["do"], data["stats"], data["bias"]
     scale = float(payload["scale"])
+    with_dbias = bool(payload.get("with_dbias", True))
     device = q.device
 
     if device.type == "cuda":
         from adversarial.guard_page import guarded_copy
 
         bias = guarded_copy(bias_in)
-        dbias = guarded_copy(torch.empty_like(bias_in))
+        dbias = guarded_copy(torch.empty_like(bias_in)) if with_dbias else None
     else:
         bias = bias_in
-        dbias = torch.empty_like(bias_in)
+        dbias = torch.empty_like(bias_in) if with_dbias else None
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
@@ -64,16 +65,21 @@ def _child_bwd_bias_pitch(payload: dict) -> None:
     torch.testing.assert_close(dq, ref_dq.to(q.dtype), atol=atol, rtol=rtol)
     torch.testing.assert_close(dk, ref_dk.to(q.dtype), atol=atol, rtol=rtol)
     torch.testing.assert_close(dv, ref_dv.to(q.dtype), atol=atol, rtol=rtol)
-    torch.testing.assert_close(dbias, ref_db.to(q.dtype), atol=atol, rtol=rtol)
+    if with_dbias:
+        torch.testing.assert_close(dbias, ref_db.to(q.dtype), atol=atol, rtol=rtol)
 
 
-@pytest.mark.parametrize("sk", [17, 33, 65, 131])
-@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
-def test_bwd_bias_odd_pitch_guarded(
-    vmm_guard_canary, sdpa_device, fake_mode, sk, dtype
-):
+def _run_bwd_bias_pitch_guarded(
+    sdpa_device,
+    fake_mode: bool,
+    sk: int,
+    dtype: str,
+    *,
+    with_dbias: bool,
+    seed_base: int,
+) -> None:
     torch_dtype = getattr(torch, dtype)
-    torch.manual_seed(909 + sk)
+    torch.manual_seed(seed_base + sk)
     b, h, sq, d = 2, 4, 19, 64
     scale = 1.0 / math.sqrt(d)
 
@@ -96,7 +102,13 @@ def test_bwd_bias_odd_pitch_guarded(
         run_in_subprocess(
             "adversarial.test_bwd_bias_pitch:_child_bwd_bias_pitch",
             fake_mode=True,
-            payload={"tensors": tensors, "scale": scale, "device": str(sdpa_device)},
+            direction="bwd",
+            payload={
+                "tensors": tensors,
+                "scale": scale,
+                "device": str(sdpa_device),
+                "with_dbias": with_dbias,
+            },
         )
         return
 
@@ -109,14 +121,36 @@ def test_bwd_bias_odd_pitch_guarded(
         run_in_subprocess(
             "adversarial.test_bwd_bias_pitch:_child_bwd_bias_pitch",
             fake_mode=False,
+            direction="bwd",
             payload={
                 "tensors_pt": str(pt_path),
                 "scale": scale,
                 "device": str(sdpa_device),
+                "with_dbias": with_dbias,
             },
         )
     finally:
         pt_path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("sk", [17, 33, 65, 131])
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_bwd_bias_odd_pitch_guarded(
+    vmm_guard_canary, sdpa_device, fake_mode, sk, dtype
+):
+    _run_bwd_bias_pitch_guarded(
+        sdpa_device, fake_mode, sk, dtype, with_dbias=False, seed_base=909
+    )
+
+
+@pytest.mark.parametrize("sk", [16, 24, 64, 136])
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_bwd_dbias_tight_pitch_guarded(
+    vmm_guard_canary, sdpa_device, fake_mode, sk, dtype
+):
+    _run_bwd_bias_pitch_guarded(
+        sdpa_device, fake_mode, sk, dtype, with_dbias=True, seed_base=950
+    )
 
 
 @pytest.mark.parametrize("sk", [17, 33, 65])
