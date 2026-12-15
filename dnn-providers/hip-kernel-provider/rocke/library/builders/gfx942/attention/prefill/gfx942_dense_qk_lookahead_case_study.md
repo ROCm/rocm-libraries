@@ -299,10 +299,11 @@ body exactly. K `ds_read`s are issued up to three ahead of the MFMA that uses
 them (`QK_READ_AHEAD`).
 
 The issue-cycle cost constants in `library/kernels/gfx942/attention_dense.py`
-were hand-read from the `llvm23`-compiled gfx942 `qk_lookahead` ISA (the exact
-compiler build / HSACO snapshot and a per-instruction derivation script were not
-recorded; re-deriving them requires inspecting the compiled `qk_lookahead`
-disassembly for the target LLVM flavor):
+are an **unverified** one-time hand-read snapshot from the `llvm23`-compiled
+gfx942 `qk_lookahead` ISA (the exact compiler build / HSACO snapshot and an
+automated per-instruction derivation script were not recorded; re-deriving them
+requires inspecting the compiled `qk_lookahead` disassembly for the target LLVM
+flavor):
 
 | Constant(s) | Value (issue cycles) | Role |
 |---|---:|---|
@@ -452,6 +453,17 @@ Both arms are spill-free with 0 B scratch on all twelve shapes. `qk_lookahead`
 uses the whole 64 KiB CU LDS budget (CDNA3 ISA §2.2.1, §3.6.1): two K slots and
 two V^T slots (1a, 1d). Each tile loop keeps one LDS barrier per tile, which a
 test asserts.
+
+Code-object `.note` fields compiled on the current tree (`compile_kernel`,
+persistent 304, BF16 causal, B1 S4096 Hq32 Hkv8):
+
+| Variant | `.vgpr_count` | `.sgpr_count` | VGPR / SGPR spills | `.private_segment_fixed_size` | `.group_segment_fixed_size` |
+|---|---:|---:|---:|---:|---:|
+| D128 default (`bt_hkv_minor`, wpe=2) | 184 | 72 | 0 / 0 | 0 B | 33,792 B |
+| D128 `xcd_local` (default body, wpe=2) | 184 | 74 | 0 / 0 | 0 B | 33,792 B |
+| D128 `qk_lookahead` (`xcd_local`, wpe=2) | 247 | 106 | 0 / 4 | 0 B | 65,536 B |
+| D64 default (`bt_hkv_minor`, wpe=4) | 112 | 70 | 0 / 0 | 0 B | 16,896 B |
+| D64 `xcd_local` (default body, wpe=4) | 112 | 72 | 0 / 0 | 0 B | 16,896 B |
 
 ## Results
 
@@ -608,6 +620,22 @@ per shape).
 | 1 | 16384 | 8 | 1.252× (1.251–1.252) | 1.493× (1.491–1.494) | 1.193× (1.192–1.193) |
 | 16 | 4096 | 16 | 1.199× (1.196–1.200) | 1.427× (1.427–1.427) | 1.190× (1.189–1.193) |
 | **geomean** | | | **1.141×** | **1.366×** | **1.197×** |
+
+Inlined `winner_knobs` dictionaries pinned on `gfx942_dense_persist_aot` for the
+nine re-timed shapes above (reproducing each published winner kernel name
+exactly):
+
+| B | S | Hkv | Reconstructed `winner_knobs` |
+|---:|---:|---:|---|
+| 1 | 1024 | 8 | `{'block_m': 128, 'causal_diag_split': True, 'iglp': True, 'lds_num_buffers': 2, 'lds_row_pad': 4, 'pv_priority': 2, 'v_reg_prefetch': True, 'waves_per_eu': 3}` |
+| 1 | 1024 | 16 | `{'block_m': 128, 'causal_diag_split': True, 'iglp': True, 'lds_num_buffers': 2, 'lds_row_pad': 12, 'pv_priority': 1, 'v_reg_prefetch': True, 'waves_per_eu': 2}` |
+| 1 | 2048 | 8 | `{'block_m': 128, 'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 4, 'pv_loop_order': 'k_major', 'use_v_swizzle': False, 'v_reg_prefetch': True, 'v_row_pad': 8, 'waves_per_eu': 1}` |
+| 1 | 2048 | 16 | `{'block_m': 128, 'causal_diag_split': True, 'iglp': True, 'lds_num_buffers': 2, 'persist_decode': 'hq_minor_swz', 'v_reg_prefetch': True, 'waves_per_eu': 2}` |
+| 1 | 4096 | 8 | `{'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 12, 'pv_loop_order': 'k_major', 'pv_sched_fence_mask': 2, 'v_reg_prefetch': True, 'waves_per_eu': 1}` |
+| 1 | 4096 | 16 | `{'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 12, 'pv_loop_order': 'k_major', 'pv_sched_fence_mask': 2, 'v_reg_prefetch': True, 'waves_per_eu': 3}` |
+| 1 | 8192 | 16 | `{'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 4, 'pv_loop_order': 'k_major', 'pv_sched_fence_mask': 1, 'v_reg_prefetch': True, 'waves_per_eu': 3}` |
+| 1 | 16384 | 8 | `{'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 4, 'persist_decode': 'hq_minor_swz', 'pv_sched_fence_mask': 1, 'v_reg_prefetch': True, 'waves_per_eu': 2}` |
+| 16 | 4096 | 16 | `{'causal_diag_split': True, 'lds_num_buffers': 2, 'lds_row_pad': 12, 'persist_decode': 'hkv_major', 'pv_sched_fence_mask': 2, 'v_reg_prefetch': True, 'waves_per_eu': 2}` |
 
 ### Correctness
 
