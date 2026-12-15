@@ -1,0 +1,648 @@
+[
+  {
+    "label": "tuned",
+    "params": {
+      "DepthU": 512,
+      "MatrixInstruction": [
+        16,
+        16,
+        128,
+        1,
+        1,
+        2,
+        2,
+        1,
+        1
+      ],
+      "PrefetchGlobalRead": 2,
+      "NonTemporalA": 0
+    },
+    "mxopts": [],
+    "hand_label": "initm128_tuned"
+  },
+  {
+    "label": "base",
+    "params": {},
+    "mxopts": [],
+    "hand_label": "initm128_base"
+  },
+  {
+    "label": "last-arrival-splitk",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk"
+    ],
+    "hand_label": "initm128_reduce"
+  },
+  {
+    "label": "lds-ring",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128"
+    ],
+    "hand_label": "initm128_ring3one"
+  },
+  {
+    "label": "prefetch-lookahead",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128"
+    ],
+    "hand_label": "initm128_look2"
+  },
+  {
+    "label": "parallel-reload",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload"
+    ],
+    "hand_label": "initm128_parallel"
+  },
+  {
+    "label": "prologue-trim",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128"
+    ],
+    "hand_label": "initm128_fast"
+  },
+  {
+    "label": "splitk-reducer-store",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store"
+    ],
+    "hand_label": "initm128_lean"
+  },
+  {
+    "label": "arrival-signal",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal"
+    ],
+    "hand_label": "initm128_arrival"
+  },
+  {
+    "label": "early-partial-store",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store"
+    ],
+    "hand_label": "initm128_early"
+  },
+  {
+    "label": "AIHPBLAS-5998-preshuffle",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128"
+    ],
+    "hand_label": "initm128_p"
+  },
+  {
+    "label": "specialized-prologue",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128"
+    ],
+    "hand_label": "initm128_special"
+  },
+  {
+    "label": "early-weight-loads",
+    "params": {},
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128"
+    ],
+    "hand_label": "initm128_special"
+  },
+  {
+    "label": "splitk-xcd-colocation",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128"
+    ],
+    "hand_label": "initm128_xcd"
+  },
+  {
+    "label": "k-loop-unroll",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128"
+    ],
+    "hand_label": "k_loop_unroll4"
+  },
+  {
+    "label": "direct-epilogue-entry",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry"
+    ],
+    "hand_label": "direct_epilogue_wave0"
+  },
+  {
+    "label": "per-tile-scale-distribution",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution"
+    ],
+    "hand_label": "m128b_sp"
+  },
+  {
+    "label": "partial-store-scope",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope"
+    ],
+    "hand_label": "m128b_pss"
+  },
+  {
+    "label": "kernarg-preload-loads",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128"
+    ],
+    "hand_label": "m128b_kp"
+  },
+  {
+    "label": "entry-fill",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128"
+    ],
+    "hand_label": "entry_fill_only"
+  },
+  {
+    "label": "scale-preload",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128"
+    ],
+    "hand_label": "m128b_spre"
+  },
+  {
+    "label": "staged-packed-sum",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum"
+    ],
+    "hand_label": "m128b_pk"
+  },
+  {
+    "label": "own-partial-in-registers",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers"
+    ],
+    "hand_label": "m128b_own"
+  },
+  {
+    "label": "weight-sharing-xcd-map",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map"
+    ],
+    "hand_label": "m128b_pm"
+  },
+  {
+    "label": "wide-output-store",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128"
+    ],
+    "hand_label": "m128b_wd"
+  },
+  {
+    "label": "data-flag-split-exchange",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128",
+      "data-flag-split-exchange"
+    ],
+    "hand_label": "m128c_xf"
+  },
+  {
+    "label": "five-way-split-k",
+    "params": {
+      "WorkGroupMappingXCC": 8
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128",
+      "data-flag-split-exchange",
+      "five-way-split-k"
+    ],
+    "hand_label": "m128c_x5"
+  },
+  {
+    "label": "output-store-hint",
+    "params": {
+      "WorkGroupMappingXCC": 8,
+      "NonTemporalD": 0
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128",
+      "data-flag-split-exchange",
+      "five-way-split-k"
+    ],
+    "hand_label": "m128c_po"
+  },
+  {
+    "label": "epilogue-trim",
+    "params": {
+      "WorkGroupMappingXCC": 8,
+      "NonTemporalD": 0
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128",
+      "data-flag-split-exchange",
+      "five-way-split-k",
+      "epilogue-trim.splitk128"
+    ],
+    "hand_label": "m128c_ed"
+  },
+  {
+    "label": "pipelined-polls",
+    "params": {
+      "WorkGroupMappingXCC": 8,
+      "NonTemporalD": 0
+    },
+    "mxopts": [
+      "last-arrival-splitk",
+      "lds-ring.splitk128",
+      "prefetch-lookahead.splitk128",
+      "parallel-reload",
+      "prologue-trim.splitk128",
+      "splitk-reducer-store",
+      "arrival-signal",
+      "early-partial-store",
+      "AIHPBLAS-5998-preshuffle.splitk128",
+      "specialized-prologue.splitk128",
+      "early-weight-loads.splitk128",
+      "k-loop-unroll.splitk128",
+      "direct-epilogue-entry",
+      "per-tile-scale-distribution",
+      "partial-store-scope",
+      "kernarg-preload-loads.splitk128",
+      "entry-fill.splitk128",
+      "scale-preload.splitk128",
+      "staged-packed-sum",
+      "own-partial-in-registers",
+      "weight-sharing-xcd-map",
+      "wide-output-store.splitk128",
+      "data-flag-split-exchange",
+      "five-way-split-k",
+      "epilogue-trim.splitk128",
+      "pipelined-polls"
+    ],
+    "hand_label": "m128c_pq"
+  }
+]

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "checkout",
+    "head": "e771df23ea0aa91041db91f75662e332db3ce8df",
+    "status": "?? stock/\n",
+    "diff": ""
+  },
+  {
+    "path": "checkout/stock",
+    "head": "9e4b647c6c8197473d3f0ebf4e3ffae66becb370",
+    "status": "",
+    "diff": ""
+  }
+]

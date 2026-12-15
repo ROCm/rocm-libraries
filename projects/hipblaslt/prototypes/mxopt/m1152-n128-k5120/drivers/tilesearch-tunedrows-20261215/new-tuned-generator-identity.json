@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m1152-n128-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "258404f2a7b61290c220b1bdc27431762b0e4901803d6cd1a02a2e2cc600e359",
+    "kernel": "generation/new-tuned-accepted/m1152-n128-k5120--new_tuned--plsin1.s",
+    "config_sha256": "3ac9791b1ed9bf573ba8570817a2b704c07a0e6f16353e26d25ccef0be636ccc",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 1,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 16,
+      "MacroTile1": 32,
+      "DepthU": 512,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/258404f2a7b61290c220b1bdc27431762b0e4901803d6cd1a02a2e2cc600e359.s",
+    "original_sha256": "258404f2a7b61290c220b1bdc27431762b0e4901803d6cd1a02a2e2cc600e359"
+  },
+  {
+    "case": "m1152-n128-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "ae5044588f8705c1b21ada1bee3209b6467dac21230e7a0dc5483e6cdaa8a22d",
+    "kernel": "generation/new-tuned-accepted/m1152-n128-k5120--new_tuned--plsin0.s",
+    "config_sha256": "30df6ec085d53ffdbbe903e2f07e88063f9eaaa4bdbcab303603e61a8e203508",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 16,
+      "MacroTile1": 32,
+      "DepthU": 512,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/ae5044588f8705c1b21ada1bee3209b6467dac21230e7a0dc5483e6cdaa8a22d.s",
+    "original_sha256": "ae5044588f8705c1b21ada1bee3209b6467dac21230e7a0dc5483e6cdaa8a22d"
+  }
+]
