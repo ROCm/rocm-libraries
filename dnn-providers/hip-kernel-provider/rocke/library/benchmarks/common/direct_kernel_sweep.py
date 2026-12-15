@@ -1003,8 +1003,8 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
 def _reads_krsc_dgrad_filter(identity) -> bool:
     """WIP: a forward kernel that takes a dgrad's own filter (flex ``wt``):
     only a dgrad via forward may run it."""
-    return identity.algorithm == "direct_fwd_flex_mfma" and '"wt": true' in (
-        identity.knobs or ""
+    return identity.algorithm == "direct_fwd_flex_mfma" and bool(
+        json.loads(identity.knobs).get("wt") if identity.knobs else False
     )
 
 
@@ -1044,7 +1044,7 @@ def direct_plans(
             rejected.append((identity, why))
         else:
             plans.append(plan)
-    if direction == "dgrad" and DGRAD_VIA_FWD:
+    if direction == "dgrad" and DGRAD_VIA_FWD and arch == "gfx950":
         via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
         plans += via
         rejected += via_rejected
@@ -1150,7 +1150,8 @@ def exchanged_hw_problem(problem):
 
 
 #: WIP (python only): serve a dense stride-1 dgrad with
-#: every cached forward kernel as well (ROCKE_DGRAD_VIA_FWD=0 turns it off).
+#: every cached forward kernel as well, on gfx950 only, where it is validated
+#: (ROCKE_DGRAD_VIA_FWD=0 turns it off).
 DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
 
 
@@ -1184,6 +1185,20 @@ def dgrad_via_fwd_plans(
     if tp.PAD < 0 or tp.pad_w < -1:
         return [], []
     dtype = getattr(problem, "dtype", DIRECT_DTYPE)
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    out = []
+    # WIP: forward kernels that read the dgrad's own filter need no transpose
+    # (served also when no filter transpose is cached)
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    for fp in wplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        rw = {"x": "dy", "y": "dx"}
+        steps = tuple(
+            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
     # WIP: the tiled (LDS, 16-byte) transpose where it is cached and the
     # channel counts take it, else the per-element one
     tkn = (
@@ -1204,35 +1219,22 @@ def dgrad_via_fwd_plans(
             arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
         )
         entry = cache.entry_meta(hid)
-    if entry is None:
-        return [], []
-    tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
-    grid, block = dc.direct_launch_geometry(tspec)
-    tstep = DirectStep(
-        kernel_name=entry["kernel_name"],
-        hsaco_path=cache.hsaco_path(hid),
-        signature=conv_direct_transform_signature(dtype, True),
-        grid=grid,
-        block=block,
-        buffers=("w", None, "ws_t"),
-        scalars=tuple(
-            zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
-        ),
-    )
-    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
-    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
-    out = []
-    # WIP: forward kernels that read the dgrad's own filter need no transpose
-    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
-    for fp in wplans:
-        if "ws_t" in fp.workspaces:
-            continue
-        rw = {"x": "dy", "y": "dx"}
-        steps = tuple(
-            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
-            for st in fp.steps
+    tstep = None
+    if entry is not None:
+        tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
+        grid, block = dc.direct_launch_geometry(tspec)
+        tstep = DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(hid),
+            signature=conv_direct_transform_signature(dtype, True),
+            grid=grid,
+            block=block,
+            buffers=("w", None, "ws_t"),
+            scalars=tuple(
+                zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+            ),
         )
-        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
+    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     for fp in fplans:
         if "ws_t" in fp.workspaces:
             continue
@@ -1240,6 +1242,8 @@ def dgrad_via_fwd_plans(
         if dgp is not None:
             out.append(dgp)
             continue
+        if tstep is None:
+            continue  # no filter transpose cached
         steps = (tstep,) + tuple(
             replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
             for st in fp.steps

@@ -595,7 +595,7 @@ _DIRECT_REFUSED = {
         "direct algorithm 'direct_fwd_pp_mfma' has no packaged launch",
     ),
     "direct_fwd_flex_mfma": (
-        12053,
+        1699,
         "direct algorithm 'direct_fwd_flex_mfma' has no packaged launch",
     ),
     "direct_depthwise_spatial": (12, "knobs "),
@@ -603,7 +603,7 @@ _DIRECT_REFUSED = {
 }
 #: Where bf16's refused counts differ from fp16's (None: no such identity).
 _BF16_DIRECT_REFUSED = {
-    "direct_fwd_flex_mfma": 12017,
+    "direct_fwd_flex_mfma": 1673,
     "direct_depthwise_win": 29,
 }
 
