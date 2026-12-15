@@ -3,6 +3,7 @@
 
 #include "GpuReductionRefTestFixture.hpp"
 #include "QuickCases.hpp"
+#include <limits>
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_test_sdk::utilities;
@@ -97,14 +98,56 @@ TEST(TestGpuReductionRefValidation, AcceptsValidParamsDifferentIOLayouts)
 
 // --- Validation throw paths ---
 
-TEST(TestGpuReductionRefValidation, ThrowsOnTensorRankGreaterThan5)
+TEST(TestGpuReductionRefValidation, AcceptsRankSixSevenAndNineMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8, 8, 8});
-    Tensor<float> y({2, 1, 8, 1, 8, 1});
 
-    EXPECT_THROW(GpuFpReferenceReduction::reduce<float>(x, y, ReductionMode::ADD),
-                 std::invalid_argument);
+    const unsigned int seed = getGlobalTestSeed();
+
+    // Rank 6 with non-packed / permuted strides
+    {
+        const std::vector<int64_t> xDims = {2, 3, 2, 4, 2, 3};
+        const std::vector<int64_t> yDims = {2, 1, 2, 1, 2, 1};
+        Tensor<float> x(xDims, {144, 24, 72, 1, 12, 4});
+        Tensor<float> yCpu(yDims, {4, 4, 1, 1, 2, 1});
+        Tensor<float> yGpu(yDims, {4, 4, 1, 1, 2, 1});
+        fillWithRandomValues(x, -1.0f, 1.0f, seed);
+        x.memory().hostData();
+
+        CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::ADD);
+        GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::ADD);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
+
+    // Rank 7
+    {
+        const std::vector<int64_t> xDims = {2, 2, 3, 2, 2, 3, 2};
+        const std::vector<int64_t> yDims = {1, 2, 1, 2, 2, 1, 2};
+        Tensor<float> x(xDims);
+        Tensor<float> yCpu(yDims);
+        Tensor<float> yGpu(yDims);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+        x.memory().hostData();
+
+        CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::MAX_OP);
+        GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::MAX_OP);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
+
+    // Rank 9 (exercises ext* device metadata path for numDims > 8) with non-packed strides
+    {
+        const std::vector<int64_t> xDims = {2, 2, 2, 2, 2, 2, 2, 2, 3};
+        const std::vector<int64_t> yDims = {2, 1, 2, 1, 2, 1, 2, 1, 3};
+        Tensor<float> x(xDims, {768, 384, 192, 96, 48, 24, 12, 3, 1});
+        Tensor<float> yCpu(yDims, {24, 24, 3, 12, 6, 6, 12, 3, 1});
+        Tensor<float> yGpu(yDims, {24, 24, 3, 12, 6, 6, 12, 3, 1});
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 2);
+        x.memory().hostData();
+
+        CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::AVG);
+        GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::AVG);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
 }
 
 TEST(TestGpuReductionRefValidation, ThrowsOnOutputRankMismatch)

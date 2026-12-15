@@ -9,6 +9,7 @@
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -98,7 +99,7 @@ public:
         const std::vector<int64_t> operandUids = {nodeAttributes->a_tensor_uid(),
                                                   nodeAttributes->b_tensor_uid(),
                                                   nodeAttributes->c_tensor_uid()};
-        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        if(anyNonScalarOperandIsPassByValue(tensorMap, operandUids))
         {
             return false;
         }
@@ -110,16 +111,25 @@ public:
         {
             return false;
         }
-        const std::vector<int64_t> aDims(aAttr.dims()->begin(), aAttr.dims()->end());
-        const std::vector<int64_t> bDims(bAttr.dims()->begin(), bAttr.dims()->end());
-        const std::vector<int64_t> cDims(cAttr.dims()->begin(), cAttr.dims()->end());
-        if(aDims.size() != bDims.size() || aDims.size() != cDims.size())
+        if(aAttr.dims()->size() != aAttr.strides()->size()
+           || bAttr.dims()->size() != bAttr.strides()->size()
+           || cAttr.dims()->size() != cAttr.strides()->size())
         {
             return false;
         }
-        if(aDims.size() < 2 || aDims.size() > 5)
+        const std::vector<int64_t> aDims(aAttr.dims()->begin(), aAttr.dims()->end());
+        const std::vector<int64_t> bDims(bAttr.dims()->begin(), bAttr.dims()->end());
+        const std::vector<int64_t> cDims(cAttr.dims()->begin(), cAttr.dims()->end());
+        if(aDims.size() != bDims.size() || aDims.size() != cDims.size() || aDims.size() < 2)
         {
             return false;
+        }
+        for(size_t i = 0; i < aDims.size(); ++i)
+        {
+            if(aDims[i] <= 0 || bDims[i] <= 0 || cDims[i] <= 0)
+            {
+                return false;
+            }
         }
 
         if(!hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isBroadcastCompatible(

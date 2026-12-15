@@ -192,11 +192,9 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForRankTooSmall)
     EXPECT_FALSE(isApplicableTo(dims, dims, dims));
 }
 
-TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForRankTooLarge)
+TEST(TestGpuMatmulPlanBuilder, IsApplicableAcceptsRankSix)
 {
-    const std::vector<int64_t> dims = {2, 3, 4, 8, 2, 2};
-
-    EXPECT_FALSE(isApplicableTo(dims, dims, dims));
+    EXPECT_TRUE(isApplicableTo({2, 3, 1, 4, 3, 2}, {2, 1, 5, 4, 2, 5}, {2, 3, 5, 4, 3, 5}));
 }
 
 TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForBatchIncompatible)
@@ -415,6 +413,23 @@ TEST(TestGpuMatmulPlanPureDeviceFp16, ExecutePlanUnpacked)
                                                     {1, 9, 18, 256},
                                                     {750, 150, 1, 15},
                                                     matmul::getTolerance<half>());
+}
+
+TEST(TestGpuMatmulPlanPureDeviceFp32, ExecutePlanRankSix)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> aDims = {2, 3, 1, 2, 4, 5};
+    const std::vector<int64_t> bDims = {2, 1, 3, 2, 5, 3};
+    const std::vector<int64_t> cDims = {2, 3, 3, 2, 4, 3};
+
+    runPlanExecuteVsCpuRef<float, float, float, float>(aDims,
+                                                       bDims,
+                                                       cDims,
+                                                       generateStrides(aDims),
+                                                       generateStrides(bDims),
+                                                       generateStrides(cDims),
+                                                       matmul::getTolerance<float>());
 }
 
 } // namespace

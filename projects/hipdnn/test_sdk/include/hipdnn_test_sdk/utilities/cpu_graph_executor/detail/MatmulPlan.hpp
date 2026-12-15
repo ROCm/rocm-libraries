@@ -103,7 +103,57 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* aAttr = tensorMap.at(nodeAttributes->a_tensor_uid());
+        const auto* bAttr = tensorMap.at(nodeAttributes->b_tensor_uid());
+        const auto* cAttr = tensorMap.at(nodeAttributes->c_tensor_uid());
+        if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(aAttr)
+           || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(bAttr)
+           || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(cAttr))
+        {
+            return false;
+        }
+
+        if(aAttr->dims() == nullptr || aAttr->strides() == nullptr || bAttr->dims() == nullptr
+           || bAttr->strides() == nullptr || cAttr->dims() == nullptr
+           || cAttr->strides() == nullptr)
+        {
+            return false;
+        }
+
+        if(aAttr->dims()->size() != aAttr->strides()->size()
+           || bAttr->dims()->size() != bAttr->strides()->size()
+           || cAttr->dims()->size() != cAttr->strides()->size())
+        {
+            return false;
+        }
+
+        const std::vector<int64_t> aDims(aAttr->dims()->begin(), aAttr->dims()->end());
+        const std::vector<int64_t> bDims(bAttr->dims()->begin(), bAttr->dims()->end());
+        const std::vector<int64_t> cDims(cAttr->dims()->begin(), cAttr->dims()->end());
+        if(aDims.size() != bDims.size() || aDims.size() != cDims.size() || aDims.size() < 2)
+        {
+            return false;
+        }
+
+        for(size_t i = 0; i < aDims.size(); ++i)
+        {
+            if(aDims[i] <= 0 || bDims[i] <= 0 || cDims[i] <= 0)
+            {
+                return false;
+            }
+        }
+
+        if(aDims[aDims.size() - 1] != bDims[bDims.size() - 2])
+        {
+            return false;
+        }
+
+        if(!utilities::CpuFpReferenceMatmul::isBroadcastCompatible(aDims, bDims, cDims))
+        {
+            return false;
+        }
+
+        return utilities::CpuFpReferenceMatmul::isMatrixDimensionsValid(aDims, bDims, cDims);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

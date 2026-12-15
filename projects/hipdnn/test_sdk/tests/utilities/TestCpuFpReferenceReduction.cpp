@@ -10,6 +10,7 @@
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using namespace hipdnn_test_sdk::utilities;
@@ -428,4 +429,91 @@ TYPED_TEST(CpuFpReferenceReductionTyped, AddReduceMultipleDims)
     CpuFpReferenceReduction::reduce<X, Y, C>(x, y, ReductionMode::ADD);
 
     expectTensorValues(y, {60.0f, 92.0f, 124.0f});
+}
+
+namespace
+{
+
+template <class T>
+void runNanPropagationTest()
+{
+    using hipdnn_data_sdk::types::isnan;
+
+    const std::vector<size_t> nanPositions = {0, 2, 4};
+    const std::vector<ReductionMode> modes
+        = {ReductionMode::MIN_OP, ReductionMode::MAX_OP, ReductionMode::AMAX};
+
+    for(const auto mode : modes)
+    {
+        for(const size_t nanPos : nanPositions)
+        {
+            auto x = createTensor<T>({2, 5});
+            auto y = createTensor<T>({2, 1});
+            auto* xData = x.memory().hostData();
+            for(size_t i = 0; i < 5; ++i)
+            {
+                xData[i] = safeTestTypeCast<T>(static_cast<float>(i) - 2.0f);
+                xData[5 + i] = safeTestTypeCast<T>(static_cast<float>(i) + 1.0f);
+            }
+            // Row 0 has NaN at nanPos; Row 1 has no NaN.
+            xData[nanPos] = std::numeric_limits<T>::quiet_NaN();
+
+            CpuFpReferenceReduction::reduce<T, T, T>(x, y, mode);
+
+            const auto* yData = y.memory().hostData();
+            EXPECT_TRUE(isnan(yData[0]))
+                << "Expected NaN for mode " << EnumNameReductionMode(mode) << " at pos " << nanPos;
+            EXPECT_FALSE(isnan(yData[1])) << "Unexpected NaN in clean row";
+            if(mode == ReductionMode::MIN_OP)
+            {
+                EXPECT_EQ(yData[1], safeTestTypeCast<T>(1.0f));
+            }
+            else
+            {
+                EXPECT_EQ(yData[1], safeTestTypeCast<T>(5.0f));
+            }
+        }
+    }
+}
+
+template <class T>
+void runInfPreservationTest()
+{
+    auto xMin = createTensor<T>({1, 3});
+    auto yMin = createTensor<T>({1, 1});
+    auto* xMinData = xMin.memory().hostData();
+    xMinData[0] = std::numeric_limits<T>::infinity();
+    xMinData[1] = std::numeric_limits<T>::infinity();
+    xMinData[2] = std::numeric_limits<T>::infinity();
+
+    CpuFpReferenceReduction::reduce<T, T, T>(xMin, yMin, ReductionMode::MIN_OP);
+    EXPECT_EQ(yMin.memory().hostData()[0], std::numeric_limits<T>::infinity());
+
+    auto xMax = createTensor<T>({1, 3});
+    auto yMax = createTensor<T>({1, 1});
+    auto* xMaxData = xMax.memory().hostData();
+    xMaxData[0] = -std::numeric_limits<T>::infinity();
+    xMaxData[1] = -std::numeric_limits<T>::infinity();
+    xMaxData[2] = -std::numeric_limits<T>::infinity();
+
+    CpuFpReferenceReduction::reduce<T, T, T>(xMax, yMax, ReductionMode::MAX_OP);
+    EXPECT_EQ(yMax.memory().hostData()[0], -std::numeric_limits<T>::infinity());
+}
+
+} // namespace
+
+TEST_F(TestCpuFpReferenceReduction, PropagatesNanInMinMaxAmax)
+{
+    runNanPropagationTest<float>();
+    runNanPropagationTest<double>();
+    runNanPropagationTest<half>();
+    runNanPropagationTest<bfloat16>();
+}
+
+TEST_F(TestCpuFpReferenceReduction, PreservesInfInMinMax)
+{
+    runInfPreservationTest<float>();
+    runInfPreservationTest<double>();
+    runInfPreservationTest<half>();
+    runInfPreservationTest<bfloat16>();
 }

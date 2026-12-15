@@ -13,6 +13,7 @@
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/ReductionRules.hpp>
 
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -115,8 +116,51 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return !anyOperandIsRuntimePassByValue(
-            tensorMap, {nodeAttributes->in_tensor_uid(), nodeAttributes->out_tensor_uid()});
+        if(anyNonScalarOperandIsPassByValue(
+               tensorMap, {nodeAttributes->in_tensor_uid(), nodeAttributes->out_tensor_uid()}))
+        {
+            return false;
+        }
+
+        const auto* xAttr = tensorMap.at(nodeAttributes->in_tensor_uid());
+        const auto* yAttr = tensorMap.at(nodeAttributes->out_tensor_uid());
+        if(xAttr->dims() == nullptr || xAttr->strides() == nullptr || yAttr->dims() == nullptr
+           || yAttr->strides() == nullptr)
+        {
+            return false;
+        }
+
+        if(xAttr->dims()->size() != xAttr->strides()->size()
+           || yAttr->dims()->size() != yAttr->strides()->size())
+        {
+            return false;
+        }
+
+        if(xAttr->dims()->empty() || xAttr->dims()->size() != yAttr->dims()->size())
+        {
+            return false;
+        }
+
+        bool hasReducedDim = false;
+        for(flatbuffers::uoffset_t i = 0; i < xAttr->dims()->size(); ++i)
+        {
+            const int64_t xDim = xAttr->dims()->Get(i);
+            const int64_t yDim = yAttr->dims()->Get(i);
+            if(xDim <= 0 || yDim <= 0)
+            {
+                return false;
+            }
+            if(yDim != xDim && yDim != 1)
+            {
+                return false;
+            }
+            if(yDim == 1 && xDim > 1)
+            {
+                hasReducedDim = true;
+            }
+        }
+
+        return hasReducedDim;
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
