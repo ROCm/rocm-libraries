@@ -449,10 +449,13 @@ builder raises `NotImplementedError`. Of the arch specs, only
 `Gfx942AttentionDenseSpec.supported_persist_decodes()` lists `xcd_local`, so
 gfx950 rejects it.
 
-**C++ engine scope.** The `attention_dense` family has no C++ kernel builder,
-gfx942 spec or dispatch selector on any architecture. This is the recorded
-exemption in `platform/dsl_docs/development/known_gaps.md` §8, which also names
-what closes it. Neither optimization adds a C++ kernel body:
+**C++ engine scope.** The `attention_dense` family has no gfx942 C++ spec
+subclass or builder; gfx950 has both
+(`platform/cpp/instances/gfx950/attention_dense_spec.cpp` and
+`library/cpp/instances/gfx950/attention_dense*.cpp`), while neither architecture
+has a C++ dense dispatch selector. This is the recorded exemption in
+`platform/dsl_docs/development/known_gaps.md` §7, which also names what closes
+it. Neither optimization adds a C++ kernel body:
 
 - The C++ lowerer is family-agnostic. `tests/test_attention_ir_cpp_parity.py`
   lowers every `_kdb`, `_vpf`, `_xcdlocal` and `_qkla` gfx942 golden case through
