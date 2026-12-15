@@ -56,7 +56,8 @@ bool deviceVisible()
 // The SDPA forward graph whose outputs are the backward node's O and stats: one forward
 // node over the backward node's Q, K, V and forward attributes (scale, band and causal
 // flags, additive mask, ALiBi, padding with its sequence lengths, the explicit dropout
-// mask and scale, the attention sink), and every tensor it reads, ragged offsets included.
+// mask and scale, the dropout probability with its seed and offset, the attention sink), and
+// every tensor it reads, ragged offsets included.
 // The sink joins the forward's softmax, so O and stats are sink-inclusive, which is what the
 // backward's LSE must be (SEM-022). Rank-3 stats are
 // declared [B, H, Sq, 1] over the same memory, the shape both forward references take.
@@ -65,6 +66,14 @@ struct ForwardGraph
     std::vector<uint8_t> buffer;
     std::vector<int64_t> uids; // every tensor of the graph that has a buffer
 };
+
+// Whether the forward draws its own dropout: a nonzero probability that no explicit mask
+// replaces.
+bool forwardDraws(const fb::SdpaBackwardAttributes& b)
+{
+    return !b.dropout_mask_tensor_uid().has_value() && b.dropout_probability().has_value()
+           && b.dropout_probability().value() != 0.f;
+}
 
 ForwardGraph buildForwardGraph(const fb::Graph& graph,
                                const fb::SdpaBackwardAttributes& b,
@@ -118,8 +127,14 @@ ForwardGraph buildForwardGraph(const fb::Graph& graph,
     a.left_bound = b.left_bound();
     a.right_bound = b.right_bound();
     a.diagonal_alignment = b.diagonal_alignment();
-    // dropout_probability stays unset: an explicit mask carries the dropout, and the
-    // caller refuses a nonzero probability without one (Philox).
+    // An explicit mask carries its own dropout, and a zero probability is none: the
+    // probability, seed and offset stay unset.
+    if(forwardDraws(b))
+    {
+        a.dropout_probability = b.dropout_probability();
+        a.seed_tensor_uid = b.seed_tensor_uid();
+        a.offset_tensor_uid = b.offset_tensor_uid();
+    }
 
     auto node = std::make_unique<fb::NodeT>();
     node->name = "sdpa_forward";
@@ -175,20 +190,18 @@ std::optional<std::string>
         return "only one of O and stats is a graph input";
     }
 
-    // Philox dropout draws its mask from an engine's random stream, which no reference
-    // reproduces, and a backward graph has no RNG dump. A zero probability is no
-    // dropout, as the plans read it: a seed or offset it names is not read. An explicit
-    // mask carries its own dropout.
-    const bool zeroProbability = attributes.dropout_probability().has_value()
-                                 && attributes.dropout_probability().value() == 0.f;
-    const bool philox = (!attributes.dropout_mask_tensor_uid().has_value()
-                         && attributes.dropout_probability().has_value() && !zeroProbability)
-                        || (!zeroProbability
-                            && (attributes.seed_tensor_uid().has_value()
-                                || attributes.offset_tensor_uid().has_value()));
-    if(philox)
+    // A zero probability is no dropout, as the plans read it: a seed or offset it names is
+    // not read. A seed or offset without a probability has no dropout to derive, and a
+    // probability the forward must draw needs a seed.
+    const bool seeded
+        = attributes.seed_tensor_uid().has_value() || attributes.offset_tensor_uid().has_value();
+    if(seeded && !attributes.dropout_probability().has_value())
     {
-        return "Philox dropout: no reference reproduces an engine's random stream";
+        return "a dropout seed or offset without a dropout probability";
+    }
+    if(forwardDraws(attributes) && !seeded)
+    {
+        return "dropout with a probability but no seed, offset or mask";
     }
 
     // Every tensor the forward reads must be a graph input: its values are only known
@@ -208,6 +221,11 @@ std::optional<std::string>
     addOptional("the dropout mask", attributes.dropout_mask_tensor_uid());
     addOptional("the dropout scale", attributes.dropout_scale_tensor_uid());
     addOptional("the sink", attributes.sink_token_tensor_uid());
+    if(forwardDraws(attributes))
+    {
+        addOptional("the dropout seed", attributes.seed_tensor_uid());
+        addOptional("the dropout offset", attributes.offset_tensor_uid());
+    }
     std::vector<std::pair<std::string, int64_t>> outputs
         = {{"O", attributes.o_tensor_uid()}, {"stats", attributes.stats_tensor_uid()}};
 

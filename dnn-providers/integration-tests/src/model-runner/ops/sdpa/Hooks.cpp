@@ -172,13 +172,13 @@ public:
         out.bindings["diagonal_alignment"] = alignment;
 
         const std::string dropout = valueOf(model, c, "dropout");
+        const bool seeded = dropout == "random" || dropout == "philox4x32_10";
         out.bindings["dropout_probability"]
-            = dropout == "random"
-                  ? (valueOf(model, c, "dropout_probability") == "zero" ? "0.0" : "0.1")
-                  : "null";
+            = seeded ? (valueOf(model, c, "dropout_probability") == "zero" ? "0.0" : "0.1")
+                     : "null";
         out.bindings["dropout_scale"] = "1.0";
         out.bindings["dropout_scale_inv"] = "1.0";
-        if(dropout == "random")
+        if(seeded)
         {
             out.inputs[uid("DropoutSeed")] = valuesRecipe(std::vector<std::int64_t>{1234}, true);
             out.inputs[uid("DropoutOffset")] = valuesRecipe(std::vector<std::int64_t>{0}, true);

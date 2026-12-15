@@ -261,6 +261,43 @@ std::set<int64_t> deviceFilledUids(const hipdnn_flatbuffers_sdk::data_objects::G
     return uids;
 }
 
+// The bytes of the FLOAT keep mask [B, H_q, S_q, S_kv] that the references draw for each SDPA
+// node with a nonzero dropout probability and a seed but no explicit mask; the largest of them.
+std::uint64_t seededDropoutMaskBytes(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
+                                     const TensorAttributeMap& tensors)
+{
+    const auto maskBytes = [&tensors](const auto& attrs) -> std::uint64_t {
+        if(attrs.dropout_mask_tensor_uid().has_value() || !attrs.seed_tensor_uid().has_value()
+           || attrs.dropout_probability().value_or(0.f) == 0.f)
+        {
+            return 0;
+        }
+        const auto* q = tensors.at(attrs.q_tensor_uid());
+        const auto* k = tensors.at(attrs.k_tensor_uid());
+        std::uint64_t elements = 1;
+        for(const std::int64_t extent :
+            {q->dims()->Get(0), q->dims()->Get(1), q->dims()->Get(2), k->dims()->Get(2)})
+        {
+            elements *= static_cast<std::uint64_t>(extent);
+        }
+        return elements * sizeof(float);
+    };
+    std::uint64_t largest = 0;
+    for(flatbuffers::uoffset_t i = 0; i < graph.nodes()->size(); ++i)
+    {
+        const auto* node = graph.nodes()->Get(i);
+        if(const auto* backward = node->attributes_as_SdpaBackwardAttributes())
+        {
+            largest = std::max(largest, maskBytes(*backward));
+        }
+        else if(const auto* forward = node->attributes_as_SdpaAttributes())
+        {
+            largest = std::max(largest, maskBytes(*forward));
+        }
+    }
+    return largest;
+}
+
 // An empty string when the case fits the free memory and, when the GPU reference runs, its
 // launch limit.
 std::string capacityProblemOf(
@@ -311,7 +348,13 @@ std::string capacityProblemOf(
     }
     const std::uint64_t maxLaunchThreads
         = hipdnn_gpu_ref::detail::maxThreadsPerLaunch(UINT32_MAX, 256);
-    return capacityProblem(footprint(bytes, oracleOnDevice),
+    // The mask is drawn on the device by the GPU reference (as engine or oracle) and by the fill's
+    // forward when the fill runs on the device; on the host by the CPU oracle and by the fill's
+    // forward when it does not.
+    const std::uint64_t mask = seededDropoutMaskBytes(graph, tensors);
+    const std::uint64_t deviceMask = gpuRefRuns || deviceFill ? mask : 0;
+    const std::uint64_t hostMask = !oracleOnDevice || !deviceFill ? mask : 0;
+    return capacityProblem(footprint(bytes, oracleOnDevice, hostMask, deviceMask),
                            availableHostBytes(),
                            availableDeviceBytes(),
                            maxLaunchThreads,

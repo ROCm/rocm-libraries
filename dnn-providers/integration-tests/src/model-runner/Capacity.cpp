@@ -70,7 +70,10 @@ void addProblem(std::string& message, const std::string& part)
 
 } // namespace
 
-Footprint footprint(const std::vector<TensorBytes>& tensors, bool oracleOnDevice)
+Footprint footprint(const std::vector<TensorBytes>& tensors,
+                    bool oracleOnDevice,
+                    std::uint64_t hostMaskBytes,
+                    std::uint64_t deviceMaskBytes)
 {
     std::uint64_t inputBytes = 0;
     std::uint64_t engineOutputBytes = 0;
@@ -106,9 +109,10 @@ Footprint footprint(const std::vector<TensorBytes>& tensors, bool oracleOnDevice
     }
 
     Footprint result;
-    result.hostBytes = inputBytes + engineOutputBytes + oracleOutputBytes;
-    const std::uint64_t executionBytes
-        = inputBytes + engineOutputBytes + (oracleOnDevice ? oracleOutputBytes : 0);
+    result.hostBytes = inputBytes + engineOutputBytes + oracleOutputBytes + hostMaskBytes;
+    const std::uint64_t executionBytes = inputBytes + engineOutputBytes
+                                         + (oracleOnDevice ? oracleOutputBytes : 0)
+                                         + deviceMaskBytes;
     result.deviceBytes = std::max(fillPeak, executionBytes);
     return result;
 }

@@ -265,7 +265,10 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   the free device memory (`hipMemGetInfo`) and the free host memory. The host side counts every
   input, the engine outputs and the oracle outputs. The device side counts the inputs, the engine
   outputs, the oracle outputs when `--oracle gpu` is used, and the float scratch of the largest
-  device fill at its point in the fill order. Free host memory is the smaller of `MemAvailable`
+  device fill at its point in the fill order. A seeded dropout case adds the temporary keep mask
+  (4 bytes times B times H_q times S_q times S_kv): on the device when the GPU reference runs or the
+  fill runs on the device, and on the host when the oracle is the CPU one or the fill runs on the
+  host. Free host memory is the smaller of `MemAvailable`
   and the room left under the `memory.max` of the process's control group or any parent group
   (a `memory.max` of `max` is no limit). When the GPU reference runs, an output with more than
   4294967040 elements is also refused, because the reference runs one thread per output element
@@ -305,7 +308,7 @@ or empty, the runner writes no file for this purpose. There is no command-line o
 
 - `<case key>` is the 16-hex key of the case. `<id>` is the tensor id of the model
   (`Q`, `K`, `V`, `dO`, `O`, `Stats`, `Bias`, `SeqLenQ`, `SeqLenKv`, `DropoutMask`, `DropoutScale`,
-  `DropoutScaleInv`, `Scale`, `Sink`, `dQ`, `dK`, `dV`, `dBias`, `dSink` for `sdpa_bwd`), not the name in the graph.
+  `DropoutScaleInv`, `DropoutSeed`, `DropoutOffset`, `Scale`, `Sink`, `dQ`, `dK`, `dV`, `dBias`, `dSink` for `sdpa_bwd`), not the name in the graph.
   `<engine>` is the engine name with every `:` replaced by `_`.
 - A `.bin` file has no header. It holds the tensor in logical dense row-major order (the last
   dimension varies fastest), little-endian, in the tensor's own data type, whatever the strides of
@@ -765,7 +768,7 @@ channels-last fp16 and bf16 graphs.
 The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
 the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
 the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
-the deterministic-algorithm flag, padding with per-batch sequence lengths, packed batches, dropout with a caller mask, the
+the deterministic-algorithm flag, padding with per-batch sequence lengths, packed batches, dropout (a caller mask, or seeded dropout), the
 attention sink with its data type and optional gradient, the value range of V, and the value
 range of the filled inputs (`fill_range`).
 The model holds only graphs that both references support.
@@ -788,6 +791,21 @@ O and Stats are not filled. The input fill runs the SDPA forward of the filled Q
 through a reference executor and writes its O and Stats. The pack uses the hooks of the SDPA
 forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
 default in the hooks.
+
+`dropout` is `absent` (the base), `caller_mask` or `philox4x32_10`. The value `philox4x32_10`
+names the algorithm of the seeded dropout. It sets a dropout probability of 0.1, a seed of 1234
+and an offset of 0 (`DropoutSeed` and `DropoutOffset`, INT64 `[1,1,1,1]`), and no dump. The input
+fill gives the forward the same probability, seed and offset, so O and Stats come from the forward
+with the dropout applied. The references draw the same keep mask from the seed and the offset and
+judge dQ, dK and dV against it. A packed (`ragged`) case may use the value: the references draw
+the mask at the padded extents.
+
+Limits of seeded dropout. (1) A backward engine writes no dump of its mask, so the runner checks
+the mask only through the engine's gradients; a wrong mask in a few elements can hide inside the
+allowed error. (2) `ASM_SDPA_ENGINE` declines the value. (3) A dump is compared only for an engine
+that writes one, and no backward engine does (the exclusion `rng_dump_tensor_uid`). (4) Both
+references draw the mask in one way, so their agreement shows that the two codes agree, not that
+the way is right; known-answer tests and the FlyDSL engines are the independent evidence.
 
 `batch_packing` is `padded` (the base) or `ragged`. A ragged case stores the sequences of Q, K, V,
 O, dO, dQ, dK, dV and Stats back to back, and each of those nine tensors has its own INT32 table

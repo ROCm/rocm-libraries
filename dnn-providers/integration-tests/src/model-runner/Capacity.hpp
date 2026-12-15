@@ -34,9 +34,14 @@ struct Footprint
 // Host: every input, the engine outputs and the oracle outputs. Device: every input, the engine
 // outputs and, when the oracle runs on the device, the oracle outputs; during the fill, the
 // device-filled inputs in ascending uid order, each with the float scratch (4 bytes per
-// element) of a half or bfloat16 tensor that lives until the next fill starts. Engine workspace
-// is not counted.
-Footprint footprint(const std::vector<TensorBytes>& tensors, bool oracleOnDevice);
+// element) of a half or bfloat16 tensor that lives until the next fill starts. `hostMaskBytes` and
+// `deviceMaskBytes` are the temporary keep mask that a reference draws for a seeded dropout case on
+// that side (0 for a side that draws none); each is held on top of the buffers above. Engine
+// workspace is not counted.
+Footprint footprint(const std::vector<TensorBytes>& tensors,
+                    bool oracleOnDevice,
+                    std::uint64_t hostMaskBytes = 0,
+                    std::uint64_t deviceMaskBytes = 0);
 
 // An empty string when the case fits. Otherwise one message naming each side that is short, with
 // the bytes needed and the bytes available, and the output (by uid) that is above the launch

@@ -85,6 +85,28 @@ TEST(TestModelRunnerCapacity, HostOracleOutputsAreNotChargedToTheDevice)
     EXPECT_EQ(cpuOracle.deviceBytes, 8000000U);
 }
 
+TEST(TestModelRunnerCapacity, TheSeededDropoutMaskIsHeldOnTheSidesThatDrawIt)
+{
+    const std::vector<mr::TensorBytes> tensors{input(1, 1000000, 4, false), output(2, 1000000, 4)};
+    const std::uint64_t mask = 4ULL * 2 * 3 * 100 * 200;
+
+    const mr::Footprint none = mr::footprint(tensors, true);
+    EXPECT_EQ(none.hostBytes, 12000000U);
+    EXPECT_EQ(none.deviceBytes, 12000000U);
+
+    const mr::Footprint deviceOnly = mr::footprint(tensors, true, 0, mask);
+    EXPECT_EQ(deviceOnly.hostBytes, 12000000U);
+    EXPECT_EQ(deviceOnly.deviceBytes, 12000000U + mask);
+
+    const mr::Footprint hostOnly = mr::footprint(tensors, false, mask, 0);
+    EXPECT_EQ(hostOnly.hostBytes, 12000000U + mask);
+    EXPECT_EQ(hostOnly.deviceBytes, 8000000U);
+
+    const mr::Footprint both = mr::footprint(tensors, false, mask, mask);
+    EXPECT_EQ(both.hostBytes, 12000000U + mask);
+    EXPECT_EQ(both.deviceBytes, 8000000U + mask);
+}
+
 TEST(TestModelRunnerCapacity, CapacityProblemNamesRequiredAndAvailable)
 {
     const mr::Footprint needed{1000, 2000};

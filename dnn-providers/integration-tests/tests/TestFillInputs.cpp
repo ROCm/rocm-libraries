@@ -40,6 +40,7 @@
 #include <hipdnn-gpu-ref/detail/GpuRefLaunchPieces.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -1038,7 +1039,7 @@ void expectOAndStatsAreForwardOfQkv(InputTensorMap& inputs,
 }
 
 // Runs the CPU forward reference directly on the filled float Q, K and V under the
-// node's attributes (scale, band, ALiBi, sequence lengths, explicit dropout) and
+// node's attributes (scale, band, ALiBi, sequence lengths, explicit or seeded dropout) and
 // expects the derived O and stats to match it.
 void expectMatchesDirectForward(const GraphResult& gr, InputTensorMap& inputs, float tolerance)
 {
@@ -1080,6 +1081,19 @@ void expectMatchesDirectForward(const GraphResult& gr, InputTensorMap& inputs, f
     {
         dropMask.emplace(view(14));
         opts.setDropout(&*dropMask, scalarValue(inputs, 15));
+    }
+    std::optional<hipdnn_data_sdk::utilities::Tensor<float>> drawnMask;
+    if(!dropMask.has_value() && a.dropout_probability().value_or(0.f) != 0.f)
+    {
+        const float p = *a.dropout_probability();
+        drawnMask.emplace(std::vector<int64_t>{1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+        hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+            drawnMask->memory().hostData(),
+            static_cast<uint64_t>(*static_cast<const int64_t*>(inputs.at(18)->rawHostData())),
+            static_cast<uint64_t>(*static_cast<const int64_t*>(inputs.at(19)->rawHostData())),
+            p,
+            {1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+        opts.setDropout(&*drawnMask, 1.0f / (1.0f - p));
     }
     hipdnn_test_sdk::utilities::CpuFpReferenceSdpa::forward<float, float, float, float>(
         q, k, v, oView, opts);
@@ -1350,6 +1364,50 @@ TEST(TestFillInputs, SdpaBwdDerivationAddsTheAttnMask)
                                           /*causal=*/false,
                                           /*oTolerance=*/1e-5f,
                                           static_cast<const float*>(inputs.at(11)->rawHostData()));
+}
+
+// O and stats of a seeded graph are the forward with the same seed, offset and probability.
+TEST(TestFillInputs, SdpaBwdDerivationDrawsTheSeededDropout)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.5f;
+    opts.seed = true;
+    opts.offset = true;
+    const auto gr = buildSdpaBwdGraph(opts);
+    InputFillRecipes recipes;
+    recipes.set(18, FillRecipe::values(std::vector<int64_t>{1234}, /*repeat=*/true));
+    recipes.set(19, FillRecipe::values(std::vector<int64_t>{0}, /*repeat=*/true));
+    auto inputs = fillSdpaBwdWithFixedOAndStats(gr, recipes);
+
+    expectMatchesDirectForward(gr, inputs, 1e-6f);
+
+    std::vector<float> keep(static_cast<size_t>(kSdpaHeads * kSdpaSeqQ * kSdpaSeqKv));
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        keep.data(), 1234, 0, 0.5f, {1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+    EXPECT_NE(std::count(keep.begin(), keep.end(), 0.f), 0);
+    EXPECT_NE(std::count(keep.begin(), keep.end(), 1.f), 0);
+}
+
+// Another seed or offset draws another mask, so O changes.
+TEST(TestFillInputs, SdpaBwdDerivationOfSeededDropoutFollowsTheSeed)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.5f;
+    opts.seed = true;
+    opts.offset = true;
+    const auto gr = buildSdpaBwdGraph(opts);
+    const auto oWith = [&gr](int64_t seed, int64_t offset) {
+        InputFillRecipes recipes;
+        recipes.set(18, FillRecipe::values(std::vector<int64_t>{seed}, /*repeat=*/true));
+        recipes.set(19, FillRecipe::values(std::vector<int64_t>{offset}, /*repeat=*/true));
+        auto inputs = fillSdpaBwdWithFixedOAndStats(gr, recipes);
+        const auto* o = static_cast<const float*>(inputs.at(4)->rawHostData());
+        return std::vector<float>(o, o + inputs.at(4)->elementSpace());
+    };
+
+    EXPECT_EQ(oWith(1234, 0), oWith(1234, 0));
+    EXPECT_NE(oWith(1234, 0), oWith(99, 0));
+    EXPECT_NE(oWith(1234, 0), oWith(1234, 7));
 }
 
 TEST(TestFillInputs, SdpaBwdWithDropoutIsRefused)

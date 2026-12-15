@@ -13,11 +13,11 @@ rules:
   - id: ENV-ASMB-FEATURES
     reason: >-
       checkCommonUnsupportedFeatures and checkBwdUnsupportedFeatures decline a bias, ALiBi, dropout
-      tensors and per-sequence lengths
+      tensors, dropout probability with a seed and an offset, and per-sequence lengths
     forbid:
       - {bias: present}
       - {alibi: present}
-      - {dropout: caller_mask}
+      - {dropout: [caller_mask, philox4x32_10]}
       - {sequence_lengths: variable}
   - id: ENV-ASMB-DETERMINISTIC
     reason: "checkBwdUnsupportedFeatures declines is_deterministic_algorithm: the default a32 kernels accumulate dQ with atomic adds"
