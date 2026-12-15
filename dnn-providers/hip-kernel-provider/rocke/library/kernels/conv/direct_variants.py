@@ -53,6 +53,8 @@ __all__ = [
     "DIRECT_MFMA_DGRAD",
     "DIRECT_MFMA_HELPERS",
     "DIRECT_SPLIT_REDUCE",
+    "DIRECT_NCHW_WINO23",
+    "DIRECT_NCHW_WINO23_FILTER",
     "DIRECT_WGRAD_REDUCE",
     "DIRECT_WGRAD_TWO_STAGE",
     "PER_AXIS_PAD_VARIANTS",
@@ -198,6 +200,11 @@ DIRECT_HALO_VARIANTS = ("direct_nongrouped", DIRECT_GROUPED_HALO)
 # sums into the output. Shape-independent (one binary per split_c and dtype),
 # cached under its own direction and found by exact identity.
 DIRECT_SPLIT_REDUCE = "direct_split_reduce"
+# Native-NCHW fused Winograd F(2x2, 3x3) forward (fp16, default-off family;
+# conv_direct_nchw_wino23) and its shape-independent filter transform, found
+# by exact identity like the split-C reduction.
+DIRECT_NCHW_WINO23 = "direct_nchw_wino23"
+DIRECT_NCHW_WINO23_FILTER = "direct_nchw_wino23_filter"
 # Wave64 MFMA (gfx950) flattened-pixel implicit-GEMM forward for dense layers
 # of any filter / stride / dilation / padding (conv_direct_fwd_flex_mfma);
 # split_c > 1 writes the direct_split_reduce workspace.
@@ -624,6 +631,14 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return DwWgradFoldSpec(name="rocke_direct_wgrad_fold", **knobs)
     if variant == DIRECT_SPLIT_REDUCE:
         return dn.DirectSplitReduceSpec(dtype=problem.dtype, **knobs)
+    if variant == DIRECT_NCHW_WINO23:
+        from kernels.common.conv_direct_nchw_wino23 import NchwWino23Spec
+
+        return NchwWino23Spec(problem=problem, **knobs)
+    if variant == DIRECT_NCHW_WINO23_FILTER:
+        from kernels.common.conv_direct_nchw_wino23 import NchwWino23FilterSpec
+
+        return NchwWino23FilterSpec(dtype=problem.dtype, **knobs)
     if variant == DIRECT_FWD_FLEX_MFMA:
         from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
 
@@ -1017,6 +1032,12 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
         if variant == DIRECT_SPLIT_REDUCE:
             spec.validate()
             return True, "ok"
+        if variant in (DIRECT_NCHW_WINO23, DIRECT_NCHW_WINO23_FILTER):
+            from kernels.common.conv_direct_nchw_wino23 import (
+                is_valid_nchw_wino23_spec,
+            )
+
+            return is_valid_nchw_wino23_spec(spec, arch=arch)
         if variant == DIRECT_FWD_FLEX_MFMA:
             from kernels.common.conv_direct_fwd_flex_mfma import fwd_flex_mfma_reason
 
@@ -1085,6 +1106,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_dgrad_smallc_wmma as dsw
     from kernels.common import conv_direct_dgrad_pp_mfma as dpp
     from kernels.common import conv_direct_dgrad_wmma as dwm
+    from kernels.common import conv_direct_nchw_wino23 as wino23
     from kernels.common import conv_direct_dw_fwd_wmma as dfw
     from kernels.common import conv_direct_fwd_flex_mfma as ffx
     from kernels.common import conv_direct_fwd_gstream_wmma as fgs
@@ -1166,6 +1188,8 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DGRAD_TRANSPOSE_RTC: dc.build_direct_transpose_weights_dgrad,
         DIRECT_DGRAD_REORGANIZE_RTC: dc.build_direct_reorganize_weights,
         DIRECT_SPLIT_REDUCE: dn.build_direct_conv_split_reduce,
+        DIRECT_NCHW_WINO23: wino23.build_nchw_wino23,
+        DIRECT_NCHW_WINO23_FILTER: wino23.build_nchw_wino23_filter,
         DIRECT_FWD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
     }
     return builders[variant](spec, arch=arch)

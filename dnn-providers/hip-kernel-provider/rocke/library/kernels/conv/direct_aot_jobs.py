@@ -51,6 +51,8 @@ from kernels.conv.direct_variants import (
     DIRECT_NCHW_PATCH_FWD,
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
+    DIRECT_NCHW_WINO23,
+    DIRECT_NCHW_WINO23_FILTER,
     variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     direct_spec_takes_target_wave,
@@ -2543,6 +2545,12 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # Dilated 3x3 / 1 x 3 (halo <= 8): their own knobs only.
         + _nchw_dilated_caps(DIRECT_NCHW_FWD),
     ),
+    # Native-NCHW fused Winograd F(2x2, 3x3) forward (fp16, groups == 1, C/K
+    # runtime): 3x3 stride 1, padding 1 and 0; plus its filter transform.
+    DIRECT_NCHW_WINO23: (
+        "fwd",
+        tuple(DirectCaps(KH=3, PAD=pd, stride=1, cpg=0, kpg=0) for pd in (1, 0, 2)),
+    ),
     # Native-NCHW dgrad (groups == 1, C/K runtime): dY NKHW straight in, dX
     # NCHW straight out, no host transpose. Dilation 1, stride 1 or 2
     # (DirectNchwDgradSpec.validate); like dgrad kernels in general it
@@ -3828,6 +3836,10 @@ def _knob_grid(
         # another arch, even where a binary would validate there (the c_mask
         # 32x32x8 rows, the depthwise VALU kernels, the patch family).
         return
+    elif variant == DIRECT_NCHW_WINO23:
+        from kernels.common.conv_direct_nchw_wino23 import nchw_wino23_knobs
+
+        yield from nchw_wino23_knobs(caps.PAD if caps is not None else 1)
     elif variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
@@ -4264,6 +4276,36 @@ def _split_reduce_job(
     )
 
 
+def _wino23_filter_knobs(flip: bool) -> dict:
+    return {"wino": 23, "flip": True} if flip else {"wino": 23}
+
+
+def wino23_filter_identity(
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, flip: bool = False
+) -> KernelIdentity:
+    """The cached filter transform of the fused NCHW F(2,3) forward
+    (``flip``: the stride-1 dgrad's rotated, K/C-swapped filter)."""
+    return _identity(
+        arch,
+        wave_size,
+        DIRECT_NCHW_WINO23_FILTER,
+        _FWD_HELPER,
+        _NO_CAPS,
+        _wino23_filter_knobs(flip),
+        dtype,
+    )
+
+
+def _wino23_filter_job(
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, flip: bool = False
+) -> BuildJob:
+    return _job(
+        wino23_filter_identity(arch, wave_size, dtype, flip),
+        _NO_CAPS,
+        _wino23_filter_knobs(flip),
+    )
+
+
 def _caps_of(identity: KernelIdentity) -> DirectCaps:
     return DirectCaps(
         KH=identity.filter_h,
@@ -4365,6 +4407,21 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant == DIRECT_NCHW_WINO23:
+        # Runtime C / K and extents; a resident-U binary serves C <= 32 * resident.
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=32 * (knobs or {}).get("resident", 0) or 256,
+            kpg=128,
+            KH=3,
+            KW=3,
+            PAD=caps.PAD,
+            stride=1,
+            dtype=dtype,
+        )
     if variant in _NCHW_PATCH_VARIANTS:
         # One image row for the 1-D filters (the dgrad's row phases need it),
         # 4 x 8 strides otherwise; C the baked one (wgrad) or 64, K 64.
@@ -4707,6 +4764,8 @@ def _caps_jobs(
         DIRECT_NCHW_DGRAD,
         DIRECT_NCHW_DGRAD_FPROP,
         DIRECT_NCHW_WGRAD,
+        # The resident-U wino23 binaries cap C at 32 * resident.
+        DIRECT_NCHW_WINO23,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
@@ -4784,6 +4843,8 @@ def _caps_jobs(
             and knobs.get("split_c", 1) > 1
         ):
             cell.append(_split_reduce_job(arch, wave_size, knobs["split_c"], dtype))
+        if variant == DIRECT_NCHW_WINO23 and not knobs.get("ft"):
+            cell.append(_wino23_filter_job(arch, wave_size, dtype, knobs.get("flip")))
         if variant in _MFMA_DGRAD:
             for helper, helper_knobs, _, _ in direct_dgrad_weight_transforms(
                 knobs, variant
@@ -4869,7 +4930,7 @@ def direct_kernel_for_job(job: BuildJob, arch: str, dtype: str):
         raise ValueError(f"direct conv builds {DIRECT_DTYPES}, not {dtype!r}")
     caps = DirectCaps(**job.caps)
     variant = job.identity.algorithm
-    if variant == _SPLIT_REDUCE:
+    if variant in (_SPLIT_REDUCE, DIRECT_NCHW_WINO23_FILTER):
         spec = make_spec(variant, _DtypeOnly(dtype), job.spec_kwargs)
         return _build_kernel(variant, spec, arch), {}
     probe = probe_problem(caps, dtype, variant, job.spec_kwargs)
@@ -4904,6 +4965,18 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
         )
     caps = _caps_of(identity)
     knobs = json.loads(identity.knobs) if identity.knobs else {}
+    if identity.direction == _FWD_HELPER and (
+        identity.algorithm == DIRECT_NCHW_WINO23_FILTER
+    ):
+        flip = bool(knobs.get("flip"))
+        rebuilt = wino23_filter_identity(
+            identity.arch, identity.wave_size, identity.dtype_a, flip
+        )
+        if replace(rebuilt, llvm_flavor=identity.llvm_flavor) != identity:
+            raise LookupError(
+                f"the direct grid cannot build this identity: {identity.label()}"
+            )
+        return _job(identity, _NO_CAPS, _wino23_filter_knobs(flip))
     if identity.direction == _FWD_HELPER:
         split_c = knobs.get("split_c")
         rebuilt = (
