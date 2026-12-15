@@ -13,6 +13,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -68,8 +69,46 @@ namespace
         };
 
         const Tensor reference = computeHostReference(inputs, 2.0f, 3.0f);
+        require(reference.layout() == hostOutputLayout(2, 2),
+                "Host reference must return column-major output.");
         require(convertHostReference<float>(reference) == std::vector<float>({41, 89, 47, 103}),
                 "Unscaled rocroller-gemm host reference mismatch.");
+    }
+
+    template <typename Output>
+    void testAddendPrecision()
+    {
+        auto const one   = hostOutputTensor<float>(std::array{1.0f}, 1, 1);
+        auto       check = [&](float value, float beta, float expected) {
+            auto const   c = hostOutputTensor<Output>(std::array{Output(value)}, 1, 1);
+            Tensor const result
+                = computeHostReference(one, one, c, std::nullopt, std::nullopt, 1.0f, beta);
+            Tensor const narrowed = convertHostReferenceTensor<Output>(result);
+            require(result.loadAs<float>({0, 0}, truncateAndWrap) == expected
+                        && narrowed.loadAs<float>({0, 0}, truncateAndWrap) == expected,
+                    "Host reference rounded beta or beta*C before adding the product.");
+        };
+        // The first coefficient and the second product each round in C's format.
+        check(-1.0f, 1.0f + 0x1p-12f, -0x1p-12f);
+        constexpr float step = std::is_same_v<Output, Half> ? 0x1p-10f : 0x1p-7f;
+        check(-1.0f - step, 1.5f, -0.5f - 1.5f * step);
+    }
+
+    void testIgnoredOperands()
+    {
+        auto const nan
+            = hostOutputTensor<float>(std::array{std::numeric_limits<float>::quiet_NaN()}, 1, 1);
+        auto const two = hostOutputTensor<float>(std::array{2.0f}, 1, 1);
+        auto const product
+            = computeHostReference(two, two, nan, std::nullopt, std::nullopt, 1.0f, 0.0f);
+        auto const addend
+            = computeHostReference(nan, nan, two, std::nullopt, std::nullopt, 0.0f, -3.0f);
+        auto const zero
+            = computeHostReference(nan, nan, nan, std::nullopt, std::nullopt, 0.0f, 0.0f);
+        require(product.loadAs<float>({0, 0}, truncateAndWrap) == 4
+                    && addend.loadAs<float>({0, 0}, truncateAndWrap) == -6
+                    && zero.loadAs<float>({0, 0}, truncateAndWrap) == 0,
+                "Zero coefficients must suppress NaNs in unused operands.");
     }
 
     void testZeroExtentReference()
@@ -300,6 +339,9 @@ namespace
 int main()
 {
     testUnscaledReference();
+    testAddendPrecision<Half>();
+    testAddendPrecision<BFloat16>();
+    testIgnoredOperands();
     testZeroExtentReference();
     testScaledReference();
     testGeneratedLogicalKScales();
