@@ -1801,10 +1801,21 @@ def _with_w_tail(*knobs: dict) -> Tuple[dict, ...]:
     return tuple(k for kn in knobs for k in (kn, dict(kn, w_tail=True)))
 
 
+# Small-grid grouped rows (batch 1, 4x4 .. 16x16 maps, 512 channels per group:
+# 32 workgroups on 256 CUs): the channel loop split over 4 / 8 workgroups
+# per output tile (fp32 slab workspace + direct_split_reduce, as the dense
+# split_c; degrees 4 and 8, 16- and 32-wide k tiles). Only C % 32 == 0 forms.
+_FWD_GR_SPLITC = tuple(
+    dict(g, split_c=sc)
+    for g in (_FWD_GR16, _FWD_GR32)
+    for sc in (4, 8)
+)
+
 _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
         (3, 3, 1, 1, 1): _with_w_tail(dict(_FWD_GR16, c_tail=True), _FWD_GR32)
-        + (dict(_FWD_CM_K32, grouped=True),),
+        + (dict(_FWD_CM_K32, grouped=True),)
+        + _with_w_tail(*_FWD_GR_SPLITC),
         (3, 3, 1, 1, 2): _with_w_tail(dict(_FWD_GR16_S2, c_tail=True), _FWD_GR32_S2),
     },
     DIRECT_NCHW_DGRAD: {
@@ -4307,6 +4318,9 @@ def probe_problem(
             # channels, 56 (c_tail: off every chunk / tile) or 4 (c_mask).
             groups = 4
             channels = 56 if knobs.get("c_tail") else 4 if knobs.get("c_mask") else 64
+            if knobs.get("split_c", 1) > 1:
+                # A whole chunk per split (grouped split_c: ck x split_c).
+                channels = max(channels, knobs.get("ck", 32) * knobs["split_c"])
         return DirectConvProblem(
             N=1,
             H=64,
