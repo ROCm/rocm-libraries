@@ -413,15 +413,23 @@ class Compiler(Component):
             bin_dir = Path(compiler_path).parent
             # Python SDK launchers under Scripts handle SDK discovery themselves.
             if bin_dir.name.lower() == "bin":
-                sdk_root: Path | None = bin_dir.parent
-                if sdk_root.name.lower() == "llvm" and sdk_root.parent.name.lower() == "lib":
-                    # TheRock stages LLVM below the SDK root. A standalone LLVM
-                    # tree without HIP headers should use clang's own discovery.
-                    sdk_root = sdk_root.parent.parent
-                    if not (sdk_root / "include" / "hip" / "hip_runtime.h").is_file():
-                        sdk_root = None
-                if sdk_root is not None:
-                    self.default_args.append(f"--rocm-path={sdk_root}")
+                tool_root = bin_dir.parent
+                if tool_root.name.lower() == "llvm" and tool_root.parent.name.lower() == "lib":
+                    # TheRock stages HIP headers at the SDK root and device
+                    # bitcode below LLVM. A single --rocm-path cannot name both.
+                    sdk_root = tool_root.parent.parent
+                    bitcode = tool_root / "amdgcn" / "bitcode"
+                    if (
+                        (sdk_root / "include" / "hip" / "hip_runtime.h").is_file()
+                        and (bitcode / "ocml.bc").is_file()
+                        and (bitcode / "ockl.bc").is_file()
+                    ):
+                        self.default_args.extend(
+                            [f"--hip-path={sdk_root}", f"--hip-device-lib-path={bitcode}"]
+                        )
+                    # With no complete staged layout, leave discovery to clang.
+                else:
+                    self.default_args.append(f"--rocm-path={tool_root}")
 
 
     def _targetArgs(self, target_list: List[str]) -> List[str]:

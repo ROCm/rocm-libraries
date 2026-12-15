@@ -337,16 +337,18 @@ def test_compiler_asan_and_save_temps(fixed_version):
 
 
 @pytest.mark.parametrize(
-    "relative_bin, has_hip_header, expects_rocm_path",
+    "relative_bin, has_hip_header, has_bitcode, expected_layout",
     [
-        pytest.param("bin", True, True, id="conventional-sdk"),
-        pytest.param("lib/llvm/bin", True, True, id="staged-sdk"),
-        pytest.param("lib/llvm/bin", False, False, id="llvm-only"),
-        pytest.param("Scripts", True, False, id="pip-launcher"),
+        pytest.param("bin", True, False, "conventional", id="conventional-sdk"),
+        pytest.param("lib/llvm/bin", True, True, "split", id="staged-split-sdk"),
+        pytest.param("lib/llvm/bin", True, False, None, id="headers-only"),
+        pytest.param("lib/llvm/bin", False, True, None, id="bitcode-only"),
+        pytest.param("Scripts", True, False, None, id="pip-launcher"),
     ],
 )
-def test_compiler_windows_rocm_path(
-    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, expects_rocm_path
+def test_compiler_windows_sdk_paths(
+    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, has_bitcode,
+    expected_layout,
 ):
     monkeypatch.setattr(C, "os_name", "nt")
     monkeypatch.setenv("ROCM_PATH", "C:/ambient")
@@ -355,16 +357,30 @@ def test_compiler_windows_rocm_path(
         header = root / "include/hip/hip_runtime.h"
         header.parent.mkdir(parents=True)
         header.touch()
+    bitcode = root / "lib/llvm/amdgcn/bitcode"
+    if has_bitcode:
+        bitcode.mkdir(parents=True)
+        (bitcode / "ocml.bc").touch()
+        (bitcode / "ockl.bc").touch()
 
     comp = C.Compiler(str(root / relative_bin / "clang++.exe"), build_id_kind="sha1")
     assert "-fms-extensions" in comp.default_args
     assert "-fPIC" in comp.default_args
-    roots = [
-        PureWindowsPath(arg.removeprefix("--rocm-path="))
-        for arg in comp.default_args
-        if str(arg).startswith("--rocm-path=")
+    sdk_flags = ("--rocm-path", "--hip-path", "--hip-device-lib-path")
+    paths = [
+        (flag, PureWindowsPath(value))
+        for flag, _, value in (str(arg).partition("=") for arg in comp.default_args)
+        if flag in sdk_flags
     ]
-    assert roots == ([PureWindowsPath(root)] if expects_rocm_path else [])
+    expected = []
+    if expected_layout == "conventional":
+        expected = [("--rocm-path", PureWindowsPath(root))]
+    elif expected_layout == "split":
+        expected = [
+            ("--hip-path", PureWindowsPath(root)),
+            ("--hip-device-lib-path", PureWindowsPath(bitcode)),
+        ]
+    assert paths == expected
 
 
 def test_compiler_call_builds_arch_flags(fixed_version, captured_invoke):
