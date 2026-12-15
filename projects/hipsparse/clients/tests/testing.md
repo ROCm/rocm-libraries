@@ -91,8 +91,8 @@ HIP_VISIBLE_DEVICES=0 gpu-run ./hipsparse-test --gtest_filter='*checkin*-*known_
 `standard` category (`quick` + `pre_checkin`, excluding `*known_bug*`). Internal Jenkins
 `precheckin` still uses the narrower `*checkin*` filter. The CUDA backend has its own Jenkins lane
 (`precheckin-cuda.groovy`), not part of TheRock. Until #16158 (2026-12-09) its filter was
-`*checkin*csrmv*`, which selects no tests on CUDA (see the note under
-[Pre-submit / CI Gates](#pre-submit--ci-gates)).
+`*checkin*csrmv*`, which selects no tests on CUDA (see the note under [Pre-submit / CI
+Gates](#pre-submit--ci-gates)).
 
 ---
 
@@ -198,12 +198,12 @@ executable directory, and matrices via `--matrices-dir` or `HIPSPARSE_CLIENTS_MA
 **What runs without a compute
 kernel:** descriptor and `*bad_arg*` cases.
 
-**What runs on PRs:** the CTest `standard` category (`quick` + `pre_checkin`, excluding `*known_bug*`)
-on the HIP backend, via TheRock CI (default `standard` test level); the CUDA backend has a Jenkins
-`precheckin-cuda.groovy` lane (`*checkin*`). Its earlier `*checkin*csrmv*` filter selected no tests
-in the CI records sampled in December 2026; #16158 (2026-12-09) changed it, and the build for that change ran
-33,284 tests with no failures. Which GPUs the HIP-backend run reaches is in
-[Supported Configurations](#supported-configurations).
+**What runs on PRs:** the CTest `standard` category (`quick` + `pre_checkin`, excluding
+`*known_bug*`) on the HIP backend, via TheRock CI (default `standard` test level); the CUDA backend
+has a Jenkins `precheckin-cuda.groovy` lane (`*checkin*`). Its earlier `*checkin*csrmv*` filter
+selected no tests in the CI records sampled in December 2026; #16158 (2026-12-09) changed it, and
+the build for that change ran 33,284 tests with no failures. Which GPUs the HIP-backend run reaches
+is in [Supported Configurations](#supported-configurations).
 
 **What runs nightly:** the `comprehensive`
 category (adds the `nightly` tier).
@@ -263,8 +263,8 @@ what its backend actually supports rather than pretending to a single unified ma
 ## What Good Means for hipSPARSE
 
 This is a proposed bar, not an agreed one. The owners confirm or change it. Until then it records
-what this document grades hipSPARSE's testing against. "Where it stands" is the state described in the
-rest of this document.
+what this document grades hipSPARSE's testing against. "Where it stands" is the state described in
+the rest of this document.
 
 | Row | Proposed bar | Where it stands |
 |---|---|---|
@@ -284,41 +284,37 @@ The presubmit gate is the monorepo **TheRock CI** GitHub Actions workflow
 (`.github/workflows/therock-multi-arch-ci.yml`), which runs on every pull request and push to
 `develop`. It calls TheRock's reusable multi-arch workflows, which resolve the changed projects
 against `.github/repos-config.json` (see
-[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)).
-It builds and tests the changed projects, plus their direct consumers, and, by default, runs the
-CTest **`standard`** category — `quick` + `pre_checkin`, excluding `*known_bug*`
+[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)). It builds and
+tests the changed projects, plus their direct consumers, and, by default, runs the CTest
+**`standard`** category — `quick` + `pre_checkin`, excluding `*known_bug*`
 (`clients/tests/test_categories.yaml`) — on the HIP backend. Scope widens per PR via labels
 (`test:hipsparse` adds this project's tests to a scoped run, since the TheRock bump in #17694
 (before it, the label limited testing to the named project), and `ci:no-downstream-test` skips the
-direct consumers' tests; `test_filter:comprehensive` /
-`test_filter:full` select a broader level; `ci:gfx<family>` adds a GPU family; see [TheRock's CI
-behavior
+direct consumers' tests; `test_filter:comprehensive` / `test_filter:full` select a broader level;
+`ci:gfx<family>` adds a GPU family; see [TheRock's CI behavior
 page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md) for
 the other labels, though its wording for `test:<project>` still describes the old limiting
-behaviour); doc-only changes (`*.md`, `docs/*`) skip CI. hipSPARSE consumes rocSPARSE,
-so a PR that changes rocSPARSE also tests hipSPARSE.
+behaviour); doc-only changes (`*.md`, `docs/*`) skip CI. hipSPARSE consumes rocSPARSE, so a PR that
+changes rocSPARSE also tests hipSPARSE.
 
 The default PR run reaches MI300 on Linux and RDNA3 on Windows only. Which GPU families each CI
 system reaches is in [Supported Configurations](#supported-configurations).
 
 Internal AMD **Jenkins** (Math CI) pipelines (`.jenkins/`) also exist. The GPUs they cover are set
-by Math CI, which replaces the node lists in the `.jenkins/` files.
-`precheckin.groovy` builds the HIP backend (`./install.sh -c`) and runs GTest
-filter `*checkin*` (the `pre_checkin` tier), `precheckin-cuda.groovy` builds `--cuda` (cuSPARSE) and
-runs `*checkin*`, `extended.groovy` exists with filter `*nightly*`, but Math CI does not schedule it
-for hipSPARSE, and `codecov.groovy` /
+by Math CI, which replaces the node lists in the `.jenkins/` files. `precheckin.groovy` builds the
+HIP backend (`./install.sh -c`) and runs GTest filter `*checkin*` (the `pre_checkin` tier),
+`precheckin-cuda.groovy` builds `--cuda` (cuSPARSE) and runs `*checkin*`, `extended.groovy` exists
+with filter `*nightly*`, but Math CI does not schedule it for hipSPARSE, and `codecov.groovy` /
 `staticanalysis.groovy` cover coverage and format/static analysis. Build dependencies pulled include
-`rocSPARSE`, `rocPRIM`, `rocBLAS`, `hipBLASLt`, `hipBLAS-common`. Repo-wide `pre-commit`, `clang-tidy`,
-`codeql` apply to all components.
+`rocSPARSE`, `rocPRIM`, `rocBLAS`, `hipBLASLt`, `hipBLAS-common`. Repo-wide `pre-commit`,
+`clang-tidy`, `codeql` apply to all components.
 
 > The CUDA/cuSPARSE backend is validated in its own Jenkins lane (`precheckin-cuda.groovy`); it is
 > not part of the default TheRock HIP-backend gate. **Until #16158 its test step passed while
-> running zero tests.**
-> Its filter was `*checkin*csrmv*`, which matches nothing on CUDA because the `csrmv` test sources
-> are HIP-only, and develop `precheckin-cuda` build #188 selected zero tests. #16158 (2026-12-09)
-> changed the filter to `*checkin*`. The Math CI
-> build for that change (`precheckin-cuda`, CUDA 12.8) ran 33,284 tests from 72 suites with
-> `*checkin*-*known_bug*`, and
+> running zero tests.** Its filter was `*checkin*csrmv*`, which matches nothing on CUDA because the
+> `csrmv` test sources are HIP-only, and develop `precheckin-cuda` build #188 selected zero tests.
+> #16158 (2026-12-09) changed the filter to `*checkin*`. The Math CI build for that change
+> (`precheckin-cuda`, CUDA 12.8) ran 33,284 tests from 72 suites with `*checkin*-*known_bug*`, and
 > all passed. Nothing fails the lane when a filter selects no tests, so a wrong filter would again
 > pass silently.
 
@@ -384,24 +380,21 @@ uploads `lcoverage/main_coverage.info` to Codecov with flag `hipSPARSE`.
 
 **Scope:** measured on Linux; Windows coverage is not tracked separately.
 
-**Where the number comes from:** only the Jenkins `codecov.groovy` job (Math CI) produces and uploads
-the `hipSPARSE` report, with `lcov` rather than the LLVM source-based coverage that rocSPARSE and
-rocALUTION use. No TheRock job uploads this report today.
+**Where the number comes from:** only the Jenkins `codecov.groovy` job (Math CI) produces and
+uploads the `hipSPARSE` report, with `lcov` rather than the LLVM source-based coverage that
+rocSPARSE and rocALUTION use. No TheRock job uploads this report today.
 
 ---
 
 ## Nightly Validation
 
-Beyond the PR `standard` category, the nightly validation runs the `comprehensive` category (adds the `nightly`
-tier) on the HIP backend via the TheRock nightly workflow (`therock-multi-arch-ci-nightly.yml`),
-which lists Linux gfx94X and gfx950 and Windows gfx1151 and builds gfx125X without testing it. In
-the nightlies
-sampled on 2026-12-10, 2026-12-12, 2026-12-14 and 2026-12-15, hipSPARSE ran on Linux gfx94X and
-Windows gfx1151, not on gfx950. Math CI has
-no `extended` job for hipSPARSE, so `extended.groovy` (`*nightly*`) is not run there. Broader CUDA
-validation is not part of
-the per-PR gate (see
-[Known Gaps Summary](#known-gaps-summary)).
+Beyond the PR `standard` category, the nightly validation runs the `comprehensive` category (adds
+the `nightly` tier) on the HIP backend via the TheRock nightly workflow
+(`therock-multi-arch-ci-nightly.yml`), which lists Linux gfx94X and gfx950 and Windows gfx1151 and
+builds gfx125X without testing it. In the nightlies sampled on 2026-12-10, 2026-12-12, 2026-12-14
+and 2026-12-15, hipSPARSE ran on Linux gfx94X and Windows gfx1151, not on gfx950. Math CI has no
+`extended` job for hipSPARSE, so `extended.groovy` (`*nightly*`) is not run there. Broader CUDA
+validation is not part of the per-PR gate (see [Known Gaps Summary](#known-gaps-summary)).
 
 ---
 
@@ -413,7 +406,7 @@ the per-PR gate (see
 |---|---|---|
 | Linux + HIP backend (rocSPARSE) | Full | Primary platform, package `hipsparse`; runs on the GPU lanes below |
 | Linux + CUDA 12.8 backend (cuSPARSE) | Partial | Package `hipsparse-alt`. Before merge, in Math CI only. The `precheckin-cuda` lane selected no tests until its filter changed on 2026-12-09; the build for that change ran 33,284 tests and all passed |
-| Linux + CUDA 13.x backend | None confirmed | `cuda/13/` YAML set exists; no CI lane is confirmed |
+| Linux + CUDA 13.x backend | None | `cuda/13/` YAML set exists; no CI lane is confirmed |
 | Windows + HIP backend | Partial | RDNA3 before merge, Strix Halo after merge; Fortran clients off on Windows |
 
 **GPU lanes (HIP backend).** The table shows the **earliest tier** at which a GPU family runs
@@ -469,12 +462,12 @@ gfx950 presubmit trial, to be removed once TheRock#8985 lands) then runs gfx950 
 whatever projects that run selects. For example, #17712 (run 49327534542 on 2026-12-14, without
 `ci:gfx950` or `ci:test:gfx950`) ran rocSPARSE, hipSPARSE and rocALUTION tests on gfx950. The code
 pull requests that changed rocSPARSE, hipSPARSE or rocALUTION between 2026-11-25 and 2026-12-15 (by
-UTC merge date) are 16111, 17549, 16054, 16059, 17395, 17401, 16183, 16158, 17192 and 16658; in the
-final TheRock run of each, none ran these tests on gfx950. Docs-only pull requests 17595 and 16712
-skip CI, and staging pull request 16733 is not part of this check. The TheRock nightlies of
-2026-12-10, 2026-12-12, 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI is what runs
-hipSPARSE on gfx950 before merge. The TheRock ASAN nightly of 2026-12-15 also ran hipSPARSE on
-gfx950, and those jobs failed.
+UTC merge date) are #16111, #17549, #16054, #16059, #17395, #17401, #16183, #16158, #17192 and
+#16658; in the final TheRock run of each, none ran these tests on gfx950. Docs-only pull requests
+#17595 and #16712 skip CI, and staging pull request #16733 is not part of this check. The TheRock
+nightlies of 2026-12-10, 2026-12-12, 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI
+is what runs hipSPARSE on gfx950 before merge. The TheRock ASAN nightly of 2026-12-15 also ran
+hipSPARSE on gfx950, and those jobs failed.
 
 **Explicitly not tested / guaranteed:**
 

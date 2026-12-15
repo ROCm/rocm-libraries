@@ -226,11 +226,11 @@ plain tests (`TEST`) such as `backend_init_order.backend`. Their `main` is
 `clients/include/testing_<component>.hpp` and shared helpers in `clients/include/` (`utility.hpp`,
 `random.*`, `common.hpp`).
 
-**What is not covered by the unit tests:** the multi-process paths of `GlobalMatrix`,
-`GlobalVector` and `ParallelManager`, which the MPI suites of `rocalution-test` are meant to cover;
-those suites skip in every sampled CI lane (see the MPI note under CI Gates). The
-deprecated AMG interface, `src/utils/` and `src/base/host/host_io.*` are tested only where other
-tests reach them, and they are excluded from all coverage reports (see [Coverage](#coverage)).
+**What is not covered by the unit tests:** the multi-process paths of `GlobalMatrix`, `GlobalVector`
+and `ParallelManager`, which the MPI suites of `rocalution-test` are meant to cover; those suites
+skip in every sampled CI lane (see the MPI note under CI Gates). The deprecated AMG interface,
+`src/utils/` and `src/base/host/host_io.*` are tested only where other tests reach them, and they
+are excluded from all coverage reports (see [Coverage](#coverage)).
 
 **Coverage expectation:** the long-term ROCm-wide goal is >95% line coverage of hardware-independent
 paths, pursued in phases. The Codecov `rocALUTION-unit` flag is held to 80%. rocALUTION's host-code
@@ -393,11 +393,10 @@ The presubmit gate is the monorepo **TheRock CI** GitHub Actions workflow
 (`.github/workflows/therock-multi-arch-ci.yml`), which runs on every pull request and push to
 `develop`. It calls TheRock's reusable multi-arch workflows, which resolve the changed projects
 against `.github/repos-config.json` (see
-[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md))
-and test only those projects and their direct consumers
-(`-DTHEROCK_ENABLE_ROCALUTION=ON` + sparse + rand). By default it runs the CTest **`standard`**
-category, which sets `ROCALUTION_EMULATION_REGRESSION=1` — the regression subset in which GPU-heavy
-infrastructure suites (`backend`, MPI infra) skip
+[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)) and test only
+those projects and their direct consumers (`-DTHEROCK_ENABLE_ROCALUTION=ON` + sparse + rand). By
+default it runs the CTest **`standard`** category, which sets `ROCALUTION_EMULATION_REGRESSION=1` —
+the regression subset in which GPU-heavy infrastructure suites (`backend`, MPI infra) skip
 themselves and solver suites use reduced parameter sets. The other categories map to the emulation
 vars: `quick` → `ROCALUTION_EMULATION_SMOKE=1`, `comprehensive` → `ROCALUTION_EMULATION_EXTENDED=1`,
 `full` → complete parameter sweep (no emulation var). Scope widens per PR via labels
@@ -415,12 +414,11 @@ Internal AMD **Jenkins** pipelines (`.jenkins/`) run on Math CI, which reports
 `mci/rocm-libraries/precheckin(rocalution)` and `mci/rocm-libraries/codecov(rocalution)` on pull
 requests. Math CI replaces the node lists of the `.jenkins/` files with the architectures of its
 machine config; for rocALUTION it is currently gfx90a, gfx942 and gfx950 on `ubuntu24-therock`. Each
-pipeline runs three
-build variants one after another: default (`./install.sh -c`, HIP+OpenMP) on every architecture,
-and host (`--host`) and MPI (`--host --mpi=on --no-openmp`), which are CPU-only, once each on
-whichever of those agents is free. The host build keeps OpenMP with `omp_get_max_threads()` threads,
-so its thread count depends on the agent it lands on, and a failure that depends on the thread count
-can look intermittent.
+pipeline runs three build variants one after another: default (`./install.sh -c`, HIP+OpenMP) on
+every architecture, and host (`--host`) and MPI (`--host --mpi=on --no-openmp`), which are CPU-only,
+once each on whichever of those agents is free. The host build keeps OpenMP with
+`omp_get_max_threads()` threads, so its thread count depends on the agent it lands on, and a failure
+that depends on the thread count can look intermittent.
 
 > **Important nuance:** the Jenkins `runTestCommand` GTest filter is commented out, so those
 > lanes run the **full** `rocalution-test` suite (no emulation subset), after
@@ -433,11 +431,11 @@ can look intermittent.
 > unless `mpirun` started the process, and `global_amg/*` and the `ghost_order` cases also need
 > exactly two ranks. Only the CTest entry `rocalution-test-mpi-np2` starts two ranks. The Jenkins
 > `precheckin(rocalution)` build #10 for #16733 skipped all 44 MPI cases, 40 of them because they
-> need two ranks
-> and 4 because they need an MPI launcher, and only three argument checks passed; the job was
-> green. No sampled CI lane runs `rocalution-test-mpi-np2`: the TheRock nightly of 2026-12-15 ran
-> three CTest entries on Linux gfx94X (`rocalution-test_comprehensive_suite`, `rocalution-unit-test` and
-> `rocalution-unit-test-lifecycle`), and the Jenkins MPI variant does not use `mpirun`.
+> need two ranks and 4 because they need an MPI launcher, and only three argument checks passed; the
+> job was green. No sampled CI lane runs `rocalution-test-mpi-np2`: the TheRock nightly of
+> 2026-12-15 ran three CTest entries on Linux gfx94X (`rocalution-test_comprehensive_suite`,
+> `rocalution-unit-test` and `rocalution-unit-test-lifecycle`), and the Jenkins MPI variant does not
+> use `mpirun`.
 
 ### Validation Gates and Ownership
 
@@ -555,23 +553,25 @@ these statuses. Branch protection on `develop` has not been confirmed to require
 **Scope:** measured on Linux only. Windows runs the tests (see [Supported
 Configurations](#supported-configurations)) but produces no coverage report.
 
-**Where the number comes from:** only the Jenkins `codecov.groovy` job (Math CI) produces and uploads
-the `rocALUTION` and `rocALUTION-unit` reports. No TheRock job uploads this report today.
+**Where the number comes from:** only the Jenkins `codecov.groovy` job (Math CI) produces and
+uploads the `rocALUTION` and `rocALUTION-unit` reports. No TheRock job uploads this report today.
 
 ---
 
 ## Nightly Validation
 
 The TheRock nightly (`therock-multi-arch-ci-nightly.yml`) runs the `comprehensive` category
-(`ROCALUTION_EMULATION_EXTENDED=1`, timeout 4 h). The workflow lists Linux gfx94X and gfx950 and Windows
-gfx1151 and builds gfx125X without testing it. In the nightlies sampled on 2026-12-10, 2026-12-12,
-2026-12-14 and 2026-12-15, rocALUTION ran on Linux gfx94X and Windows gfx1151, not on gfx950.
-TheRock never selects the `full` sweep (no emulation variable); its nightly runs `comprehensive`.
-The Jenkins `precheckin` and `codecov` lanes run that set before merge, as the next paragraph says.
+(`ROCALUTION_EMULATION_EXTENDED=1`, timeout 4 h). The workflow lists Linux gfx94X and gfx950 and
+Windows gfx1151 and builds gfx125X without testing it. In the nightlies sampled on 2026-12-10,
+2026-12-12, 2026-12-14 and 2026-12-15, rocALUTION ran on Linux gfx94X and Windows gfx1151, not on
+gfx950. TheRock never selects the `full` sweep (no emulation variable); its nightly runs
+`comprehensive`. The Jenkins `precheckin` and `codecov` lanes run that set before merge, as the next
+paragraph says.
 
-Math CI has no `extended` job for rocALUTION (checked on 2026-12-15), so `extended.groovy` does
-not run there. The Jenkins `precheckin` and `codecov` lanes run the full `rocalution-test` suite plus both
-unit-test binaries, because the tier filter matches no test names (see the note under CI Gates).
+Math CI has no `extended` job for rocALUTION (checked on 2026-12-15), so `extended.groovy` does not
+run there. The Jenkins `precheckin` and `codecov` lanes run the full `rocalution-test` suite plus
+both unit-test binaries, because the tier filter matches no test names (see the note under CI
+Gates).
 
 ---
 
@@ -641,12 +641,12 @@ gfx950 presubmit trial, to be removed once TheRock#8985 lands) then runs gfx950 
 whatever projects that run selects. For example, #17712 (run 49327534542 on 2026-12-14, without
 `ci:gfx950` or `ci:test:gfx950`) ran rocSPARSE, hipSPARSE and rocALUTION tests on gfx950. The code
 pull requests that changed rocSPARSE, hipSPARSE or rocALUTION between 2026-11-25 and 2026-12-15 (by
-UTC merge date) are 16111, 17549, 16054, 16059, 17395, 17401, 16183, 16158, 17192 and 16658; in the
-final TheRock run of each, none ran these tests on gfx950. Docs-only pull requests 17595 and 16712
-skip CI, and staging pull request 16733 is not part of this check. The TheRock nightlies of
-2026-12-10, 2026-12-12, 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI is what runs
-rocALUTION on gfx950 before merge. The TheRock ASAN nightly of 2026-12-15 also ran rocALUTION on
-gfx950, and those jobs failed.
+UTC merge date) are #16111, #17549, #16054, #16059, #17395, #17401, #16183, #16158, #17192 and
+#16658; in the final TheRock run of each, none ran these tests on gfx950. Docs-only pull requests
+#17595 and #16712 skip CI, and staging pull request #16733 is not part of this check. The TheRock
+nightlies of 2026-12-10, 2026-12-12, 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI
+is what runs rocALUTION on gfx950 before merge. The TheRock ASAN nightly of 2026-12-15 also ran
+rocALUTION on gfx950, and those jobs failed.
 
 **Explicitly not tested / guaranteed:**
 
@@ -654,8 +654,7 @@ gfx950, and those jobs failed.
 - Any family that is Never in every column above.
 - Windows coverage reports, the Windows unit tests, and Windows MPI (the `rocalution-test` suite
   itself does run on Windows: RDNA3 before merge, Strix Halo after merge)
-- Global (MPI) stencil tests (`test_global_stencil.cpp` is
-commented out).
+- Global (MPI) stencil tests (`test_global_stencil.cpp` is commented out).
 
 ---
 
@@ -669,9 +668,8 @@ needs an `xnack+` target and `HSA_XNACK=1` at run time, so a target without `xna
 uninstrumented device code. To match the nightly on MI350, include `gfx950:xnack+` in `GPU_TARGETS`.
 The TheRock ASAN nightly lists gfx94X, gfx950 and gfx125X. On 2026-12-15 the gfx94X sanity check
 failed, so only the gfx950 run executed these tests; on 2026-12-12 both gfx94X and gfx950 ran them
-and failed.
-The nightly build catches host and (xnack+) device memory errors. The PR opt-in (`ci:host-asan`)
-covers host code only, per the repo's `docs/ci_behavior_manipulation.md`.
+and failed. The nightly build catches host and (xnack+) device memory errors. The PR opt-in
+(`ci:host-asan`) covers host code only, per the repo's `docs/ci_behavior_manipulation.md`.
 
 **Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan` with `ci:gfx90a`) and run
 nightly. Every ASAN nightly sampled in December 2026 failed in this repository, so no sanitizer
