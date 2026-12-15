@@ -49,6 +49,8 @@ from ._dense_numeric_gpu import (
     dense_reference,
     filled,
     first_tile_max,
+    guard_intact,
+    guarded,
     operand,
     paged_cache,
     run_dispatched_paged,
@@ -2385,16 +2387,18 @@ def _qkla_spec(batch, sq, hkv, skv=None, hq=32):
 
 
 def _run_bf16(spec, batch, sq, hkv, *, skv=None, scale=None, seed=0, hq=32):
-    """Run ``spec`` on random bf16 inputs; the output starts as NaN so a tile the
-    kernel never writes fails the comparison."""
+    """Run ``spec`` on random bf16 inputs. The output starts as NaN, so a tile the
+    kernel never writes fails the comparison, between zero guard rows, which must
+    survive the launch (a store outside O, e.g. from the O-through-LDS epilogue)."""
     skv = sq if skv is None else skv
     rng = np.random.default_rng(seed)
     q = operand(rng, (batch, sq, hq, 128), "bf16")
     k = operand(rng, (batch, skv, hkv, 128), "bf16")
     v = operand(rng, (batch, skv, hkv, 128), "bf16")
-    out = filled((batch, sq, hq, 128), "bf16")
+    out = guarded((batch, sq, hq, 128), "bf16", float("nan"), guard_fill=0.0)
     scale = 1.0 / math.sqrt(128) if scale is None else scale
     run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    assert guard_intact(out, 0.0), "the launch wrote outside the output"
     return q, k, v, out, scale
 
 
