@@ -6,10 +6,8 @@
 #include <array>
 #include <cmath>
 #include <exception>
-#include <map>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -21,6 +19,7 @@
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/ConvAotModelBindingTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdAotTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ModelBindingTestSupport.hpp"
@@ -29,7 +28,8 @@
  * @file TestGfx1250ConvFwdAotModelBinding.cpp
  * @brief Census of the trained kernel ranker hipkernel:Gfx1250ConvFwdAot binds in its UED:
  *        it must survive the loader's pre-flight, and it must score every kernel the packed
- *        catalog ships.
+ *        catalog ships (its helpers, the NCHW transposes, aside: shippedKernelsByDtype in
+ *        ConvAotModelBindingTestSupport.hpp).
  *
  * Both failures are silent at run time. The loader prunes a model it refuses (a
  * trained_against id that does not match the UED, KMD or UMD) with a log line, and the
@@ -80,35 +80,7 @@ std::array<ConvShape, 2> scoredShapes()
     return {ConvShape{}, depthwise};
 }
 
-/// Every kernel the packed catalog ships, as the engine's catalog holds it (a field the
-/// descriptor omits takes the KMD default), by dtype.
-std::map<std::string, std::vector<ingestor::KernelDefinition>>
-    shippedKernelsByDtype(const ingestor::DescriptorSet& set)
-{
-    std::map<std::string, std::vector<ingestor::KernelDefinition>> byDtype;
-    for(const auto& pack : set.packs)
-    {
-        for(const auto& kernel : pack.kernels)
-        {
-            ingestor::KernelDefinition definition;
-            definition.kernelId = kernel.id;
-            definition.packId = pack.id;
-            definition.dispatchId = pack.dispatchId;
-            definition.metadata = kernel.metadata;
-            for(const auto& field : set.schema.fields)
-            {
-                if(field.defaultValue.has_value())
-                {
-                    definition.metadata.emplace(field.name, *field.defaultValue);
-                }
-            }
-            definition.priority = kernel.priority;
-            definition.name = kernel.name;
-            byDtype[definition.getStringMetadata("dtype")].push_back(std::move(definition));
-        }
-    }
-    return byDtype;
-}
+using conv_aot_model_binding_test::shippedKernelsByDtype;
 
 TEST(TestGfx1250ConvFwdAotModelBinding, TheBoundL2KernelRankerLoads)
 {
