@@ -2583,10 +2583,12 @@ def _build_attention_dense_single_buffer(
                     q_packs.append(b.global_load_vN(q, addr, dtype, 4, align=8))
 
         def _async_load_rows(rsrc, lds_base, tile_key0, buf_off, kswz, wphys_base=None):
-            """D128 async DMA, one K row per instruction; yields after each row so a
-            caller can spread the issue (tile_interleave). _async_load drains it, so
-            the default emission is op-for-op unchanged. ``wphys_base`` is the
-            wave's paged row base (paged K/V only)."""
+            """D128 async DMA, one K row per instruction (CDNA3 ISA §9.1.9 / §9.1.9.1
+            buffer load to LDS, §10.3 M0 LDS_ADDR, §9.1.8 NumRecords units, §9.1.5.1
+            voffset range check with soffset=0); yields after each row so a caller can
+            spread the issue (tile_interleave). _async_load drains it, so the default
+            emission is op-for-op unchanged. ``wphys_base`` is the wave's paged row
+            base (paged K/V only)."""
             for r in range(ROWS_PER_WAVE):
                 row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
                 row_lds_off = b.zext(_k_row_bytes(b, row, LDROW), I64)
@@ -2788,6 +2790,9 @@ def _build_attention_dense_single_buffer(
             The original unrolled loader rebuilt per-thread byte addresses and
             div/mod coordinates for each item. Use buffer soffset for the uniform
             tile/wave part and buffer voffset for the reusable lane offset.
+            Per CDNA3 ISA §9.1.5.1, ``soffset`` is excluded from the ``NumRecords``
+            range check; out-of-bounds containment therefore relies on the
+            ``n_up`` / ``last_j`` tile loop bounds.
             Reconstruct V^T publication coordinates after PV rather than keeping
             them live across the prefetch window.
             """
@@ -3574,7 +3579,6 @@ def _build_attention_dense_single_buffer(
             done = 0
             bp = None
             bp_off = 0  # the chunk head_rest's pacer starts at (set with bp)
-            used = 0
             # Tile start: the first K reads, then row-max VALU (S(j) is already in
             # registers), then MFMA #1. HEAD_PRE covers the wave's wait for its first
             # K read (the SIMD pair's head reads queue on the shared LDS).
@@ -3586,7 +3590,6 @@ def _build_attention_dense_single_buffer(
                 if c is None or c == -1:
                     break
                 done += c
-                used += 1
             fence()
             VLD_STRIDE = 4  # V(j+1) load item k after QK MFMA 4 * k
             VST_STRIDE = 1  # V(j+1) store item k after QK MFMA n_b / 2 + 4 * k
@@ -3681,7 +3684,6 @@ def _build_attention_dense_single_buffer(
                         if c == -1:
                             break
                         done += c
-                        used += 1
                 else:
                     bp[0].fill(i - bp_off)
                 fence()

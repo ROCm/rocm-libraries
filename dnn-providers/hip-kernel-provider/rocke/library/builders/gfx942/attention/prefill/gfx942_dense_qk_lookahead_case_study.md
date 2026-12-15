@@ -209,20 +209,30 @@ Step-0 winner, and the "vs Step-0 winner" column in Results is blank for them.
 
 ### Notation
 
-The softmax path works in the **base-2 log domain**: raw `Q · Kᵀ` products are
-scaled in fp32 by `qk_scale = softmax_scale · log2(e)` (`LOG2E` in
-`library/kernels/gfx942/attention_dense.py`), and exponentials use base-2
-`exp2` (`v_exp_f32` under `use_exp2_fast=True`, or `llvm.exp2`).
+The online-softmax recurrence itself is owned by
+[`ALGORITHM.md` §3](../ALGORITHM.md); `qk_lookahead` keeps the same recurrence
+with four deltas: scores are pre-scaled in fp32 by
+`qk_scale = softmax_scale · log2(e)` (`LOG2E` in
+`library/kernels/gfx942/attention_dense.py`), exponentials use base-2 `exp2`
+(`v_exp_f32` under `use_exp2_fast=True`, or `llvm.exp2`), `QK(j+1)` is
+pipelined one tile ahead, and `l` is split across the two 32-lane halves until
+the epilogue. In registers, the kernel holds transposed score tiles
+`Sᵀ = K · Qᵀ` and output accumulators as `C[dim, query]` (logical shapes below
+unchanged), so `alpha` and the row sums act along the query axis.
 
 | Symbol | Shape / type | Domain / log base | Meaning |
 |---|---|---|---|
+| `D` | scalar int | — | Head dimension (`128` for `qk_lookahead`). |
+| `block_m`, `block_n` | scalar ints | — | Query-tile and key-tile heights per CTA (`256`, `64` for `qk_lookahead`). |
+| `Q` | `[block_m, D]` per CTA, bf16 | Linear | Query tile loaded once per work item and transposed through LDS. |
+| `K(j)`, `V(j)` | `[block_n, D]` per CTA, bf16 | Linear | Tile-`j` key and value blocks (`V(j)` stored transposed as `Vᵀ` in LDS). |
 | `s_raw(j)` | `[block_m, block_n]` per CTA (`[32, 64]` per wave), fp32 | Linear (unscaled) | Raw tile-`j` score block `Q · K(j)ᵀ` produced by `QK(j)` MFMAs (`qk_raw_steps`). |
 | `s(j)` | `[block_m, block_n]` per CTA, fp32 | Base-2 log (`qk_scale = softmax_scale · log2(e)`) | Scaled tile-`j` scores `s_raw(j) · qk_scale` carried into step `j`; masked causal entries are set to `-1e30` (`_MASK_SENTINEL`). |
-| `m` | `[block_m]` per CTA (per query row), fp32 | Base-2 log | Running row maximum of `s(j)`, seeded at `-1e30`; updated as `m_new = max(m, max_k s(j))`. |
-| `alpha` | `[block_m]` per CTA (per query row), fp32 | Linear in `(0, 1]` (via `exp2`) | Online-softmax rescale factor `exp2(m − m_new)` (argument `≤ 0`). |
+| `m` | `[block_m]` per CTA (per query row), fp32 | Base-2 log | Running row maximum of `s(j)`, seeded at `-1e30`; updated as `m_new = max(m, max_col s(j))`. |
+| `alpha` | `[block_m]` per CTA (per query row), fp32 | Linear in `[0, 1]` (via `exp2`) | Online-softmax rescale factor `exp2(m − m_new)` (argument `≤ 0`; `0` on the first tile when `m` is `-1e30`). |
 | `p(j)` | `[block_m, block_n]` per CTA, fp32 → bf16 packs | Linear in `[0, 1]` (via `exp2`) | Unnormalized tile-`j` weights `exp2(s(j) − m_new)` (argument `≤ 0`), rounded to bf16 for `PV(j)`. |
-| `l` | `[block_m]` per CTA (per query row), fp32 | Linear | Running softmax row sum `∑ exp2(s_k − m)`, updated as `l_new = l · alpha + ∑ p(j)`; under `qk_lookahead`, each 32-lane half holds a partial sum in the loop and adds the halves once after the loop. |
-| `O` | `[block_m, D]` per CTA, fp32 → bf16 on store | Linear | Output accumulator rescaled by `alpha` each tile and divided by `l` in the epilogue. |
+| `l` | `[block_m]` per CTA (per query row), fp32 | Linear | Running softmax row sum `∑ exp2(s(j) − m)`, updated as `l_new = l · alpha + ∑ p(j)`; under `qk_lookahead`, each 32-lane half holds a partial sum in the loop and adds the halves once after the loop. |
+| `O_acc`, `O` | `[block_m, D]` per CTA, fp32 (`O_acc`) → bf16 (`O`) | Linear | Running output accumulator `O_acc` (rescaled by `alpha` each tile) and final normalized output `O = O_acc / l` stored through LDS in the epilogue. |
 | `X` | scalar int | — | `chiplet_num_xcds` (static spec field, default 8 on gfx942). |
 | `NP` | scalar int | — | `num_persistent`, persistent CTA count (`304` in measured layout; `NP / X` CTAs per XCD). |
 | `NQB` | scalar int | — | Query blocks per head, `⌈Sq / block_m⌉` (`nqb` fast-division divisor). |
@@ -369,8 +379,8 @@ Hq / X Q heads, and the GQA ratio Hq / Hkv consecutive Q heads read one kv head.
 When the GQA ratio divides Hq / X, as in both measured layouts (ratio 4 or 2, 4
 heads per XCD), every Q head that reads a given kv head runs on the same XCD, and
 no other XCD reads that kv head. In general, with `H = Hq / X` and
-`ratio = Hq / Hkv`, kv head `k`'s Q heads span
-`⌈((k · ratio) mod H + ratio) / H⌉` XCDs (`⌈ratio / H⌉` when aligned to an XCD
+`ratio = Hq / Hkv`, kv head `h_kv`'s Q heads span
+`⌈((h_kv · ratio) mod H + ratio) / H⌉` XCDs (`⌈ratio / H⌉` when aligned to an XCD
 boundary, at most `⌈ratio / H⌉ + 1`, and `ratio / H` only when `H` divides
 `ratio`).
 
@@ -412,8 +422,11 @@ tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 
 The production sweep, which moves one knob at a time, does not reach this point;
 the full sweep, which crosses every axis, does. Routing either the Step-0
-best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
-into a shipped default or candidate is tracked in a separate follow-up issue.
+best-existing-config gap (`1.041–1.252×` when the nine historical winners are
+re-timed on this head, authoritative for this tree; `1.135–1.276×` on the
+earlier `develop` tree at input scale `0.2`) or this `qk_lookahead`
+configuration into a shipped default or candidate is tracked in a separate
+follow-up issue.
 On this head, `xcd_local` alone on the default body averaged 1.036× over
 production (0.997×–1.101× across the 12 shapes; see
 [Ablation chain: decode, six knobs, flag](#ablation-chain-decode-six-knobs-flag)).
@@ -422,7 +435,8 @@ The defaulted `qk_lookahead` field does not rekey existing `gfx942_dense`
 
 ## Static resources
 
-Static counts are from the HSACOs timed in the benchmark (`static_resources.csv`,
+Static counts are from the HSACOs timed in the benchmark (local
+`static_resources.csv` / `provenance.json` outputs, not committed to git;
 LLVM23, persistent 304). Instruction columns are static counts in
 the code object, not executed counts. The `qk_lookahead` binary is the same on
 every shape. The baseline row is B=1, S=4096, Hkv=8; the baseline at S≤2048 uses
@@ -435,8 +449,9 @@ other binary in the table is 512 threads/WG.
 | `qk_lookahead` | 244 | 0 | 95 | 0 / 0 | 0 B | 65536 | 2 | 192 | 120 | 48 | 24 | 6 | 102 | 1865 | 700 |
 
 Both arms are spill-free with 0 B scratch on all twelve shapes. `qk_lookahead`
-uses the whole 64 KiB LDS: two K slots and two V^T slots (1a, 1d). Each tile loop
-keeps one LDS barrier per tile, which a test asserts.
+uses the whole 64 KiB CU LDS budget (CDNA3 ISA §2.2.1, §3.6.1): two K slots and
+two V^T slots (1a, 1d). Each tile loop keeps one LDS barrier per tile, which a
+test asserts.
 
 ## Results
 
@@ -852,15 +867,14 @@ Step-0 lever sweep: on a `develop` checkout at
 `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (whose six source hashes are listed
 under [Configuration](#configuration)), with `dense_step0_lever_sweep.py` from
 this branch. Per workload, with
-`B`, `H` (`Hkv`) and `S` its shape, tag `b<B>_hq32_hkv<H>_s<S>`, and `<seed>` the
+`B`, `Hkv` and `S` its shape, tag `b<B>_hq32_hkv<Hkv>_s<S>`, and `<seed>` the
 `staged_<tag>_summary.jsonl` of the workload it is seeded from (table below):
-
 ```
 P=library/benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py
 T="256,64,1 256,64,2 256,64,3 256,32,1 256,32,2 256,32,3 128,64,1 128,64,2 128,64,3 128,32,1 128,32,2 128,32,3"
-python $P staged <dir> --batch B --heads 32 --kv-heads H --seqlen S --jobs 20 --one-build \
+python $P staged <dir> --batch B --heads 32 --kv-heads Hkv --seqlen S --jobs 20 --one-build \
     --cut 1.2 --seed-summary <dir>/<seed> --t $T
-python $P ok <dir> --batch B --heads 32 --kv-heads H --seqlen S
+python $P ok <dir> --batch B --heads 32 --kv-heads Hkv --seqlen S
 python $P stage2 <dir>/s2_<tag>.json <dir>/staged_<tag>_ok.jsonl --top-k 8
 python $P table <dir>/s0_table.json <dir> 1,2048,8 1,2048,16 1,4096,8 1,4096,16 1,8192,16 1,16384,8 16,4096,16
 python $P update <dir>/s0_table.json <dir>/s0_table_direct.json <dir_direct> 1,1024,8 1,1024,16

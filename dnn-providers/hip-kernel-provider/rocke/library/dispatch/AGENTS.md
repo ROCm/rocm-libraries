@@ -264,11 +264,11 @@ Dispatch-specific rules:
   `persist_decode="xcd_local"` (the measured configuration); `xcd_local` is
   legal on its own.
 - **Reachability:** setting `qk_lookahead` does not turn its prerequisites on,
-  so the one-knob-at-a-time production sweep does not reach it; reach it via an
-  explicit seven-knob pin on `gfx942_dense` (`qk_lookahead`, `block_m=256`,
-  `lds_num_buffers=2`, `v_reg_prefetch`, `causal_diag_split`, `lds_row_pad=0`,
-  `persist_decode="xcd_local"`) or the full tuning space. `use_exp2_fast` and
-  `pv_loop_order` remain free under it.
+  so the one-knob-at-a-time production sweep does not reach it; reach it via the
+  seven-knob pin on `gfx942_dense` (see
+  [`gfx942_dense_qk_lookahead_case_study.md#how-to-reach-it`](../builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#how-to-reach-it))
+  or the full tuning space. `use_exp2_fast` and `pv_loop_order` remain free
+  under it.
 - **Golden / parity coverage:** `xcd_local` is in `PERSIST_DECODES` and the C++
   spec port (excluded by gfx950); its IR (with and without `qk_lookahead`) is
   pinned in the gfx942 dense golden and `tests/test_attention_ir_cpp_parity.py`.
