@@ -267,6 +267,12 @@ operand, scalar, or result wrapper to construct.
 
 Packed encodings remain packed in `Tensor.storage`. For example, copying a NumPy array of eight `ml_dtypes.float4_e2m1fn` values into a compact Tensor uses four bytes. Its default decoded NumPy dtype is float32.
 
+`tensor.permute(axes)` returns a view whose axis `d` comes from source axis
+`axes[d]`. For example, `Permutation([1, 0])` transposes a matrix. Python
+`tensor.reshape(shape)` and C++ `reshapeSharingStorage` require the same element
+count and contiguous values in C order. They never copy a noncontiguous input.
+In C++, `tensor.select(axis, index)` fixes one coordinate and removes that axis.
+
 Python tensors support integer positions and slices, including negative indices
 and steps: `tensor[:, ::2, -1, :]` selects every other position on the second axis
 and the last position on the third. Integer selections remove an axis; omitted
