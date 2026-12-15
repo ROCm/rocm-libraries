@@ -1601,12 +1601,21 @@ def _qkla_spec(**overrides):
     )
 
 
+_QKLA_PIPELINE_MESSAGE = (
+    "qk_lookahead is built on the KDB/VPF pipeline: it needs lds_num_buffers=2, "
+    "v_reg_prefetch, CFVST with the V swizzle and causal_diag_split"
+)
+_QKLA_LDS_MESSAGE = (
+    "qk_lookahead needs lds_row_pad=0 and v_row_pad=0: its two K and two V^T "
+    "slots fill the 64 KiB LDS"
+)
+_QKLA_SCHEDULE_MESSAGE = (
+    "qk_lookahead places every MFMA and VALU op itself: iglp, pv_priority and "
+    "pv_sched_fence_mask are exclusive with it"
+)
 _QKLA_SCOPE_MESSAGE = (
-    "NOT_YET_IMPLEMENTED: qk_lookahead needs the KDB/VPF configuration "
-    "(lds_num_buffers=2, v_reg_prefetch) plus block_m 256, "
-    "CFVST, causal_diag_split, lds_row_pad=0, v_row_pad=0 and the V "
-    "swizzle, and no LSE, "
-    "paging, KV segments, iglp or PV priority/fence"
+    "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without LSE, "
+    "paging or KV segments"
 )
 
 
@@ -1618,19 +1627,19 @@ _QKLA_SCOPE_MESSAGE = (
     [
         ({"emit_lse": True}, _QKLA_SCOPE_MESSAGE),
         ({"kv_segments": 2}, _QKLA_SCOPE_MESSAGE),
-        ({"iglp": True}, _QKLA_SCOPE_MESSAGE),
-        ({"pv_priority": 1}, _QKLA_SCOPE_MESSAGE),
-        ({"pv_sched_fence_mask": 0}, _QKLA_SCOPE_MESSAGE),
+        ({"iglp": True}, _QKLA_SCHEDULE_MESSAGE),
+        ({"pv_priority": 1}, _QKLA_SCHEDULE_MESSAGE),
+        ({"pv_sched_fence_mask": 0}, _QKLA_SCHEDULE_MESSAGE),
         ({"block_m": 128}, _QKLA_SCOPE_MESSAGE),
-        ({"lds_num_buffers": 1}, _QKLA_SCOPE_MESSAGE),
-        ({"v_reg_prefetch": False}, _QKLA_SCOPE_MESSAGE),
-        ({"causal_diag_split": False}, _QKLA_SCOPE_MESSAGE),
-        ({"lds_row_pad": 4}, _QKLA_SCOPE_MESSAGE),
-        ({"use_v_swizzle": False}, _QKLA_SCOPE_MESSAGE),
+        ({"lds_num_buffers": 1}, _QKLA_PIPELINE_MESSAGE),
+        ({"v_reg_prefetch": False}, _QKLA_PIPELINE_MESSAGE),
+        ({"causal_diag_split": False}, _QKLA_PIPELINE_MESSAGE),
+        ({"lds_row_pad": 4}, _QKLA_LDS_MESSAGE),
+        ({"use_v_swizzle": False}, _QKLA_PIPELINE_MESSAGE),
         # V^T row 128 keeps the swizzle legal; only the v_row_pad=0 clause refuses
         # it, before the LDS budget would.
-        ({"v_row_pad": 64}, _QKLA_SCOPE_MESSAGE),
-        ({"v_row_pad": 8, "use_v_swizzle": False}, _QKLA_SCOPE_MESSAGE),
+        ({"v_row_pad": 64}, _QKLA_LDS_MESSAGE),
+        ({"v_row_pad": 8, "use_v_swizzle": False}, _QKLA_PIPELINE_MESSAGE),
         (
             {"use_cfvst": False},
             (
@@ -2167,7 +2176,9 @@ _CONTRACT_GRID = [
     dict(use_additive_bias=True, use_bias_x4=False),  # accepted
     # --- private: qk_lookahead (persistent BF16 D128 KDB + VPF + dsplit) ---
     dict(qk_lookahead=False),  # accepted: the default
-    dict(qk_lookahead=True, **_QKLA_SCOPE),  # REJECTED: not on the xcd_local decode
+    # ACCEPTED on the auto decode: the kernel takes every persistent decode; the
+    # xcd_local pairing is dispatch's (test_tuning_space's qk_lookahead pin test).
+    dict(qk_lookahead=True, **_QKLA_SCOPE),
     dict(qk_lookahead=True),  # REJECTED: default grid, no KDB / VPF
     dict(qk_lookahead=True, **{**_QKLA_SCOPE, "lds_row_pad": 4}),  # REJECTED: pad
     dict(qk_lookahead=True, **{**_QKLA_SCOPE, "causal_diag_split": False}),  # REJECTED

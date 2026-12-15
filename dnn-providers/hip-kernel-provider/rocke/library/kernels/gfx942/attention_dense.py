@@ -1562,31 +1562,42 @@ def supports_attention_dense(
     # qk_lookahead builds on the KDB/VPF configuration. The KDB/VPF gate above
     # already checks dtype, head size, causal mode, window, sinks, persistent,
     # CFVST and block_n; CFVST is repeated here because _lds_bytes counts the two
-    # V^T slots only on the CFVST path. With lds_row_pad=0 and v_row_pad=0 the two
-    # K slots and two V^T slots fill exactly 64 KiB (2*64*128*2 B each), and the
-    # Q transpose and O store reuse those slots instead of adding LDS.
+    # V^T slots only on the CFVST path. Four kinds of refusal, each with its own
+    # reason: the pipeline it is built on, the LDS size, the knobs whose schedule it
+    # replaces, and the modes it does not implement yet (the only NOT_YET_IMPLEMENTED).
     if spec.qk_lookahead and not (
         _use_kdb(spec)
         and _use_vpf(spec)
         and spec.resolved_use_cfvst()
-        and spec.block_m == 256
-        and spec.causal_diag_split
-        and spec.lds_row_pad == 0
-        and spec.resolved_v_row_pad() == 0
         and spec.resolved_use_v_swizzle()
-        and not spec.emit_lse
-        and not spec.paged
-        and spec.kv_segments == 1
-        and not spec.iglp
-        and spec.pv_priority == 0
-        and spec.pv_sched_fence_mask is None
+        and spec.causal_diag_split
     ):
         return False, (
-            "NOT_YET_IMPLEMENTED: qk_lookahead needs the KDB/VPF configuration "
-            "(lds_num_buffers=2, v_reg_prefetch) plus block_m 256, "
-            "CFVST, causal_diag_split, lds_row_pad=0, v_row_pad=0 and the V "
-            "swizzle, and no LSE, "
-            "paging, KV segments, iglp or PV priority/fence"
+            "qk_lookahead is built on the KDB/VPF pipeline: it needs "
+            "lds_num_buffers=2, v_reg_prefetch, CFVST with the V swizzle and "
+            "causal_diag_split"
+        )
+    # With lds_row_pad=0 and v_row_pad=0 the two K slots and two V^T slots fill
+    # exactly 64 KiB (2*64*128*2 B each), and the Q transpose and O store reuse
+    # those slots instead of adding LDS; any pad passes the gfx942 LDS size.
+    if spec.qk_lookahead and (spec.lds_row_pad != 0 or spec.resolved_v_row_pad()):
+        return False, (
+            "qk_lookahead needs lds_row_pad=0 and v_row_pad=0: its two K and two "
+            "V^T slots fill the 64 KiB LDS"
+        )
+    if spec.qk_lookahead and (
+        spec.iglp or spec.pv_priority or spec.pv_sched_fence_mask is not None
+    ):
+        return False, (
+            "qk_lookahead places every MFMA and VALU op itself: iglp, pv_priority "
+            "and pv_sched_fence_mask are exclusive with it"
+        )
+    if spec.qk_lookahead and (
+        spec.block_m != 256 or spec.emit_lse or spec.paged or spec.kv_segments != 1
+    ):
+        return False, (
+            "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
+            "LSE, paging or KV segments"
         )
     # qk_lookahead stores O through LDS, so the store width is a no-op there;
     # reject an explicit width rather than silently ignoring it.

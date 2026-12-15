@@ -1474,7 +1474,7 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 {**knobs, "persist_decode": "qb_major"},
                 "offers qk_lookahead only with persist_decode='xcd_local'",
             ),
-            ({"qk_lookahead": True}, "NOT_YET_IMPLEMENTED"),
+            ({"qk_lookahead": True}, "qk_lookahead is built on the KDB/VPF pipeline"),
         ):
             with self.subTest(knobs=sorted(bad.items())):
                 with self.assertRaisesRegex(ValueError, why):
