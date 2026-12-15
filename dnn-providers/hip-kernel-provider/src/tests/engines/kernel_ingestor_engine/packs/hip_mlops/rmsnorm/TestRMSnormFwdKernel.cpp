@@ -229,6 +229,59 @@ std::vector<std::string> optionsOf(const RMSnormKernelBuild& build)
     return std::vector<std::string>(build.options);
 }
 
+/// A forward graph over an NHWC x of NCHW-ordered @p dims that normalizes W alone, so the C
+/// rows of one outer index are neighbours in memory: stride C, inner size W, N * H rows.
+/// `createValidRMSNormGraph`'s scale shape can never produce normalizeDim > 1, so a genuinely
+/// strided row needs a hand-built graph, the same way layernorm's `createStridedParams` does.
+std::pair<flatbuffers::FlatBufferBuilder, RMSnormFwdParams>
+    createStridedRMSNormParams(const std::vector<int64_t>& dims)
+{
+    namespace data = hipdnn_flatbuffers_sdk::data_objects;
+    flatbuffers::FlatBufferBuilder builder;
+    const std::vector<int64_t> strides{dims[1] * dims[2] * dims[3], 1, dims[3] * dims[1], dims[1]};
+    const std::vector<int64_t> scaleDims{1, 1, 1, dims[3]};
+    const std::vector<int64_t> scaleStrides{dims[3], 1, dims[3], 1};
+    const std::vector<int64_t> scalarDims{1};
+
+    std::vector<flatbuffers::Offset<data::TensorAttributes>> tensors;
+    tensors.push_back(data::CreateTensorAttributesDirect(
+        builder, 1, nullptr, data::DataType::FLOAT, &strides, &dims));
+    tensors.push_back(data::CreateTensorAttributesDirect(
+        builder, 2, nullptr, data::DataType::FLOAT, &strides, &dims));
+    tensors.push_back(data::CreateTensorAttributesDirect(
+        builder, 3, nullptr, data::DataType::FLOAT, &scaleStrides, &scaleDims));
+    const data::Float32Value epsilon(1e-5f);
+    tensors.push_back(data::CreateTensorAttributesDirect(builder,
+                                                         4,
+                                                         nullptr,
+                                                         data::DataType::FLOAT,
+                                                         &scalarDims,
+                                                         &scalarDims,
+                                                         false,
+                                                         data::TensorValue::Float32Value,
+                                                         builder.CreateStruct(epsilon).Union()));
+    const auto attributes = data::CreateRMSNormAttributes(builder, 1, 3, 4, 2);
+    std::vector<flatbuffers::Offset<data::Node>> nodes;
+    nodes.push_back(data::CreateNodeDirect(builder,
+                                           "rmsnorm",
+                                           data::DataType::FLOAT,
+                                           data::NodeAttributes::RMSNormAttributes,
+                                           attributes.Union()));
+    builder.Finish(data::CreateGraphDirect(builder,
+                                           "test",
+                                           data::DataType::FLOAT,
+                                           data::DataType::HALF,
+                                           data::DataType::BFLOAT16,
+                                           &tensors,
+                                           &nodes));
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+    RMSnormFwdParams params(*graph.getNode(0).attributes_as_RMSNormAttributes(),
+                            graph.getTensorMap());
+    return {std::move(builder), std::move(params)};
+}
+
 bool hasOption(const std::vector<std::string>& options, const std::string& option)
 {
     return std::find(options.begin(), options.end(), option) != options.end();
@@ -384,6 +437,39 @@ TEST(TestRMSnormFwdKernelBfp16, BuildSetsCorrectDefinesForDoubleNodeGraph)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RMSNORM_NRN_OP_ID=10"));
 }
 
+TEST(TestRMSnormFwdKernel, BuildSetsTheVectorSizeToASixteenByteAccess)
+{
+    const auto fp32 = optionsOf(buildFromGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}));
+    EXPECT_TRUE(hasOption(fp32, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=4"));
+
+    const auto bf16
+        = optionsOf(buildFromGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}, DataType::BFLOAT16));
+    EXPECT_TRUE(hasOption(bf16, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=8"));
+
+    const auto fp16
+        = optionsOf(buildFromGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}, DataType::HALF));
+    EXPECT_TRUE(hasOption(fp16, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=8"));
+
+    // A row of 6 elements divides by 2 only
+    const auto narrow = optionsOf(buildFromGraph({6, 6, 6, 1}, {1, 1, 1, 6}, DataType::BFLOAT16));
+    EXPECT_TRUE(hasOption(narrow, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=2"));
+}
+
+TEST(TestRMSnormFwdKernel, BuildSetsTheVectorSizeToASixteenByteAccessForDoubleNodeGraph)
+{
+    const auto fp32
+        = optionsOf(buildFromFusedActivationGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}));
+    EXPECT_TRUE(hasOption(fp32, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=4"));
+
+    const auto bf16 = optionsOf(buildFromFusedActivationGraph(
+        {150528, 50176, 224, 1}, {1, 3, 224, 224}, DataType::BFLOAT16));
+    EXPECT_TRUE(hasOption(bf16, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=8"));
+
+    const auto fp16 = optionsOf(
+        buildFromFusedActivationGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}, DataType::HALF));
+    EXPECT_TRUE(hasOption(fp16, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=8"));
+}
+
 TEST(TestRMSnormFwdKernel, BuildWithUnsupportedDimensionThrowsForSingleNodeGraph)
 {
     // 3D tensor is not supported
@@ -451,4 +537,19 @@ TEST(TestRMSnormFwdKernel, BuildWithChannelLastInputCorrectlySetsDefinesForDoubl
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RMSNORM_SCALE_TYPE=float"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RMSNORM_COMPUTE_TYPE=float"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RMSNORM_NRN_OP_ID=10"));
+}
+
+TEST(TestRMSnormFwdKernel, StridedGraphUsesScalarVectorAccess)
+{
+    // 12 elements per row, a stride of 32, 6 rows (a genuinely channel-last layout, unlike
+    // BuildWithChannelLastInput*'s fixture, whose scale shape resolves to a non-strided row)
+    auto [fbb, params] = createStridedRMSNormParams({2, 32, 3, 12});
+    const ProblemDescription problem(params.x(), params.scale(), Direction::FORWARD);
+    ASSERT_EQ(problem.stride(), 32);
+    ASSERT_EQ(problem.innerSize(), 12);
+    ASSERT_EQ(problem.outerSize(), 6);
+
+    const auto build = buildRMSnormFwdKernel(params, "gfx942", RMSnormConfig{});
+    EXPECT_TRUE(hasOption(build.options, "-DHIP_PLUGIN_RMSNORM_STRIDE=32"));
+    EXPECT_TRUE(hasOption(build.options, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=1"));
 }

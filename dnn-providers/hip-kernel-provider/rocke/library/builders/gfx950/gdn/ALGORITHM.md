@@ -416,7 +416,9 @@ With `conv_once` (§4.10) the exception is narrower. The `v` channels then come 
 the state chunks and the per-lane norm inputs would stay late. Late, each state chunk's load is
 emitted behind the preceding math, so its wait cannot overlap the other chunks' loads. At
 `DK = DV = 128` with `WTK` 4 or 8 and no `waves_per_eu` floor, hoisting them spills no more than
-the late order in the gfx950 code object, so those tiles load first like every other tile.
+the late order in the gfx950 code object, so those tiles load first like every other tile. Some
+LLVM 24 builds spill a few bytes more hoisted at `WTK` 4 with an `f32` state; the test holds those
+to per-build allowances measured in `rocke.tests.pending_lanes`.
 `test_one_wave_conv_once_loads_first_without_a_new_spill` pins that for both gate kinds, bf16 and
 `f32` state, conv alone and with the norm (per-lane, and with `out_lds` and `norm_gate_once`), each
 with every other knob the tile accepts. Every other single-wave `fuse_conv` tile keeps the late

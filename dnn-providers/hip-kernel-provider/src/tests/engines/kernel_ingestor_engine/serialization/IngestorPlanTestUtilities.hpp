@@ -162,8 +162,8 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues sampleLaunchValues()
     };
 }
 
-// One launch value as the raw builder writes it. A type other than NONE gets an Int64Value
-// table as its data when withData is true.
+// One launch value as the raw builder writes it. DoubleValue uses its omitted default;
+// every other type except NONE gets an Int64Value table when withData is true.
 struct RawLaunchValue
 {
     std::string name;
@@ -183,7 +183,9 @@ inline flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<fb::LaunchVal
         flatbuffers::Offset<void> data;
         if(value.type != fb::LaunchValueData::NONE && value.withData)
         {
-            data = fb::CreateInt64Value(builder, 5).Union();
+            data = value.type == fb::LaunchValueData::DoubleValue
+                       ? fb::CreateDoubleValue(builder).Union()
+                       : fb::CreateInt64Value(builder, 5).Union();
         }
         const auto name = builder.CreateString(value.name);
         offsets.push_back(fb::CreateLaunchValue(builder, name, value.type, data));

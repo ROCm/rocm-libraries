@@ -419,6 +419,31 @@ def test_xt_writer_validation():
         XtWriter(seq=15, depth=128, threads=256, k_per_thread=2)
 
 
+@pytest.mark.parametrize(
+    "threads, elem_bytes, message",
+    [
+        (0, 2, r"^default_xt_writer failed - threads=0, expected a positive count$"),
+        (
+            -64,
+            2,
+            r"^default_xt_writer failed - threads=-64, expected a positive count$",
+        ),
+        (
+            256,
+            0,
+            r"^default_xt_writer failed - elem_bytes=0, expected a positive size$",
+        ),
+    ],
+)
+def test_default_xt_writer_refuses_a_divisor_that_is_not_positive(
+    threads, elem_bytes, message
+):
+    """The thread count and the element size divide the tile: zero raised
+    ZeroDivisionError (and killed the C entries) before the check."""
+    with pytest.raises(ValueError, match=message):
+        default_xt_writer(64, 64, threads, elem_bytes=elem_bytes)
+
+
 # Shapes of the gfx942 start points: Q^T / dO^T (D x kM0) and K^T (D x kN0).
 GFX942_XT = [
     ("qt", 128, 16),
