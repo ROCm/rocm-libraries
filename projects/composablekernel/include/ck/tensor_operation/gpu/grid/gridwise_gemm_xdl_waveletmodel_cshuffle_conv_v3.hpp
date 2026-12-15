@@ -1299,8 +1299,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                 constexpr index_t NumKPerLdsBlock = get_n_lds_banks(get_device_arch()) * 4 /
                                                     (Base::MLdsRowSize * sizeof(ADataType));
                 constexpr index_t padding_interval_m =
-                    NumKPerLdsBlock <= 1 ? Base::MLdsRowSize
-                                         : NumKPerLdsBlock * Base::MLdsRowSize;
+                    NumKPerLdsBlock <= 1 ? Base::MLdsRowSize : NumKPerLdsBlock * Base::MLdsRowSize;
                 constexpr index_t padding_interval =
                     UseLdsTransposeA ? padding_interval_m : KPerBlock;
                 constexpr index_t padding_amount =
@@ -1362,8 +1361,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                 constexpr index_t NumKPerLdsBlock = get_n_lds_banks(get_device_arch()) * 4 /
                                                     (Base::NLdsRowSize * sizeof(BDataType));
                 constexpr index_t padding_interval_n =
-                    NumKPerLdsBlock <= 1 ? Base::NLdsRowSize
-                                         : NumKPerLdsBlock * Base::NLdsRowSize;
+                    NumKPerLdsBlock <= 1 ? Base::NLdsRowSize : NumKPerLdsBlock * Base::NLdsRowSize;
                 constexpr index_t padding_interval =
                     UseLdsTransposeB ? padding_interval_n : KPerBlock;
                 constexpr index_t padding_amount =
