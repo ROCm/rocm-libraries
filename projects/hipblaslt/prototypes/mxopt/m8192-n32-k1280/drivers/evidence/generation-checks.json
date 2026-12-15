@@ -1,0 +1,12 @@
+{
+  "candidate": "12c91daf388367ea607a9becc64c5dd0cfdba8f5",
+  "captured": 294,
+  "accepted": 278,
+  "diagnostic_dropped_mt256": 16,
+  "all_assemble": true,
+  "autosquash_identical": 294,
+  "all_off_identical": 326,
+  "prefixes": 30,
+  "prefix_identical": 294,
+  "prior_unchanged_proof": "prior-identity.json"
+}

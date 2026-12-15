@@ -1,0 +1,21 @@
+{
+  "returncode": 0,
+  "foreign_vram_max": 0,
+  "foreign_gfx_ns_growth": 0,
+  "pass_": true,
+  "flydsl_drift": 0,
+  "all_kernel_drift": {
+    "sacL": 0,
+    "prod": 0,
+    "sacR": 0,
+    "tuned_p1": 0,
+    "tuned_p0": 0,
+    "epilogue_trim_final_p1": 0,
+    "accumulator_zero_init_p1": 0,
+    "epilogue_trim_final_p0": 0,
+    "accumulator_zero_init_p0": 0,
+    "pretrim_p1": 0,
+    "pretrim_p0": 0,
+    "flydsl": 0
+  }
+}

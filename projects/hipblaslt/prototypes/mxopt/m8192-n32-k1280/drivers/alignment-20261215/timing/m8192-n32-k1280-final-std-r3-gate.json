@@ -1,0 +1,21 @@
+{
+  "returncode": 0,
+  "foreign_vram_max": 0,
+  "foreign_gfx_ns_growth": 0,
+  "pass_": true,
+  "flydsl_drift": 0.0002497703428756548,
+  "all_kernel_drift": {
+    "tuned_p0": 0.006911281906246458,
+    "epilogue_trim_final_p1": 0.00012152685410837805,
+    "accumulator_zero_init_p1": 0.0007961583177247267,
+    "epilogue_trim_final_p0": 0.0003135061413654938,
+    "accumulator_zero_init_p0": 0.0005509002747170477,
+    "pretrim_p1": 0.0006862245811762868,
+    "pretrim_p0": 0.00020246312061611427,
+    "flydsl": 0.0002497703428756548,
+    "sacL": 0.001721184224277028,
+    "prod": 0.0008810705584552103,
+    "sacR": 5.6458508935319784e-05,
+    "tuned_p1": 0.012564706250236202
+  }
+}

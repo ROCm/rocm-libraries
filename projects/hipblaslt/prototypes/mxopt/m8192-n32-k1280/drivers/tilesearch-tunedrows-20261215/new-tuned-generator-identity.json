@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m8192-n32-k1280",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "b086232437ebd81485a49c5ad2950fdde7e36372483425fce02d1713a6228955",
+    "kernel": "generation/new-tuned-accepted/m8192-n32-k1280--new_tuned--plsin1.s",
+    "config_sha256": "418a410d3d6d6801544eb95b5c6c720b19db4c0b4cd0022e12b7de1ea2758d10",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 1,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 32,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/b086232437ebd81485a49c5ad2950fdde7e36372483425fce02d1713a6228955.s",
+    "original_sha256": "b086232437ebd81485a49c5ad2950fdde7e36372483425fce02d1713a6228955"
+  },
+  {
+    "case": "m8192-n32-k1280",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "6e8273ef9fab09fb03129ea71f7033be1be5977f50c4254aaf31935c4e0fb966",
+    "kernel": "generation/new-tuned-accepted/m8192-n32-k1280--new_tuned--plsin0.s",
+    "config_sha256": "ff8f70a40dbd6a2286400a78bd717afbbf4bbf4da64f027cacb3db410d07265e",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 32,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/6e8273ef9fab09fb03129ea71f7033be1be5977f50c4254aaf31935c4e0fb966.s",
+    "original_sha256": "6e8273ef9fab09fb03129ea71f7033be1be5977f50c4254aaf31935c4e0fb966"
+  }
+]
