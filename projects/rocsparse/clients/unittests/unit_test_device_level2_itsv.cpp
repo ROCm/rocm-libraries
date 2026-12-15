@@ -1132,16 +1132,20 @@ namespace
         EXPECT_EQ(seen.size(), size_t{32});
     }
 
-    // An empty row is a structural pivot whatever its neighbors hold: with lower fill,
-    // row_ptr = [0, 2, 2] and col_ind = [0, 1], A(0, 1) must not pass for the diagonal of
-    // row 1, before or after its value changes from 0 to 3.
-    TEST_F(L2DeviceCsritsv, structural_pivot_survives_an_off_diagonal_value_change)
+    // An empty row is a structural pivot whatever its neighbors hold: with row_ptr = [0, 2, 2]
+    // and col_ind = [0, 1], A(0, 1) must not pass for the diagonal of row 1 (lower fill), and
+    // the upper-fill candidate of row 1, at nnz, must not be read. This holds before and after
+    // A(0, 1) changes from 0 to 3.
+    void check_structural_pivot_survives_an_off_diagonal_value_change(rocsparse_handle      handle,
+                                                                      rocsparse_fill_mode   fill,
+                                                                      rocsparse_matrix_type type)
     {
+        SCOPED_TRACE(::testing::Message() << "fill " << fill << " type " << type);
         mat_descr descr;
         mat_info  info;
         ASSERT_TRUE(descr.d && info.d);
-        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower),
-                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, fill), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_set_mat_type(descr.d, type), rocsparse_status_success);
         const std::vector<float>     y0(2, 0.25f);
         device_vector<rocsparse_int> dptr(std::vector<rocsparse_int>{0, 2, 2});
         device_vector<rocsparse_int> dind(std::vector<rocsparse_int>{0, 1});
@@ -1211,6 +1215,16 @@ namespace
                       rocsparse_status_zero_pivot);
             EXPECT_EQ(pivot, 1);
         }
+    }
+
+    TEST_F(L2DeviceCsritsv, structural_pivot_survives_an_off_diagonal_value_change)
+    {
+        check_structural_pivot_survives_an_off_diagonal_value_change(
+            handle, rocsparse_fill_mode_lower, rocsparse_matrix_type_general);
+        check_structural_pivot_survives_an_off_diagonal_value_change(
+            handle, rocsparse_fill_mode_upper, rocsparse_matrix_type_general);
+        check_structural_pivot_survives_an_off_diagonal_value_change(
+            handle, rocsparse_fill_mode_upper, rocsparse_matrix_type_triangular);
     }
 
     // A missing diagonal entry (row 1) is a structural pivot for every index width: the
