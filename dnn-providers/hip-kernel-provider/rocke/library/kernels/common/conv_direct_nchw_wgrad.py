@@ -578,8 +578,9 @@ def check_direct_nchw_wgrad_launch(
     operand's buffer bound) are exactly the bytes ``spec.problem`` implies --
     larger defeats the hardware bounds check, smaller silently reads zeros --
     and ``split`` (the spatial-tile partition) is at least 1, exactly 1
-    without atomics (plain stores have one writer per dW element), and keeps
-    the launched grid within i32 block ids. dW has no size kernarg: its
+    without atomics (plain stores have one writer per dW element), keeps
+    the launched grid within i32 block ids, and keeps ``n_tiles + split - 1``
+    (the kernel's i32 tile-partition numerator) within i32. dW has no size kernarg: its
     bound is baked."""
     p = spec.problem
     eb = 2
@@ -595,6 +596,14 @@ def check_direct_nchw_wgrad_launch(
     gx, gy, gz = spec.grid(split)
     if gx * gy * gz > _I32_MAX:
         raise ValueError(f"split {split} makes a grid past the i32 block ids")
+    # The kernel's i32 ``per = (n_tiles + split - 1) / split`` must not wrap.
+    # (Capping split at n_tiles would also do, but it refuses valid launches
+    # whose extra blocks are empty.)
+    if spec.n_tiles + split - 1 > _I32_MAX:
+        raise ValueError(
+            f"split {split} overflows the kernel's i32 tile partition "
+            f"({spec.n_tiles} spatial tiles)"
+        )
 
 
 def direct_nchw_wgrad_launch_values(

@@ -273,6 +273,18 @@ def test_the_wgrad_launch_guard_refuses_a_grid_past_i32_block_ids():
         check_direct_nchw_wgrad_launch(spec, *_wgrad_bytes(spec), I32_MAX // 4 + 1)
 
 
+def test_the_wgrad_launch_guard_bounds_the_i32_tile_partition():
+    # One (c, k) tile, so the grid bound alone would admit split up to I32_MAX;
+    # the kernel's i32 ``n_tiles + split - 1`` must still fit.
+    spec = _spec("wgrad")
+    assert spec.grid(1)[:2] == (1, 1)
+    limit = I32_MAX - spec.n_tiles + 1
+    check_direct_nchw_wgrad_launch(spec, *_wgrad_bytes(spec), limit)
+    for split in (limit + 1, I32_MAX):
+        with pytest.raises(ValueError, match="i32 tile partition"):
+            check_direct_nchw_wgrad_launch(spec, *_wgrad_bytes(spec), split)
+
+
 @pytest.mark.parametrize("n_blocks", range(1, 130))
 def test_the_xcd_remap_is_a_bijection_on_any_grid(n_blocks):
     # Every grid size, the 8-XCD tail included (n_blocks % 8 != 0): each
