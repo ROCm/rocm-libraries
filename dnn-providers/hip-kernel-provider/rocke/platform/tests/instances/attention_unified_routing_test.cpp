@@ -295,12 +295,15 @@ static void test_supports_tiled_2d(void)
     check_tiled_2d(&p, "gfx950", true, "supported");
     check_tiled_2d(&p, "gfx942", false, "additive bias is only implemented on gfx950");
 
-    /* gfx942 prefill: D128 sliding window (4-warp GQA), fp16 D64 MHA (sliced-K ring) and
-     * bf16 D128 (mask-limit), all built by C++. */
+    /* gfx942 prefill: D128 GQA window up to 512 (K-sliced ring; the gate must size
+     * LDS for the ring), wider window (4-warp GQA), fp16 D64 MHA (sliced-K ring)
+     * and bf16 D128 (mask-limit), all built by C++. */
     p = decode_problem();
     p.sliding_window = 256;
     p.max_seqlen_q = 512;
     p.total_q = 2048;
+    check_tiled_2d(&p, "gfx942", true, "supported");
+    p.sliding_window = 1024;
     check_tiled_2d(&p, "gfx942", true, "supported");
 
     p = decode_problem();

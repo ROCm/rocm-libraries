@@ -773,9 +773,10 @@ class TestKvAddrLimit(unittest.TestCase):
         self.assertEqual(meta.kv_addr_limit, _no_i64_path(2**31))
 
     def test_gfx942_4warp_route_meta_has_no_i64_path(self):
-        # D128 sliding-window bf16 rides build_gfx942_4warp_gqa, which indexes
-        # K/V with i32 element offsets whatever the problem decides.
-        p = _prob(128, 32, 32, 8, sliding_window=128)
+        # D128 sliding-window bf16 past the ring cohort's window rides
+        # build_gfx942_4warp_gqa, which indexes K/V with i32 element offsets
+        # whatever the problem decides.
+        p = _prob(128, 32, 32, 8, sliding_window=1024)
         with _patch_arch("gfx942"), _clear_launch_memos():
             self.assertIsNotNone(_au._gfx942_4warp_route(p, "gfx942"))
             meta = _au._get_2d_launch_meta(
@@ -787,7 +788,7 @@ class TestKvAddrLimit(unittest.TestCase):
         self.assertNotIn("use_i64_kv_addr", {f.name for f in fields(Gfx1250TiledSpec)})
 
     def test_4warp_builder_rejects_i64(self):
-        p = _prob(128, 32, 32, 8, sliding_window=128, num_kv_blocks=_BUG_BLOCKS)
+        p = _prob(128, 32, 32, 8, sliding_window=1024, num_kv_blocks=_BUG_BLOCKS)
         with _patch_arch("gfx942"):
             spec = _asb._tiled_spec_from_problem(p, "gfx942")
         spec = replace(spec, use_i64_kv_addr=True)

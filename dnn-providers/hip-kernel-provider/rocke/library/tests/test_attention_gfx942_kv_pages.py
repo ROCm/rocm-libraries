@@ -307,7 +307,11 @@ _CASES = {
     "prefill_phase_split": _Case(
         lens=_PREFILL_LENS, overrides=(("use_causal_mask_phase_split", True),)
     ),
-    "prefill_sliding_window": _Case(lens=_PREFILL_LENS, sliding_window=100),
+    # MHA: GQA D128 windows up to 512 take the K-sliced ring body, which reads
+    # page ids per copy instead of carrying them.
+    "prefill_sliding_window": _Case(
+        lens=_PREFILL_LENS, sliding_window=100, num_query_heads=8, num_kv_heads=8
+    ),
     "prefill_softcap": _Case(lens=_PREFILL_LENS, softcap=30.0),
     "prefill_alibi": _Case(lens=_PREFILL_LENS, alibi=True),
     "prefill_lse": _Case(lens=_PREFILL_LENS, lse=True),

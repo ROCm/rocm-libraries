@@ -237,6 +237,20 @@ static bool supports_tiled_2d_general(const rocke_unified_attention_problem_t* p
     bool single_k = flash && rocke_unified_attn_gfx942_flash_use_single_buffer(p);
     bool cfvst = flash && rocke_unified_attn_gfx942_flash_use_cfvst(p);
     bool ring = rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(p, arch);
+    int ring_depth = rocke_unified_attn_select_gfx942_flash_ring_depth(p, arch);
+    int k_slice_hd = rocke_unified_attn_select_gfx942_flash_k_slice_hd(p);
+    /* The gfx942 window-ring and sink-prefill cohorts build on the generic
+     * geometry with transposed-x8 pins, which the LDS estimate has to see. */
+    bool cohort_cfvst = false;
+    bool cohort_ring = false;
+    bool x8 = flash;
+    if(rocke_unified_attn_gfx942_cohort_x8(
+           p, arch, &cohort_cfvst, &cohort_ring, &ring_depth, &k_slice_hd))
+    {
+        x8 = true;
+        cfvst = cfvst || cohort_cfvst;
+        ring = ring || cohort_ring;
+    }
 
     if(streq(arch, "gfx942"))
     {
@@ -256,13 +270,13 @@ static bool supports_tiled_2d_general(const rocke_unified_attention_problem_t* p
         a.has_tile_size = true;
         a.tile_size = tile_size;
         a.arch = arch;
-        a.use_mfma_32x32x8 = flash;
-        a.use_transposed_qk_32x32 = flash;
+        a.use_mfma_32x32x8 = x8;
+        a.use_transposed_qk_32x32 = x8;
         a.use_k_single_buffer = single_k;
         a.use_conflict_free_v_store = cfvst;
         a.use_k_sliced_ring = ring;
-        a.ring_depth = rocke_unified_attn_select_gfx942_flash_ring_depth(p, arch);
-        a.k_slice_hd = rocke_unified_attn_select_gfx942_flash_k_slice_hd(p);
+        a.ring_depth = ring_depth;
+        a.k_slice_hd = k_slice_hd;
         a.use_d256_fast = rocke_unified_attn_gfx942_4warp_fast(p, arch);
         return rocke_gfx942_attention_tiled_2d_supports(&a, reason, reason_cap);
     }
