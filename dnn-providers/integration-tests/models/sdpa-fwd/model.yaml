@@ -257,8 +257,9 @@ axes:
       - {id: absent, usage: common}
       - {id: random, usage: common}
       - {id: caller_mask, usage: rare}
+      - {id: philox4x32_10, usage: rare}
   - id: dropout_probability
-    parent: {dropout: [random]}
+    parent: {dropout: [random, philox4x32_10]}
     base: between
     values:
       - {id: zero, usage: rare}
@@ -485,8 +486,8 @@ tensors:
   - {id: Scale, uid: 5, when: {scale_source: by_value_constant_tensor}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
   - {id: SeqLenQ, uid: 6, when: {sequence_lengths: variable}, dims: [B, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int32}}
   - {id: SeqLenKv, uid: 7, when: {sequence_lengths: variable}, dims: [B, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int32}}
-  - {id: DropoutSeed, uid: 8, when: {dropout: random}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
-  - {id: DropoutOffset, uid: 9, when: {dropout: random}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
+  - {id: DropoutSeed, uid: 8, when: {dropout: [random, philox4x32_10]}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
+  - {id: DropoutOffset, uid: 9, when: {dropout: [random, philox4x32_10]}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
   - {id: RngDump, uid: 10, when: {dropout: random}, dims: [B, H_q, S_q, S_kv], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: DropoutMask, uid: 11, when: {dropout: caller_mask}, dims: [B, H_q, S_q, S_kv], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: DropoutScale, uid: 12, when: {dropout: caller_mask}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
@@ -600,9 +601,11 @@ exclusions:
     category: reference_unsupported
     reason: "no reference implements ALiBi except with top-left causal masking, as cuDNN defines it"
   - id: MR-DROPOUT-NOT-PAGED
-    forbid: {dropout: random, paged_kv: present}
+    forbid:
+      - {dropout: random, paged_kv: present}
+      - {dropout: philox4x32_10, dropout_probability: between, paged_kv: present}
     category: reference_unsupported
-    reason: "the references check the dropout dump width against the page size; a short page fails"
+    reason: "with a dump, the references check the dropout dump width against the page size and a short page fails; they draw a seeded mask of probability between 0 and 1 only for K and V that are not paged"
   - id: MR-DESCALE-PER-HEAD-NOT-PAGED
     forbid:
       - {paged_kv: present, descale_k: per_head}

@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -87,19 +86,6 @@ inline std::vector<SdpaRngDump>
         }
     }
     return dumps;
-}
-
-/// Copies the engine's dumped keep mask into the reference's rng_dump buffer (host side; the
-/// reference's variant pack is built afterwards, which uploads it if the reference needs it).
-inline void copyRngDump(hipdnn_data_sdk::utilities::ITensor& engineDump,
-                        hipdnn_data_sdk::utilities::ITensor& referenceDump)
-{
-    const auto bytes = engineDump.elementSpace() * engineDump.elementSize();
-    if(bytes != referenceDump.elementSpace() * referenceDump.elementSize())
-    {
-        throw std::runtime_error("rng_dump hand-off: engine and reference buffers differ in size");
-    }
-    referenceDump.fillWithData(engineDump.rawHostData(), bytes);
 }
 
 /// Sanity checks on a dumped FLOAT keep mask: every element is 0 or 1, and the keep rate is

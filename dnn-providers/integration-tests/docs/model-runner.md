@@ -276,6 +276,17 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   the cause `over_capacity` and the numbers in its detail. Engine workspace is not counted. An
   input of an admitted case that has more elements than one launch takes is still filled on the
   GPU, in several launches.
+- A graph with seeded dropout and an `rng_dump` output is checked in one more way. The
+  oracle draws its own keep mask from the seed, the offset and the probability and writes it to its
+  own `rng_dump`. The runner checks that the engine's dump holds only 0 and 1 and keeps about the
+  expected share, then compares it with the oracle's dump bit for bit. Only the live positions are
+  compared, the entries inside each sequence's real lengths (from the `seq_len` tensors or the
+  cumulative sequence-length tensors; without them every position is live). The first differing
+  element is reported as a mismatch with its batch, head, row
+  and key. The dump is not part of the tolerance comparison, and every other output is compared as
+  before. A graph without a dump is judged as before. With `--engine GPU_REF` the engine writes
+  the mask its own code draws, so against `--oracle cpu` the check compares the GPU draw with the
+  CPU draw, and against `--oracle gpu` it compares the GPU reference with itself.
 - `--no-validate` does not call `validate()` after `from_binary()`.
 - `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` split a run. Shard k runs the positions i with
   i mod N = k.
@@ -621,9 +632,11 @@ exclusions:
   - {field: PointwiseMode.DIV, category: reference_unsupported, reason: "the GPU reference does not implement it"}
   - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
   - id: MR-DROPOUT-NOT-PAGED
-    forbid: {dropout: random, paged_kv: present}
+    forbid:
+      - {dropout: random, paged_kv: present}
+      - {dropout: philox4x32_10, dropout_probability: between, paged_kv: present}
     category: reference_unsupported
-    reason: "the references check the dropout dump width against the page size; a short page fails"
+    reason: "with a dump, the references check the dropout dump width against the page size and a short page fails; they draw a seeded mask of probability between 0 and 1 only for K and V that are not paged"
   - field: DataType.FP8_E4M3
     id: MR-NO-FP8
     forbid: {dtype: fp8_e4m3}

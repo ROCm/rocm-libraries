@@ -59,12 +59,15 @@ rules:
     reason: "checkFwdApplicability needs equal K and V head counts"
     forbid: {k_heads_vs_v_heads: differ}
   - id: ENV-ASM-FEATURES
-    reason: "checkFwdApplicability declines these graph features"
+    reason: >-
+      checkFwdApplicability declines these graph features; checkCommonUnsupportedFeatures declines
+      a non-zero dropout_probability, while seed and offset are inert at probability 0
     forbid:
       - {bias: present}
       - {alibi: present}
       - {attention_sinks: present}
       - {dropout: [random, caller_mask]}
+      - {dropout: philox4x32_10, dropout_probability: between}
       - {max_sumexp_output: requested}
       - {paged_kv: present}
       - {sequence_lengths: variable}

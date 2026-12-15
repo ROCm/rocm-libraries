@@ -783,25 +783,6 @@ CaseOutcome CaseExecutor::run(const Case& c,
         {
             markOutputsUnwritten(engineOutputs, tensors);
         }
-        if(s.gpuRefEngine)
-        {
-            // The references do not draw a Philox keep mask; they read one. The GPU reference
-            // as the engine gets a seeded mask with the dropout probability.
-            if(const auto dumps = itb::findSdpaRngDumps(wrapper); !dumps.empty())
-            {
-                const auto& mask = dumps.front();
-                auto& dumpTensor = *engineOutputs.at(mask.uid);
-                std::vector<float> keep(dumpTensor.elementSpace());
-                SplitMix64 rng(splitMix64(key ^ 0x524e47ULL));
-                const auto threshold = static_cast<std::uint64_t>(
-                    static_cast<double>(mask.dropoutProbability) * 1000000.0);
-                for(float& value : keep)
-                {
-                    value = rng.below(1000000) >= threshold ? 1.0f : 0.0f;
-                }
-                dumpTensor.fillWithData(keep.data(), keep.size() * sizeof(float));
-            }
-        }
         VariantPack pack = itd::buildVariantPack(
             inputs, engineOutputs, tensors, bundle->outputTensorUids, device);
         if(s.gpuRefEngine)
@@ -852,11 +833,6 @@ CaseOutcome CaseExecutor::run(const Case& c,
         {
             markOutputsUnwritten(refOutputs, tensors);
         }
-        if(!dumps.empty())
-        {
-            itb::copyRngDump(*engineOutputs.at(dumps.front().uid),
-                             *refOutputs.at(dumps.front().uid));
-        }
         VariantPack pack = itd::buildVariantPack(
             inputs, refOutputs, tensors, bundle->outputTensorUids, refDevice);
         oracle.execute(const_cast<void*>(buffer), bufferSize, pack);
@@ -883,10 +859,43 @@ CaseOutcome CaseExecutor::run(const Case& c,
     // Comparison.
     try
     {
-        if(!dumps.empty())
+        const auto liveLengthsOf = [&](std::optional<int64_t> seqLenUid,
+                                       std::optional<int64_t> cuSeqLenUid) -> std::vector<int64_t> {
+            if(seqLenUid.has_value())
+            {
+                const auto lengths = inputs.find(*seqLenUid);
+                return lengths != inputs.end() ? itd::readLengths(*lengths->second)
+                                               : std::vector<int64_t>{};
+            }
+            if(cuSeqLenUid.has_value())
+            {
+                const auto cumulative = inputs.find(*cuSeqLenUid);
+                if(cumulative == inputs.end())
+                {
+                    return {};
+                }
+                const auto offsets = itd::readLengths(*cumulative->second);
+                std::vector<int64_t> lengths;
+                for(size_t b = 1; b < offsets.size(); ++b)
+                {
+                    lengths.push_back(offsets[b] - offsets[b - 1]);
+                }
+                return lengths;
+            }
+            return {};
+        };
+        for(const auto& dump : dumps)
         {
-            const std::string problem = itb::checkRngDump(*engineOutputs.at(dumps.front().uid),
-                                                          dumps.front().dropoutProbability);
+            auto& engineDump = *engineOutputs.at(dump.uid);
+            std::string problem = itb::checkRngDump(engineDump, dump.dropoutProbability);
+            if(problem.empty())
+            {
+                problem = itb::compareRngDumps(
+                    engineDump,
+                    *refOutputs.at(dump.uid),
+                    liveLengthsOf(dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid),
+                    liveLengthsOf(dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid));
+            }
             if(!problem.empty())
             {
                 out.mismatches.push_back(problem);

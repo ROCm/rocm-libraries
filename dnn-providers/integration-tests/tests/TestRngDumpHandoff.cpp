@@ -329,19 +329,6 @@ TEST(TestRngDumpHandoff, RejectsNonFloatDump)
     EXPECT_EQ(checkRngDump(dump, 0.3F), "rng_dump must be FLOAT");
 }
 
-TEST(TestRngDumpHandoff, CopiesEngineMaskIntoReferenceBuffer)
-{
-    auto engine = maskTensor({1.0F, 0.0F, 0.0F, 1.0F});
-    auto reference = maskTensor({-1.0F, -1.0F, -1.0F, -1.0F});
-    copyRngDump(engine, reference);
-    const auto* copied = static_cast<const float*>(reference.rawHostData());
-    EXPECT_EQ((std::vector<float>(copied, copied + 4)),
-              (std::vector<float>{1.0F, 0.0F, 0.0F, 1.0F}));
-
-    auto wrongSize = maskTensor({1.0F, 0.0F});
-    EXPECT_THROW(copyRngDump(engine, wrongSize), std::runtime_error);
-}
-
 // The reference is not handed the engine's dump: it draws its own and writes it, and the two
 // dumps are compared. Equal dumps pass.
 TEST(TestRngDumpHandoff, EqualDumpsPassAndTheReferenceIsNotHandedTheEngineDump)
