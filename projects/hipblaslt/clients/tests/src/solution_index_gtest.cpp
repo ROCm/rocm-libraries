@@ -20,11 +20,13 @@
 //
 // With rocjitsu's race plugin writing to file sinks under RJ_SINK_DIR, each case
 // also requires exactly one dispatch of the solution's kernel and no race reports.
-// A grouped case runs twice, reading its per-GEMM arguments first from
-// hipBLASLt's internal layout and then from device UserArguments
-// (hipblaslt_ext::GroupedGemm::run with a device pointer). The two runs take
-// different argument-loading paths in the kernel, and each run is checked
-// separately.
+// A grouped case that hipblaslt_ext::GroupedGemm can run with device
+// UserArguments runs twice: first from hipBLASLt's internal layout and then
+// through GroupedGemm::run with a device pointer. The two runs take different
+// argument-loading paths in the kernel, and each run is checked separately.
+// Solutions whose kernel expects a wider record (such as MX grouped kernels)
+// stay on the single internal-layout run because hipblaslt_ext::UserArguments
+// has only the non-MX layout.
 
 #include "solution_index_case.hpp"
 
@@ -80,7 +82,8 @@ namespace
                      std::shared_ptr<Arguments const>,
                      UnsupportedSolution,
                      CaseFailure>
-            plan;
+             plan;
+        bool runDeviceUserArgs = false;
     };
 
     // run_solution_indices.py reads the kernel name and skip reason from the
@@ -228,7 +231,10 @@ namespace
                     kernel,
                     UnsupportedSolution{"multiply-add limit: case exceeds "
                                         + std::to_string(*maxMultiplyAdds)}};
-        return {index, kernel, std::make_shared<Arguments const>(*arg)};
+        return {index,
+                kernel,
+                std::make_shared<Arguments const>(*arg),
+                hipblaslt_client::supportsGroupedDeviceUserArgs(*solution)};
     }
     catch(std::exception const& e)
     {
@@ -362,13 +368,13 @@ namespace
         if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
             GTEST_SKIP() << unsupported->reason;
 
-        RaceLog log;
+        RaceLog     log;
         auto const& arg = *std::get<std::shared_ptr<Arguments const>>(c.plan);
         testing_matmul(arg);
         if(!IsSkipped())
             log.check(c.kernel);
 
-        if(arg.grouped_gemm > 0 && !HasFailure() && !IsSkipped())
+        if(c.runDeviceUserArgs && !HasFailure() && !IsSkipped())
         {
             SCOPED_TRACE("device UserArguments");
             Arguments userArgs     = arg;
