@@ -226,6 +226,15 @@ class DirectNchwWgradSpec(WideHalo):
     # a trailing ``groups`` kernarg gives the per-group counts; dY / X / dW
     # offset by the group (dW is [groups * kpg][cpg][KH][KW]).
     grouped: bool = False
+    # Row-pipelined mode (dense "same" 3x3 stride 1 only): the LDS-DMA row
+    # ring of :mod:`kernels.common.conv_direct_wgrad_tiled` with NCHW
+    # operands (:mod:`kernels.common.conv_direct_nchw_wgrad_pp`). ``tile_m`` /
+    # ``tile_c`` / ``waves_m`` / ``waves_c`` as above, ``tile_w`` the strip
+    # (32), ``tile_h`` the input rows per segment (0: picked at run time);
+    # ``pp_depth`` rows in flight, ``pp_pong`` the two-half ping-pong.
+    pp: bool = False
+    pp_depth: int = 2
+    pp_pong: bool = True
 
     # ---- derived ----------------------------------------------------------
 
@@ -328,6 +337,10 @@ class DirectNchwWgradSpec(WideHalo):
 
     @property
     def lds_bytes(self) -> int:
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_lds_bytes
+
+            return pp_lds_bytes(self)
         nb = self.lds_buffers
         return 2 * (
             max(nb * self.x_buf_stride, self.epi_elems) + nb * self.dy_buf_stride
@@ -342,6 +355,10 @@ class DirectNchwWgradSpec(WideHalo):
         return self.mt_w * self.ct_w * self.taps_per_wave * 4
 
     def n_tiles_hw(self) -> Tuple[int, int]:
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_n_tiles_hw
+
+            return pp_n_tiles_hw(self)
         p = self.problem
         return ceil_div(p.Ho, self.tile_h), ceil_div(p.Wo, self.tile_w)
 
@@ -370,7 +387,7 @@ class DirectNchwWgradSpec(WideHalo):
                 ceil_div(kg, self.tile_m) * p.groups,
                 split,
             )
-        if self.c_tail or self.c_mask:
+        if self.c_tail or self.c_mask or self.pp:
             return (
                 ceil_div(p.total_c, self.tile_c) * self.y_groups,
                 ceil_div(p.total_k, self.tile_m),
@@ -413,11 +430,17 @@ class DirectNchwWgradSpec(WideHalo):
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
+            (f"pp{self.pp_depth}" + ("h" if self.pp_pong else "")) if self.pp else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_validate
+
+            pp_validate(self)
+            return
         check_nchw_problem(p, grouped=self.grouped)
         if p.PAD_W < 0:
             raise ValueError("negative column padding")
@@ -814,6 +837,12 @@ def build_direct_conv_nchw_wgrad(
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwWgradSpec for {arch}: {why}")
+    if spec.pp:
+        from kernels.common.conv_direct_nchw_wgrad_pp import (
+            build_direct_conv_nchw_wgrad_pp,
+        )
+
+        return build_direct_conv_nchw_wgrad_pp(spec, arch)
 
     p = spec.problem
     dtype = p.dtype

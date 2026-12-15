@@ -70,6 +70,8 @@ from benchmarks.common.wgrad_nchw_transpose_common import (
 _TOL = base._TOL
 _SPLITS = (1, 2, 4, 8, 16, 32, 64, 128, 256)
 _TILED = "direct_wgrad_tiled"
+# Highest split degree served for the row-pipelined (pp) NCHW wgrad mode.
+_PP_MAX_SPLIT = 128
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +257,13 @@ def dnat_splits(spec) -> list:
     if not out:
         cands = [d for d in _SPLITS if d <= spec.n_tiles]
         out = [max(cands)] if base_wg * max(cands) < 128 else [min(cands)]
+    if getattr(spec, "pp", False):
+        # Every block of a channel tile adds one 16-bit partial per dW
+        # element: past 128 partials the rounding of the running 16-bit sum
+        # leaves the verify tolerance (measured at 256).
+        out = [d for d in out if d <= _PP_MAX_SPLIT] or [
+            min(_PP_MAX_SPLIT, max(d for d in _SPLITS if d <= spec.n_tiles))
+        ]
     return out
 
 
