@@ -331,6 +331,40 @@ _CONFIGS = (
     ("scan", KdaChunkScanSpec(head_v=-16, tile=KdaTileSpec(block_size=-64)), _ARCH),
     # 71: scan default head_v with block_size == 0 (the equality refuses it as before)
     ("scan", KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), _ARCH),
+    # ---- 72..78: valid configs setting fields the C++ twin reads ----
+    # 72: prep with a custom kernel name
+    ("prep", KdaChunkPrepSpec(name="custom_kda_prep"), _ARCH),
+    # 73: prep with head_v != 64 (only reaches the kernel name)
+    ("prep", KdaChunkPrepSpec(head_v=128), _ARCH),
+    # 74: fused with a custom kernel name
+    ("fused", KdaChunkFusedSpec(name="custom_kda_fused"), _ARCH),
+    # 75: fused with non-default pad_dk / pad_c
+    ("fused", KdaChunkFusedSpec(tile=KdaTileSpec(pad_dk=16, pad_c=8)), _ARCH),
+    # 76: fused block_size=128 (2 waves, DV=32) with non-default pad_cb
+    (
+        "fused",
+        KdaChunkFusedSpec(
+            head_k=64, head_v=32, tile=KdaTileSpec(block_size=128, pad_cb=16)
+        ),
+        _ARCH,
+    ),
+    # 77: scan with a custom kernel name
+    ("scan", KdaChunkScanSpec(name="custom_kda_scan"), _ARCH),
+    # 78: scan with non-default pad_dk / pad_c / pad_cb
+    (
+        "scan",
+        KdaChunkScanSpec(tile=KdaTileSpec(pad_dk=16, pad_c=8, pad_cb=16)),
+        _ARCH,
+    ),
+    # ---- 79..82: refusals ----
+    # 79: prep solve_block == 0 (chunk % solve_block would divide by zero)
+    ("prep", KdaChunkPrepSpec(tile=KdaTileSpec(solve_block=0)), _ARCH),
+    # 80: fused solve_block == 0 (refused through the shared prep geometry check)
+    ("fused", KdaChunkFusedSpec(tile=KdaTileSpec(solve_block=0)), _ARCH),
+    # 81: dtype repr escapes U+00A0 (no-break space) as \xa0
+    ("prep", KdaChunkPrepSpec(dtype="a\u00a0b"), _ARCH),
+    # 82: dtype repr escapes U+00AD (soft hyphen) as \xad
+    ("prep", KdaChunkPrepSpec(dtype="a\u00adb"), _ARCH),
 )
 
 

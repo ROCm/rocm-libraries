@@ -499,6 +499,100 @@ _CONFIGS = (
     # 92: scan head_v < 0 with block_size < 0: negative waves pass the v-slice equality
     # and reach the n_slot % block_size slot check, where floor-mod signs decide the refusal
     ("scan", KdaChunkScanSpec(head_v=-128, tile=KdaTileSpec(block_size=-256)), _ARCH),
+    # ---- 93..99: refusals (single-wave prep, solve_block == 0, lower_bound) ----
+    # 93: single-wave prep block (no helper waves to overlap Kt with the solve)
+    (
+        "prep",
+        KdaChunkPrepSpec(
+            head_k=32,
+            tile=KdaTileSpec(chunk=32, tile_atom_m=32, block_size=64, solve_block=16),
+        ),
+        _ARCH,
+    ),
+    # 94: prep solve_block == 0 (chunk % solve_block would divide by zero)
+    ("prep", KdaChunkPrepSpec(tile=KdaTileSpec(solve_block=0)), _ARCH),
+    # 95: fused solve_block == 0 (refused through the shared prep geometry check)
+    (
+        "fused",
+        KdaChunkFusedSpec(
+            tile=KdaTileSpec(
+                block_size=512,
+                pad_dk=16,
+                pad_cb=16,
+                tile_atom_m=16,
+                scan_atom_m=16,
+                solve_block=0,
+            )
+        ),
+        _ARCH,
+    ),
+    # 96..99: the fused KDA gate needs a finite negative lower_bound
+    ("prep", KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=0.0), _ARCH),
+    ("prep", KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=1.5), _ARCH),
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=float("-inf")),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=float("nan")),
+        _ARCH,
+    ),
+    # ---- 100..107: valid configs ----
+    # 100: single-wave fused block (the fused kernel does not overlap Kt below 512)
+    (
+        "fused",
+        KdaChunkFusedSpec(
+            head_k=16,
+            head_v=16,
+            tile=KdaTileSpec(
+                chunk=32, block_size=64, tile_atom_m=32, solve_block=8, scan_atom_m=16
+            ),
+        ),
+        _ARCH,
+    ),
+    # 101..107: the raw-prep fusion combinations not covered above
+    ("prep", KdaChunkPrepSpec(raw_inputs=True, fuse_beta_sigmoid=True), _ARCH),
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, has_dt_bias=True),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_qk_l2norm=True, fuse_gate=True),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(
+            raw_inputs=True, fuse_qk_l2norm=True, fuse_gate=True, has_dt_bias=True
+        ),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, fuse_beta_sigmoid=True),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(
+            raw_inputs=True, fuse_gate=True, fuse_beta_sigmoid=True, has_dt_bias=True
+        ),
+        _ARCH,
+    ),
+    (
+        "prep",
+        KdaChunkPrepSpec(
+            raw_inputs=True,
+            fuse_qk_l2norm=True,
+            fuse_gate=True,
+            fuse_beta_sigmoid=True,
+        ),
+        _ARCH,
+    ),
 )
 
 

@@ -5,9 +5,10 @@
  * gfx950 chunkwise KDA & GDN kernel family (prep, fused, scan).
  *
  * Mirrors library/tests/parity/gfx950_kda_chunkwise_emit.py index-for-index:
- *   0..25, 78..81 valid prep, fused, and scan configs (including all 20 golden cases)
- *   26..77, 82..92 invalid specs exercising every reachable refusal path
+ *   0..25, 78..81, 100..107 valid prep, fused, and scan configs (including all 20 golden cases)
+ *   26..77, 82..99 invalid specs exercising every reachable refusal path
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,6 +248,35 @@ static int make_case(long idx, kda_case_t* c)
         /* 92: negative waves reach the n_slot % block_size slot check (floor-mod signs) */
         SCAN(92, s->head_v = -128; s->tile.block_size = -256);
 
+        /* ---- 93..99: refusals (single-wave prep, solve_block == 0, lower_bound) ---- */
+        PREP(93, p->head_k = 32; p->tile.chunk = 32; p->tile.tile_atom_m = 32;
+             p->tile.block_size = 64;
+             p->tile.solve_block = 16);
+        PREP(94, p->tile.solve_block = 0);
+        FUSED(95, f->tile.solve_block = 0);
+        PREP(96, p->raw_inputs = true; p->fuse_gate = true; p->lower_bound = 0.0);
+        PREP(97, p->raw_inputs = true; p->fuse_gate = true; p->lower_bound = 1.5);
+        PREP(98, p->raw_inputs = true; p->fuse_gate = true; p->lower_bound = -INFINITY);
+        PREP(99, p->raw_inputs = true; p->fuse_gate = true; p->lower_bound = NAN);
+
+        /* ---- 100..107: valid configs ---- */
+        FUSED(100, f->head_k = 16; f->head_v = 16; f->tile = rocke_gfx950_kda_tile_spec_default();
+              f->tile.chunk = 32;
+              f->tile.block_size = 64;
+              f->tile.tile_atom_m = 32;
+              f->tile.solve_block = 8;
+              f->tile.scan_atom_m = 16);
+        PREP(101, p->raw_inputs = true; p->fuse_beta_sigmoid = true);
+        PREP(102, p->raw_inputs = true; p->fuse_gate = true; p->has_dt_bias = true);
+        PREP(103, p->raw_inputs = true; p->fuse_qk_l2norm = true; p->fuse_gate = true);
+        PREP(104, p->raw_inputs = true; p->fuse_qk_l2norm = true; p->fuse_gate = true;
+             p->has_dt_bias = true);
+        PREP(105, p->raw_inputs = true; p->fuse_gate = true; p->fuse_beta_sigmoid = true);
+        PREP(106, p->raw_inputs = true; p->fuse_gate = true; p->fuse_beta_sigmoid = true;
+             p->has_dt_bias = true);
+        PREP(107, p->raw_inputs = true; p->fuse_qk_l2norm = true; p->fuse_gate = true;
+             p->fuse_beta_sigmoid = true);
+
     default:
         return -1;
     }
@@ -262,7 +292,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..92> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..107> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

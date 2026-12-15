@@ -5,8 +5,8 @@
  * gfx942 chunkwise KDA kernel family (prep, fused, scan).
  *
  * Mirrors library/tests/parity/gfx942_kda_chunkwise_emit.py index-for-index:
- *   0..17  valid prep, fused, and scan configs
- *   18..71 invalid specs exercising every reachable refusal path
+ *   0..17, 72..78  valid prep, fused, and scan configs
+ *   18..71, 79..82 invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,6 +189,25 @@ static int make_case(long idx, kda_case_t* c)
         SCAN(69, s->head_v = 0; s->tile.block_size = 0);
         SCAN(70, s->head_v = -16; s->tile.block_size = -64);
         SCAN(71, s->tile.block_size = 0);
+
+        /* ---- 72..78: valid configs setting fields the C++ twin reads ---- */
+        PREP(72, p->name = "custom_kda_prep");
+        PREP(73, p->head_v = 128);
+        FUSED(74, f->name = "custom_kda_fused");
+        FUSED(75, f->tile.pad_dk = 16; f->tile.pad_c = 8);
+        FUSED(76, f->head_k = 64; f->head_v = 32; f->tile.block_size = 128; f->tile.pad_cb = 16);
+        SCAN(77, s->name = "custom_kda_scan");
+        SCAN(78, s->tile.pad_dk = 16; s->tile.pad_c = 8; s->tile.pad_cb = 16);
+
+        /* ---- 79..82: refusals (solve_block == 0, repr of U+00A0 / U+00AD) ---- */
+        PREP(79, p->tile.solve_block = 0);
+        FUSED(80, f->tile.solve_block = 0);
+        PREP(81,
+             p->dtype = "a\xc2\xa0"
+                        "b");
+        PREP(82,
+             p->dtype = "a\xc2\xad"
+                        "b");
     default:
         return -1;
     }
@@ -204,7 +223,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..71> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..82> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";
