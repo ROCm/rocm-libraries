@@ -3987,7 +3987,7 @@ int main(int argc, char** argv)
     }
     else if(idx >= RESERVED_CFG_BASE)
     {
-        fprintf(stderr, "config index %d is reserved\n", idx);
+        fprintf(stderr, "build failed: config index %d is reserved\n", idx);
         return 1;
     }
     else if(idx >= REG_KNOB_CFG_BASE)

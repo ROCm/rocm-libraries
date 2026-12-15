@@ -2979,7 +2979,7 @@ def _spec(idx: int):
             return sel
         raise SystemExit(f"unknown config index {idx}")
     if idx >= _RESERVED_CFG_BASE:
-        raise SystemExit(f"config index {idx} is reserved")
+        raise ValueError(f"config index {idx} is reserved")
     if idx >= _REG_KNOB_CFG_BASE:
         sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
         if sel is not None:
