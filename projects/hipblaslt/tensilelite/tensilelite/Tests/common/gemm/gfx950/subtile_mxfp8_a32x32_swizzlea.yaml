@@ -4,15 +4,17 @@
 # Pre-shuffled MXFP8 with the 2D A scale (MXBlockA: [32, 32], scale mode 1020, gfx950, UseSubtileImpl).
 # This is subtile_mxfp8_swizzlea.yaml (MXBlockA: 32) with the 32x32 A scale: the pre-shuffle only
 # permutes the fp8 A data, so the 2D A scale must keep working unchanged on top of it.
-# The K-tail, edge, StreamK 3 and E5M2 groups stay inside the restrictions of the 1D swizzle file:
+# The K-tail, edge, StreamK 3 and E5M2 groups stay inside the requirements of the 1D swizzle file, enforced by TensileLite:
 # K is a multiple of 128 (the MFMA K), and M (the shuffled free dimension) is a multiple of 16.
 # Why: a tail or prefetch window can read past the last pre-shuffled 16-row block, and past
 # the staged K pad, where the SRD limit cannot bound it. MX fp8 masks the K tail with a scale
 # of 0x00 (2^-127), which does not cancel a NaN. BoundsCheck: 1 (NaN poison) turns this into
 # a deterministic miscompare for K % 128 != 0 and for a partial 16-row block on the shuffled
 # operand; the non-shuffled kernels pass the same shapes.
-# Known limitation, excluded here until the SRD read limit is redesigned: K % 128 != 0 and
-# M % 16 != 0. M that is a multiple of 16 but not of 32 (a partial 2D A scale group) is covered.
+# Such sizes are rejected by the solution predicates: TensileLite derives
+# AssertSummationElementMultiple 128 and AssertFree0ElementMultiple 16 for a pre-swizzled A, so
+# K % 128 != 0 and M % 16 != 0 are skipped (see subtile_swizzle_size_asserts.yaml). M that is a
+# multiple of 16 but not of 32 (a partial 2D A scale group) is covered.
 # Batched problems (batch > 1) are untested: the client's swizzled batch-stride check in
 # SwizzleStaging.hpp rejects the default batch stride.
 # This file stays at DepthU <= 256; DepthU 512 and 1024 are covered by subtile_mxfp8_swizzlea_depthu.yaml.

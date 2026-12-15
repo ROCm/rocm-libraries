@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Pre-shuffled MXFP8 coverage limits (gfx950, UseSubtileImpl).
-# The K-tail, edge, StreamK 3 and E5M2 groups at the end stay inside two restrictions:
+# The K-tail, edge, StreamK 3 and E5M2 groups at the end stay inside two requirements that TensileLite now enforces itself:
 # K is a multiple of 128 (the MFMA K), and the free dimension of the shuffled operand
 # (M for SwizzleTensorA, N for SwizzleTensorB) is a multiple of 16.
 # Why: a tail or prefetch window can read past the last pre-shuffled 16-row block, and past
@@ -10,8 +10,9 @@
 # of 0x00 (2^-127), which does not cancel a NaN. BoundsCheck: 1 (NaN poison) turns this into
 # a deterministic miscompare for K % 128 != 0 and for a partial 16-row block on the shuffled
 # operand; the non-shuffled kernels pass the same shapes.
-# Known limitation, excluded here until the SRD read limit is redesigned: K % 128 != 0 and
-# a shuffled free dimension % 16 != 0.
+# Such sizes are rejected by the solution predicates: TensileLite derives
+# AssertSummationElementMultiple 128 and the shuffled side's AssertFree{0,1}ElementMultiple 16, so
+# K % 128 != 0 and a shuffled free dimension % 16 != 0 are skipped (see subtile_swizzle_size_asserts.yaml).
 # Batched problems (batch > 1) are untested: the client's swizzled batch-stride check in
 # SwizzleStaging.hpp rejects the default batch stride.
 

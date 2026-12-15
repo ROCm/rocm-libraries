@@ -270,6 +270,29 @@ def _isMx2DSubtileAScaleSupported(state):
           and bool(pt["TransposeA"]) and not pt["TransposeB"])
 
 
+def raiseSwizzledSubtileAsserts(state):
+  """Raise the size asserts a host-pre-swizzled MX fp8 subtile read needs.
+
+  fp4 is left alone: shipped fp4 swizzled logic carries ASEM 32, so raising it
+  would rename shipped solutions (pending a logic regeneration decision).
+  """
+  swizzleA = state["ProblemType"]["SwizzleTensorA"]
+  swizzleB = state["ProblemType"]["SwizzleTensorB"]
+  # isSubtileSwizzledTensor only classifies the dtype and layout; it does not read the swizzle flags.
+  if not (swizzleA or swizzleB) or not isSubtileSwizzledTensor(state):
+    return
+  if state["ProblemType"]["DataTypeA"].isFloat4():
+    return
+  # The MFMA K: a wave reads whole 128-K windows past the 64-element host K pad.
+  swizzleKMultiple = 128
+  state["AssertSummationElementMultiple"] = int(math.lcm(state["AssertSummationElementMultiple"], swizzleKMultiple))
+  # A wave reads whole pre-shuffled blocks of SWIZZLE_BLOCK_ROWS rows of the free dimension.
+  if swizzleA:
+    state["AssertFree0ElementMultiple"] = int(math.lcm(state["AssertFree0ElementMultiple"], SWIZZLE_BLOCK_ROWS))
+  if swizzleB:
+    state["AssertFree1ElementMultiple"] = int(math.lcm(state["AssertFree1ElementMultiple"], SWIZZLE_BLOCK_ROWS))
+
+
 def _validateMXBlock128Arch(state, asmCaps, printRejectionReason):
   """Reject MXBlock 128 and 2D MX scales off gfx1250.
 
@@ -5340,6 +5363,7 @@ class Solution(collections.abc.Mapping):
 
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockA"], state["AssertSummationElementMultiple"])
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockB"], state["AssertSummationElementMultiple"])
+    raiseSwizzledSubtileAsserts(state)
 
     if state["ProblemType"]["FusedA2A"] == "A2AGemm":
       asem = state["AssertSummationElementMultiple"]

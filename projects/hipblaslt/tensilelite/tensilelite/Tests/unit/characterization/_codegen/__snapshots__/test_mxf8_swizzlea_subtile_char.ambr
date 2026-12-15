@@ -2,7 +2,7 @@
 # name: test_mxf8_swizzlea_golden[dual_period]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STA_BH_UseN0jUscH9pXPMX96sg31BfJ1JKzI8KzIXgLv5DvYx11g=',
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STA_BH_Usev26r7qkk5EpBpPE30aoV3Og3QKngKENoCUK0EpC0oi8=',
       'err': 0,
     }),
   ])
@@ -10,7 +10,7 @@
 # name: test_mxf8_swizzlea_golden[multi_du]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STA_BH_Useo9gNIWnqAyxkvfyHlZDiHq4cgO98b6qI58q78jiOvKU=',
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STA_BH_UseZ21VZ4O9ARs3XIP5qnEarkH6nTqkgBO3AlKUu1pM-nM=',
       'err': 0,
     }),
   ])
