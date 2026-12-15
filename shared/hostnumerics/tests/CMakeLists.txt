@@ -46,7 +46,8 @@ add_executable(
     shape_visitation_test.cpp
     reduction_test.cpp
     reference_gemm_test.cpp
-    softmax_layer_norm_test.cpp
+    arithmetic_test.cpp
+    axis_reduction_test.cpp
     strided_views_test.cpp
     structured_sparsity_test.cpp
     tensor_operations_test.cpp

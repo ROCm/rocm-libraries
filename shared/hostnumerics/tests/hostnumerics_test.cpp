@@ -49,14 +49,6 @@ TEST(Operations, TensorOperations) {
     hostnumerics_test::testTensorOperations();
 }
 
-TEST(Operations, ReferenceSoftmax) {
-    hostnumerics_test::testReferenceSoftmax();
-}
-
-TEST(Operations, ReferenceLayerNorm) {
-    hostnumerics_test::testReferenceLayerNorm();
-}
-
 TEST(Operations, ReferenceOperationAliasing) {
     hostnumerics_test::testReferenceOperationAliasing();
 }

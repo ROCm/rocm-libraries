@@ -57,58 +57,14 @@ void testReferenceOperationAliasing() {
         selfCollidingLinearCombinationOutput, selfCollidingLinearCombinationOutputBefore,
         "Tensor multiplication modified a self-colliding destination before rejecting it.");
 
-    Tensor softmaxInPlace =
-        Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{1.0f, 2.0f});
-    referenceSoftmaxInto(softmaxInPlace, softmaxInPlace, 0, ScalarType::Float32);
-    require(std::abs(softmaxInPlace.loadAs<float>({0}, truncateAndWrap) +
-                     softmaxInPlace.loadAs<float>({1}, truncateAndWrap) - 1.0f) < 1e-6f &&
-                softmaxInPlace.loadAs<float>({0}, truncateAndWrap) <
-                    softmaxInPlace.loadAs<float>({1}, truncateAndWrap),
-            "Reference softmax rejected or corrupted an exact in-place mapping.");
-
-    Tensor softmaxOverlap =
-        Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{1.0f, 2.0f});
-    Tensor softmaxReversedOutput = softmaxOverlap.shareStorageWithLayout(Layout(Shape{2}, {-1}, 1));
-    const std::vector<std::byte> softmaxOverlapBefore =
-        copyRawEncodedBackingStorage(softmaxOverlap);
-    requireError(
-        [&] {
-            referenceSoftmaxInto(softmaxOverlap, softmaxReversedOutput, 0, ScalarType::Float32);
-        },
-        "Reference softmax accepted differently mapped overlapping storage.");
-    requireRawEncodedBackingStorageEquals(
-        softmaxOverlap, softmaxOverlapBefore,
-        "Reference softmax modified destination storage before rejecting overlap.");
-
-    Tensor layerNormInPlace =
-        Tensor::copyNativeValues<float>(Shape{1, 2}, std::array<float, 2>{1.0f, 3.0f});
-    LayerNormOptions layerNormOptions{
-        .axis = 1,
-        .accumulatorType = ScalarType::Float32,
-        .epsilon = 1e-5,
-    };
-    referenceLayerNormInto(layerNormInPlace, {.output = layerNormInPlace}, layerNormOptions);
-    require(layerNormInPlace.loadAs<float>({0, 0}, truncateAndWrap) < 0.0f &&
-                layerNormInPlace.loadAs<float>({0, 1}, truncateAndWrap) > 0.0f &&
-                std::abs(layerNormInPlace.loadAs<float>({0, 0}, truncateAndWrap) +
-                         layerNormInPlace.loadAs<float>({0, 1}, truncateAndWrap)) < 1e-6f,
-            "Reference LayerNorm rejected or corrupted an exact in-place mapping.");
-
-    Tensor layerNormOverlap =
-        Tensor::copyNativeValues<float>(Shape{1, 2}, std::array<float, 2>{1.0f, 3.0f});
-    Tensor layerNormReversedOutput =
-        layerNormOverlap.shareStorageWithLayout(Layout(Shape{1, 2}, {2, -1}, 1));
-    const std::vector<std::byte> layerNormOverlapBefore =
-        copyRawEncodedBackingStorage(layerNormOverlap);
-    requireError(
-        [&] {
-            referenceLayerNormInto(layerNormOverlap, {.output = layerNormReversedOutput},
-                                   layerNormOptions);
-        },
-        "Reference LayerNorm accepted differently mapped overlapping storage.");
-    requireRawEncodedBackingStorageEquals(
-        layerNormOverlap, layerNormOverlapBefore,
-        "Reference LayerNorm modified destination storage before rejecting overlap.");
+    // Owning expressions finish reading their operands before the caller copies back.
+    Tensor input = Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{1.0f, 2.0f});
+    const Tensor weights = exp(input - maximum(input, 0));
+    input.copyLogicalElementsFrom(weights / sum(weights, 0));
+    require(
+        std::abs(sum(input, 0).item<float>(truncateAndWrap) - 1.0f) < 1e-6f &&
+            input.loadAs<float>({0}, truncateAndWrap) < input.loadAs<float>({1}, truncateAndWrap),
+        "Copying probabilities back corrupted the input.");
 
     Tensor reductionInPlace =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{5.0f, 7.0f});

@@ -27,6 +27,7 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_runtime_api.h>
 #include <hipblaslt/hipblaslt-ext-op.h>
+#include <hipblaslt/hostnumerics/ExtOpReference.hpp>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <hipblaslt/hostnumerics/Types.hpp>
 #include <iostream>
@@ -108,8 +109,7 @@ int parseArgs(int                       argc,
 
 void reportComparison(const char* title, const roc::hostnumerics::ComparisonReport& comparison)
 {
-    std::cout << "----- " << title << " result"
-              << " -----" << std::endl;
+    std::cout << "----- " << title << " result" << " -----" << std::endl;
     std::cout << "status: " << (comparison.passed() ? "PASS" : "FAIL") << std::endl;
     std::cout << "compared: " << comparison.compared << std::endl;
     std::cout << "mismatches: " << comparison.mismatches << std::endl;
@@ -213,22 +213,11 @@ int main(int argc, char** argv)
     const roc::hostnumerics::Layout statisticsLayout
         = roc::hostnumerics::Layout::contiguousLastDimensionFastest(roc::hostnumerics::Shape{m});
 
-    roc::hostnumerics::LayerNormOptions options{
-        .axis            = 1,
-        .accumulatorType = roc::hostnumerics::ScalarType::Float32,
-        .epsilon         = 1e-5,
-    };
-    if(affine)
-    {
-        options.gamma = cpuGamma;
-        options.beta  = cpuBeta;
-    }
-    const roc::hostnumerics::LayerNormOutputs reference = roc::hostnumerics::referenceLayerNorm(
-        cpuInput.shareStorageWithLayout(tensorLayout),
-        {.output          = roc::hostnumerics::ScalarType::Float32,
-         .mean            = roc::hostnumerics::ScalarType::Float32,
-         .inverseVariance = roc::hostnumerics::ScalarType::Float32},
-        options);
+    const auto reference
+        = hipblaslt::hostnumerics::layerNorm(cpuInput.shareStorageWithLayout(tensorLayout),
+                                             affine ? &cpuGamma : nullptr,
+                                             affine ? &cpuBeta : nullptr,
+                                             1e-5);
 
     const roc::hostnumerics::ComparisonOptions comparisonOptions
         = roc::hostnumerics::nearComparisonOptions(1e-5);
@@ -242,13 +231,13 @@ int main(int argc, char** argv)
         "Mean",
         roc::hostnumerics::compare(hipblaslt::hostnumerics::copyTensorFromEncodedStorage(
                                        cpuMean.data(), cpuMean.size(), statisticsLayout),
-                                   *reference.mean,
+                                   reference.mean,
                                    comparisonOptions));
     reportComparison(
         "Invvar",
         roc::hostnumerics::compare(hipblaslt::hostnumerics::copyTensorFromEncodedStorage(
                                        cpuInvvar.data(), cpuInvvar.size(), statisticsLayout),
-                                   *reference.inverseVariance,
+                                   reference.inverseStdDev,
                                    comparisonOptions));
 
     hipEvent_t beg, end;
