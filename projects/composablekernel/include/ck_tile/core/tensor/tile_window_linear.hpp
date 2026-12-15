@@ -701,7 +701,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
         constexpr auto tile_dstr = typename Base::TileDstr{};
 
@@ -742,7 +741,6 @@ struct tile_window_linear
               number<i_access> = {}) const
     {
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
         constexpr auto tile_dstr                    = typename Base::TileDstr{};
         static constexpr bool oob_conditional_check = true;
@@ -784,7 +782,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
         constexpr auto tile_dstr = typename Base::TileDstr{};
 
@@ -829,7 +826,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
         constexpr auto tile_dstr = typename Base::TileDstr{};
 
