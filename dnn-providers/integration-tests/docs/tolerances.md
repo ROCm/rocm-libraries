@@ -1794,23 +1794,36 @@ and `minNormal`.
   `SUM_EXP` from `headDimQk`, effective sequence length `effectiveSeqKv`, logit
   spread (distinguishing diffuse vs peaked softmax), and optional FP8 input descaling / P
   quantization; explicit-mask dropout (`dropout_mask_tensor_uid` + optional
-  `dropout_scale_tensor_uid`) scales by `rms(mask) * |dropout_scale|`. FP8 outputs retain
-  `fp8StepTolerance`, masked `LSE` retains `allclose_matching_infinities`, and `Amax_O`/`Amax_S`,
-  `cu_seq_len_*`, Philox dropout without `rng_dump`/`dropout_mask`, and FP8 P-quantization at
-  `Skv > 128` fall back to `ToleranceResolver`. `ASM_SDPA_ENGINE.toml` sets
-  `[sdpa_fwd_tolerance.bfloat16] lambda = 1.0` for AITER ASM bfloat16 P-quantization and `exp2`
-  rounding (float and half remain at `lambda = 0`), and `hipkernel_flydsl_sdpa.toml` sets
-  `[sdpa_fwd_tolerance.half] lambda = 1.0` and `[sdpa_fwd_tolerance.bfloat16] lambda = 1.0`
-  for FlyDSL RDNA/CDNA 16-bit P-quantization and `exp2f` rounding (float remains at `lambda = 0`).
+  `dropout_scale_tensor_uid`) scales by `rms(mask) * |dropout_scale|`. For attention output `O`
+  only, engines may additionally set `ref_lambda` to enable hybrid `O(N)` reference-output
+  tightening `atol = min(atol_O1, max(floor_phys, ref_lambda * eps * max|ref|))` (keeping the
+  `O(1)` physics cancellation floor and ceiling cap while adapting to actual softmax sparsity;
+  `STATS`, `MAX`, and `SUM_EXP` always stay pure `O(1)`). FP8 outputs retain `fp8StepTolerance`,
+  masked `LSE` retains `allclose_matching_infinities`, and `Amax_O`/`Amax_S`, `cu_seq_len_*`,
+  Philox dropout without `rng_dump`/`dropout_mask`, and FP8 P-quantization at `Skv > 128` fall
+  back to `ToleranceResolver`. `ASM_SDPA_ENGINE.toml` sets `[sdpa_fwd_tolerance.bfloat16]`
+  `lambda = 1.0`, `ref_lambda = 0.55` (tightening median `bf16` `O` by `3.1x` and raising `+2%`
+  scale mutant catch from `35.5%` to `86.7%`; float and half remain at `lambda = 0`), and
+  `hipkernel_flydsl_sdpa.toml` sets `lambda = 1.0`, `ref_lambda = 0.65` for `half` and
+  `bfloat16` (float remains at `lambda = 0`).
 - **SDPA Backward (`calculateSdpaBwdOutputTolerance`):** Models `dQ`, `dK`, `dV`, `dBias`
-  (including broadcast reduction), and `dSink` across both standalone `SdpaBackward` and
-  `FwdBwdChained` graphs, capturing causal/peaked attention, single-key cancellation floor, and
-  query/key reduction lengths. In `ASM_SDPA_ENGINE.toml`, the 13 static tolerance-class
-  `[[tolerance_overrides]]` rows are replaced by `[sdpa_bwd_tolerance.half] lambda = 4.5` and
-  `[sdpa_bwd_tolerance.bfloat16] lambda = 7.5` (covering 16-bit P/dS MFMA rounding), while
-  keeping existing `[[test_skips]]` intact. In `hipkernel_flydsl_sdpa_bwd.toml`,
-  `[sdpa_bwd_tolerance.bfloat16] lambda = 7.5` covers un-overridden `quick_SdpaBackward_Golden_*`
-  bfloat16 cases while preserving its existing generated sweep override block.
+  (including broadcast reduction), and `dSink` across standalone `SdpaBackward`,
+  `FwdBwdChained`, ragged (RFC 0014 `NaN` / out-of-block padding), and `live_rows` graphs,
+  capturing causal/peaked attention, single-key cancellation floor, and query/key reduction
+  lengths. Supports optional per-gradient `O(1)` ceiling keys (`dq_lambda`, `dk_lambda`,
+  `dv_lambda`, `dbias_lambda`, `dsink_lambda`) and optional hybrid reference-output tightening
+  keys (`ref_lambda`, `ref_dq_lambda`, `ref_dk_lambda`, `ref_dv_lambda`, `ref_dbias_lambda`,
+  `ref_dsink_lambda`), evaluating `atol = min(atol_O1, max(floor_phys, ref_lambda * eps * max|ref|))`
+  via grid-stride GPU `validateMaxAbs` (`<= 1,024` blocks) or multithreaded IEEE-754 bit-mask
+  `hostMaxAbs` (and `RaggedTensor`/`LiveRowView` host scans). Omitting `ref_*_lambda` in TOML
+  or flipping `K_ENABLE_SDPA_{FWD,BWD}_REF_HYBRID` in `DynamicToleranceDispatcher.hpp` reverts
+  cleanly to pure `O(1)` physics; all other 16 modeled operations remain strictly `O(1)`. In
+  `ASM_SDPA_ENGINE.toml`, the 13 static tolerance-class `[[tolerance_overrides]]` rows are
+  replaced by hybrid per-gradient `[sdpa_bwd_tolerance.half]` and `[sdpa_bwd_tolerance.bfloat16]`
+  tables while keeping existing `[[test_skips]]` intact. In `hipkernel_flydsl_sdpa_bwd.toml`,
+  `[sdpa_bwd_tolerance.bfloat16]` uses the same hybrid per-gradient table for un-overridden
+  `quick_SdpaBackward_Golden_*` bfloat16 cases while preserving its generated sweep override
+  block.
 
 ### Calibration summary across MI250 (`gfx90a`) and MI300-series (`gfx942`)
 
@@ -1836,9 +1849,9 @@ failures:
 | SDPA Fwd (`fp32`/`bf16`) | 126 / 1,206 | 0 (27.8x / 62.5x), 0 (3.84x / 6.41x) | 0 (exact), 0 (3.15x / 5.25x) | **0** (3.61x / 7.35x), **0** (1.41x / 3.17x) |
 | SDPA Bwd (`fp16`/`bf16`) | 1,116 / 11,286 | 0 (10.3x / 87.1x), **51** fails in `bf16` (0.79x min) | — | **0** (1.47x / 4.20x), **0** (1.01x / 5.74x) |
 
-Known blind spots follow directly from the allowance sizes: engines with nonzero `lambda`
-(`hipkernel:LayernormFwd` float `lambda = 4.5`, `ASM_SDPA_ENGINE` forward bf16 `lambda = 1.0`,
-backward half `lambda = 4.5` and bf16 `lambda = 7.5`) cannot detect single-element ULP bugs
-smaller than their own documented intermediate-rounding allowance, while structural defects
-(missing reduction terms, wrong masks/scales, wrong signs, io-type accumulation on conforming
-engines) remain detected at near-100% rates.
+Known blind spots follow directly from the allowance sizes: engines with nonzero allowances
+(`hipkernel:LayernormFwd` float `lambda = 4.5`, `ASM_SDPA_ENGINE` forward bf16 `lambda = 1.0` /
+`ref_lambda = 0.55`, backward half/bf16 hybrid per-gradient `lambda` + `ref_*_lambda`) cannot
+detect single-element ULP bugs smaller than their own documented intermediate-rounding allowance,
+while structural defects (missing reduction terms, wrong masks/scales, wrong signs, io-type
+accumulation on conforming engines) remain detected at near-100% rates.

@@ -138,6 +138,15 @@ reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 
 # -- Dynamic Tolerance Allowances --
 # Golden bfloat16 backward cases (quick_SdpaBackward_Golden_*) carry no
 # tolerance_overrides row and fall through to the dynamic tolerance.
-# Covers 16-bit P/dS MFMA rounding on CDNA3 (gfx942), matching ASM_SDPA_ENGINE.toml.
+# Hybrid per-gradient allowances matching ASM_SDPA_ENGINE.toml (16-bit P/dS MFMA rounding).
 [sdpa_bwd_tolerance.bfloat16]
-lambda = 7.5
+dq_lambda = 3.5
+dk_lambda = 2.0
+dv_lambda = 1.4
+dbias_lambda = 1.5
+dsink_lambda = 1.5
+ref_dq_lambda = 0.55
+ref_dk_lambda = 0.48
+ref_dv_lambda = 0.55
+ref_dbias_lambda = 0.30
+ref_dsink_lambda = 0.55

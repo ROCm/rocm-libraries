@@ -1326,3 +1326,226 @@ TEST(TestSdpaOutputToleranceValidation, ThrowsOnOutputOverflow)
                      std::overflow_error);
     }
 }
+
+TEST(TestDynamicTolerancesSdpa, BwdPerGradientLambdaOverridesSharedAllowance)
+{
+    SdpaBwdToleranceParams params;
+    params.seqQ = 256;
+    params.seqKv = 256;
+    params.headDimQk = 128;
+    params.headDimV = 128;
+    params.gqaGroupSize = 2;
+    params.batchSize = 2;
+    params.dBiasBroadcastFactor = 4;
+    params.scale = 1.0 / std::sqrt(128.0);
+    params.rmsQ = 0.58;
+    params.rmsK = 0.58;
+    params.rmsV = 0.58;
+    params.rmsDo = 0.58;
+
+    SdpaBwdToleranceCoefficients shared;
+    shared.lambda = 7.5;
+
+    SdpaBwdToleranceCoefficients perGrad;
+    perGrad.lambda = 7.5;
+    perGrad.dqLambda = 3.5;
+    perGrad.dkLambda = 2.0;
+    perGrad.dvLambda = 1.4;
+    perGrad.dbiasLambda = 1.5;
+    perGrad.dsinkLambda = 1.2;
+
+    for(const auto kind : {SdpaBwdOutputKind::DQ,
+                           SdpaBwdOutputKind::DK,
+                           SdpaBwdOutputKind::DV,
+                           SdpaBwdOutputKind::DBIAS,
+                           SdpaBwdOutputKind::DSINK})
+    {
+        params.kind = kind;
+        const auto tolShared = calculateSdpaBwdOutputTolerance<bfloat16>(params, shared);
+        const auto tolPerGrad = calculateSdpaBwdOutputTolerance<bfloat16>(params, perGrad);
+        EXPECT_LT(tolPerGrad.atol, tolShared.atol);
+        EXPECT_DOUBLE_EQ(tolPerGrad.rtol, tolShared.rtol);
+    }
+
+    // Unspecified per-gradient field falls back to base `lambda`.
+    SdpaBwdToleranceCoefficients partial;
+    partial.lambda = 6.0;
+    partial.dvLambda = 1.5;
+    params.kind = SdpaBwdOutputKind::DQ;
+    SdpaBwdToleranceCoefficients baseOnly;
+    baseOnly.lambda = 6.0;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, partial).atol,
+                     calculateSdpaBwdOutputTolerance<bfloat16>(params, baseOnly).atol);
+}
+
+TEST(TestDynamicTolerancesSdpa, BwdHybridTightensAndEnforcesFloorAndCeiling)
+{
+    SdpaBwdToleranceParams params;
+    params.kind = SdpaBwdOutputKind::DV;
+    params.seqQ = 512;
+    params.seqKv = 512;
+    params.headDimQk = 128;
+    params.headDimV = 128;
+    params.scale = 1.0 / std::sqrt(128.0);
+    params.rmsQ = 0.58;
+    params.rmsK = 0.58;
+    params.rmsV = 0.58;
+    params.rmsDo = 0.58;
+
+    const auto floorOnly = calculateSdpaBwdOutputTolerance<bfloat16>(params);
+
+    SdpaBwdToleranceCoefficients coeffs;
+    coeffs.dvLambda = 1.4;
+    coeffs.refDvLambda = 0.55;
+    const auto o1Ceiling = calculateSdpaBwdOutputTolerance<bfloat16>(params, coeffs);
+    ASSERT_GT(o1Ceiling.atol, floorOnly.atol);
+
+    // 1. Small reference output tightens atol strictly inside (floorPhys, o1Ceiling).
+    params.refMaxAbs = 0.25;
+    const auto tightened = calculateSdpaBwdOutputTolerance<bfloat16>(params, coeffs);
+    const double expectedTight
+        = 0.55 * static_cast<double>(std::numeric_limits<bfloat16>::epsilon()) * 0.25;
+    EXPECT_NEAR(tightened.atol, expectedTight, 1e-12);
+    EXPECT_GT(tightened.atol, floorOnly.atol);
+    EXPECT_LT(tightened.atol, o1Ceiling.atol);
+
+    // 2. Zero / cancelling reference output hits exact physics cancellation floor (never collapses to 0).
+    params.refMaxAbs = 0.0;
+    const auto zeroRef = calculateSdpaBwdOutputTolerance<bfloat16>(params, coeffs);
+    EXPECT_DOUBLE_EQ(zeroRef.atol, floorOnly.atol);
+
+    // 3. Exploding / outlier reference output is hard-capped at the O(1) physics ceiling.
+    params.refMaxAbs = 1e4;
+    const auto capped = calculateSdpaBwdOutputTolerance<bfloat16>(params, coeffs);
+    EXPECT_DOUBLE_EQ(capped.atol, o1Ceiling.atol);
+
+    // 4. Ref-only (no O(1) ceiling lambda) scales freely with max(floorPhys, refLam * eps * M).
+    SdpaBwdToleranceCoefficients refOnly;
+    refOnly.refLambda = 0.55;
+    params.refMaxAbs = 10.0;
+    const auto uncapped = calculateSdpaBwdOutputTolerance<bfloat16>(params, refOnly);
+    const double expectedUncapped
+        = 0.55 * static_cast<double>(std::numeric_limits<bfloat16>::epsilon()) * 10.0;
+    EXPECT_NEAR(uncapped.atol, expectedUncapped, 1e-12);
+
+    // 5. No refLambda configured ignores refMaxAbs and matches O(1).
+    SdpaBwdToleranceCoefficients o1Only;
+    o1Only.dvLambda = 1.4;
+    params.refMaxAbs = 0.01;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, o1Only).atol,
+                     o1Ceiling.atol);
+}
+
+TEST(TestDynamicTolerancesSdpa, FwdHybridTightensAttentionOutputAndEnforcesFloorCeiling)
+{
+    SdpaFwdToleranceParams params;
+    params.kind = SdpaOutputKind::O;
+    params.headDimQk = 128;
+    params.effectiveSeqKv = 512.0;
+    params.logitSpread = 0.33;
+    params.vEffectiveRms = 0.58;
+
+    const auto floorOnly = calculateSdpaFwdOutputTolerance<bfloat16>(params);
+
+    SdpaFwdToleranceCoefficients coeffs;
+    coeffs.lambda = 1.0;
+    coeffs.refLambda = 0.55;
+    const auto o1Ceiling = calculateSdpaFwdOutputTolerance<bfloat16>(params, coeffs);
+    ASSERT_GT(o1Ceiling.atol, floorOnly.atol);
+
+    // 1. Small reference output tightens O's atol strictly inside (floorPhys, o1Ceiling).
+    params.refMaxAbs = 0.15;
+    const auto tightened = calculateSdpaFwdOutputTolerance<bfloat16>(params, coeffs);
+    const double expectedTight
+        = 0.55 * static_cast<double>(std::numeric_limits<bfloat16>::epsilon()) * 0.15;
+    EXPECT_NEAR(tightened.atol, expectedTight, 1e-12);
+    EXPECT_GT(tightened.atol, floorOnly.atol);
+    EXPECT_LT(tightened.atol, o1Ceiling.atol);
+    EXPECT_DOUBLE_EQ(tightened.rtol, o1Ceiling.rtol);
+
+    // 2. Zero reference output stays at the exact physics floor (never collapses to 0).
+    params.refMaxAbs = 0.0;
+    EXPECT_DOUBLE_EQ(calculateSdpaFwdOutputTolerance<bfloat16>(params, coeffs).atol,
+                     floorOnly.atol);
+
+    // 3. Outlier reference output is hard-capped at the O(1) physics ceiling.
+    params.refMaxAbs = 1e4;
+    EXPECT_DOUBLE_EQ(calculateSdpaFwdOutputTolerance<bfloat16>(params, coeffs).atol,
+                     o1Ceiling.atol);
+
+    // 4. Ref-only (no O(1) lambda) scales freely with max(floorPhys, refLambda * eps * M).
+    SdpaFwdToleranceCoefficients refOnly;
+    refOnly.refLambda = 0.55;
+    params.refMaxAbs = 10.0;
+    const double expectedUncapped
+        = 0.55 * static_cast<double>(std::numeric_limits<bfloat16>::epsilon()) * 10.0;
+    EXPECT_NEAR(
+        calculateSdpaFwdOutputTolerance<bfloat16>(params, refOnly).atol, expectedUncapped, 1e-12);
+
+    // 5. STATS, MAX, and SUM_EXP ignore refLambda and refMaxAbs (pure O(1) physics).
+    EXPECT_TRUE(coeffs.hasRefLambdaFor(SdpaOutputKind::O));
+    for(const auto nonO : {SdpaOutputKind::STATS, SdpaOutputKind::MAX, SdpaOutputKind::SUM_EXP})
+    {
+        EXPECT_FALSE(coeffs.hasRefLambdaFor(nonO));
+        SdpaFwdToleranceParams other = params;
+        other.kind = nonO;
+        other.refMaxAbs = 0.01;
+        SdpaFwdToleranceParams withoutRef = other;
+        withoutRef.refMaxAbs.reset();
+        EXPECT_DOUBLE_EQ(calculateSdpaFwdOutputTolerance<float>(other, coeffs).atol,
+                         calculateSdpaFwdOutputTolerance<float>(withoutRef, coeffs).atol);
+    }
+}
+
+TEST(TestDynamicTolerancesSdpa, FwdRejectsInvalidRefMaxAbsAndRefLambda)
+{
+    SdpaFwdToleranceParams params;
+    params.kind = SdpaOutputKind::O;
+
+    for(const double bad :
+        {-0.5, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+    {
+        params.refMaxAbs = bad;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<bfloat16>(params), std::invalid_argument);
+        params.refMaxAbs.reset();
+
+        SdpaFwdToleranceCoefficients badCoeffs;
+        badCoeffs.refLambda = bad;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<bfloat16>(params, badCoeffs),
+                     std::invalid_argument);
+    }
+}
+
+TEST(TestDynamicTolerancesSdpa, BwdRejectsInvalidRefMaxAbsAndPerGradientCoefficients)
+{
+    SdpaBwdToleranceParams params;
+    params.kind = SdpaBwdOutputKind::DQ;
+
+    params.refMaxAbs = -1.0;
+    EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(params), std::invalid_argument);
+    params.refMaxAbs = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(params), std::invalid_argument);
+    params.refMaxAbs = std::numeric_limits<double>::infinity();
+    EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(params), std::invalid_argument);
+    params.refMaxAbs.reset();
+
+    for(const double bad :
+        {-0.1, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+    {
+        SdpaBwdToleranceCoefficients c1;
+        c1.dqLambda = bad;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<bfloat16>(params, c1), std::invalid_argument);
+
+        SdpaBwdToleranceCoefficients c2;
+        c2.refDqLambda = bad;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<bfloat16>(params, c2), std::invalid_argument);
+
+        SdpaBwdToleranceCoefficients c3;
+        c3.dsinkLambda = bad;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<bfloat16>(params, c3), std::invalid_argument);
+
+        SdpaBwdToleranceCoefficients c4;
+        c4.refDsinkLambda = bad;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<bfloat16>(params, c4), std::invalid_argument);
+    }
+}

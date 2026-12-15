@@ -225,3 +225,83 @@ extern "C" __global__ void validateRms(RmsValidatorArgs args)
                   static_cast<unsigned long long>(__double_as_longlong(maxImplMagnitude[0])));
     }
 }
+
+__device__ inline long long decomposeAndComputeSingleOffset(long long linearIdx,
+                                                            const long long* dims,
+                                                            const long long* strides,
+                                                            int ndim)
+{
+    long long offset = 0;
+    for(int d = ndim - 1; d >= 0; --d)
+    {
+        const long long coord = linearIdx % dims[d];
+        linearIdx /= dims[d];
+        offset += coord * strides[d];
+    }
+    return offset;
+}
+
+// Single-tensor max|x| grid-stride reduction kernel.
+// Capping the launched grid size (host launches <= 1024 blocks) keeps global atomicMax
+// traffic bounded to <= 1024 operations even on multi-hundred-MiB tensors, avoiding
+// cross-XCD atomic serialization. Any NaN or Inf sets accumulators->nanOrInf = 1.
+extern "C" __global__ void validateMaxAbs(MaxAbsArgs args)
+{
+    __shared__ double maxShared[LOCAL_SIZE];
+    __shared__ int nanShared[LOCAL_SIZE];
+
+    const unsigned int lid = threadIdx.x;
+    const auto start = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    const auto* data = static_cast<const DATA_TYPE*>(args.tensor);
+
+    double localMax = 0.0;
+    int localNan = 0;
+    for(long long idx = start; idx < args.totalElements; idx += stride)
+    {
+        const long long offset
+            = (args.ndim > 0)
+                  ? decomposeAndComputeSingleOffset(idx, args.dims, args.strides, args.ndim)
+                  : idx;
+        const auto val = static_cast<double>(toAccum(data[offset]));
+        if(isnan(val) || isinf(val))
+        {
+            localNan = 1;
+        }
+        else
+        {
+            const double mag = fabs(val);
+            if(mag > localMax)
+            {
+                localMax = mag;
+            }
+        }
+    }
+
+    maxShared[lid] = localMax;
+    nanShared[lid] = localNan;
+    __syncthreads();
+
+    for(unsigned int s = LOCAL_SIZE >> 1; s > 0; s >>= 1)
+    {
+        if(lid < s)
+        {
+            maxShared[lid] = fmax(maxShared[lid], maxShared[lid + s]);
+            nanShared[lid] |= nanShared[lid + s];
+        }
+        __syncthreads();
+    }
+
+    if(lid == 0)
+    {
+        if(nanShared[0] != 0)
+        {
+            atomicMax(&args.accumulators->nanOrInf, 1);
+        }
+        else
+        {
+            atomicMax(&args.accumulators->maxAbsBits,
+                      static_cast<unsigned long long>(__double_as_longlong(maxShared[0])));
+        }
+    }
+}

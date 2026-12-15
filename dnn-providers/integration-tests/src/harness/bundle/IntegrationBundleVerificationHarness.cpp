@@ -42,6 +42,7 @@
 #include "harness/input-init/FillInputs.hpp"
 #include "harness/tolerance/DynamicToleranceCommon.hpp"
 #include "harness/tolerance/DynamicToleranceDispatcher.hpp"
+#include "harness/tolerance/ReferenceMaxAbs.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 
 namespace hipdnn_integration_tests::bundle
@@ -1756,67 +1757,6 @@ VerificationOutcome
     // needs it. The tolerance lookup gets the label of an output, not its uid (a uid is not
     // stable between a C++ graph test and the bundle captured from it): the label names the
     // output here, and an output that shares its label with another has the per-op default.
-    std::map<int64_t, std::optional<tolerance::InputMoments>> momentsCache;
-    const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
-        const auto cached = momentsCache.find(uid);
-        if(cached != momentsCache.end())
-        {
-            return cached->second;
-        }
-        std::optional<tolerance::InputMoments> moments;
-        if(_inputsFromRecipes)
-        {
-            moments = tolerance::recipeMoments(_inputFillRecipes.fill(uid));
-        }
-        else if(const auto it = _inputs.find(uid); it != _inputs.end())
-        {
-            moments
-                = tolerance::hostMoments(*it->second, wrapper.getTensorMap().at(uid)->data_type());
-        }
-        momentsCache.emplace(uid, moments);
-        return moments;
-    };
-    tolerance::DynamicToleranceDispatcher dynamicDispatcher(
-        wrapper, momentsFor, _deps.policy.testSettings, _deps.policy.arch);
-    const auto outputUidOf = [&](const std::string& label) -> std::optional<int64_t> {
-        std::optional<int64_t> found;
-        for(const auto uid : _bundle->outputTensorUids)
-        {
-            if(bundle::tensorLabel(uid, *wrapper.getTensorMap().at(uid)) != label)
-            {
-                continue;
-            }
-            if(found.has_value())
-            {
-                return std::nullopt;
-            }
-            found = uid;
-        }
-        return found;
-    };
-    const auto toleranceFor
-        = [&](const std::string& label, hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
-              std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> dynamic;
-              const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
-                                         ? outputUidOf(label)
-                                         : std::optional<int64_t>();
-              if(outputUid.has_value())
-              {
-                  dynamic = dynamicDispatcher.toleranceFor(*outputUid, dataType);
-              }
-              if(dynamic.has_value())
-              {
-                  return gradingForTensor(currentTestName(),
-                                          label,
-                                          _deps.policy.testSettings,
-                                          static_cast<float>(dynamic->atol),
-                                          static_cast<float>(dynamic->rtol));
-              }
-              const auto value = tolerance::defaultTolerance(wrapper, dataType);
-              return gradingForTensor(
-                  currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
-          };
-
     // A Philox rng_dump is the oracle's input, not a result: sanity-check it, do not compare it.
     const auto dumps = bundle::findSdpaRngDumps(wrapper);
     for(const auto& dump : dumps)
@@ -1861,16 +1801,104 @@ VerificationOutcome
                                                + e.what() + " (" + _bundlePath.string() + ")");
     }
 
-    const auto mismatches = bundle::compareOutputs(
-        wrapper,
-        bundle::comparedOutputUids(_bundle->outputTensorUids, dumps),
-        engineOutputs,
-        expectedFor,
-        toleranceFor,
-        validationSite,
-        "Bundle: " + _bundlePath.string() + inputFillNote(),
-        liveRows,
-        resolveValidationSite(_deps.policy.validator, ValidationSite::HOST));
+    const auto hostOnlySite = resolveValidationSite(_deps.policy.validator, ValidationSite::HOST);
+    std::map<int64_t, std::optional<tolerance::InputMoments>> momentsCache;
+    const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
+        const auto cached = momentsCache.find(uid);
+        if(cached != momentsCache.end())
+        {
+            return cached->second;
+        }
+        std::optional<tolerance::InputMoments> moments;
+        if(_inputsFromRecipes)
+        {
+            moments = tolerance::recipeMoments(_inputFillRecipes.fill(uid));
+        }
+        else if(const auto it = _inputs.find(uid); it != _inputs.end())
+        {
+            moments
+                = tolerance::hostMoments(*it->second, wrapper.getTensorMap().at(uid)->data_type());
+        }
+        momentsCache.emplace(uid, moments);
+        return moments;
+    };
+    const auto refMaxAbsFor
+        = [&](int64_t uid,
+              hipdnn_flatbuffers_sdk::data_objects::DataType dataType) -> std::optional<double> {
+        const auto live = liveRows.find(uid);
+        if(live != liveRows.end())
+        {
+            if(hostOnlySite == ValidationSite::DEVICE)
+            {
+                return std::nullopt;
+            }
+            return tolerance::referenceMaxAbs(
+                expectedFor(uid), dataType, ValidationSite::HOST, &live->second);
+        }
+        const auto* attrs = wrapper.getTensorMap().at(uid);
+        const bool isRagged = attrs->ragged_offset_tensor_uid().has_value();
+        const auto tensorSite = isRagged ? hostOnlySite : validationSite;
+        if(isRagged && tensorSite == ValidationSite::DEVICE)
+        {
+            return std::nullopt;
+        }
+        return tolerance::referenceMaxAbs(expectedFor(uid), dataType, tensorSite);
+    };
+    tolerance::DynamicToleranceDispatcher dynamicDispatcher(
+        wrapper, momentsFor, _deps.policy.testSettings, _deps.policy.arch, refMaxAbsFor);
+    const auto outputUidOf = [&](const std::string& label) -> std::optional<int64_t> {
+        std::optional<int64_t> found;
+        for(const auto uid : _bundle->outputTensorUids)
+        {
+            if(bundle::tensorLabel(uid, *wrapper.getTensorMap().at(uid)) != label)
+            {
+                continue;
+            }
+            if(found.has_value())
+            {
+                return std::nullopt;
+            }
+            found = uid;
+        }
+        return found;
+    };
+    const bool hasExplicitToleranceOverride
+        = _deps.policy.testSettings != nullptr
+          && _deps.policy.testSettings->findToleranceOverride(currentTestName()).has_value();
+    const auto toleranceFor
+        = [&](const std::string& label, hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
+              if(!hasExplicitToleranceOverride)
+              {
+                  const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
+                                             ? outputUidOf(label)
+                                             : std::optional<int64_t>();
+                  if(outputUid.has_value())
+                  {
+                      if(const auto dynamic = dynamicDispatcher.toleranceFor(*outputUid, dataType))
+                      {
+                          return gradingForTensor(currentTestName(),
+                                                  label,
+                                                  _deps.policy.testSettings,
+                                                  static_cast<float>(dynamic->atol),
+                                                  static_cast<float>(dynamic->rtol));
+                      }
+                  }
+              }
+              const auto value = tolerance::defaultTolerance(wrapper, dataType);
+              return gradingForTensor(
+                  currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
+          };
+
+    const auto mismatches
+        = bundle::compareOutputs(wrapper,
+                                 bundle::comparedOutputUids(_bundle->outputTensorUids, dumps),
+                                 engineOutputs,
+                                 expectedFor,
+                                 toleranceFor,
+                                 validationSite,
+                                 "Bundle: " + _bundlePath.string() + inputFillNote(),
+                                 liveRows,
+                                 hostOnlySite);
 
     // Reported one per tensor so each diff lands next to the tensor it describes;
     // the outcome carries no message because of it.

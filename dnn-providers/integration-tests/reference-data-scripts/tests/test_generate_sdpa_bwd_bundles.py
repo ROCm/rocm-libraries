@@ -409,6 +409,20 @@ _OP_TOLERANCE_SECTION = re.compile(
     r"\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
 )
 _OP_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_SDPA_FWD_EXTRA_KEYS = {"ref_lambda"}
+_SDPA_BWD_EXTRA_KEYS = {
+    "ref_lambda",
+    "dq_lambda",
+    "dk_lambda",
+    "dv_lambda",
+    "dbias_lambda",
+    "dsink_lambda",
+    "ref_dq_lambda",
+    "ref_dk_lambda",
+    "ref_dv_lambda",
+    "ref_dbias_lambda",
+    "ref_dsink_lambda",
+}
 _TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
 
@@ -420,10 +434,16 @@ def _section_keys(section):
     op = _OP_TOLERANCE_SECTION.fullmatch(section)
     if op is None:
         return None
-    allow_summation = (
-        op.group(2) == "float" and op.group(1) not in _NO_SUMMATION_ORDER_OPS
-    )
-    return _OP_TOLERANCE_KEYS | ({"summation_order"} if allow_summation else set())
+    op_name = op.group(1)
+    allow_summation = op.group(2) == "float" and op_name not in _NO_SUMMATION_ORDER_OPS
+    keys = set(_OP_TOLERANCE_KEYS)
+    if allow_summation:
+        keys.add("summation_order")
+    if op_name == "sdpa_fwd_tolerance":
+        keys |= _SDPA_FWD_EXTRA_KEYS
+    elif op_name == "sdpa_bwd_tolerance":
+        keys |= _SDPA_BWD_EXTRA_KEYS
+    return keys
 
 
 def _toml_entries(path):
@@ -573,6 +593,8 @@ _SYNTHETIC_OP_TOLERANCE = """\
         ),
         ("pointwise_tolerance.float", "summation_order", "'summation_order'"),
         ("pointwise_tolerance.float.gfx90a", "summation_order", "'summation_order'"),
+        ("matmul_tolerance.bfloat16", "ref_lambda", "'ref_lambda'"),
+        ("sdpa_fwd_tolerance.bfloat16", "ref_dq_lambda", "'ref_dq_lambda'"),
     ],
 )
 def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
@@ -601,6 +623,30 @@ def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
         "[conv_wrw_tolerance.half.gfx90a]\n"
         "lambda = 37.0\n"
         "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
+
+
+def test_known_keys_check_accepts_sdpa_hybrid_coefficients(tmp_path):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        "[sdpa_fwd_tolerance.bfloat16]\n"
+        "lambda = 0.0\n"
+        "ref_lambda = 3.0\n"
+        "\n"
+        "[sdpa_bwd_tolerance.bfloat16]\n"
+        "lambda = 7.5\n"
+        "ref_lambda = 2.0\n"
+        "dq_lambda = 7.5\n"
+        "dk_lambda = 2.5\n"
+        "dv_lambda = 1.75\n"
+        "dbias_lambda = 1.5\n"
+        "dsink_lambda = 1.5\n"
+        "ref_dq_lambda = 2.0\n"
+        "ref_dk_lambda = 2.0\n"
+        "ref_dv_lambda = 1.5\n"
+        "ref_dbias_lambda = 1.5\n"
+        "ref_dsink_lambda = 1.5\n"
     )
     _check_known_keys(path)
 

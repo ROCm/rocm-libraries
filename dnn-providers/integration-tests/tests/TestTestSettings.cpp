@@ -2145,4 +2145,95 @@ TEST(TestSettingsParser, RejectsSummationOrderForNonAccumulatingOperations)
     }
 }
 
+TEST(TestSettingsParser, SdpaBwdPerGradientAndRefCoefficientsParseAndIsolateToSdpaBwd)
+{
+    const TempTomlFile valid(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.bfloat16]
+lambda = 7.5
+dq_lambda = 3.5
+dk_lambda = 2.0
+dv_lambda = 1.4
+dbias_lambda = 1.5
+dsink_lambda = 1.2
+ref_lambda = 0.60
+ref_dq_lambda = 0.55
+ref_dk_lambda = 0.48
+ref_dv_lambda = 0.52
+ref_dbias_lambda = 0.30
+ref_dsink_lambda = 0.50
+
+[sdpa_bwd_tolerance.bfloat16.gfx90a]
+dq_lambda = 4.0
+ref_dq_lambda = 0.70
+)");
+    const TestSettings settings(valid.path());
+
+    const auto gfx942 = settings.sdpaBwdToleranceCoefficients("bfloat16", GFX942);
+    EXPECT_EQ(gfx942.lambda, std::optional<double>(7.5));
+    EXPECT_EQ(gfx942.dqLambda, std::optional<double>(3.5));
+    EXPECT_EQ(gfx942.dkLambda, std::optional<double>(2.0));
+    EXPECT_EQ(gfx942.dvLambda, std::optional<double>(1.4));
+    EXPECT_EQ(gfx942.dbiasLambda, std::optional<double>(1.5));
+    EXPECT_EQ(gfx942.dsinkLambda, std::optional<double>(1.2));
+    EXPECT_EQ(gfx942.refLambda, std::optional<double>(0.60));
+    EXPECT_EQ(gfx942.refDqLambda, std::optional<double>(0.55));
+    EXPECT_EQ(gfx942.refDkLambda, std::optional<double>(0.48));
+    EXPECT_EQ(gfx942.refDvLambda, std::optional<double>(0.52));
+    EXPECT_EQ(gfx942.refDbiasLambda, std::optional<double>(0.30));
+    EXPECT_EQ(gfx942.refDsinkLambda, std::optional<double>(0.50));
+
+    // Arch table replaces parent table whole.
+    const auto gfx90a = settings.sdpaBwdToleranceCoefficients("bfloat16", GFX90A);
+    EXPECT_FALSE(gfx90a.lambda.has_value());
+    EXPECT_EQ(gfx90a.dqLambda, std::optional<double>(4.0));
+    EXPECT_EQ(gfx90a.refDqLambda, std::optional<double>(0.70));
+    EXPECT_FALSE(gfx90a.dvLambda.has_value());
+
+    // SDPA backward keys are rejected under non-SDPA-Bwd op tables.
+    EXPECT_NE(loadErrorOf("[matmul_tolerance.half]\nref_dq_lambda = 0.5\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(loadErrorOf("[matmul_tolerance.half]\nref_lambda = 0.5\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\ndq_lambda = 1.0\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(
+        loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\nref_dq_lambda = 0.5\n").find("unknown key"),
+        std::string::npos);
+    EXPECT_NE(
+        loadErrorOf("[sdpa_bwd_tolerance.bfloat16]\nref_dv_lambda = -0.5\n").find("not negative"),
+        std::string::npos);
+}
+
+TEST(TestSettingsParser, SdpaFwdRefLambdaParsesWithArchReplacementAndRejectsNegative)
+{
+    const TempTomlFile valid(R"(
+[meta]
+version = 1
+
+[sdpa_fwd_tolerance.bfloat16]
+lambda = 1.0
+ref_lambda = 0.55
+
+[sdpa_fwd_tolerance.bfloat16.gfx90a]
+lambda = 1.2
+)");
+    const TestSettings settings(valid.path());
+
+    const auto gfx942 = settings.sdpaFwdToleranceCoefficients("bfloat16", GFX942);
+    EXPECT_EQ(gfx942.lambda, std::optional<double>(1.0));
+    EXPECT_EQ(gfx942.refLambda, std::optional<double>(0.55));
+
+    // Arch table replaces parent table whole (omitting ref_lambda reverts gfx90a to pure O(1)).
+    const auto gfx90a = settings.sdpaFwdToleranceCoefficients("bfloat16", GFX90A);
+    EXPECT_EQ(gfx90a.lambda, std::optional<double>(1.2));
+    EXPECT_FALSE(gfx90a.refLambda.has_value());
+
+    EXPECT_NE(
+        loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\nref_lambda = -0.1\n").find("not negative"),
+        std::string::npos);
+}
+
 // NOLINTEND(readability-identifier-naming)

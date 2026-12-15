@@ -41,17 +41,42 @@ reason = "DEF-03: fp16 dV loses precision at Skv <= 2 and Sq >= 512 (AITER kerne
 # on top of float accumulation; these allowances cover that rounding relative to
 # the float-accumulating reference without fixed per-test tolerance overrides.
 
-# Forward bfloat16 output: AITER ASM bfloat16 P-quantization / exp2 rounding
+# Forward bfloat16 output: AITER ASM bfloat16 P-quantization / exp2 rounding.
+# Hybrid tolerance on O: O(1) physics ceiling + reference max|ref| tightening
+# min(atol_O1, max(floor_phys, ref_lambda * eps * max|ref|)); STATS/MAX/SUM_EXP stay pure O(1).
 [sdpa_fwd_tolerance.bfloat16]
 lambda = 1.0
+ref_lambda = 0.55
 
-# Backward half output: AITER ASM 16-bit P/dS MFMA rounding
+
+# Backward half output: AITER ASM 16-bit P/dS MFMA rounding.
+# Hybrid tolerance: per-gradient O(1) physics ceiling + reference max|ref| tightening
+# min(atol_O1, max(floor_phys, ref_<g>_lambda * eps * max|ref|)).
 [sdpa_bwd_tolerance.half]
-lambda = 4.5
+dq_lambda = 4.4
+dk_lambda = 1.9
+dv_lambda = 1.3
+dbias_lambda = 1.5
+dsink_lambda = 1.5
+ref_dq_lambda = 0.65
+ref_dk_lambda = 0.72
+ref_dv_lambda = 0.90
+ref_dbias_lambda = 0.35
+ref_dsink_lambda = 0.65
 
-# Backward bfloat16 output: AITER ASM 16-bit P/dS MFMA rounding
+# Backward bfloat16 output: AITER ASM 16-bit P/dS MFMA rounding.
+# Hybrid tolerance: per-gradient O(1) physics ceiling + reference max|ref| tightening.
 [sdpa_bwd_tolerance.bfloat16]
-lambda = 7.5
+dq_lambda = 3.5
+dk_lambda = 2.0
+dv_lambda = 1.4
+dbias_lambda = 1.5
+dsink_lambda = 1.5
+ref_dq_lambda = 0.55
+ref_dk_lambda = 0.48
+ref_dv_lambda = 0.55
+ref_dbias_lambda = 0.30
+ref_dsink_lambda = 0.55
 
 # -- SdpaFwdPlan known engine defects --
 # SdpaFwdPlan cases with a Q, K or V descale on bf16 inputs. No reference computes them, so the result cannot be checked.

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
@@ -29,6 +30,7 @@
 #include "harness/input-init/FillRecipe.hpp"
 #include "harness/tolerance/DynamicToleranceCommon.hpp"
 #include "harness/tolerance/DynamicToleranceDispatcher.hpp"
+#include "harness/tolerance/ReferenceMaxAbs.hpp"
 #include "harness/tolerance/SdpaDynamicTolerance.hpp"
 
 // NOLINTBEGIN(readability-identifier-naming) -- gtest macro-generated names
@@ -278,7 +280,7 @@ TEST(TestSdpaDynamicTolerance, ForwardOutputsAndAbsentScaleDefaultToOne)
     const double rms = std::sqrt(1.0 / 3.0);
     const double sigmaSOne = 1.0 * std::sqrt(64.0) * rms * rms;
     const sdk::SdpaFwdToleranceParams expectedO{
-        sdk::SdpaOutputKind::O, 64, 64.0, sigmaSOne, rms, false};
+        sdk::SdpaOutputKind::O, 64, 64.0, sigmaSOne, rms, false, std::nullopt};
     const auto sdkO = sdk::calculateSdpaFwdOutputTolerance<bfloat16>(expectedO);
     const auto gotO = absentDisp.toleranceFor(3, DataType::BFLOAT16);
     ASSERT_TRUE(gotO.has_value());
@@ -303,11 +305,11 @@ TEST(TestSdpaDynamicTolerance, ForwardOutputsAndAbsentScaleDefaultToOne)
     ASSERT_TRUE(gotSumExp.has_value());
 
     const auto sdkStats = sdk::calculateSdpaFwdOutputTolerance<float>(
-        {sdk::SdpaOutputKind::STATS, 64, 64.0, sigmaSOne, rms, false});
+        {sdk::SdpaOutputKind::STATS, 64, 64.0, sigmaSOne, rms, false, std::nullopt});
     const auto sdkMax = sdk::calculateSdpaFwdOutputTolerance<float>(
-        {sdk::SdpaOutputKind::MAX, 64, 64.0, sigmaSOne, rms, false});
+        {sdk::SdpaOutputKind::MAX, 64, 64.0, sigmaSOne, rms, false, std::nullopt});
     const auto sdkSumExp = sdk::calculateSdpaFwdOutputTolerance<float>(
-        {sdk::SdpaOutputKind::SUM_EXP, 64, 64.0, sigmaSOne, rms, false});
+        {sdk::SdpaOutputKind::SUM_EXP, 64, 64.0, sigmaSOne, rms, false, std::nullopt});
     EXPECT_DOUBLE_EQ(gotStats->atol, sdkStats.atol);
     EXPECT_DOUBLE_EQ(gotStats->rtol, sdkStats.rtol);
     EXPECT_DOUBLE_EQ(gotMax->atol, sdkMax.atol);
@@ -493,9 +495,9 @@ TEST(TestSdpaDynamicTolerance, ForwardBakedAndRuntimeScalesFp8InputsAndSem024)
     const double rmsVEff = 2.0 * rms * 0.75;
     const double sigmaS = 0.125 * std::sqrt(64.0) * (0.5 * rms) * (0.25 * rms);
     const auto expectedNoScaleS = sdk::calculateSdpaFwdOutputTolerance<bfloat16>(
-        {sdk::SdpaOutputKind::O, 64, 64.0, sigmaS, rmsVEff, false});
+        {sdk::SdpaOutputKind::O, 64, 64.0, sigmaS, rmsVEff, false, std::nullopt});
     const auto expectedWithScaleS = sdk::calculateSdpaFwdOutputTolerance<bfloat16>(
-        {sdk::SdpaOutputKind::O, 64, 64.0, sigmaS, rmsVEff, true});
+        {sdk::SdpaOutputKind::O, 64, 64.0, sigmaS, rmsVEff, true, std::nullopt});
     EXPECT_DOUBLE_EQ(noScaleSTol->atol, expectedNoScaleS.atol);
     EXPECT_DOUBLE_EQ(withScaleSTol->atol, expectedWithScaleS.atol);
     EXPECT_NEAR(withScaleSTol->atol - noScaleSTol->atol, 0.0625 * rmsVEff, 1e-12);
@@ -721,7 +723,7 @@ TEST(TestSdpaDynamicTolerance, BackwardOutputsBroadcastBiasSinkAndSingleKeyCance
         const auto got = broadcastDisp.toleranceFor(uid, type);
         ASSERT_TRUE(got.has_value());
         const sdk::SdpaBwdToleranceParams expected{
-            kind, 32, 64, 64, 64, 2, 2, 1, 1.0, rms, rms, rms, rms, false};
+            kind, 32, 64, 64, 64, 2, 2, 1, 1.0, rms, rms, rms, rms, false, std::nullopt};
         const auto sdkTol = (type == DataType::BFLOAT16)
                                 ? sdk::calculateSdpaBwdOutputTolerance<bfloat16>(expected)
                                 : sdk::calculateSdpaBwdOutputTolerance<float>(expected);
@@ -735,8 +737,22 @@ TEST(TestSdpaDynamicTolerance, BackwardOutputsBroadcastBiasSinkAndSingleKeyCance
     ASSERT_TRUE(fullDBiasTol.has_value());
     EXPECT_GT(broadcastDBiasTol->atol, fullDBiasTol->atol);
 
-    const auto expectedBroadcastDBias = sdk::calculateSdpaBwdOutputTolerance<bfloat16>(
-        {sdk::SdpaBwdOutputKind::DBIAS, 32, 64, 64, 64, 2, 2, 8, 1.0, rms, rms, rms, rms, false});
+    const auto expectedBroadcastDBias
+        = sdk::calculateSdpaBwdOutputTolerance<bfloat16>({sdk::SdpaBwdOutputKind::DBIAS,
+                                                          32,
+                                                          64,
+                                                          64,
+                                                          64,
+                                                          2,
+                                                          2,
+                                                          8,
+                                                          1.0,
+                                                          rms,
+                                                          rms,
+                                                          rms,
+                                                          rms,
+                                                          false,
+                                                          std::nullopt});
     EXPECT_DOUBLE_EQ(broadcastDBiasTol->atol, expectedBroadcastDBias.atol);
 
     // Causal vs unmasked differs for dQ/dK/dV.
@@ -761,10 +777,36 @@ TEST(TestSdpaDynamicTolerance, BackwardOutputsBroadcastBiasSinkAndSingleKeyCance
     const auto dkSkvOne = skvOneDisp.toleranceFor(7, DataType::HALF);
     ASSERT_TRUE(dqSkvOne.has_value());
     ASSERT_TRUE(dkSkvOne.has_value());
-    const auto sdkDqSkvOne = sdk::calculateSdpaBwdOutputTolerance<half>(
-        {sdk::SdpaBwdOutputKind::DQ, 64, 1, 64, 64, 1, 1, 1, 0.125, rms, rms, rms, rms, false});
-    const auto sdkDkSkvOne = sdk::calculateSdpaBwdOutputTolerance<half>(
-        {sdk::SdpaBwdOutputKind::DK, 64, 1, 64, 64, 1, 1, 1, 0.125, rms, rms, rms, rms, false});
+    const auto sdkDqSkvOne = sdk::calculateSdpaBwdOutputTolerance<half>({sdk::SdpaBwdOutputKind::DQ,
+                                                                         64,
+                                                                         1,
+                                                                         64,
+                                                                         64,
+                                                                         1,
+                                                                         1,
+                                                                         1,
+                                                                         0.125,
+                                                                         rms,
+                                                                         rms,
+                                                                         rms,
+                                                                         rms,
+                                                                         false,
+                                                                         std::nullopt});
+    const auto sdkDkSkvOne = sdk::calculateSdpaBwdOutputTolerance<half>({sdk::SdpaBwdOutputKind::DK,
+                                                                         64,
+                                                                         1,
+                                                                         64,
+                                                                         64,
+                                                                         1,
+                                                                         1,
+                                                                         1,
+                                                                         0.125,
+                                                                         rms,
+                                                                         rms,
+                                                                         rms,
+                                                                         rms,
+                                                                         false,
+                                                                         std::nullopt});
     EXPECT_DOUBLE_EQ(dqSkvOne->atol, sdkDqSkvOne.atol);
     EXPECT_DOUBLE_EQ(dkSkvOne->atol, sdkDkSkvOne.atol);
 
@@ -1153,16 +1195,22 @@ TEST(TestSdpaDynamicTolerance, LoadsRealAsmSdpaSettingsAndAppliesCalibratedAllow
 
     const auto fwdBf16Coeffs = settings.opToleranceCoefficients(
         hipdnn_integration_tests::OpToleranceKind::SDPA_FWD, "bfloat16", "gfx942:sramecc+:xnack-");
-    const auto bwdHalfCoeffs = settings.opToleranceCoefficients(
-        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "half", "gfx942:sramecc+:xnack-");
-    const auto bwdBf16Coeffs = settings.opToleranceCoefficients(
-        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "bfloat16", "gfx942:sramecc+:xnack-");
+    const auto bwdHalfCoeffs
+        = settings.sdpaBwdToleranceCoefficients("half", "gfx942:sramecc+:xnack-");
+    const auto bwdBf16Coeffs
+        = settings.sdpaBwdToleranceCoefficients("bfloat16", "gfx942:sramecc+:xnack-");
     ASSERT_TRUE(fwdBf16Coeffs.lambda.has_value());
-    ASSERT_TRUE(bwdHalfCoeffs.lambda.has_value());
-    ASSERT_TRUE(bwdBf16Coeffs.lambda.has_value());
     EXPECT_DOUBLE_EQ(*fwdBf16Coeffs.lambda, 1.0);
-    EXPECT_DOUBLE_EQ(*bwdHalfCoeffs.lambda, 4.5);
-    EXPECT_DOUBLE_EQ(*bwdBf16Coeffs.lambda, 7.5);
+    ASSERT_TRUE(bwdHalfCoeffs.dqLambda.has_value());
+    ASSERT_TRUE(bwdHalfCoeffs.dkLambda.has_value());
+    ASSERT_TRUE(bwdHalfCoeffs.dvLambda.has_value());
+    ASSERT_TRUE(bwdHalfCoeffs.refDqLambda.has_value());
+    ASSERT_TRUE(bwdBf16Coeffs.dqLambda.has_value());
+    ASSERT_TRUE(bwdBf16Coeffs.dkLambda.has_value());
+    ASSERT_TRUE(bwdBf16Coeffs.dvLambda.has_value());
+    ASSERT_TRUE(bwdBf16Coeffs.refDqLambda.has_value());
+    EXPECT_DOUBLE_EQ(*bwdHalfCoeffs.dqLambda, 4.4);
+    EXPECT_DOUBLE_EQ(*bwdBf16Coeffs.dqLambda, 3.5);
 
     const tol::InputMomentsLookup lookup
         = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
@@ -1537,6 +1585,434 @@ TEST(TestSdpaDynamicTolerance, SdpaOutputTolerancePropagatesInvalidArgumentAndOv
     hugeBwd.headDimV = 64;
     hugeBwd.rmsDo = 1e15;
     EXPECT_THROW(tol::sdpaOutputTolerance(hugeBwd, DataType::HALF), std::overflow_error);
+}
+
+TEST(TestSdpaDynamicTolerance, HostMaxAbsHandlesPackedStridedLargeAndNonFiniteTensors)
+{
+    // Dense packed: negative maximum, multithreaded large path (>= 1M elements), and non-finite.
+    {
+        Tensor<half> large({1, 1, 1024, 1024}); // 1,048,576 elements
+        auto* raw = static_cast<half*>(large.rawHostData());
+        for(size_t i = 0; i < large.elementCount(); ++i)
+        {
+            raw[i] = static_cast<half>(0.25f);
+        }
+        raw[987654] = static_cast<half>(-12.5f);
+        const auto m = tol::hostMaxAbs(large, DataType::HALF);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 12.5);
+
+        raw[12345] = std::numeric_limits<half>::quiet_NaN();
+        EXPECT_FALSE(tol::hostMaxAbs(large, DataType::HALF).has_value());
+    }
+
+    {
+        Tensor<bfloat16> bf({1, 1, 512, 256});
+        auto* raw = static_cast<bfloat16*>(bf.rawHostData());
+        for(size_t i = 0; i < bf.elementCount(); ++i)
+        {
+            raw[i] = static_cast<bfloat16>(0.5f);
+        }
+        raw[70000] = static_cast<bfloat16>(-7.5f);
+        const auto m = tol::hostMaxAbs(bf, DataType::BFLOAT16);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 7.5);
+
+        raw[10] = std::numeric_limits<bfloat16>::infinity();
+        EXPECT_FALSE(tol::hostMaxAbs(bf, DataType::BFLOAT16).has_value());
+    }
+
+    // Strided non-packed tensor: padding gaps hold huge values and must not affect max|x|.
+    {
+        const std::vector<int64_t> dims = {2, 2, 3, 2};
+        const std::vector<int64_t> strides = {48, 24, 8, 2};
+        Tensor<float> strided(dims, strides);
+        ASSERT_FALSE(strided.isPacked());
+        auto* buf = static_cast<float*>(strided.rawHostData());
+        for(size_t i = 0; i < strided.memory().count(); ++i)
+        {
+            buf[i] = 9999.0f;
+        }
+        for(int64_t b = 0; b < 2; ++b)
+        {
+            for(int64_t h = 0; h < 2; ++h)
+            {
+                for(int64_t s = 0; s < 3; ++s)
+                {
+                    for(int64_t d = 0; d < 2; ++d)
+                    {
+                        strided.setHostValue(1.5f, b, h, s, d);
+                    }
+                }
+            }
+        }
+        strided.setHostValue(-4.25f, 1, 0, 2, 1);
+        const auto m = tol::hostMaxAbs(strided, DataType::FLOAT);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 4.25);
+    }
+
+    // Unsupported integer type returns nullopt.
+    Tensor<int32_t> ints({2, 2});
+    EXPECT_FALSE(tol::hostMaxAbs(ints, DataType::INT32).has_value());
+}
+
+TEST(TestSdpaDynamicTolerance, HostMaxAbsHandlesRaggedAndLiveRowLayoutsAndSkipsPadding)
+{
+    // 1. Native RaggedTensor: out-of-block positions and RFC 0014 NaN padding are skipped.
+    {
+        const std::vector<int64_t> dims = {2, 2, 3, 2};
+        const std::vector<int64_t> strides = {12, 2, 4, 1};
+        const auto offsets = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{3, 1, 1, 1});
+        offsets->setHostValue(0, 0, 0, 0, 0);
+        offsets->setHostValue(8, 1, 0, 0, 0); // batch 0: 2 live rows (2 * stride 4)
+        offsets->setHostValue(20, 2, 0, 0, 0); // batch 1: 3 live rows (3 * stride 4)
+        hipdnn_data_sdk::utilities::RaggedTensor<float> ragged(dims, strides, 2, offsets);
+
+        auto* buf = static_cast<float*>(ragged.rawHostData());
+        for(size_t i = 0; i < ragged.memory().count(); ++i)
+        {
+            buf[i] = std::numeric_limits<float>::quiet_NaN();
+        }
+        // Populate live rows in batch 0 (s in {0, 1}) and batch 1 (s in {0, 1, 2}).
+        for(int64_t h = 0; h < 2; ++h)
+        {
+            for(int64_t d = 0; d < 2; ++d)
+            {
+                ragged.setHostValue(1.0f, 0, h, 0, d);
+                ragged.setHostValue(-3.5f, 0, h, 1, d);
+                for(int64_t s = 0; s < 3; ++s)
+                {
+                    ragged.setHostValue(2.0f, 1, h, s, d);
+                }
+            }
+        }
+        // Leave one live position as NaN (RFC 0014 undefined marker): skipped without failing.
+        ragged.setHostValue(std::numeric_limits<float>::quiet_NaN(), 1, 0, 0, 0);
+
+        const auto m = tol::referenceMaxAbs(ragged, DataType::FLOAT, ValidationSite::DEVICE);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 3.5);
+
+        // Live Inf in a ragged tensor still returns nullopt so caller degrades to O(1).
+        ragged.setHostValue(std::numeric_limits<float>::infinity(), 0, 0, 0, 0);
+        EXPECT_FALSE(
+            tol::referenceMaxAbs(ragged, DataType::FLOAT, ValidationSite::HOST).has_value());
+    }
+
+    // 2. Dense tensor with LiveRows: huge garbage & NaN past live length are ignored.
+    {
+        Tensor<bfloat16> dense({2, 2, 4, 2});
+        for(int64_t b = 0; b < 2; ++b)
+        {
+            for(int64_t h = 0; h < 2; ++h)
+            {
+                for(int64_t s = 0; s < 4; ++s)
+                {
+                    for(int64_t d = 0; d < 2; ++d)
+                    {
+                        dense.setHostValue(static_cast<bfloat16>(1000.0f), b, h, s, d);
+                    }
+                }
+            }
+        }
+        // Live lengths: batch 0 has 1 live row, batch 1 has 2 live rows on axis 2.
+        const bundle::LiveRows live{2, {1, 2}};
+        for(int64_t h = 0; h < 2; ++h)
+        {
+            for(int64_t d = 0; d < 2; ++d)
+            {
+                dense.setHostValue(static_cast<bfloat16>(0.5f), 0, h, 0, d);
+                dense.setHostValue(static_cast<bfloat16>(-2.25f), 1, h, 0, d);
+                dense.setHostValue(static_cast<bfloat16>(1.25f), 1, h, 1, d);
+            }
+        }
+        dense.setHostValue(std::numeric_limits<bfloat16>::quiet_NaN(), 0, 0, 3, 0);
+        dense.setHostValue(std::numeric_limits<bfloat16>::infinity(), 1, 1, 3, 1);
+
+        const auto m
+            = tol::referenceMaxAbs(dense, DataType::BFLOAT16, ValidationSite::DEVICE, &live);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 2.25);
+
+        // Zero live rows across all batches returns 0.0 (physics floor applies).
+        const bundle::LiveRows emptyLive{2, {0, 0}};
+        const auto mEmpty
+            = tol::referenceMaxAbs(dense, DataType::BFLOAT16, ValidationSite::HOST, &emptyLive);
+        ASSERT_TRUE(mEmpty.has_value());
+        EXPECT_DOUBLE_EQ(*mEmpty, 0.0);
+    }
+}
+
+TEST(TestSdpaDynamicTolerance, HybridDispatcherHandlesStandaloneChainedRaggedAndSinkOutputs)
+{
+    const auto scratchDir = claimScratchDirectory("sdpa_bwd_hybrid_dispatcher");
+    const auto tomlPath = scratchDir.path() / "hybrid.toml";
+    {
+        std::ofstream out(tomlPath);
+        out << "[meta]\nversion = 1\n\n"
+            << "[sdpa_bwd_tolerance.bfloat16]\n"
+            << "dq_lambda = 3.5\n"
+            << "dk_lambda = 2.0\n"
+            << "dv_lambda = 1.4\n"
+            << "dbias_lambda = 1.5\n"
+            << "dsink_lambda = 1.5\n"
+            << "ref_dq_lambda = 0.55\n"
+            << "ref_dk_lambda = 0.48\n"
+            << "ref_dv_lambda = 0.55\n"
+            << "ref_dbias_lambda = 0.30\n"
+            << "ref_dsink_lambda = 0.55\n";
+    }
+    const TestSettings settings(tomlPath);
+
+    // Build a standalone SdpaBackward graph with dQ (8), dK (9), dV (10), dBias (11), dSink (12).
+    const auto buildBwdAllOutputs = [](bool chained, bool ragged) {
+        flatbuffers::FlatBufferBuilder b;
+        const std::vector<int64_t> qDims = {2, 4, 64, 64};
+        const std::vector<int64_t> kvDims = {2, 2, 64, 64};
+        const std::vector<int64_t> statsDims = {2, 4, 64, 1};
+        const std::vector<int64_t> biasDims = {1, 4, 64, 64};
+        const std::vector<int64_t> sinkDims = {1, 4, 1, 1};
+        const std::vector<int64_t> offDims = {3, 1, 1, 1};
+
+        const auto mkStrides = [](const std::vector<int64_t>& d) {
+            std::vector<int64_t> s(d.size(), 1);
+            for(size_t i = d.size() - 1; i > 0; --i)
+            {
+                s[i - 1] = s[i] * d[i];
+            }
+            return s;
+        };
+
+        const auto mkT = [&](int64_t uid,
+                             const char* name,
+                             const std::vector<int64_t>& d,
+                             DataType dt,
+                             bool isVirt = false,
+                             flatbuffers::Optional<int64_t> ragOff = flatbuffers::nullopt) {
+            const auto st = mkStrides(d);
+            return CreateTensorAttributesDirect(
+                b, uid, name, dt, &st, &d, isVirt, TensorValue::NONE, 0, false, ragOff);
+        };
+
+        const flatbuffers::Optional<int64_t> offQ
+            = ragged ? flatbuffers::Optional<int64_t>(20) : flatbuffers::nullopt;
+        const flatbuffers::Optional<int64_t> offKv
+            = ragged ? flatbuffers::Optional<int64_t>(21) : flatbuffers::nullopt;
+
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
+            mkT(0, "Q", qDims, DataType::BFLOAT16, false, offQ),
+            mkT(1, "K", kvDims, DataType::BFLOAT16, false, offKv),
+            mkT(2, "V", kvDims, DataType::BFLOAT16, false, offKv),
+            mkT(3, "O", qDims, DataType::BFLOAT16, chained, offQ),
+            mkT(4, "Stats", statsDims, DataType::FLOAT, chained),
+            mkT(5, "dO", qDims, DataType::BFLOAT16, false, offQ),
+            mkT(6, "Bias", biasDims, DataType::BFLOAT16),
+            mkT(7, "Sink", sinkDims, DataType::BFLOAT16),
+            mkT(8, "dQ", qDims, DataType::BFLOAT16, false, offQ),
+            mkT(9, "dK", kvDims, DataType::BFLOAT16, false, offKv),
+            mkT(10, "dV", kvDims, DataType::BFLOAT16, false, offKv),
+            mkT(11, "dBias", biasDims, DataType::BFLOAT16),
+            mkT(12, "dSink", sinkDims, DataType::BFLOAT16),
+        };
+        if(ragged)
+        {
+            tensors.push_back(mkT(20, "offQ", offDims, DataType::INT32));
+            tensors.push_back(mkT(21, "offKv", offDims, DataType::INT32));
+        }
+
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        if(chained)
+        {
+            const auto fwd = CreateSdpaAttributes(b,
+                                                  0,
+                                                  1,
+                                                  2,
+                                                  3,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::Optional<int64_t>(4),
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::Optional<bool>(true),
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  flatbuffers::nullopt,
+                                                  0.125f);
+            nodes.push_back(CreateNodeDirect(
+                b, "fwd", DataType::FLOAT, NodeAttributes::SdpaAttributes, fwd.Union()));
+        }
+        const auto bwd = CreateSdpaBackwardAttributes(b,
+                                                      0,
+                                                      1,
+                                                      2,
+                                                      3,
+                                                      5,
+                                                      4,
+                                                      8,
+                                                      9,
+                                                      10,
+                                                      6,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      11,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      flatbuffers::nullopt,
+                                                      0.125f,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      DiagonalAlignment::TOP_LEFT,
+                                                      7,
+                                                      12);
+        nodes.push_back(CreateNodeDirect(
+            b, "bwd", DataType::FLOAT, NodeAttributes::SdpaBackwardAttributes, bwd.Union()));
+
+        const auto g = CreateGraphDirect(b,
+                                         "sdpa_bwd_hybrid",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::BFLOAT16,
+                                         &tensors,
+                                         &nodes);
+        b.Finish(g);
+        return std::vector<uint8_t>(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    };
+
+    const auto unitLookup
+        = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
+
+    for(const auto [chained, ragged] :
+        std::vector<std::pair<bool, bool>>{{false, false}, {true, false}, {false, true}})
+    {
+        const auto buf = buildBwdAllOutputs(chained, ragged);
+        const fb::GraphWrapper wrap(buf.data(), buf.size());
+
+        int lookupCalls = 0;
+        const tol::ReferenceMaxAbsLookup smallRef
+            = [&](int64_t, DataType) -> std::optional<double> {
+            ++lookupCalls;
+            return 0.05;
+        };
+
+        tol::DynamicToleranceDispatcher hybridDisp(wrap, unitLookup, &settings, "gfx942", smallRef);
+        tol::DynamicToleranceDispatcher o1Disp(wrap, unitLookup, &settings, "gfx942");
+
+        for(const int64_t outUid : {int64_t{8}, int64_t{9}, int64_t{10}, int64_t{11}, int64_t{12}})
+        {
+            const auto tHybrid = hybridDisp.toleranceFor(outUid, DataType::BFLOAT16);
+            const auto tO1 = o1Disp.toleranceFor(outUid, DataType::BFLOAT16);
+            ASSERT_TRUE(tHybrid.has_value());
+            ASSERT_TRUE(tO1.has_value());
+            EXPECT_LT(tHybrid->atol, tO1->atol);
+        }
+        EXPECT_EQ(lookupCalls, 5);
+        // Repeat lookup hits cache (no additional reference scans).
+        static_cast<void>(hybridDisp.toleranceFor(10, DataType::BFLOAT16));
+        EXPECT_EQ(lookupCalls, 5);
+
+        // No settings -> no refLambda -> refMaxAbsFor is never invoked.
+        int noSettingsCalls = 0;
+        tol::DynamicToleranceDispatcher defaultDisp(
+            wrap, unitLookup, nullptr, "gfx942", [&](int64_t, DataType) -> std::optional<double> {
+                ++noSettingsCalls;
+                return 0.05;
+            });
+        EXPECT_TRUE(defaultDisp.toleranceFor(10, DataType::BFLOAT16).has_value());
+        EXPECT_EQ(noSettingsCalls, 0);
+    }
+}
+
+TEST(TestSdpaDynamicTolerance, FwdHybridDispatcherTightensAttentionOutputOnlyAndCachesScan)
+{
+    const auto settings = writeTempSettings("sdpa_fwd_hybrid_dispatcher",
+                                            "[sdpa_fwd_tolerance.bfloat16]\n"
+                                            "lambda = 1.0\n"
+                                            "ref_lambda = 0.55\n");
+    const auto buf = buildSdpaFwdGraph(DataType::BFLOAT16,
+                                       DataType::FLOAT,
+                                       {2, 4, 64, 128},
+                                       {2, 4, 512, 128},
+                                       {2, 4, 512, 128},
+                                       {2, 4, 64, 128},
+                                       0.0883883476f,
+                                       true,
+                                       true,
+                                       true);
+    const fb::GraphWrapper wrap(buf.data(), buf.size());
+    const auto unitLookup
+        = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
+
+    int lookupCalls = 0;
+    const tol::ReferenceMaxAbsLookup smallRef = [&](int64_t, DataType) -> std::optional<double> {
+        ++lookupCalls;
+        return 0.12;
+    };
+
+    tol::DynamicToleranceDispatcher hybridDisp(wrap, unitLookup, &settings, "gfx942", smallRef);
+    tol::DynamicToleranceDispatcher o1Disp(wrap, unitLookup, &settings, "gfx942");
+
+    // Attention output O (uid 3) is tightened by ref_lambda and scanned once.
+    const auto oHybrid = hybridDisp.toleranceFor(3, DataType::BFLOAT16);
+    const auto oO1 = o1Disp.toleranceFor(3, DataType::BFLOAT16);
+    ASSERT_TRUE(oHybrid.has_value());
+    ASSERT_TRUE(oO1.has_value());
+    EXPECT_LT(oHybrid->atol, oO1->atol);
+    EXPECT_EQ(lookupCalls, 1);
+
+    // Repeat lookup hits cache.
+    static_cast<void>(hybridDisp.toleranceFor(3, DataType::BFLOAT16));
+    EXPECT_EQ(lookupCalls, 1);
+
+    // STATS (4), MAX (5), and SUM_EXP (6) remain pure O(1) and never trigger a reference scan.
+    for(const int64_t statUid : {int64_t{4}, int64_t{5}, int64_t{6}})
+    {
+        const auto sHybrid = hybridDisp.toleranceFor(statUid, DataType::FLOAT);
+        const auto sO1 = o1Disp.toleranceFor(statUid, DataType::FLOAT);
+        ASSERT_TRUE(sHybrid.has_value());
+        ASSERT_TRUE(sO1.has_value());
+        EXPECT_DOUBLE_EQ(sHybrid->atol, sO1->atol);
+    }
+    EXPECT_EQ(lookupCalls, 1);
+
+    // Without ref_lambda (e.g. null settings), O never triggers a reference scan.
+    int noSettingsCalls = 0;
+    tol::DynamicToleranceDispatcher defaultDisp(
+        wrap, unitLookup, nullptr, "gfx942", [&](int64_t, DataType) -> std::optional<double> {
+            ++noSettingsCalls;
+            return 0.12;
+        });
+    EXPECT_TRUE(defaultDisp.toleranceFor(3, DataType::BFLOAT16).has_value());
+    EXPECT_EQ(noSettingsCalls, 0);
 }
 
 // NOLINTEND(readability-identifier-naming)

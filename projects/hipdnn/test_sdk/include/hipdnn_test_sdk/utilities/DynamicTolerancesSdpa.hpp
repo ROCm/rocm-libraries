@@ -197,7 +197,6 @@ float calculateSdpaFwdTolerance(double qMin,
 using hipdnn_test_sdk::utilities::AbsRelTolerance;
 using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
 using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
-using SdpaToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
 
 /**
  * @brief Output tensor categories modeled for SDPA forward output tolerances.
@@ -239,6 +238,12 @@ struct SdpaFwdToleranceParams
     double vEffectiveRms = 1.0;
     /// True if FP8 softmax probability quantization (scale_s/descale_s) is active.
     bool hasFp8SoftmaxQuantization = false;
+    /// Optional finite non-negative max|ref| of the O output tensor for hybrid O(N) tightening.
+    /// When set alongside `refLambda` in SdpaFwdToleranceCoefficients, tightens O's atol to
+    /// min(atol_O1, max(floor_phys, refLambda * eps * refMaxAbs)) when an O(1) ceiling is
+    /// configured, or max(floor_phys, refLambda * eps * refMaxAbs) otherwise. Ignored for
+    /// STATS, MAX, and SUM_EXP outputs.
+    std::optional<double> refMaxAbs;
 };
 
 /**
@@ -274,6 +279,122 @@ struct SdpaBwdToleranceParams
     double rmsDo = 1.0;
     /// True if a causal or sliding-window attention mask is active.
     bool hasWindowOrCausal = false;
+    /// Optional finite non-negative max|ref| of this output tensor for hybrid O(N) tightening.
+    /// When set alongside a reference-output multiplier in SdpaBwdToleranceCoefficients,
+    /// tightens atol to min(atol_O1, max(floor_phys, refLambda * eps * refMaxAbs)) when an O(1)
+    /// ceiling is configured, or max(floor_phys, refLambda * eps * refMaxAbs) otherwise.
+    std::optional<double> refMaxAbs;
+};
+
+/**
+ * @brief Engine-set tolerance coefficients for SDPA forward outputs.
+ *
+ * Extends OpToleranceCoefficients with an optional reference-output `max|ref|` tightening
+ * multiplier (`refLambda`) applied to attention output `O` only (STATS, MAX, and SUM_EXP
+ * remain pure O(1) physics).
+ */
+struct SdpaFwdToleranceCoefficients : OpToleranceCoefficients
+{
+    SdpaFwdToleranceCoefficients() = default;
+
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    SdpaFwdToleranceCoefficients(const OpToleranceCoefficients& base)
+        : OpToleranceCoefficients(base)
+    {
+    }
+
+    /// Optional reference-output `max|ref|` tightening multiplier for `SdpaOutputKind::O`.
+    std::optional<double> refLambda;
+
+    /// Returns true if a reference-output tightening multiplier applies to `kind`.
+    [[nodiscard]] bool hasRefLambdaFor(SdpaOutputKind kind) const
+    {
+        return kind == SdpaOutputKind::O && refLambda.has_value();
+    }
+};
+
+using SdpaToleranceCoefficients = SdpaFwdToleranceCoefficients;
+
+namespace sdpa_detail
+{
+
+inline double resolveHybridAtol(double floorPhys,
+                                double sig,
+                                double eps,
+                                double lamO1,
+                                const std::optional<double>& refLam,
+                                const std::optional<double>& refMaxAbs)
+{
+    const double lamEps = (lamO1 == 0.0) ? 0.0 : lamO1 * eps;
+    const double atolO1 = floorPhys + lamEps * sig;
+    if(refMaxAbs.has_value() && refLam.has_value())
+    {
+        const double atolRef = std::max(floorPhys, (*refLam) * eps * (*refMaxAbs));
+        return (lamO1 > 0.0) ? std::min(atolO1, atolRef) : atolRef;
+    }
+    return atolO1;
+}
+
+} // namespace sdpa_detail
+
+/**
+ * @brief Engine-set tolerance coefficients for SDPA backward outputs.
+ *
+ * Extends OpToleranceCoefficients with optional per-gradient O(1) ceiling multipliers
+ * (overriding base `lambda` for that gradient) and optional reference-output `max|ref|`
+ * tightening multipliers (`refLambda` fallback and per-gradient overrides).
+ */
+struct SdpaBwdToleranceCoefficients : OpToleranceCoefficients
+{
+    SdpaBwdToleranceCoefficients() = default;
+
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    SdpaBwdToleranceCoefficients(const OpToleranceCoefficients& base)
+        : OpToleranceCoefficients(base)
+    {
+    }
+
+    /// Optional per-gradient O(1) ceiling multiplier overrides (override base `lambda`).
+    std::optional<double> dqLambda;
+    std::optional<double> dkLambda;
+    std::optional<double> dvLambda;
+    std::optional<double> dbiasLambda;
+    std::optional<double> dsinkLambda;
+
+    /// Optional shared fallback multiplier for hybrid `max|ref|` tightening.
+    std::optional<double> refLambda;
+    /// Optional per-gradient multiplier overrides for hybrid `max|ref|` tightening.
+    std::optional<double> refDqLambda;
+    std::optional<double> refDkLambda;
+    std::optional<double> refDvLambda;
+    std::optional<double> refDbiasLambda;
+    std::optional<double> refDsinkLambda;
+
+    /// Returns the resolved reference-output tightening multiplier for `kind`, if configured.
+    [[nodiscard]] std::optional<double> refLambdaFor(SdpaBwdOutputKind kind) const
+    {
+        switch(kind)
+        {
+        case SdpaBwdOutputKind::DQ:
+            return refDqLambda.has_value() ? refDqLambda : refLambda;
+        case SdpaBwdOutputKind::DK:
+            return refDkLambda.has_value() ? refDkLambda : refLambda;
+        case SdpaBwdOutputKind::DV:
+            return refDvLambda.has_value() ? refDvLambda : refLambda;
+        case SdpaBwdOutputKind::DBIAS:
+            return refDbiasLambda.has_value() ? refDbiasLambda : refLambda;
+        case SdpaBwdOutputKind::DSINK:
+            return refDsinkLambda.has_value() ? refDsinkLambda : refLambda;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    /// Returns true if a reference-output tightening multiplier is configured for `kind`.
+    [[nodiscard]] bool hasRefLambdaFor(SdpaBwdOutputKind kind) const
+    {
+        return refLambdaFor(kind).has_value();
+    }
 };
 
 /**
@@ -291,20 +412,27 @@ struct SdpaBwdToleranceParams
  */
 template <typename OutputType>
 AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& params,
-                                                const SdpaToleranceCoefficients& coeffs = {})
+                                                const SdpaFwdToleranceCoefficients& coeffs = {})
 {
     namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
     detail_tol::validateModeledOutputType<OutputType>();
     detail_tol::validateOpToleranceCoefficients(coeffs, "calculateSdpaFwdOutputTolerance");
 
+    if(coeffs.refLambda.has_value() && !detail_tol::isFiniteNonNegative(*coeffs.refLambda))
+    {
+        throw std::invalid_argument(
+            "calculateSdpaFwdOutputTolerance: refLambda must be finite and not negative.");
+    }
+
     if(params.headDimQk == 0 || !std::isfinite(params.effectiveSeqKv) || params.effectiveSeqKv < 1.0
        || !detail_tol::isFiniteNonNegative(params.logitSpread)
-       || !detail_tol::isFiniteNonNegative(params.vEffectiveRms))
+       || !detail_tol::isFiniteNonNegative(params.vEffectiveRms)
+       || (params.refMaxAbs.has_value() && !detail_tol::isFiniteNonNegative(*params.refMaxAbs)))
     {
         throw std::invalid_argument(
             "calculateSdpaFwdOutputTolerance: headDimQk must be >= 1, effectiveSeqKv must be "
-            "finite and >= 1.0, and logitSpread and vEffectiveRms must be finite and not "
-            "negative.");
+            "finite and >= 1.0, and logitSpread, vEffectiveRms, and refMaxAbs must be finite "
+            "and not negative.");
     }
 
     constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
@@ -342,8 +470,10 @@ AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& pa
         {
             tol.rtol += c * sqrtSEffU32;
         }
-        tol.atol = alpha * deltaS * rmsV + SOFTMAX_LOG_FACTOR * logS * u32 * rmsV
-                   + c * sqrtSEffU32 * sigmaO + fp8PTerm + lamEps * rmsV + minNormal;
+        const double floorPhys = alpha * deltaS * rmsV + SOFTMAX_LOG_FACTOR * logS * u32 * rmsV
+                                 + c * sqrtSEffU32 * sigmaO + fp8PTerm + minNormal;
+        tol.atol = sdpa_detail::resolveHybridAtol(
+            floorPhys, rmsV, eps, lambda, coeffs.refLambda, params.refMaxAbs);
         break;
     }
     case SdpaOutputKind::STATS:
@@ -391,11 +521,26 @@ AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& pa
  */
 template <typename OutputType>
 AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& params,
-                                                const SdpaToleranceCoefficients& coeffs = {})
+                                                const SdpaBwdToleranceCoefficients& coeffs = {})
 {
     namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
     detail_tol::validateModeledOutputType<OutputType>();
     detail_tol::validateOpToleranceCoefficients(coeffs, "calculateSdpaBwdOutputTolerance");
+
+    const auto validOptionalNonNeg = [](const std::optional<double>& v) {
+        return !v.has_value() || detail_tol::isFiniteNonNegative(*v);
+    };
+    if(!validOptionalNonNeg(coeffs.dqLambda) || !validOptionalNonNeg(coeffs.dkLambda)
+       || !validOptionalNonNeg(coeffs.dvLambda) || !validOptionalNonNeg(coeffs.dbiasLambda)
+       || !validOptionalNonNeg(coeffs.dsinkLambda) || !validOptionalNonNeg(coeffs.refLambda)
+       || !validOptionalNonNeg(coeffs.refDqLambda) || !validOptionalNonNeg(coeffs.refDkLambda)
+       || !validOptionalNonNeg(coeffs.refDvLambda) || !validOptionalNonNeg(coeffs.refDbiasLambda)
+       || !validOptionalNonNeg(coeffs.refDsinkLambda))
+    {
+        throw std::invalid_argument(
+            "calculateSdpaBwdOutputTolerance: per-gradient and reference lambda coefficients must "
+            "be finite and not negative.");
+    }
 
     if(params.seqQ == 0 || params.seqKv == 0 || params.headDimQk == 0 || params.headDimV == 0
        || params.gqaGroupSize == 0 || params.batchSize == 0 || params.dBiasBroadcastFactor == 0
@@ -403,11 +548,12 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
        || !detail_tol::isFiniteNonNegative(params.rmsQ)
        || !detail_tol::isFiniteNonNegative(params.rmsK)
        || !detail_tol::isFiniteNonNegative(params.rmsV)
-       || !detail_tol::isFiniteNonNegative(params.rmsDo))
+       || !detail_tol::isFiniteNonNegative(params.rmsDo) || !validOptionalNonNeg(params.refMaxAbs))
     {
         throw std::invalid_argument(
             "calculateSdpaBwdOutputTolerance: dimensions, group/batch/broadcast factors must be "
-            ">= 1, and scale, rmsQ, rmsK, rmsV, and rmsDo must be finite and not negative.");
+            ">= 1, and scale, rmsQ, rmsK, rmsV, rmsDo, and refMaxAbs must be finite and not "
+            "negative.");
     }
 
     constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
@@ -419,6 +565,48 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
     const double c
         = coeffs.summationOrder.value_or(detail_tol::defaultSummationOrder<OutputType>());
     const double cFloat = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
+
+    const auto resolveGradLambda = [&](SdpaBwdOutputKind kind, double size) -> double {
+        std::optional<double> gradOverride;
+        switch(kind)
+        {
+        case SdpaBwdOutputKind::DQ:
+            gradOverride = coeffs.dqLambda;
+            break;
+        case SdpaBwdOutputKind::DK:
+            gradOverride = coeffs.dkLambda;
+            break;
+        case SdpaBwdOutputKind::DV:
+            gradOverride = coeffs.dvLambda;
+            break;
+        case SdpaBwdOutputKind::DBIAS:
+            gradOverride = coeffs.dbiasLambda;
+            break;
+        case SdpaBwdOutputKind::DSINK:
+            gradOverride = coeffs.dsinkLambda;
+            break;
+        default:
+            break;
+        }
+        if(gradOverride.has_value())
+        {
+            OpToleranceCoefficients effective = coeffs;
+            effective.lambda = gradOverride;
+            if(effective.lambdaMax.has_value() && *effective.lambdaMax < *effective.lambda)
+            {
+                effective.lambdaMax = effective.lambda;
+            }
+            return detail_tol::resolveOpLambda(0.0, size, effective);
+        }
+        return detail_tol::resolveOpLambda(0.0, size, coeffs);
+    };
+
+    const auto applyHybridAtol = [&](double floorPhys,
+                                     double sig,
+                                     double lamO1,
+                                     const std::optional<double>& refLam) -> double {
+        return sdpa_detail::resolveHybridAtol(floorPhys, sig, eps, lamO1, refLam, params.refMaxAbs);
+    };
 
     const auto sq = static_cast<double>(params.seqQ);
     const auto skv = static_cast<double>(params.seqKv);
@@ -442,6 +630,7 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         dsSig = std::sqrt(1.0 / nEffRow) * (1.0 - 1.0 / std::max(nEffRow, 2.0)) * rmsDp;
     }
 
+    const auto refLambda = coeffs.refLambdaFor(params.kind);
     AbsRelTolerance tol;
     switch(params.kind)
     {
@@ -460,14 +649,14 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
             sig = std::max(colL2, std::sqrt((sq * g) / skv)) * params.rmsDo;
         }
         const double sk = std::sqrt(sq * g) * u32;
-        const double lambda = detail_tol::resolveOpLambda(0.0, sq * g, coeffs);
-        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        const double lambda = resolveGradLambda(SdpaBwdOutputKind::DV, sq * g);
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
         {
             tol.rtol += c * sk;
         }
-        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        const double floorPhys = c * sk * sig + minNormal;
+        tol.atol = applyHybridAtol(floorPhys, sig, lambda, refLambda);
         break;
     }
     case SdpaBwdOutputKind::DQ:
@@ -475,14 +664,14 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double sig = dsSig * params.rmsK * absScale;
         const double cancelAtol = dsCancel * params.rmsK * absScale;
         const double sk = std::sqrt(skv) * u32;
-        const double lambda = detail_tol::resolveOpLambda(0.0, skv, coeffs);
-        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        const double lambda = resolveGradLambda(SdpaBwdOutputKind::DQ, skv);
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
         {
             tol.rtol += c * sk;
         }
-        tol.atol = (c * sk + lamEps) * sig + cancelAtol + minNormal;
+        const double floorPhys = c * sk * sig + cancelAtol + minNormal;
+        tol.atol = applyHybridAtol(floorPhys, sig, lambda, refLambda);
         break;
     }
     case SdpaBwdOutputKind::DK:
@@ -496,14 +685,14 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double sig = std::sqrt(colRows * g) * dsSig * params.rmsQ * absScale;
         const double cancelAtol = std::sqrt(sq * g) * dsCancel * params.rmsQ * absScale;
         const double sk = std::sqrt(sq * g) * u32;
-        const double lambda = detail_tol::resolveOpLambda(0.0, sq * g, coeffs);
-        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        const double lambda = resolveGradLambda(SdpaBwdOutputKind::DK, sq * g);
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
         {
             tol.rtol += c * sk;
         }
-        tol.atol = (c * sk + lamEps) * sig + cancelAtol + minNormal;
+        const double floorPhys = c * sk * sig + cancelAtol + minNormal;
+        tol.atol = applyHybridAtol(floorPhys, sig, lambda, refLambda);
         break;
     }
     case SdpaBwdOutputKind::DBIAS:
@@ -511,14 +700,14 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const auto kDb = static_cast<double>(params.dBiasBroadcastFactor);
         const double sig = std::sqrt(kDb) * std::max(dsSig, dsCancel);
         const double sk = std::sqrt(kDb) * u32;
-        const double lambda = detail_tol::resolveOpLambda(0.0, kDb, coeffs);
-        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        const double lambda = resolveGradLambda(SdpaBwdOutputKind::DBIAS, kDb);
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
         {
             tol.rtol += c * sk;
         }
-        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        const double floorPhys = c * sk * sig + minNormal;
+        tol.atol = applyHybridAtol(floorPhys, sig, lambda, refLambda);
         break;
     }
     case SdpaBwdOutputKind::DSINK:
@@ -526,14 +715,14 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double kDs = b * sq;
         const double sig = std::sqrt(kDs) * rmsDp / std::max(1.0, nEffRow);
         const double sk = std::sqrt(kDs) * u32;
-        const double lambda = detail_tol::resolveOpLambda(0.0, kDs, coeffs);
-        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        const double lambda = resolveGradLambda(SdpaBwdOutputKind::DSINK, kDs);
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
         {
             tol.rtol += c * sk;
         }
-        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        const double floorPhys = c * sk * sig + minNormal;
+        tol.atol = applyHybridAtol(floorPhys, sig, lambda, refLambda);
         break;
     }
     default:

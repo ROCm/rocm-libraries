@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -31,6 +32,17 @@
 namespace hipdnn_integration_tests::tolerance
 {
 
+/// Optional lookup returning finite non-negative max|ref| of an output tensor on demand.
+using ReferenceMaxAbsLookup = std::function<std::optional<double>(
+    int64_t outputUid, hipdnn_flatbuffers_sdk::data_objects::DataType outputType)>;
+
+/// Single-point code switches to swap SDPA forward or backward back to pure O(1) input-physics
+/// tolerances (skipping O(N) reference-output max|ref| scans) without modifying TOML files or
+/// SDK formulas. Flip either constant to `false` to disable hybrid tightening for that direction.
+/// All other 16 modeled operations are always pure O(1) and never invoke ReferenceMaxAbsLookup.
+inline constexpr bool K_ENABLE_SDPA_FWD_REF_HYBRID = true;
+inline constexpr bool K_ENABLE_SDPA_BWD_REF_HYBRID = true;
+
 /// Computes and caches dynamic tolerances for modeled graph outputs, routing each output to its
 /// operation-specific model and consulting `TestSettings` for engine-configured coefficients.
 class DynamicToleranceDispatcher
@@ -40,11 +52,13 @@ public:
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
         InputMomentsLookup momentsFor,
         const TestSettings* settings,
-        std::string arch)
+        std::string arch,
+        ReferenceMaxAbsLookup refMaxAbsFor = {})
         : _wrapper(wrapper)
         , _momentsFor(std::move(momentsFor))
         , _settings(settings)
         , _arch(std::move(arch))
+        , _refMaxAbsFor(std::move(refMaxAbsFor))
     {
     }
 
@@ -166,12 +180,42 @@ public:
                 }
                 else if constexpr(std::is_same_v<Scale, SdpaErrorScale>)
                 {
-                    const auto kind
-                        = std::holds_alternative<
-                              hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceParams>(scale)
-                              ? OpToleranceKind::SDPA_FWD
-                              : OpToleranceKind::SDPA_BWD;
-                    return sdpaOutputTolerance(scale, outputType, coeffsFor(kind));
+                    if(std::holds_alternative<
+                           hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceParams>(scale))
+                    {
+                        const auto& fwdParams
+                            = std::get<hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceParams>(
+                                scale);
+                        const auto fwdCoeffs
+                            = _settings != nullptr
+                                  ? _settings->sdpaFwdToleranceCoefficients(*typeName, _arch)
+                                  : hipdnn_test_sdk::utilities::sdpa::
+                                        SdpaFwdToleranceCoefficients{};
+                        std::optional<double> refMaxAbs;
+                        if constexpr(K_ENABLE_SDPA_FWD_REF_HYBRID)
+                        {
+                            if(fwdCoeffs.hasRefLambdaFor(fwdParams.kind))
+                            {
+                                refMaxAbs = resolveRefMaxAbs(outputUid, outputType);
+                            }
+                        }
+                        return sdpaFwdOutputTolerance(fwdParams, outputType, fwdCoeffs, refMaxAbs);
+                    }
+                    const auto& bwdParams
+                        = std::get<hipdnn_test_sdk::utilities::sdpa::SdpaBwdToleranceParams>(scale);
+                    const auto bwdCoeffs
+                        = _settings != nullptr
+                              ? _settings->sdpaBwdToleranceCoefficients(*typeName, _arch)
+                              : hipdnn_test_sdk::utilities::sdpa::SdpaBwdToleranceCoefficients{};
+                    std::optional<double> refMaxAbs;
+                    if constexpr(K_ENABLE_SDPA_BWD_REF_HYBRID)
+                    {
+                        if(bwdCoeffs.hasRefLambdaFor(bwdParams.kind))
+                        {
+                            refMaxAbs = resolveRefMaxAbs(outputUid, outputType);
+                        }
+                    }
+                    return sdpaBwdOutputTolerance(bwdParams, outputType, bwdCoeffs, refMaxAbs);
                 }
                 else
                 {
@@ -187,6 +231,7 @@ private:
     InputMomentsLookup _momentsFor;
     const TestSettings* _settings;
     std::string _arch;
+    ReferenceMaxAbsLookup _refMaxAbsFor;
     using CachedErrorScale = std::variant<std::monostate,
                                           ConvErrorScale,
                                           MatmulErrorScale,
@@ -239,7 +284,26 @@ private:
         return std::monostate{};
     }
 
+    std::optional<double>
+        resolveRefMaxAbs(int64_t outputUid,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType outputType)
+    {
+        if(!_refMaxAbsFor)
+        {
+            return std::nullopt;
+        }
+        const auto cachedRef = _refMaxAbsCache.find(outputUid);
+        if(cachedRef != _refMaxAbsCache.end())
+        {
+            return cachedRef->second;
+        }
+        const auto refMaxAbs = _refMaxAbsFor(outputUid, outputType);
+        _refMaxAbsCache.emplace(outputUid, refMaxAbs);
+        return refMaxAbs;
+    }
+
     std::map<int64_t, CachedErrorScale> _scales;
+    std::map<int64_t, std::optional<double>> _refMaxAbsCache;
 };
 
 } // namespace hipdnn_integration_tests::tolerance

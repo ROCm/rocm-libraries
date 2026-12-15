@@ -513,7 +513,8 @@ inline std::optional<SdpaErrorScale> extractSdpaFwdErrorScale(
                                                       computeEffectiveSeqKv(sq, skv, *band),
                                                       sigmaS,
                                                       rmsVEff,
-                                                      hasFp8P}};
+                                                      hasFp8P,
+                                                      std::nullopt}};
 }
 
 inline std::optional<SdpaErrorScale> extractSdpaBwdErrorScale(
@@ -644,7 +645,8 @@ inline std::optional<SdpaErrorScale> extractSdpaBwdErrorScale(
                                                       *rmsK,
                                                       *rmsV,
                                                       rmsDoEff,
-                                                      hasWindowOrCausal}};
+                                                      hasWindowOrCausal,
+                                                      std::nullopt}};
 }
 
 } // namespace sdpa_detail
@@ -774,31 +776,67 @@ inline std::optional<SdpaErrorScale>
     return std::nullopt;
 }
 
-/// Computes the dynamic tolerance for an SDPA forward or backward output tensor of `outputType`,
-/// or nullopt when `outputType` is not modeled; SDK range/argument errors propagate.
+/// Computes the dynamic tolerance for an SDPA forward output tensor of `outputType`,
+/// optionally tightening `SdpaOutputKind::O` with `refMaxAbs`.
+inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> sdpaFwdOutputTolerance(
+    const hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceParams& params,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    const hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceCoefficients& coeffs = {},
+    std::optional<double> refMaxAbs = std::nullopt)
+{
+    namespace sdk = hipdnn_test_sdk::utilities::sdpa;
+    sdk::SdpaFwdToleranceParams resolved = params;
+    if(refMaxAbs.has_value())
+    {
+        resolved.refMaxAbs = refMaxAbs;
+    }
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return sdk::calculateSdpaFwdOutputTolerance<OutputType>(resolved, coeffs);
+    });
+}
+
+/// Computes the dynamic tolerance for an SDPA backward output tensor of `outputType`,
+/// optionally tightening with `refMaxAbs`.
+inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> sdpaBwdOutputTolerance(
+    const hipdnn_test_sdk::utilities::sdpa::SdpaBwdToleranceParams& params,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    const hipdnn_test_sdk::utilities::sdpa::SdpaBwdToleranceCoefficients& coeffs = {},
+    std::optional<double> refMaxAbs = std::nullopt)
+{
+    namespace sdk = hipdnn_test_sdk::utilities::sdpa;
+    sdk::SdpaBwdToleranceParams resolved = params;
+    if(refMaxAbs.has_value())
+    {
+        resolved.refMaxAbs = refMaxAbs;
+    }
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return sdk::calculateSdpaBwdOutputTolerance<OutputType>(resolved, coeffs);
+    });
+}
+
+/// Computes the pure O(1) dynamic tolerance for an SDPA forward or backward output tensor of
+/// `outputType`, or nullopt when `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance>
     sdpaOutputTolerance(const SdpaErrorScale& scale,
                         hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
-                        const hipdnn_test_sdk::utilities::sdpa::SdpaToleranceCoefficients& coeffs
-                        = {})
+                        const hipdnn_test_sdk::utilities::OpToleranceCoefficients& coeffs = {})
 {
     namespace sdk = hipdnn_test_sdk::utilities::sdpa;
-    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
-        using OutputType = typename decltype(tag)::type;
-        return std::visit(
-            [&](const auto& params) -> hipdnn_test_sdk::utilities::AbsRelTolerance {
-                using Params = std::decay_t<decltype(params)>;
-                if constexpr(std::is_same_v<Params, sdk::SdpaFwdToleranceParams>)
-                {
-                    return sdk::calculateSdpaFwdOutputTolerance<OutputType>(params, coeffs);
-                }
-                else
-                {
-                    return sdk::calculateSdpaBwdOutputTolerance<OutputType>(params, coeffs);
-                }
-            },
-            scale);
-    });
+    return std::visit(
+        [&](const auto& params) -> std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> {
+            using Params = std::decay_t<decltype(params)>;
+            if constexpr(std::is_same_v<Params, sdk::SdpaFwdToleranceParams>)
+            {
+                return sdpaFwdOutputTolerance(params, outputType, coeffs);
+            }
+            else
+            {
+                return sdpaBwdOutputTolerance(params, outputType, coeffs);
+            }
+        },
+        scale);
 }
 
 } // namespace hipdnn_integration_tests::tolerance
