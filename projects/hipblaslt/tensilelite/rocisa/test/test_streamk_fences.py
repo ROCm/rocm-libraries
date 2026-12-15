@@ -59,8 +59,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _isa_context():
+def _assembler() -> str:
     import os
     import shutil
 
@@ -69,8 +68,12 @@ def _isa_context():
         os.path.join(rocm_path, "bin"),
         os.path.join(rocm_path, "lib", "llvm", "bin"),
     ])
-    assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
-    rocisa.rocIsa.getInstance().init(_ISA, assembler, False)
+    return shutil.which("amdclang++", path=search_path) or "amdclang++"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isa_context():
+    rocisa.rocIsa.getInstance().init(_ISA, _assembler(), False)
     rocisa.rocIsa.getInstance().setKernel(_ISA, 32)
 
 
@@ -105,6 +108,17 @@ def _emit(
 def test_gfx1250_memory_type_capability():
     # Keep the native rocisa table and the StinkyTofu capability bridge aligned.
     assert rocisa.rocIsa.getInstance().getArchCaps()["MTypeNC"] == 0
+
+
+def test_gfx1251_memory_type_capability():
+    # gfx1251 has its own ISA tuple and no strict variant; it shares ordinary
+    # gfx1250's coherent-L2 answer in both capability sources.
+    isa = (12, 5, 1)
+    if not rocisa.isSupportedByStinkyTofu(isa):
+        pytest.skip("gfx1251 not registered in StinkyTofu BackendRegistry")
+    # init only fills the capability cache; the module's gfx1250 kernel stays selected.
+    rocisa.rocIsa.getInstance().init(isa, _assembler(), False)
+    assert rocisa.rocIsa.getInstance().getIsaInfo(isa).archCaps["MTypeNC"] == 0
 
 
 # ---------------------------------------------------------------------------

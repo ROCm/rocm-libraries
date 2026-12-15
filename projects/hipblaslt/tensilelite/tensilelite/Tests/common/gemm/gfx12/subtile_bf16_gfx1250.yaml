@@ -16,8 +16,6 @@ GlobalParameters:
   BoundsCheck: 0
   KeepBuildTmp: True
   RotatingBufferSize: 0
-  Architecture: gfx1250
-  ISA: [[12, 5, 0]]
   PrintSolutionRejectionReason: True
 
 BenchmarkProblems:

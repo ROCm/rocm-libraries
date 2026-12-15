@@ -89,8 +89,8 @@ def _arch_caps_for_kernel(kernel) -> Optional[Tuple[int, int, int, int]]:
         physical_vgpr      = 256
         max_waves_per_simd = 10
         device_lds         = 65536
-    elif isa == (12, 5, 0):
-        # gfx1250: MaxVgpr=1024, ArchAccUnifiedRegs=False, DeviceLDS=320 KB
+    elif isa[:2] == (12, 5):
+        # gfx125x (gfx1250, gfx1251): MaxVgpr=1024, ArchAccUnifiedRegs=False, DeviceLDS=320 KB
         # (hardware_caps.hpp: MaxVgpr=1024, deviceLDS=327680, MaxWavesPerSimd=10)
         physical_vgpr      = 1024
         max_waves_per_simd = 10

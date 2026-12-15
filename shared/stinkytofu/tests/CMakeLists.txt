@@ -483,6 +483,14 @@ if("Gfx1250v0" IN_LIST STINKYTOFU_ARCHS_TO_BUILD)
     )
     list(APPEND FILECHECK_TESTS ${FILECHECK_STRICT_TESTS})
 endif()
+# These invoke `--arch gfx1251`, which only resolves when Gfx1251 is built.
+if("Gfx1251" IN_LIST STINKYTOFU_ARCHS_TO_BUILD)
+    file(GLOB FILECHECK_GFX1251_TESTS
+        "${CMAKE_CURRENT_SOURCE_DIR}/filecheck/gfx1251/*.stir"
+        "${CMAKE_CURRENT_SOURCE_DIR}/filecheck/gfx1251/*.s"
+    )
+    list(APPEND FILECHECK_TESTS ${FILECHECK_GFX1251_TESTS})
+endif()
 foreach(test_file ${FILECHECK_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)
     add_test(

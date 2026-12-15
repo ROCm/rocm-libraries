@@ -373,6 +373,36 @@ namespace TensileLite
                                        reinterpret_cast<std::complex<double> const*>(data),
                                        tensor,
                                        reinterpret_cast<std::complex<double> const*>(ptrVal));
+#ifdef TENSILE_USE_FP6
+                    else if(tensor.dataType() == rocisa::DataType::Float6)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<Float6x32 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<Float6x32 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_FP6
+#ifdef TENSILE_USE_BF6
+                    else if(tensor.dataType() == rocisa::DataType::BFloat6)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<BFloat6x32 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<BFloat6x32 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_BF6
+#ifdef TENSILE_USE_FP4
+                    else if(tensor.dataType() == rocisa::DataType::Float4)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<Float4x2 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<Float4x2 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_FP4
+                    else if(tensor.dataType() == rocisa::DataType::ComplexHalf)
+                        logTensorTyped(level, name, reinterpret_cast<ComplexHalf const*>(data),
+                                       tensor, reinterpret_cast<ComplexHalf const*>(ptrVal));
+                    else if(tensor.dataType() == rocisa::DataType::ComplexBFloat16)
+                        logTensorTyped(level, name, reinterpret_cast<ComplexBFloat16 const*>(data),
+                                       tensor, reinterpret_cast<ComplexBFloat16 const*>(ptrVal));
                     else
                         throw std::runtime_error(
                             concatenate("Can't log tensor of type ", tensor.dataType()));

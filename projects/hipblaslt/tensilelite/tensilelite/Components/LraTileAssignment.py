@@ -333,6 +333,25 @@ class LraTileAssignmentTransposedMFMAFP32C(LraTileAssignmentTransposedMFMA):
                   "DataType": DataType("c")
               }}
 
+
+class LraTileAssignmentTransposedMFMAF16C(LraTileAssignmentTransposedMFMA):
+    # The packed complex element is a dword.  The f16 LDS-transpose layout
+    # assumes two real elements per dword and cannot be used for it.
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CH")}}
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
+
+
+class LraTileAssignmentTransposedMFMABF16C(LraTileAssignmentTransposedMFMAF16C):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CBF")}}
+
 class LraTileAssignmentTransposedMFMAFP16(LraTileAssignmentTransposedMFMA):
     kernel = {"EnableMatrixInstruction": True,
               "DirectToVgprA": False,
@@ -781,6 +800,20 @@ class LraTileAssignmentTransposedMFMAB6(LraTileAssignmentTransposedMFMAF6):
         "HasLDSTrB96B6": True
     }
 
+class LraTileAssignmentMFMAF64(LraTileAssignment):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {
+                  "DataType": DataType("d")
+              }}
+    asmCaps = {
+        "HasLDSTrB128B16": True
+    }
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
+
 class LraTileAssignmentMFMA(LraTileAssignment):
     kernel = {"EnableMatrixInstruction": True, }
     asmCaps = {
@@ -851,6 +884,11 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         lrvw             = kernel["LocalReadVectorWidthMXS"] if ("MXS" in tc) else kernel[f"LocalReadVectorWidth{tc}"]
         inputPerThread   = local_read_input_per_thread(
             lrvw, kernel["MIInputPerThread%s"%tc], writer.states.inTailLoop)
+        if kernel["ProblemType"]["DataType"].isLowPrecisionComplex() and tc in ("A", "B"):
+            # Each packed dword contributes one value to each real WMMA plane.
+            # The two K groups of lanes must start MIInputPerThread complex
+            # elements apart, even when the DS instruction reads fewer at once.
+            inputPerThread = kernel["MIInputPerThread%s" % tc]
         # workaround for gfx950 + fp4
         # use MIInputPerThread if lrvw < MIInputPerThread
         if isgfx950 and tP["bpeDS"] == 0.5 and lrvw < kernel["MIInputPerThread%s"%tc]:

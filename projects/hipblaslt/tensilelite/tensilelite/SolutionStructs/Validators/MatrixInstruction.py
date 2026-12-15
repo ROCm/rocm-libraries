@@ -403,6 +403,17 @@ def validateMIParameters(
                 solution, printSolutionRejectionReason, f"Invalid SWMMAC configuration: {solution}"
             )
 
+    # FP64 WMMA on RDNA4 gfx1251 (v_wmma_f64_16x16x4_f64) is defined only for K=4; wider K
+    # tiles remain in validWMMA for other precisions but must not be selected for double.
+    if (not isSparse) and (not hasMFMA) and hasWMMA and miDataType.isDouble() \
+            and isaInfoMap[isa].asmCaps.get("HasWMMA_V3_f64", False):
+        if mi4[2] != 4:
+            return not reject(
+                solution,
+                printSolutionRejectionReason,
+                f"FP64 WMMA requires MatrixInstK==4 (v_wmma_f64_16x16x4_f64), got {mi4}: {solution}",
+            )
+
     # Check MIBlock
     assert miBlock[0] == mi4[0], elineno()
     assert miBlock[1] == mi4[1], elineno()
