@@ -418,6 +418,10 @@ class InstructionEmitter:
                     srcReg = ti.sharedVgprLROffset[0]
                     what = f"group{scaleGroupIdx}"
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
+                if (mxopt.enabled(self.kernel, 'scale-preload')
+                        and mxopt.scale_preload.scale_preload_can_scale_panel_read_offset(tensor, self)
+                ):
+                    dsOffset = mxopt.scale_preload.scale_preload_scale_panel_read_offset(kGroupIdx, scaleGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
                 if mxopt.enabled(self.kernel, "AIHPBLAS-5999-compact-scales") and aihpblas_5999_compact_scales_is_compact_subtile(self.kernel, ti.tc):
                     compactReads = Module()
@@ -673,7 +677,8 @@ class InstructionEmitter:
         if tensor in ('SA', 'SB') and getattr(self.config, 'dualPeriodScale', False) \
                 and unroll_iter > 0:
             return []
-        if mxopt.common.common_can_advance_scale_panel(self, tensor):
+        if (mxopt.common.common_can_advance_scale_panel(self, tensor)
+        ):
             return mxopt.common.common_scale_lr_advance(self, tensor, tc, module)
         if mxopt.common.common_has_fixed_stage(self):
             mxopt.common.common_advance_local_read_stage(self, tensor, tc, module)

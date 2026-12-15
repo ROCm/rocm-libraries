@@ -151,7 +151,12 @@ def _mxScaleGroupStride(tileInfo, kernel: dict) -> int:
   the loads that fill it.
   """
   numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
-  return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
+  size = tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
+  if (mxopt.enabled(kernel, 'scale-preload')
+          and mxopt.scale_preload.scale_preload_can_scale_panel_stride(tileInfo)
+  ):
+      size = mxopt.scale_preload.scale_preload_scale_panel_stride(size)
+  return size
 
 
 def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:

@@ -2933,7 +2933,10 @@ class Solution(collections.abc.Mapping):
     pass
     pass
     pass
-    pass
+    if (mxopt.enabled(state, 'scale-preload')
+            and mxopt.scale_preload.scale_preload_validate_dependencies(
+                printRejectionReason, state)
+    ): return
     if (mxopt.enabled(state, 'AIHPBLAS-5999-compact-scales')
             and mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_validate_dependencies(
                 printRejectionReason, state)
