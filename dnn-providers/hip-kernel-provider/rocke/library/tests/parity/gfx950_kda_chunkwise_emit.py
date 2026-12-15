@@ -496,6 +496,9 @@ _CONFIGS = (
     ("scan", KdaChunkScanSpec(head_v=0, tile=KdaTileSpec(block_size=32)), _ARCH),
     # 91: scan default head_v with block_size == 0 (the equality refuses it as before)
     ("scan", KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), _ARCH),
+    # 92: scan head_v < 0 with block_size < 0: negative waves pass the v-slice equality
+    # and reach the n_slot % block_size slot check, where floor-mod signs decide the refusal
+    ("scan", KdaChunkScanSpec(head_v=-128, tile=KdaTileSpec(block_size=-256)), _ARCH),
 )
 
 
