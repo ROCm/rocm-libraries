@@ -29,7 +29,12 @@
 #include "../../shared/rocfft_against_fftw.h"
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <complex>
+#include <random>
+#include <string>
+#include <vector>
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(change_type);
 
@@ -228,11 +233,19 @@ __device__ void store_scale3(float2* output, size_t offset, float2 element, void
 // run load and store in one kernel, large lengths in separate kernels.
 TEST(callback_jit, same_module_load_and_store)
 {
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    std::vector<size_t> lengths = {64, 256, 4096};
+    if(!quick_tests_only)
+        lengths.push_back(1048576);
+
     try
     {
         const auto code = compile_jit_callback(load_store_same_module_jit);
 
-        for(size_t length : {64, 256, 4096, 1048576})
+        for(size_t length : lengths)
         {
             SCOPED_TRACE("length " + std::to_string(length));
 
