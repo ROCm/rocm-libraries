@@ -460,3 +460,131 @@ def test_dispatcher_and_adapter_admit_the_same_instances(problem, allow):
         )
     }
     assert explicit == adapter
+
+
+# Real model-zoo backward-weight shapes: the 2-D NHWC dWeight cases of the
+# grouped-conv benchmark list. The large-kernel depthwise ones (31x31, 51x5,
+# 5x51) are inside the graph contract but no catalog family bakes their
+# filter, so the engine declines them; they are named here so that a catalog
+# change that starts (or stops) serving one shows up.
+_MODEL_ZOO_UNSERVED = frozenset({"B008", "B009", "B010", "B028"})
+
+
+def _model_zoo_problems():
+    import json
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "benchmarks/common/grouped_conv_shapes/bench_cases_conv_bwd.json"
+    )
+    out = []
+    for case in json.loads(path.read_text()):
+        if "dWeight" not in case["grads"] or case["op"] != "conv2d":
+            continue
+        if case["layout"] != "NHWC" or "groups" not in case:
+            continue
+        if "pad" in case:
+            pad = (case["pad"], case["pad"])
+        elif case["pads_before"] == case["pads_after"]:
+            pad = tuple(case["pads_before"])
+        else:
+            continue
+        for dtype in ("fp16", "bf16"):
+            problem = Gfx950ConvWgradProblem(
+                N=case["N"],
+                Hi=case["H"],
+                Wi=case["W"],
+                C=case["Cin"],
+                K=case["Cout"],
+                Y=case["Kh"],
+                X=case["Kw"],
+                sH=case["stride"],
+                sW=case["stride"],
+                pH=pad[0],
+                pW=pad[1],
+                dH=case["dilation"],
+                dW=case["dilation"],
+                groups=case["groups"],
+                dtype=dtype,
+            )
+            out.append(
+                pytest.param(case["case_id"], problem, id=f"{case['case_id']}-{dtype}")
+            )
+    return out
+
+
+@pytest.mark.parametrize(("case_id", "problem"), _model_zoo_problems())
+def test_model_zoo_wgrad_shapes_are_served_by_a_catalog_instance(case_id, problem):
+    """Each model-zoo shape inside the graph contract is served by at least one
+    catalog instance of a family the provider ships (not
+    ``direct_wgrad_dw_cols``, which its KDPs hold back until the ranker codes
+    it), so the engine -- not another one -- answers it; the named exceptions
+    are the large-kernel depthwise shapes no family bakes."""
+    ok, why = supports_gfx950_conv_wgrad_aot_problem(problem)
+    assert ok, f"{case_id}: {why}"
+    served = [
+        s
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, _catalog())
+        if s.direct_variant != "direct_wgrad_dw_cols"
+    ]
+    if case_id in _MODEL_ZOO_UNSERVED:
+        assert not served, f"{case_id} is served now: drop it from the exceptions"
+    else:
+        assert served, f"{case_id} is not served by any shipped catalog instance"
+
+
+def test_only_value_error_becomes_a_refusal(monkeypatch):
+    """gfx950_conv_wgrad_aot_plan turns rocKE's refusal type (ValueError) into
+    ``(None, why)`` and lets anything else -- a bug -- propagate."""
+    import builders.common.convolution_backward_filter as cbf
+
+    problem = _PROBLEMS[0]
+    spec = next(s for s in _catalog() if not s.is_direct and s.dtype == problem.dtype)
+
+    def refuse(*args, **kwargs):
+        raise ValueError("refused by the resolver")
+
+    monkeypatch.setattr(cbf, "_implicit_plan", refuse)
+    assert cbf.gfx950_conv_wgrad_aot_plan(spec, problem) == (
+        None,
+        "ValueError: refused by the resolver",
+    )
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(cbf, "_implicit_plan", crash)
+    with pytest.raises(RuntimeError, match="a bug"):
+        cbf.gfx950_conv_wgrad_aot_plan(spec, problem)
+
+
+def test_fp32_dw_tiled_plans_diverge_by_design():
+    """The documented divergence between the two engines, pinned: for the same
+    admitted direct_wgrad_tiled instance at dw16=0, the dispatcher (like the
+    AOT sweep's run path) binds the kernel to a zeroed fp32 dW in one launch,
+    while the adapter (and the provider pack, whose dW is native 16-bit) runs it
+    into an fp32 workspace and casts that into dW with the one-replica reduce
+    helper."""
+    problem = _PROBLEMS[0]
+    req = _request_for(problem, True)
+    adapter_problem = gfx950_conv_wgrad_aot_problem_for_request(req)
+    by_id = {s.instance_id: s for s in _catalog() if not s.is_helper}
+    checked = 0
+    for entry in gc.registered_conv_grouped_instances("gfx950", direction="wgrad"):
+        ident = entry.identity
+        if ident.dtype_a != problem.dtype or ident.algorithm != "direct_wgrad_tiled":
+            continue
+        spec = by_id[ident.stable_hash()]
+        if spec.dw16 or not gc._admits(ident, req)[0]:
+            continue
+        dispatched = gc.launch_plan_for(req, entry)
+        assert len(dispatched.steps) == 1
+        assert dict(dispatched.buffer_dtypes) == {"dw": "fp32"}
+        assert dispatched.zero_outputs == ("dw",)
+        plan, why = gfx950_conv_wgrad_aot_plan(spec, adapter_problem)
+        assert plan is not None, why
+        assert len(plan.steps) == 2, plan.steps
+        assert plan.workspaces, plan
+        checked += 1
+    assert checked, "no dw16=0 direct_wgrad_tiled instance serves the problem"

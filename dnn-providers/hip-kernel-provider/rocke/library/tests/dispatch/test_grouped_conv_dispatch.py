@@ -428,6 +428,22 @@ def test_default_llvm_flavor_is_the_registered_one():
     assert named.normalized()["llvm_flavor"] == "llvm23"
 
 
+def test_direction_flavor_overrides_are_the_registered_ones():
+    """Each DEFAULT_LLVM_FLAVORS_BY_DIRECTION entry names exactly the flavor its
+    (arch, direction) list is built for (gfx950 wgrad's ``gfx950_wgrad.json``),
+    and a request of that direction naming no flavor resolves to it."""
+    assert gc.DEFAULT_LLVM_FLAVORS_BY_DIRECTION
+    for (arch, direction), flavor in gc.DEFAULT_LLVM_FLAVORS_BY_DIRECTION.items():
+        assert (arch, direction) in gc._INSTANCE_LISTS
+        flavors = {
+            s.identity.llvm_flavor
+            for s in gc.registered_conv_grouped_instances(arch, direction=direction)
+        }
+        assert flavors == {flavor}, (arch, direction)
+        request = _req(arch=arch, direction=direction)
+        assert request.resolved_llvm_flavor() == flavor
+
+
 def test_replace_across_arches_follows_the_new_arch_flavor():
     """A request that names no flavor keeps ``None`` and resolves its arch's
     default where it is read, so ``replace(req, arch=...)`` -- as the attention
