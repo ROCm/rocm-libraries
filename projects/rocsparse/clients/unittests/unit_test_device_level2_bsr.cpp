@@ -755,7 +755,7 @@ namespace
                             const size_t i = static_cast<size_t>(r) * bd + k;
                             y0[i]          = rocsparse_ut::scalar<T>(
                                 (i % 2 == 0) ? std::numeric_limits<float>::quiet_NaN()
-                                             : std::numeric_limits<float>::infinity());
+                                                      : std::numeric_limits<float>::infinity());
                             want[i] = T{};
                         }
 
