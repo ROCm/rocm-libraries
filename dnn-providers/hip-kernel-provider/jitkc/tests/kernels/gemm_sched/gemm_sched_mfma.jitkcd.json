@@ -37,14 +37,15 @@
      "doc": "A in memory: m = M x K row-major; k = K x M row-major (std.block.gemm a_kmajor: a k-major LDS tile)"},
     {"name": "b_major", "type": "enum", "values": ["n", "k"], "default": "n",
      "doc": "B in memory: n = N x K row-major; k = K x N row-major (std.block.gemm b_kmajor: a k-major LDS tile)"},
-    {"name": "kread", "type": "enum", "values": ["auto", "tr16", "gather"], "default": "auto",
-     "doc": "fragment reads of a k-major tile: tr16 = ds_read_b64_tr_b16 (gfx950 16-bit), gather = one element a read; auto = tr16 where the target has it"}
+    {"name": "kread", "type": "enum", "values": ["auto", "tr16", "gather", "regs"], "default": "auto",
+     "doc": "fragment reads of a k-major operand: tr16 = ds_read_b64_tr_b16 (gfx950 16-bit), gather = one element a read; auto = tr16 where the target has it; regs = no LDS tile, loaded into registers with the operand's rows permuted (std.block.gemm kmajor = \"regs\")"}
   ],
   "constraints": [
     "target.has_mfma",
     "bm % (16 * wm) == 0", "bn % (16 * wn) == 0",
     "(bm + bn) * (bk + 8) * 2 * stages <= target.lds_bytes",
-    "loop == \"kloop\" || stages == 2"
+    "loop == \"kloop\" || stages == 2",
+    "kread != \"regs\" || loop != \"fused\""
   ],
   "applicability": [
     "M % bm == 0", "N % bn == 0", "K % bk == 0", "(K / bk) % 2 == 0",

@@ -5,6 +5,12 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (10), frag (3): `kmajor = "regs"`: a K-major operand loaded from memory straight into the
+  registers of the waves that use it (no LDS tile), its rows permuted so that each K element of a lane's run is one
+  load of tm (tn) consecutive rows, the MFMA operands packed with v_perm, the outputs mapped back (`G:out_coord`;
+  `G:store` and `frag.store{map}` apply it). gfx942's route for a 16-bit transposed operand (as hipBLASLt). No
+  schedule hints for a block with a register operand. tests/kernels/gemm_sched: kread regs variants, the
+  gemm_sched_mfma_regs descriptor and its ISA rules. Kernels that do not ask for it keep their code objects.
 - [patch] block.gemm: no hot-loop schedule region when a copy plan's last round is partial (its idle chunks are
   guarded by a device if, which a schedule region cannot hold): a 288-row tile on 256 threads with AGPR accumulators
   failed to compile once the AGPR blocks kept their hints. tests: jitkc_gemm_sched_compile_<gfx90a|gfx942|gfx950>

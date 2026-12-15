@@ -26,7 +26,7 @@
 -- std.epilogue.store_acc_staged instead).
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 local Frag = {}
 Frag.__index = Frag
@@ -122,9 +122,11 @@ function M.convert(F, to, opts)
 end
 
 -- Epilogue: every element (f32) through the fusion hook, converted, stored at
--- ptr[(row0 + row) * ld + col0 + col]. opts: ptr, ld, row0, col0, dtype, hook, coords(row, col), valid(row, col).
+-- ptr[(row0 + row) * ld + col0 + col]. opts: ptr, ld, row0, col0, dtype, hook, coords(row, col), valid(row, col),
+-- map(i, j, row, col) -> row, col (optional: the element's place when the tile's rows or columns are permuted).
 function M.store(F, p)
   M.each(F, function(i, j, s, r, c, x)
+    if p.map then r, c = p.map(i, j, r, c) end
     local row, col = p.row0 + r, p.col0 + c
     if p.hook then
       x = jitkc.import("std.hook").epilogue(p.hook, x, p.coords and p.coords(row, col) or {m = row, n = col}, p.valid and p.valid(row, col) or nil)

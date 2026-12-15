@@ -166,7 +166,7 @@ The ISA and counters of both sides name the causes, largest first. VERIFIED(ISA,
 | Cause | jitkc tile | hipBLASLt | Fix in `std.block.gemm` |
 |---|---|---|---|
 | gfx950 ran the CDNA3-rate `v_mfma_f32_32x32x8_f16` | 1.94x the MFMA-busy cycles for the same FLOPs | `16x16x32` / `32x32x16` (double-K) | default atom in its double-K form (below) |
-| The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | gfx950: k-major tile read with `ds_read_b64_tr_b16` (below); gfx942: open |
+| The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | gfx950: k-major tile read with `ds_read_b64_tr_b16`; gfx942: the operand loaded into registers (`kmajor = "regs"`, below) |
 | VGPR accumulators, 64x64 wave tiles | 221-228 VGPRs, 0 AGPRs | 384 AGPR accumulators, 256x256 and 512x128 workgroup tiles | AGPR accumulators (`acc = "agpr"`, below); tile planner `tools/gemm_tile_plan.py` |
 | No direct-to-LDS loads | 12 `ds_write_b128` a loop | gfx950 16-bit: `buffer_load_dwordx4 ... lds`, no LDS writes | open |
 
@@ -218,3 +218,12 @@ channels x (positions x images), not the batched GEMM a BLAS call sees. On an f3
 the batched shape spilled just past 304 workgroups into a second round and ran 1.6-2.0x slower than the engine's pick;
 on the layer's own GEMM the planner proposes 256x144 on 4x1 waves (one round). Prefer tiles
 that keep 2 waves a SIMD unless the loop hides LDS latency itself. A proposed tile is a candidate to time.
+
+**K-major operand in registers (`kmajor = "regs"`, gfx942).** gfx942 has no transposing LDS read, so a k-major LDS
+tile is gathered with `ds_read_u16` (128 a K tile for a 128x256 tile on 2 waves, B K-major). hipBLASLt loads that
+operand straight into registers instead. `kmajor = "regs"` does the same: the wave's columns are permuted (lane idx
+holds columns tn x idx + j), so every K element of a lane's run is one 16-byte load of 8 columns at tn = 8, and the
+MFMA operands are packed with `v_perm` (one per operand dword pair: 64 per K tile of 64 MFMAs, 1 per MFMA at tm = 2;
+fewer per MFMA as tm grows). The same tile: 295 instructions a K tile against about 458 with the gather (AGPR accumulators),
+no B LDS tile (LDS 20 KB against 52 KB), outputs identical bits. Use register prefetch 1: at depth 2 LLVM copied the
+tile's registers each K tile (64 `v_mov_b64`). VERIFIED(compiler); timing pending.

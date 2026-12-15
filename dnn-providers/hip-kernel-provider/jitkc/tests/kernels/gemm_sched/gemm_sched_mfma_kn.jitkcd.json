@@ -191,10 +191,11 @@
       "values": [
         "auto",
         "tr16",
-        "gather"
+        "gather",
+        "regs"
       ],
       "default": "auto",
-      "doc": "fragment reads of a k-major tile: tr16 = ds_read_b64_tr_b16 (gfx950 16-bit), gather = one element a read; auto = tr16 where the target has it"
+      "doc": "fragment reads of a k-major tile: tr16 = ds_read_b64_tr_b16 (gfx950 16-bit), gather = one element a read; auto = tr16 where the target has it; regs = no LDS tile, loaded into registers with the operand's rows permuted (std.block.gemm kmajor = \"regs\")"
     },
     {
       "name": "wm",
@@ -255,7 +256,8 @@
     "bm % (16 * wm) == 0",
     "bn % (16 * wn) == 0",
     "(bm + bn) * (bk + 8) * 2 * stages <= target.lds_bytes",
-    "loop == \"kloop\" || stages == 2"
+    "loop == \"kloop\" || stages == 2",
+    "kread != \"regs\" || loop != \"fused\""
   ],
   "applicability": [
     "M % bm == 0",

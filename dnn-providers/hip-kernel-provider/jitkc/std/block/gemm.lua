@@ -38,6 +38,11 @@
 --            gets them back transposed, lane l the K run of its own row
 --   "gather" every target: one element-wide read per K element (k_per_lane reads a fragment: ds_read_u16 for
 --            16-bit)
+--   "regs"   MFMA atoms (asked for, never "auto"): no LDS tile; each wave loads its rows straight into registers
+--            with the rows permuted (lane idx holds rows tm x idx + i), one load of tm (tn) consecutive rows per K
+--            element, and packs the operands with v_perm; the outputs are mapped back (G:out_coord, G:store). For
+--            a 16-bit operand on gfx942 (no transposing LDS read). Use register prefetch 1 (mainloop depth 1): at
+--            depth 2 the tile's registers were copied each K tile (64 v_mov_b64 a 128x256 loop on gfx942).
 -- (kmajor = "auto", the default: tr16 where the target has it and the atom's k_per_lane is a multiple of 4, else
 -- gather). The pad comes from the target's LDS model (std.lds.cost over the fragment reads and the copy stores of
 -- one K tile, pads 0 .. 64 elements in steps of 8; gfx950 tr16 at 128 or 256 rows: 32, conflict-free).
@@ -68,7 +73,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 9
+M.VERSION = 10
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -249,6 +254,75 @@ function KM:load_frag(W, ptr, base, buf, drow, k)
   return jitkc.vec(table.unpack(e))
 end
 
+-- ---- register operands (kmajor = "regs": no LDS tile) ---------------------------------------------------------
+
+-- A K-major operand (stored K x rows, rows contiguous) read from memory straight into the registers of the waves that
+-- use it, as hipBLASLt does on gfx942 for its transposed 16-bit operand: no LDS tile, no LDS reads, the MFMA operands
+-- packed in registers. The rows of a wave's sub-tile are permuted: lane idx of an atom holds rows per x idx + i for
+-- the per = tm (tn) atoms i along that side, so each K element it needs is one load of `per` consecutive rows
+-- (16 bytes at per = 8, 16-bit), and the operand of atom i takes element i of the k_per_lane loads of its K run
+-- (VALU packing: v_perm). The block's outputs follow the permutation (G:out_coord; G:store applies it). Each wave
+-- loads its own rows, so the waves along the other side load the same rows (from L2). Requires an MFMA atom, per a
+-- power of two up to 16, the operand's leading dimension and origin multiples of per (aligned per-element loads).
+local RO = {}
+RO.__index = RO
+
+local function reg_operand(q)
+  local W = q.atom
+  jitkc.require(W.kind == "mfma", "std.block.gemm: kmajor = \"regs\" needs an MFMA atom")
+  local per = q.per
+  assert(per >= 1 and per <= 16 and per & (per - 1) == 0, "std.block.gemm: kmajor = \"regs\" needs tm (tn) a power of two <= 16")
+  return setmetatable({regs = true, kmajor = true, atom = W, bk = q.bk, ptr = q.ptr, ld = q.ld, origin = q.origin,
+                       per = per, total = 0, direct_frag = false}, RO)
+end
+function RO:reads_per_frag() return 0 end
+function RO:frag_base(W, ln, row0)
+  self.ln, self.row0 = ln, row0
+  return 0
+end
+-- Global loads of one K tile at K offset k: for each K step s and element e of the lane's run, `per` rows from row
+-- row0 + per x idx (one load, or two of 8 at per = 16).
+function RO:issue(k)
+  local W, ln = self.atom, self.ln
+  local es = types.bytes(W.ab)
+  local chunk = math.min(self.per, 8)
+  local vt = chunk == 1 and W.ab or ("vec<" .. W.ab .. "," .. chunk .. ">")
+  local col = self.origin + self.row0 + ln.idx * self.per
+  local regs = {}
+  for s = 0, self.bk // W.k - 1 do
+    for e = 0, W.k_per_lane - 1 do
+      local kr = k + (s * W.k + e) + ln.grp * W.k_per_lane
+      for c = 0, self.per - 1, chunk do
+        regs[#regs + 1] = self.ptr:load(kr * self.ld + col + c, vt, chunk * es)
+      end
+    end
+  end
+  return regs
+end
+-- Keeps the tile's registers for the compute that follows (variables: they cross the loop's back edge).
+function RO:commit(_, regs)
+  if not self.vars then
+    self.vars = {}
+    for n, v in ipairs(regs) do self.vars[n] = jitkc.var(v:type(), v) end
+    return
+  end
+  for n, v in ipairs(regs) do self.vars[n]:set(v) end
+end
+-- The operand of atom drow / m (n) at K column kk: element i of each load of its K run, packed.
+function RO:load_frag(W, _, _, _, drow, kk)
+  local i = drow // W.n
+  local chunk = math.min(self.per, 8)
+  local nch = self.per // chunk
+  local s = kk // W.k
+  local e = {}
+  for x = 0, W.k_per_lane - 1 do
+    local v = self.vars[(s * W.k_per_lane + x) * nch + i // chunk + 1]:get()
+    e[#e + 1] = chunk == 1 and v or v:extract(i % chunk)
+  end
+  if #e == 1 then return e[1] end
+  return jitkc.vec(table.unpack(e))
+end
+
 -- Whether layout L reads each fragment of atom A as one load's result (no VALU between the load and the MFMA:
 -- std.mfma's bare MFMA): an unswizzled std.lds layout, a swizzled one whose fragment fits one chunk, a k-major tile
 -- read with one ds_read_b64_tr_b16; a caller's layout only when it says so (L.direct_frag).
@@ -286,6 +360,7 @@ function M.lds_need(p)
   if p.a_kmajor or p.b_kmajor then
     local A, ST = M.atom(p), p.stages or 2
     local function one(rows, km_)
+      if km_ and p.kmajor == "regs" then return 0 end
       if km_ then
         return M.kmajor_layout{rows = rows, bk = p.bk, elem = A.ab, atom = A, buffers = ST, read = p.kmajor}.total
       end
@@ -325,8 +400,12 @@ function M.new(p)
   local function km(rows, read)
     return M.kmajor_layout{rows = rows, bk = BK, elem = A.ab, atom = A, buffers = ST, read = read}
   end
-  if p.a_kmajor and not p.layout_a then LA = km(BM, p.kmajor) end
-  if p.b_kmajor and not p.layout_b then LB = km(BN, p.kmajor) end
+  -- "regs": the operand goes from memory to registers, no LDS tile (register operand, below)
+  local function ro(src, ld, origin, count)
+    return reg_operand{atom = A, bk = BK, ptr = src, ld = ld, origin = origin, per = count}
+  end
+  if p.a_kmajor and not p.layout_a then LA = p.kmajor == "regs" and ro(p.a, p.lda, p.m0, BM // (A.m * WMn)) or km(BM, p.kmajor) end
+  if p.b_kmajor and not p.layout_b then LB = p.kmajor == "regs" and ro(p.b, p.ldb, p.n0, BN // (A.n * WNn)) or km(BN, p.kmajor) end
   g.LA = p.layout_a or LA
   g.LB = p.layout_b or LB
   if p.a_kmajor or p.b_kmajor then
@@ -335,11 +414,15 @@ function M.new(p)
   if p.lds == "auto" then
     jitkc.note("std.block.gemm.lds", {a = g.LA.derived, b = g.LB.derived})
   end
-  local function alloc(L) return L.alloc and L:alloc(A.ab) or jitkc.lds(A.ab, L.total) end
+  local function alloc(L)
+    if L.regs then return nil end
+    return L.alloc and L:alloc(A.ab) or jitkc.lds(A.ab, L.total)
+  end
   g.As, g.Bs = alloc(g.LA), alloc(g.LB)
   local tid = p.tid
   -- a k-major operand's plan copies BK rows of K x bm (bn) elements: chunks along the tile rows
   local function plan(km_, rows, src, ld, S, L)
+    if L.regs then return L end   -- its own issue / commit
     if km_ then
       return copy.plan{rows = BK, cols = rows, vec = VEC, threads = NT, tid = tid, src = src, ld = ld, lds = S,
                        layout = L:copy_view()}
@@ -630,6 +713,11 @@ local function sched_of(self, opts)
     error("std.block.gemm: sched must be \"none\", \"auto\" or \"hotloop\", got " .. tostring(mode))
   end
   local depth = (opts and opts.depth) or 1
+  if self.LA.regs or self.LB.regs then
+    -- a register operand (kmajor = "regs") has no LDS stores or fragment reads for the pattern to place
+    jitkc.note("std.sched.hotloop", {form = "off", reason = "register operand"})
+    return nil
+  end
   -- A copy plan whose last round is partial guards its idle chunks with a device if (std.copy valid): the step is not
   -- straight-line code, which a schedule region must be (a 288-row tile on 256 threads: 4.5 rounds)
   for _, cp in ipairs({self.cpA, self.cpB}) do
@@ -680,8 +768,21 @@ end
 -- Element-wise epilogue: rows m0 + wave row + tile row, columns likewise; f32 through the hook, then dtype.
 function G:store(p)
   self:acc_ready()
+  local map
+  if self.LA.regs or self.LB.regs then map = function(i, j, r, c) return self:out_coord(i, j, r, c) end end
   frag.store(self.C, {ptr = p.ptr, ld = p.ld, row0 = self.m0 + self.wrow, col0 = self.n0 + self.wcol, dtype = p.dtype,
-                      hook = p.hook, coords = p.coords, valid = p.valid})
+                      hook = p.hook, coords = p.coords, valid = p.valid, map = map})
+end
+
+-- An accumulator element's place in the wave's tile: atom (i, j), its tile coordinates (r, c) as std.frag.each gives
+-- them (r = i x m + row in the atom, c = j x n + column in the atom). A register operand (kmajor = "regs") permutes
+-- its side: lane idx holds rows (columns) per x idx + i (j), so the element of atom i at atom row rho is row
+-- tm x rho + i (and likewise for columns). Others: (r, c) as they are.
+function G:out_coord(i, j, r, c)
+  local A = self.atom
+  if self.LA.regs then r = self.tm * (r - i * A.m) + i end
+  if self.LB.regs then c = self.tn * (c - j * A.n) + j end
+  return r, c
 end
 
 return M

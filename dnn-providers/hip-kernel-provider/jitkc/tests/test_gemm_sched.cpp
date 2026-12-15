@@ -9,7 +9,9 @@
 // main loops overlap and fused (std.block.gemm compute_fused) and K-major A / B operands (std.block.gemm
 // a_kmajor / b_kmajor: ds_read_b64_tr_b16 reads on gfx950, gathers elsewhere and with kread gather; the same
 // fragments, so the same bits) and AGPR accumulators on other tiles (std.block.gemm acc; the same MFMAs in the same
-// order, so the same bits) (VARIANTS), each for the atom shapes in SHAPES; plus non-power-of-two AGPR tiles on their
+// order, so the same bits) and K-major operands loaded straight into registers (kread regs: std.block.gemm kmajor =
+// "regs", the operand's rows permuted, the outputs mapped back; the same bits) (VARIANTS), each for the atom shapes
+// in SHAPES; plus non-power-of-two AGPR tiles on their
 // own M (ODD, against the CPU only)
 // (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
@@ -158,7 +160,7 @@ struct Variant
 };
 // AGPR accumulators (acc agpr: the same MFMAs in the same order) and other tiles (each output element sums its K
 // products in the same order whatever the tile) give the reference's bits too.
-const std::array<Variant, 17> VARIANTS
+const std::array<Variant, 21> VARIANTS
     = {{{"pad", "none", "", "", "", ""},
         {"pad", "hotloop", "", "", "", ""},
         {"pad", "auto", "", "", "", ""},
@@ -175,7 +177,11 @@ const std::array<Variant, 17> VARIANTS
         {"pad", "none", "kloop", "", "", R"(,"acc":"agpr")"},
         {"pad", "none", "fused", "b", "", R"(,"acc":"agpr")"},
         {"pad", "none", "kloop", "", "", R"(,"acc":"agpr","bm":256,"wn":1)"},
-        {"pad", "none", "kloop", "", "", R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"}}};
+        {"pad", "none", "kloop", "", "", R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"},
+        {"pad", "none", "kloop", "b", "regs", R"(,"depth":1)"},
+        {"pad", "none", "overlap", "b", "regs", ""},
+        {"pad", "none", "kloop", "b", "regs", R"(,"bn":256,"wn":1,"acc":"agpr","depth":1)"},
+        {"pad", "none", "kloop", "a", "regs", R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"}}};
 
 // Non-power-of-two and AGPR tiles on their own problem (M a multiple of the tile), against the CPU: {M, knobs}.
 struct Odd

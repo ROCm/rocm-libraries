@@ -11,7 +11,8 @@
 # holds them in AGPRs, for wave tiles past 64x128). Knobs a_major / b_major = "k": that operand is stored K-major (A as K x M, B as K x N) and the block keeps it k-major
 # in LDS (std.block.gemm a_kmajor / b_kmajor), its fragments read per knob kread (auto: ds_read_b64_tr_b16 on gfx950,
 # else element gathers).
-# No `kernel:` line: the descriptors gemm_sched_mfma, gemm_sched_mfma_kn (B stored K-major) and gemm_sched_mfma_agpr
+# No `kernel:` line: the descriptors gemm_sched_mfma, gemm_sched_mfma_kn (B stored K-major), gemm_sched_mfma_regs (B K-major
+# in registers) and gemm_sched_mfma_agpr
 # (AGPR accumulators, 128x128 wave tile) share this file.
 language: jkl
 code:
