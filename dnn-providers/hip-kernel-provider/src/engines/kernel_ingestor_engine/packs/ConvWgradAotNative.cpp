@@ -440,7 +440,8 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 {
     const KernelMetadata metadata{kernel};
     const auto* layout = metadata.stringField("layout");
-    if(layout != nullptr && *layout == "NCHW"
+    const auto* variant = metadata.stringField("direct_variant");
+    if(layout != nullptr && *layout == "NCHW" && variant != nullptr && *variant == "none"
        && metadata.intField("kernel_family") == std::optional<int64_t>(native::KERNEL_FAMILY))
     {
         return AotPrepared{std::nullopt, nativeWgradInstance(kernel)};
