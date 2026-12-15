@@ -5,6 +5,8 @@ pin vs AITER's asm FMHA v3 forward, in one process on one HIP stream.
 Arms (all on the same shared inputs, all on one dedicated HIP stream):
 
    production      rocKE production dispatch (``spec_id`` gfx942_dense, no knobs)
+   xcd_local       rocKE default body with ``persist_decode="xcd_local"``
+   qkla_off        same six knobs as ``QKLA_KNOBS`` with ``qk_lookahead=False``
    qk_lookahead    rocKE ``spec_id`` gfx942_dense pinned to ``QKLA_KNOBS``
    aiter_shipped   AITER ``flash_attn_func(..., causal=True)``: its shipped selection,
                    the default ``how_v3_bf16_cvt`` (RTNA bf16 output rounding)
@@ -13,7 +15,7 @@ Arms (all on the same shared inputs, all on one dedicated HIP stream):
 
 Method, per shape:
 
-1. Resolve both rocKE specs through dispatch, record each arm's replay record
+1. Resolve all rocKE specs through dispatch, record each arm's replay record
    (spec_id, tuning_id, knobs, spec_hash) and replay it before timing. Compile one
    HSACO per rocKE arm and record its static resources.
 2. One shared input set: N(0, 1) rounded to bf16, scaled by ``--input-scale``
@@ -68,10 +70,23 @@ QKLA_KNOBS = {
     "persist_decode": "xcd_local",
 }
 # rocKE arm -> knobs pinned on spec_id gfx942_dense ({}: production's default).
-ROCKE_ARMS = {"production": {}, "qk_lookahead": QKLA_KNOBS}
+ROCKE_ARMS = {
+    "production": {},
+    "xcd_local": {"persist_decode": "xcd_local"},
+    "qkla_off": {**QKLA_KNOBS, "qk_lookahead": False},
+    "qk_lookahead": QKLA_KNOBS,
+}
 AITER_ARMS = {"aiter_shipped": {}, "aiter_rtne": {"how_v3_bf16_cvt": 0}}
 # (baseline, candidate): speedup = median(baseline) / median(candidate).
+# Ablation chain: production -> xcd_local (decode alone) -> qkla_off (remaining
+# knobs on top of xcd_local) -> qk_lookahead (flag on top).
+# (production, qkla_off) is the subtotal (decode + remaining knobs);
+# (production, qk_lookahead) is the headline total.
 PAIRS = (
+    ("production", "xcd_local"),
+    ("xcd_local", "qkla_off"),
+    ("qkla_off", "qk_lookahead"),
+    ("production", "qkla_off"),
     ("production", "qk_lookahead"),
     ("aiter_shipped", "qk_lookahead"),
     ("aiter_rtne", "qk_lookahead"),
@@ -143,8 +158,15 @@ def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
         if not ok:
             raise RuntimeError(f"{shape.label}/{name} rejected: {why}")
         specs[name], replay[name] = tuned.kernel_spec, record
-    if not specs["qk_lookahead"].qk_lookahead or specs["production"].qk_lookahead:
-        raise RuntimeError(f"{shape.label}: arms do not differ in qk_lookahead")
+    if (
+        not specs["qk_lookahead"].qk_lookahead
+        or specs["qkla_off"].qk_lookahead
+        or specs["production"].qk_lookahead
+        or specs["xcd_local"].persist_decode != "xcd_local"
+    ):
+        raise RuntimeError(
+            f"{shape.label}: unexpected rocKE arm specs for ablation chain"
+        )
 
     q_bits, k_bits, v_bits = _bf16_inputs(shape, args.input_scale, args.seed)
     q, k, v = (b7._device(x) for x in (q_bits, k_bits, v_bits))
