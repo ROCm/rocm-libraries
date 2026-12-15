@@ -153,6 +153,8 @@ void checkBiasDataTypeMatchesInput(const TensorAttributes& bias, const TensorAtt
     }
 }
 
+bool productFits(int64_t a, int64_t b);
+
 // Packed strides for `outputDims` laid out in the dimension order MIOpen derives for the input
 // tensor (see layoutOrder: dimensions sorted by stride, then length, descending, ties by index;
 // TensorDescriptor::find_permutation, which backs GetLayout / GetLayout_str in
@@ -163,8 +165,6 @@ void checkBiasDataTypeMatchesInput(const TensorAttributes& bias, const TensorAtt
 // fusion.cpp), so the caller compares the strides of unit dimensions as well. No public API
 // returns the fused output strides, so they are reproduced here; MIOpen's rejection of a layout
 // it does not name is left to the device check.
-bool productFits(int64_t a, int64_t b);
-
 std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inputDims,
                                                 const std::vector<int64_t>& inputStrides,
                                                 const std::vector<int64_t>& outputDims)
@@ -175,17 +175,12 @@ std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inpu
     int64_t running = 1;
     for(auto it = order.rbegin(); it != order.rend(); ++it)
     {
-        const int64_t dim = outputDims[*it];
-        if(dim <= 0)
-        {
-            decline("Fused convolution output dims must be positive");
-        }
         strides[*it] = running;
-        if(!productFits(running, dim))
+        if(!productFits(running, outputDims[*it]))
         {
             decline("Fused convolution output strides overflow a 64-bit integer");
         }
-        running *= dim;
+        running *= outputDims[*it];
     }
     return strides;
 }

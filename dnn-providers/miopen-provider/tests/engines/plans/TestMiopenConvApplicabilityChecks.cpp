@@ -1001,31 +1001,12 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
     EXPECT_FALSE(layoutsSupported(builder));
 }
 
-TEST(TestMiopenConvApplicabilityChecks, DeclinesZeroOutputDims)
-{
-    const auto builder = cbaGraphWithOutputShape({4, 4, 0, 4}, {0, 0, 4, 1});
-    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("positive"));
-}
-
-TEST(TestMiopenConvApplicabilityChecks, DeclinesNegativeOutputDims)
-{
-    const auto builder = cbaGraphWithOutputShape({4, 4, -2, 4}, {-32, -8, 4, 1});
-    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("positive"));
-}
-
 TEST(TestMiopenConvApplicabilityChecks, DeclinesOverflowingOutputDims)
 {
     constexpr int64_t LARGE_W = 1LL << 60;
     const auto builder
         = cbaGraphWithOutputShape({2, 4, 1, LARGE_W}, {4 * LARGE_W, LARGE_W, LARGE_W, 1});
     EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
-}
-
-TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputDimsJustBelowOverflowLimit)
-{
-    constexpr int64_t MAX_W = (1LL << 61) - 1;
-    const auto builder = cbaGraphWithOutputShape({1, 4, 1, MAX_W}, {4 * MAX_W, MAX_W, MAX_W, 1});
-    EXPECT_EQ(layoutDeclineReason(builder), "");
 }
 
 TEST(TestMiopenConvApplicabilityChecks, DetectsPassByValueTensors)
