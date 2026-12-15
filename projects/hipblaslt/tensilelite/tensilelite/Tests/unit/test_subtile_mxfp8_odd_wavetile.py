@@ -131,15 +131,57 @@ def test_depthu_128_is_the_dual_period_path_only(gp_gfx950, gfx950_iim, assemble
     assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
 
 
-def _solve_data_type(gfx950_iim, assembler, mi, depth_u, dataType, **over):
-    """A Solution of the template with another input data type (the MI parameters follow the problem type)."""
+def _solve_problem_type(gfx950_iim, assembler, mi, depth_u, problemType, **over):
+    """A Solution of the template with other problem-type entries (the MI parameters follow the problem type)."""
     from tensilelite.SolutionStructs.Solution import Solution
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters
     params = _make_params(gfx950_iim, mi, depth_u, **over)
-    params["ProblemType"] = dict(params["ProblemType"], DataType=dataType)
+    params["ProblemType"] = dict(params["ProblemType"], **problemType)
     params.update(matrixInstructionToMIParameters(mi, params["ISA"], params["WavefrontSize"], params["ProblemType"],
                                                   params["WorkGroup"], gfx950_iim))
     return Solution(params, True, True, False, assembler, gfx950_iim)
+
+
+# ---------------------------------------------------------------------------
+# What reaches the dual-period derivation, and with it the "at least two
+# partitions" count: gfx950 mxfp8 TN with scales on both operands, and a
+# dimension of at least 3 tiles.  Everything else at DepthU 128 / PGR2 is
+# rejected before it, with its own reason.
+# ---------------------------------------------------------------------------
+_ONE_SIDED = "MX scales on one tensor only (MXBlockA=%d, MXBlockB=%d) are implemented only for gfx1250"
+_NO_TLU1 = "No TLU=1 subtile geometry for dtype F8"
+
+
+@pytest.mark.parametrize("problemType,reason", [
+    ({"MXBlockB": 0}, _ONE_SIDED % (32, 0)),
+    ({"MXBlockA": 0}, _ONE_SIDED % (0, 32)),
+    ({"TransposeA": False}, _NO_TLU1),                          # NN
+    ({"TransposeA": False, "TransposeB": True}, _NO_TLU1),      # NT
+    ({"TransposeB": True}, _NO_TLU1),                           # TT
+])
+@pytest.mark.parametrize("mi", [_EVEN_SMALL, _ODD_M3, _EVEN, [16, 16, 128, 1, 1, 2, 4, 1, 1], [16, 16, 128, 1, 1, 4, 2, 1, 1]])
+def test_only_mxfp8_tn_with_scales_on_both_operands_is_dual_period(gp_gfx950, gfx950_iim, assembler, capsys,
+                                                                   mi, problemType, reason):
+    sol = _solve_problem_type(gfx950_iim, assembler, mi, 128, problemType, PrefetchGlobalRead=2)
+    assert sol.get("Valid") is False and not sol.get("_DualPeriodMXFP8")
+    out = capsys.readouterr().out
+    assert reason in out
+    assert "dual-period MXFP8 requires at least two normalized partitions" not in out
+
+
+@pytest.mark.parametrize("waveTile", [[1, 3], [3, 1], [2, 3], [3, 2], [2, 4], [4, 2]])
+def test_smallest_tiles_with_a_dimension_to_split_are_dual_period_and_generate(gp_gfx950, gfx950_iim, assembler, capsys, waveTile):
+    """One dimension of 3 tiles (odd) or 4 (even) is enough, next to one that cannot be cut: the solution
+    validates, passes the partition count and its main loop schedules."""
+    mi = [16, 16, 128, 1, 1] + waveTile + [1, 1]
+    sol = _solve(gfx950_iim, assembler, mi, **_DU128)
+    assert sol.get("Valid") is True and sol.get("_DualPeriodMXFP8") is True, capsys.readouterr().out[-400:]
+    _emit(gfx950_iim, assembler, mi, **_DU128)
+
+
+def _solve_data_type(gfx950_iim, assembler, mi, depth_u, dataType, **over):
+    """A Solution of the template with another input data type."""
+    return _solve_problem_type(gfx950_iim, assembler, mi, depth_u, {"DataType": dataType}, **over)
 
 
 _SHARED_GR_REASON = "mxfp8 odd MIWaveTile on tensor A: loadRatioGR="

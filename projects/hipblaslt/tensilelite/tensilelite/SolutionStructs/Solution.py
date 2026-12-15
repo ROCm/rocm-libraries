@@ -5229,11 +5229,12 @@ class Solution(collections.abc.Mapping):
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
         # Kernel.mainLoop splits each MIWaveTile axis in half at the scale
-        # local-read granularity (SubtileScaleEmit.scaleLocalReadTiles; a
-        # dimension without MX scales has no scale read to align to) and the
+        # local-read granularity (SubtileScaleEmit.scaleLocalReadTiles) and the
         # scheduler normalizes the split, so count the partitions with the same
-        # two rules.  Partition-directed prefetch needs at least two partitions
-        # to have a distinct next partition
+        # two rules.  Both axes have scale reads: a dual-period kernel is a
+        # gfx950 kernel, where MX scales on one operand only are rejected
+        # before this point.  Partition-directed prefetch needs at least two
+        # partitions to have a distinct next partition
         # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__): without
         # the check the solution validates and then asserts out of code-gen.
         # Lazy import: Components/Subtile at module scope deadlocks the package load.
@@ -5242,9 +5243,7 @@ class Solution(collections.abc.Mapping):
         from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, scaleLocalReadTiles
         numPartitions = 1
         for dim, tiles in enumerate(state["MIWaveTile"]):
-          scaleReadTiles = 1
-          if state["ProblemType"]["MXBlock%s" % "AB"[dim]]:
-            scaleReadTiles = scaleLocalReadTiles(isOddScaleDim(state, dim), MXScaleLRGeometry.subtileShape[0])
+          scaleReadTiles = scaleLocalReadTiles(isOddScaleDim(state, dim), MXScaleLRGeometry.subtileShape[0])
           numPartitions *= len(dualPeriodPartitionSizes(tiles, scaleReadTiles, "MN"[dim]))
         if numPartitions < 2:
           reject(state, printRejectionReason,
