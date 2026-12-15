@@ -1240,55 +1240,55 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 self.assertIn(stored.tuning_id, why)
                 self.assertIn(fresh.tuning_id, why)
 
-    def test_ids_recorded_before_qk_lookahead_are_refused(self):
-        """The tuning-id migration. Adding the defaulted qk_lookahead field
-        (default False) adds one entry to the gfx942 dense defaults fingerprint,
-        so every gfx942_dense config_key changes. An id recorded before the field
-        existed is refused, never silently rebuilt, and its knobs re-canonicalize
-        to the current id."""
-        from dispatch.attention import dense_rules, gfx942_dense
+    def test_default_off_qk_lookahead_keeps_pre_field_ids(self):
+        """qk_lookahead=False stays out of _dense_defaults and
+        attention_dense_cache_key (DEFAULT_OFF_DENSE_OPTIONS), so each gfx942 dense
+        tuning_id and spec_hash is the value it had before the field existed;
+        qk_lookahead=True enters the cache key."""
+        from dispatch.attention import gfx942_dense
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
 
         req = _gfx942_request(dtype="bf16", seqlen_q=4096, seqlen_k=4096)
         current = gfx942_dense._make_gfx942_attention_dense_candidate()
-        shipped = current.select_spec(
-            replace(req, algorithm=current.algorithm, spec_id="gfx942_dense")
+        # Recorded on the tree before qk_lookahead existed.
+        pre_field = (
+            ("gfx942_dense", "dense_wpe2@97efb6b0becd94ce", "e9547e8c2e02d3dd"),
+            (
+                "gfx942_dense_qbminor",
+                "qbminor_wpe2@0e7770ce2f507d66",
+                "d3ee1355cc3f9d45",
+            ),
+            (
+                "gfx942_dense_persist_aot",
+                "persist_aot_wpe2@8ce457f8c40aa5ab",
+                "266ad3821685fdcc",
+            ),
         )
-        self.assertFalse(shipped.kernel_spec.qk_lookahead)
-
-        real_defaults = dense_rules._dense_defaults
-
-        def defaults_without_qk_lookahead(base, recorded):
-            return tuple(
-                (name, value)
-                for name, value in real_defaults(base, recorded)
-                if name != "qk_lookahead"
-            )
-
-        for knobs in ({}, {"pv_priority": 2}):
-            with self.subTest(knobs=knobs):
-                # Record the id as the fingerprint stood before the field existed.
-                with mock.patch.object(
-                    dense_rules, "_dense_defaults", defaults_without_qk_lookahead
-                ):
-                    old = gfx942_dense._make_gfx942_attention_dense_candidate()
-                    pin = replace(
-                        req,
-                        algorithm=old.algorithm,
-                        spec_id="gfx942_dense",
-                        tuning_knobs=knobs,
-                    )
-                    stored = old.select_spec(pin)
-                fresh = tuning_spec_with_knobs(req, "gfx942_dense", knobs)
-                self.assertNotEqual(stored.config_key, fresh.config_key)
-                self.assertEqual(stored.kernel_spec, fresh.kernel_spec)
-                pin = replace(
-                    pin, tuning_id=stored.tuning_id, tuning_knobs=stored.knobs
+        for spec_id, want_tid, want_hash in pre_field:
+            with self.subTest(spec_id=spec_id):
+                tuning = attention_tuning_spec(req, spec_id)
+                self.assertFalse(tuning.kernel_spec.qk_lookahead)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=current.algorithm, spec_id=spec_id)
                 )
-                ok, why = current.admits(pin)
-                self.assertFalse(ok)
-                self.assertIn("defaults they are relative to", why)
-                self.assertIn(stored.tuning_id, why)
-                self.assertIn(fresh.tuning_id, why)
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                defaults = dict(_dense_defaults(tuning.kernel_spec, frozenset()))
+                self.assertNotIn("qk_lookahead", defaults)
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx942"
+                    )[2]
+                }
+                self.assertNotIn("qk_lookahead", key_names)
+        base = attention_tuning_spec(req, "gfx942_dense").kernel_spec
+        on = replace(base, qk_lookahead=True)
+        self.assertIn(
+            "qk_lookahead",
+            {name for name, _ in attention_dense_cache_key(on, arch="gfx942")[2]},
+        )
 
     def test_diag_split_keeps_bf16_cfvst_axes_reachable(self):
         """A diagonal-split base keeps the CFVST axes the kernel accepts."""
@@ -1676,8 +1676,11 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         from kernels.common.attention_dense_spec import attention_dense_cache_key
 
         self.assertEqual(
-            DEFAULT_OFF_DENSE_OPTIONS, ("scalar_dma_offset", "scalar_mask_key")
+            DEFAULT_OFF_DENSE_OPTIONS,
+            ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead"),
         )
+        # The gfx950 spec fields among them (qk_lookahead is gfx942's).
+        gfx950_options = ("scalar_dma_offset", "scalar_mask_key")
         pre_pr_pins = (
             (
                 "gfx950_dense_grid",
@@ -1808,7 +1811,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         base = dispatch_attention(
             replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
         )
-        for opt in DEFAULT_OFF_DENSE_OPTIONS:
+        for opt in gfx950_options:
             with self.subTest(enabled=opt):
                 on_tuning = tuning_spec_with_knobs(
                     req, "gfx950_dense_grid", {opt: True}
