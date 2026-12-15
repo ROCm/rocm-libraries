@@ -32,7 +32,8 @@ RppStatus prewitt_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rpp::Handle& handle) {
     const int k = 3;
-    const rpp::GradientOp op{k, static_cast<int>(prewittType), rpp::kPrewittX, rpp::kPrewittY};
+    const rpp::GradientOp op =
+        rpp::make_gradient_op(k, static_cast<int>(prewittType), rpp::kPrewittX, rpp::kPrewittY);
     return rpp::stencil_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType,
                              handle, [&](Rpp32u) { return op; });
 }

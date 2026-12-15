@@ -32,8 +32,8 @@ RppStatus sobel_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                    rpp::Handle& handle) {
     const int k = static_cast<int>(kernelSize);
-    const rpp::GradientOp op{k, static_cast<int>(sobelType), rpp::sobel_taps(k, false),
-                             rpp::sobel_taps(k, true)};
+    const rpp::GradientOp op = rpp::make_gradient_op(
+        k, static_cast<int>(sobelType), rpp::sobel_taps(k, false), rpp::sobel_taps(k, true));
     return rpp::stencil_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType,
                              handle, [&](Rpp32u) { return op; });
 }

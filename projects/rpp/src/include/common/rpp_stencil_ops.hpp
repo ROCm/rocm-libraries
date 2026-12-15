@@ -138,7 +138,7 @@ struct ExtremumOp {
 struct ConvolveOp {
     int k;
     float scale;
-    const float* taps;
+    float taps[kMaxStencilSize * kMaxStencilSize];
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
         constexpr int K = W::kSize;
@@ -211,8 +211,8 @@ struct MedianOp {
 // The two taps[k * k] gradients combined by mode: 0 -> gx, 1 -> gy, 2 -> sqrt(gx^2 + gy^2).
 struct GradientOp {
     int k, mode;
-    const float* gxTaps;
-    const float* gyTaps;
+    float gxTaps[kMaxStencilSize * kMaxStencilSize];
+    float gyTaps[kMaxStencilSize * kMaxStencilSize];
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
         constexpr int K = W::kSize;
@@ -251,6 +251,28 @@ struct BilateralOp {
         return num / den;
     }
 };
+
+// The ops hold their taps by value: a pointer into a HIP kernel argument pushes the argument to
+// per-lane scratch.
+RPP_HOST_DEVICE inline ConvolveOp make_convolve_op(int k, float scale, const float* taps) {
+    ConvolveOp op{k, scale, {}};
+    static_for<kMaxStencilSize * kMaxStencilSize>([&](auto t) {
+        if (t < k * k) op.taps[t] = taps[t];
+    });
+    return op;
+}
+
+RPP_HOST_DEVICE inline GradientOp make_gradient_op(int k, int mode, const float* gx,
+                                                   const float* gy) {
+    GradientOp op{k, mode, {}, {}};
+    static_for<kMaxStencilSize * kMaxStencilSize>([&](auto t) {
+        if (t < k * k) {
+            op.gxTaps[t] = gx[t];
+            op.gyTaps[t] = gy[t];
+        }
+    });
+    return op;
+}
 
 // 1 / (2 sigma^2) for BilateralOp, capped so a vanishing sigma keeps the centre weight at 1.
 RPP_HOST_DEVICE inline float bilateral_range_scale(float sigma) {

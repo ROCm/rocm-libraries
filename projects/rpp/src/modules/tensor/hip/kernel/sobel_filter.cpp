@@ -34,7 +34,7 @@ struct GradientHipParams {
     int k, mode;
     float gx[49], gy[49];
     __host__ __device__ rpp::GradientOp operator()(int) const {
-        return {k, mode, gx, gy};
+        return rpp::make_gradient_op(k, mode, gx, gy);
     }
 };
 

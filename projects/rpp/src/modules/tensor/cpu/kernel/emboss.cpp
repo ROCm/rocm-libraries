@@ -36,7 +36,7 @@ RppStatus emboss_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptD
     const float* taps = rpp::emboss_taps(k);
     return rpp::stencil_host(
         srcPtr, srcDescPtr, dstPtr, dstDescPtr, k, roiTensorPtrSrc, roiType, handle,
-        [&](Rpp32u b) { return rpp::ConvolveOp{k, std::min(strength[b], 2.0f), taps}; });
+        [&](Rpp32u b) { return rpp::make_convolve_op(k, std::min(strength[b], 2.0f), taps); });
 }
 
 template RppStatus emboss_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32u,
