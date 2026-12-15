@@ -95,9 +95,13 @@ not a power of two ≥ 64) are recorded as refused and not timed.
 | Group | Purpose | Knobs | Combinations |
 |---|---|---|---|
 | **T — Tile / occupancy** (outer loop) | Tile shape and waves per SIMD | `block_m`, `block_n`, `waves_per_eu` | 2 × 2 × 3 = 12 |
-| **L — LDS layout** | K and V LDS buffering, layout and V prefetch | `lds_num_buffers`, `lds_row_pad`, `v_reg_prefetch`, `use_cfvst`, `use_v_swizzle`, `v_row_pad` | 308 |
+| **L — LDS layout** | K and V LDS buffering, layout and V prefetch | `lds_num_buffers`, `lds_row_pad`, `v_reg_prefetch`, `use_cfvst`, `use_v_swizzle`, `v_row_pad` | 2 × 7 × 2 × (1 + 2 × 5) = 308 |
 | **S1 — Schedule shape** | IGLP or explicit PV fences | `iglp`, `iglp_mode`, `pv_sched_fence_mask` | 42 |
 | **SWE — PV loop, work order, epilogue** | Searched jointly | `pv_priority`, `pv_loop_order`, `use_exp2_fast`, `persist_decode`, `causal_diag_split`, `o_store_width` | 384 |
+
+In group **L**, `use_cfvst=off` keeps `use_v_swizzle` and `v_row_pad` at policy
+(1 combination), while `use_cfvst=policy` crosses their 2 × 5 values (see
+`block_L()` in `dense_step0_lever_sweep.py`).
 
 #### Staged sweep methodology
 
@@ -286,8 +290,11 @@ share one kv head, and at Hkv 16 they read two. An XCD owns a contiguous block o
 Hq / X Q heads, and the GQA ratio Hq / Hkv consecutive Q heads read one kv head.
 When the GQA ratio divides Hq / X, as in both measured layouts (ratio 4 or 2, 4
 heads per XCD), every Q head that reads a given kv head runs on the same XCD, and
-no other XCD reads that kv head. With a larger GQA ratio, a kv head's Q heads
-span GQA ratio / (Hq / X) XCDs.
+no other XCD reads that kv head. In general, with `H = Hq / X` and
+`ratio = Hq / Hkv`, kv head `k`'s Q heads span
+`⌈((k · ratio) mod H + ratio) / H⌉` XCDs (`⌈ratio / H⌉` when aligned to an XCD
+boundary, at most `⌈ratio / H⌉ + 1`, and `ratio / H` only when `H` divides
+`ratio`).
 
 **Batching.** Each XCD works through the batches in order. It hands out every
 work item of one batch before any item of the next batch. A new batch can start
