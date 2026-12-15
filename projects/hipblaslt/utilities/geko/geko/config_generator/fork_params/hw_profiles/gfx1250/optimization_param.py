@@ -1179,6 +1179,20 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         return entries
 
     @param
+    def mx_scale_vgpr_interleave_extra_vgpr(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        """Let the scale-VGPR interleave grow beyond the default span.
+
+        When True the conflict-free bank layout may use extra VGPRs (can
+        exceed the 1024 limit — rejected at build time then).  When False the
+        layout with the fewest bank conflicts that fits the default span is
+        used instead.  Only meaningful for gfx1250 MX kernels with scales on
+        both A and B; Tensile rejects or folds the value elsewhere.
+        """
+        if not self._mx_block():
+            return None
+        return self._make_param("MXScaleVgprInterleaveExtraVgpr", [False, True])
+
+    @param
     def mbsk_prefetch_method(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("MbskPrefetchMethod", [-1])
 
