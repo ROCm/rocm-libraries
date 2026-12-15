@@ -135,7 +135,14 @@ bool MXUseRocroller()
 #endif
 }
 
-hipblasLtOrder_t orderForDatatype(hipDataType datatype)
+// FP6 with 32x8 pre-swizzled scales is pre-shuffled in 16-column panels
+// (HIPBLASLT_ORDER_COL16_R128_EXT); with 128x4 scales, in 256-column tiles.
+inline bool fp6UsesCol16(const Arguments& arg)
+{
+    return arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
+}
+
+hipblasLtOrder_t orderForDatatype(hipDataType datatype, const Arguments& arg)
 {
     switch(datatype)
     {
@@ -148,7 +155,7 @@ hipblasLtOrder_t orderForDatatype(hipDataType datatype)
         return HIPBLASLT_ORDER_COL16_4R32;
     case HIP_R_6F_E2M3:
     case HIP_R_6F_E3M2:
-        return HIPBLASLT_ORDER_COL256_R128_EXT;
+        return fp6UsesCol16(arg) ? HIPBLASLT_ORDER_COL16_R128_EXT : HIPBLASLT_ORDER_COL256_R128_EXT;
     default:
         throw std::runtime_error("unsupported datatype in orderForDatatype");
     }
@@ -543,6 +550,35 @@ void tile_fp6_tensor(
     mx_tile128x4::tileFp6Data(dst.as<uint8_t>(), src.as<uint8_t>(), m_n, k);
 }
 
+// HIPBLASLT_ORDER_COL16_R128_EXT. src holds m_n packed FP6 rows of k elements: row r's 24-byte
+// group g goes to 16-row panel r/16, 128-K tile g/4, lane 16*(g%4) + r%16 of that tile's two
+// planes (16 bytes at 16*lane, 8 bytes at 1024 + 8*lane).
+void tile_fp6_col16_tensor(
+    HipHostBuffer& dst, const HipHostBuffer& src, size_t b, size_t m_n, size_t k, size_t ld)
+{
+    if(ld != k)
+        throw std::invalid_argument("HIPBLASLT_ORDER_COL16_R128_EXT requires ld equal to K");
+    if(b != 1)
+        throw std::invalid_argument("HIPBLASLT_ORDER_COL16_R128_EXT requires batch count 1");
+    if(m_n % 16 != 0 || k % 128 != 0)
+        throw std::invalid_argument(
+            "HIPBLASLT_ORDER_COL16_R128_EXT requires rows % 16 == 0 and K % 128 == 0");
+    const size_t   rowBytes = k * 6 / 8;
+    const size_t   kTiles   = k / 128;
+    uint8_t*       out      = dst.as<uint8_t>();
+    const uint8_t* in       = src.as<uint8_t>();
+    for(size_t r = 0; r < m_n; ++r)
+        for(size_t g = 0; g < k / 32; ++g)
+        {
+            const size_t   tile = (r / 16) * kTiles + g / 4;
+            const size_t   lane = 16 * (g % 4) + r % 16;
+            uint8_t*       base = out + tile * 1536;
+            const uint8_t* grp  = in + r * rowBytes + g * 24;
+            memcpy(base + 16 * lane, grp, 16);
+            memcpy(base + 1024 + 8 * lane, grp + 16, 8);
+        }
+}
+
 void swizzle_operand(HipHostBuffer&       dst,
                      const HipHostBuffer& src,
                      hipDataType          datatype,
@@ -552,7 +588,9 @@ void swizzle_operand(HipHostBuffer&       dst,
                      size_t               k,
                      size_t               ld)
 {
-    if(isFp6Datatype(datatype))
+    if(isFp6Datatype(datatype) && fp6UsesCol16(arg))
+        tile_fp6_col16_tensor(dst, src, b, m_n, k, ld);
+    else if(isFp6Datatype(datatype))
         tile_fp6_tensor(dst, src, b, m_n, k, ld);
     else
         swizzle_tensor_type(dst, src, datatype, arg, b, m_n, k, ld, false);
@@ -3699,14 +3737,14 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         if(do_swizzle_a)
         {
-            hipblasLtOrder_t orderA = orderForDatatype(TiA);
+            hipblasLtOrder_t orderA = orderForDatatype(TiA, arg);
             CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
                 matA[i], HIPBLASLT_MATRIX_LAYOUT_ORDER, &orderA, sizeof(orderA)));
         }
 
         if(do_swizzle_b)
         {
-            hipblasLtOrder_t orderB = orderForDatatype(TiB);
+            hipblasLtOrder_t orderB = orderForDatatype(TiB, arg);
             CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
                 matB[i], HIPBLASLT_MATRIX_LAYOUT_ORDER, &orderB, sizeof(orderB)));
         }
@@ -5837,12 +5875,12 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         if(do_swizzle_a)
         {
-            hipblasLtOrder_t orderA = orderForDatatype(TiA);
+            hipblasLtOrder_t orderA = orderForDatatype(TiA, arg);
             extproblemtype.setOrderA(orderA);
         }
         if(do_swizzle_b)
         {
-            hipblasLtOrder_t orderB = orderForDatatype(TiB);
+            hipblasLtOrder_t orderB = orderForDatatype(TiB, arg);
             extproblemtype.setOrderB(orderB);
         }
     }
