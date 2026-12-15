@@ -430,7 +430,7 @@ def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
 
 
 def test_reserved_parity_indices_are_refusals(monkeypatch):
-    """Parity configs 427..449 and 464..526 of conv_direct_grouped_emit.py are
+    """Parity configs 433..449 and 464..526 of conv_direct_grouped_emit.py are
     held for sibling changes: the emitter refuses them with ValueError (a builder-style
     refusal the gates accept), not the "unknown config" exit that ends the
     family, so the fold block shapes from 450 stay reachable."""
@@ -444,10 +444,11 @@ def test_reserved_parity_indices_are_refusals(monkeypatch):
     emit = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(emit)
 
-    assert emit._RESERVED_CFG_BASE == 427
+    assert emit._RESERVED_CFG_BASE == 433
     assert emit._FOLD_KNOB_CFG_BASE == 450
     assert emit._spec(426)[0] == "dw_dgrad_stream"
-    for idx in (427, 436, 449):
+    assert emit._spec(427)[0] == "wgrad"
+    for idx in (433, 436, 449):
         with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
             emit._spec(idx)
     assert emit._spec(450)[0] == "dw_wgrad_fold"

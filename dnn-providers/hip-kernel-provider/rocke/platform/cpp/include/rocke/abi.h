@@ -219,8 +219,11 @@ extern "C" {
  *     tap_ring at its end, which changes its size.
  * 29: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
  *     (after out), which changes its size (24 -> 40 bytes on a 64-bit host)
- *     and the struct-return of rocke_dw_wgrad_fold_spec_default(). */
-#define ROCKE_ABI_VERSION 29
+ *     and the struct-return of rocke_dw_wgrad_fold_spec_default().
+ * 30: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
+ *     its old tail padding: size unchanged, but an old caller leaves that
+ *     field unset. */
+#define ROCKE_ABI_VERSION 30
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
