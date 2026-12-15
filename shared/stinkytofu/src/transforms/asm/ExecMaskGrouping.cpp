@@ -95,6 +95,7 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
         }
 
         int depth = 1;
+        bool sawSequentialNarrow = false;
         auto spanEnd = std::next(it);
         for (; spanEnd != bb.end(); ++spanEnd) {
             auto* cur = dyn_cast<StinkyInstruction>(spanEnd.getNodePtr());
@@ -102,18 +103,30 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             if (isFullMaskReset(*cur, execReg)) {
                 if (--depth == 0) break;
             } else if (isExecNarrowWrite(*cur, execReg)) {
-                ++depth;
+                if (depth > 1) {
+                    ++depth;
+                } else {
+                    // A sequential narrow write at depth 1 replaces the current mask
+                    // rather than opening a nested scope.  Keep depth at 1 and merge
+                    // both runs into a single EXEC_GROUP so the DAG scheduler sees a
+                    // single group boundary — no exposed narrow-mask gap between them.
+                    sawSequentialNarrow = true;
+                }
             }
             // Other exec writes (s_or, s_and, saveexec, ...) are ignored as span
             // boundaries and fall naturally into the current span's children.
         }
-        if (spanEnd == bb.end()) {
+        if (spanEnd == bb.end() && !sawSequentialNarrow) {
+            // Simple unmatched span with no sequential replacement: leave flat.
             PASS_DEBUG(std::cerr << "[collapseExecMaskedRegions] unmatched exec narrow write, "
                                     "leaving ungrouped\n");
             ++it;
             continue;
         }
-        ++spanEnd;
+        // Advance past the closing full-mask reset.  For a trailing run with no
+        // reset (spanEnd == bb.end()) the group covers through bb.end() as-is.
+        if (spanEnd != bb.end())
+            ++spanEnd;
 
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;

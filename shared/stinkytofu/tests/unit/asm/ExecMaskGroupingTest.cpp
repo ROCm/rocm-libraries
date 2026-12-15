@@ -160,6 +160,10 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_ChildSccWriteIsAnImplicit
 }
 
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_HandlesNesting) {
+    // Two consecutive narrow writes at depth 1 are merged into a single EXEC_GROUP.
+    // innerNarrow replaces the current mask rather than opening a nested scope, so
+    // depth stays at 1 and the scan continues until innerReset closes the shared span.
+    // guarded2 and outerReset are left ungrouped (outside the merged span).
     StinkyInstruction* outerNarrow = createExecNarrow(10);
     StinkyInstruction* innerNarrow = createExecNarrow(11);
     StinkyInstruction* guarded = createVAddInBlock(bb, arch, 0, 1, 2);
@@ -167,20 +171,58 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_HandlesNesting) {
     StinkyInstruction* guarded2 = createVAddInBlock(bb, arch, 3, 4, 5);
     StinkyInstruction* outerReset = createExecReset();
 
+    const std::vector<StinkyInstruction*> original = {outerNarrow, innerNarrow, guarded,
+                                                      innerReset, guarded2, outerReset};
+
     AsmIRBuilder builder(*bb, arch);
     collapseExecMaskedRegions(*bb, builder, 32);
 
-    ASSERT_EQ(countStinkyInstructions(*bb), 1);
-    StinkyInstruction* group = collectInstructions(*bb)[0];
-    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    // 3 nodes: one merged group + guarded2 + outerReset.
+    ASSERT_EQ(countStinkyInstructions(*bb), 3);
+    std::vector<StinkyInstruction*> collapsed = collectInstructions(*bb);
 
-    auto* groupData = group->getModifier<ExecGroupData>();
-    ASSERT_NE(groupData, nullptr);
-    const std::vector<StinkyInstruction*> expectedChildren = {outerNarrow, innerNarrow, guarded,
-                                                              innerReset,  guarded2,    outerReset};
-    EXPECT_EQ(groupData->children, expectedChildren);
+    StinkyInstruction* group = collapsed[0];
+    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    EXPECT_EQ(collapsed[1], guarded2);
+    EXPECT_EQ(collapsed[2], outerReset);
+
+    auto* gd = group->getModifier<ExecGroupData>();
+    ASSERT_NE(gd, nullptr);
+    EXPECT_EQ(gd->children,
+              (std::vector<StinkyInstruction*>{outerNarrow, innerNarrow, guarded, innerReset}));
 
     expandExecMaskedGroups(*bb);
+    EXPECT_EQ(collectInstructions(*bb), original);
+}
+
+// A sequential exec-mask replacement (narrow → narrow without an intervening exec=-1)
+// with no final reset is grouped through bb.end() as a single EXEC_GROUP.
+// This is the scheduling hazard from issue #17255: the DAG scheduler had no edge
+// between the exec writes and VALU instructions, letting stores hoist into the gap.
+TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_SequentialNarrowTrailingRunMerged) {
+    StinkyInstruction* narrow1 = createExecNarrow(10);  // exec_lo = lane 1
+    StinkyInstruction* valu1 = createVAddInBlock(bb, arch, 0, 1, 2);
+    StinkyInstruction* narrow2 = createExecNarrow(11);  // exec_lo = lane 0, replaces narrow1
+    StinkyInstruction* valu2 = createVAddInBlock(bb, arch, 3, 4, 5);
+    // No exec=-1 in the block; both runs are merged into one group through bb.end().
+
+    const std::vector<StinkyInstruction*> original = {narrow1, valu1, narrow2, valu2};
+
+    AsmIRBuilder builder(*bb, arch);
+    collapseExecMaskedRegions(*bb, builder, /*wavefrontSize=*/32);
+
+    // All four instructions collapse into a single EXEC_GROUP.
+    ASSERT_EQ(countStinkyInstructions(*bb), 1);
+    std::vector<StinkyInstruction*> insts = collectInstructions(*bb);
+
+    StinkyInstruction* group = insts[0];
+    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    auto* gd = group->getModifier<ExecGroupData>();
+    ASSERT_NE(gd, nullptr);
+    EXPECT_EQ(gd->children, original);
+
+    expandExecMaskedGroups(*bb);
+    EXPECT_EQ(collectInstructions(*bb), original);
 }
 
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_LeavesUnmatchedNarrowUngrouped) {
