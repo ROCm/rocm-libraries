@@ -369,7 +369,8 @@ struct hipblasLtExperimentalFusionDescriptor
 
     // HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX parameters.
     std::vector<void*> a2a_peer_b_ptrs;
-    void*              a2a_gather_buffer = nullptr;
+    void*              a2a_staging_buffer = nullptr;
+    bool               a2a_staging_keep   = false;
 };
 
 namespace
@@ -603,9 +604,15 @@ namespace
             }
         }
 
-        if(desc->a2a_gather_buffer == nullptr)
+        if(desc->a2a_staging_buffer == nullptr)
         {
-            log_error(__func__, "all-to-all prologue is missing its gather buffer");
+            log_error(__func__, "all-to-all prologue is missing its staging buffer");
+            return HIPBLAS_STATUS_INVALID_VALUE;
+        }
+
+        if(desc->a2a_staging_keep && world < 2)
+        {
+            log_error(__func__, "all-to-all staging keep needs a world of at least 2");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -717,7 +724,8 @@ bool rocblaslt_resolve_fusion(const hipblasLtExperimentalFusionDescriptor* epilo
     out.a2aRecvPtrs       = desc->a2a_recv_ptrs.empty() ? nullptr : desc->a2a_recv_ptrs.data();
     out.a2aPeerBPtrs      = desc->a2a_peer_b_ptrs.empty() ? nullptr : desc->a2a_peer_b_ptrs.data();
     out.a2aPeerBCount     = desc->a2a_peer_b_ptrs.size();
-    out.a2aGatherBuffer   = desc->a2a_gather_buffer;
+    out.a2aStagingBuffer  = desc->a2a_staging_buffer;
+    out.a2aStagingKeep    = desc->a2a_staging_keep;
     out.a2aExtent         = desc->a2a_extent;
     out.a2aCompletionMode = desc->a2a_completion;
     out.commChannel       = desc->comm_channel;
@@ -758,66 +766,13 @@ extern "C" {
         }                                                               \
     }
 
-#ifndef CHECK_HIP_ERROR
-#define CHECK_HIP_ERROR(error)                    \
-    if(error != hipSuccess)                       \
-    {                                             \
-        fprintf(stderr,                           \
-                "Hip error: '%s'(%d) at %s:%d\n", \
-                hipGetErrorString(error),         \
-                error,                            \
-                __FILE__,                         \
-                __LINE__);                        \
-        exit(EXIT_FAILURE);                       \
-    }
-#endif
-
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtCreate");
-
-    // Check if handle is valid
-    if(handle == nullptr)
-    {
-        rocblaslt::Debug::Instance().markerStop();
-        return HIPBLAS_STATUS_INVALID_VALUE;
-    }
-
-    int             deviceId;
-    hipError_t      err;
-    hipblasStatus_t retval = HIPBLAS_STATUS_SUCCESS;
-    // Two flag regions with different shapes: GSU reduction keeps the large
-    // per-problem buffer it has always had, Stream-K gets a small one that can
-    // afford a private region per stream. Both are allocated here so that no
-    // matmul path allocates device memory, which would break hipGraph capture.
-    void*            d_Synchronizer = nullptr;
-    void*            d_StreamKFlags = nullptr;
-    constexpr size_t gsuBytes = _rocblaslt_handle::c_syncGsuTotalElements * sizeof(int);
-    constexpr size_t skBytes  = _rocblaslt_handle::c_syncSkTotalElements * sizeof(int);
-    CHECK_HIP_ERROR(hipMalloc(&d_Synchronizer, gsuBytes));
-    CHECK_HIP_ERROR(hipMemset(d_Synchronizer, 0, gsuBytes));
-    if(hipError_t e = hipMalloc(&d_StreamKFlags, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
-    if(hipError_t e = hipMemset(d_StreamKFlags, 0, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_StreamKFlags));
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
-
-    err = hipGetDevice(&deviceId);
-    if(err == hipSuccess)
-    {
-        retval = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
-        (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer;
-        (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags;
-    }
+    auto status = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
     rocblaslt::Debug::Instance().markerStop();
-    return retval;
+    return status;
 }
 catch(...)
 {
@@ -828,15 +783,6 @@ hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtDestroy");
-    if(handle != nullptr and (*(rocblaslt_handle)handle).Synchronizer != nullptr)
-    {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).Synchronizer));
-    }
-    if(handle != nullptr and (*(rocblaslt_handle)handle).StreamKFlags != nullptr)
-    {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).StreamKFlags));
-    }
-
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_destroy((const rocblaslt_handle)handle));
     rocblaslt::Debug::Instance().markerStop();
     return status;
@@ -1322,11 +1268,11 @@ try
         memcpy(desc->a2a_peer_b_ptrs.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER:
     {
         if(sizeInBytes < sizeof(void*))
         {
-            log_error(__func__, "invalid all-to-all gather buffer buf size", sizeInBytes);
+            log_error(__func__, "invalid all-to-all staging buffer buf size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
@@ -1334,11 +1280,24 @@ try
         memcpy(&buffer, buf, sizeof(buffer));
         if(reinterpret_cast<uintptr_t>(buffer) % 128 != 0)
         {
-            log_error(__func__, "all-to-all gather buffer must be 128-byte aligned");
+            log_error(__func__, "all-to-all staging buffer must be 128-byte aligned");
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
-        desc->a2a_gather_buffer = buffer;
+        desc->a2a_staging_buffer = buffer;
+        break;
+    }
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP:
+    {
+        if(sizeInBytes < sizeof(uint32_t))
+        {
+            log_error(__func__, "invalid all-to-all staging keep buf size", sizeInBytes);
+            status = HIPBLAS_STATUS_INVALID_VALUE;
+            break;
+        }
+        uint32_t keep = 0;
+        memcpy(&keep, buf, sizeof(keep));
+        desc->a2a_staging_keep = keep != 0;
         break;
     }
     default:

@@ -605,7 +605,13 @@ class MXScaleGRGeometry(MXScaleInputGeometry):
       return self
     instM    = self.scaleLayout.instM
     mt_mma   = kernel[f"MacroTile{tc}"] // instM
-    du_scale = kernel[f"_DepthU{tc}"] // self.instK
+    # Under LocalSplitU a group owns depthU/LSU of the loop's K, and the scales
+    # follow the data they scale, so the grid this covers is the group's slice
+    # rather than the whole loop.  Dual-period MXFP8 is the exception: one scale
+    # epoch feeds several data iterations there, so the epoch stays whole and
+    # TileInfo leaves its lsu at 1 to match.
+    lsu = 1 if kernel.get("_DualPeriodMXFP8") else int(kernel.get("LocalSplitU", 1))
+    du_scale = kernel[f"_DepthU{tc}"] // (self.instK * lsu)
     return replace(self, subtileShape=(mt_mma, du_scale))
 
   def emitGlobalReadOffset(self, ti: 'TileInfo', writer, kernel) -> 'Module':
@@ -706,6 +712,20 @@ class LRTag_1x2:
 @dataclass(frozen=True)
 class LRTag_TLU1:
   """LR emit strategy: column-major (TLU=1), 8×1 subtile shape."""
+
+
+def sharedSwizzleBpe(tileInfoA):
+  """Element size that selects the LDS swizzle A and B share when both are row-major.
+
+  The GR emitter writes both operands with one swizzle and the LR emitter reads
+  them back with it.  A bpe of 1 (FP8, BF8) selects one swizzle family, any
+  other size (FP4, FP6, FP16, BF16) the other.  The choice follows A, so in a
+  mixed F4 x F8 kernel the F8 operand uses the FP4 family too.  Both emitters
+  must take it from here; keying either side on its own operand's bpe breaks
+  mixed kernels.  The one exception is a pre-shuffled A, for which the GR
+  emitter keys B's swizzle on B's own bpe (see _graTileAssignment_legacy).
+  """
+  return tileInfoA.bpe
 
 
 class GRCoopSpread(NamedTuple):

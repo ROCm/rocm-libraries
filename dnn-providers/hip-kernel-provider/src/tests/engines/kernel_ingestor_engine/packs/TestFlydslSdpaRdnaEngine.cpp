@@ -18,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2354,32 +2355,39 @@ void stageRdnaPacked(const SdpaGraphSpec& spec,
 {
     packed.offsetsQ = sdpaPackedTable(spec.packedOriginsQ, spec.packedSeqLensQ);
     packed.offsetsKv = sdpaPackedTable(spec.packedOriginsKv, spec.packedSeqLensKv);
-    packed.tokensQ = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ), 1);
+    const bool headMajor = spec.layout == SdpaLayout::BHSD;
+    packed.tokensQ = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ),
+                                       headMajor ? spec.seqLenQ : int64_t{1});
     const int64_t tokensKv
-        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsKv, spec.packedSeqLensKv), 1);
+        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsKv, spec.packedSeqLensKv),
+                            headMajor ? spec.seqLenKv : int64_t{1});
     const int64_t tokensQ = packed.tokensQ;
+    const auto packedStrides = [headMajor](int64_t tokens, int64_t heads, int64_t width) {
+        return headMajor ? sdpaStrides(SdpaLayout::BHSD, heads, tokens, width)
+                         : rdnaTokenMajor(tokens, heads, width);
+    };
     // Exact buffers end where the next page is unmapped (exactPackedBuffers).
     const bool guard = spec.exactPackedBuffers;
     packed.q.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, d},
-                     rdnaTokenMajor(tokensQ, spec.heads, d),
+                     packedStrides(tokensQ, spec.heads, d),
                      0U,
                      false,
                      false,
                      guard);
     packed.k.emplace(std::vector<int64_t>{1, spec.kvHeads, tokensKv, d},
-                     rdnaTokenMajor(tokensKv, spec.kvHeads, d),
+                     packedStrides(tokensKv, spec.kvHeads, d),
                      0U,
                      false,
                      false,
                      guard);
     packed.v.emplace(std::vector<int64_t>{1, valueHeads, tokensKv, dv},
-                     rdnaTokenMajor(tokensKv, valueHeads, dv),
+                     packedStrides(tokensKv, valueHeads, dv),
                      0U,
                      false,
                      false,
                      guard);
     packed.o.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, dv},
-                     rdnaTokenMajor(tokensQ, spec.heads, dv),
+                     packedStrides(tokensQ, spec.heads, dv),
                      0U,
                      false,
                      false,
@@ -6513,11 +6521,10 @@ TEST(TestFlydslSdpaPackedGraph, BindsTheLengthsOfPackedSequencesWithOrWithoutThe
     }
 }
 
-TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPrefillObjectsOnly)
+TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnRdnaPrefillAndAiw)
 {
-    // The RDNA prefill kernel reads both (modification 29); the decode objects decline packed
-    // graphs, and the aiw objects decline this form (their fill kernel addresses padded rows
-    // by batch).
+    // The RDNA prefill and aiw kernels read both per-batch lengths and packed tables; the decode
+    // objects decline packed graphs.
     auto spec = packedSpec();
     setPadding(spec, {100, 37}, {90, 64});
     const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
@@ -6538,13 +6545,87 @@ TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPre
                                              std::nullopt,
                                              engine == &FLYDSL_SDPA_RDNA_DECODE ? 1 : 0);
         EXPECT_EQ(matchesKernel(*engine, fixture.context(), kernel, *bound),
-                  engine == &FLYDSL_SDPA_RDNA)
+                  engine != &FLYDSL_SDPA_RDNA_DECODE)
             << engine->engineName;
     }
     // The aiw object serves either half alone (the controls).
     EXPECT_TRUE(aiwMatches(packedSpec(), makeAiwKernel("bf16", 64, 0)));
     const auto padded = paddedSpec();
     EXPECT_TRUE(aiwMatches(padded, makeAiwKernel("bf16", 64, 0)));
+}
+
+TEST(TestFlydslSdpaPackedGraph, ServesHeadMajorPackedOperands)
+{
+    struct Mode
+    {
+        const char* label;
+        bool withLengths;
+        bool omitSeqLenQ;
+        bool expectAiw;
+    };
+    for(const Mode mode : {Mode{"compact", false, false, true},
+                           Mode{"with lengths", true, false, true},
+                           Mode{"seqused_k only", true, true, true}})
+    {
+        SCOPED_TRACE(mode.label);
+        auto spec = packedSpec();
+        spec.layout = SdpaLayout::BHSD;
+        if(mode.withLengths)
+        {
+            setPadding(spec, {100, 37}, {90, 64});
+            spec.omitSeqLenQ = mode.omitSeqLenQ;
+        }
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+        ASSERT_TRUE(rdnaBound.has_value());
+        EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA,
+                                  fixture.context(),
+                                  makeFlydslSdpaRdnaKernel("bf16", 64, 0),
+                                  *rdnaBound));
+        const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+        ASSERT_TRUE(aiwBound.has_value());
+        EXPECT_EQ(matchesKernel(
+                      FLYDSL_SDPA_AIW, fixture.context(), makeAiwKernel("bf16", 64, 0), *aiwBound),
+                  mode.expectAiw);
+    }
+    auto overlapping = packedSpec();
+    overlapping.layout = SdpaLayout::BHSD;
+    overlapping.querySequenceStride = 8;
+    overlapping.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    const GraphFixture overlappingFixture(buildFlydslSdpaRdnaGraph(overlapping));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, overlappingFixture.context()).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, overlappingFixture.context()).has_value());
+    {
+        SCOPED_TRACE("Sq == 1 valid token-major B=2");
+        auto tokenMajorSingle = packedSpec();
+        tokenMajorSingle.seqLenQ = 1;
+        tokenMajorSingle.packedSeqLensQ = {1, 1};
+        tokenMajorSingle.layout = SdpaLayout::BSHD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(tokenMajorSingle));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid head-major B=2");
+        auto headMajorSingle = packedSpec();
+        headMajorSingle.seqLenQ = 1;
+        headMajorSingle.packedSeqLensQ = {1, 1};
+        headMajorSingle.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(headMajorSingle));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 single-batch head-major B=1");
+        auto singleBatch = packedSpec();
+        singleBatch.batch = 1;
+        singleBatch.seqLenQ = 1;
+        setPacked(singleBatch, {1}, {100});
+        singleBatch.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(singleBatch));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
 }
 
 /// The shared packed decline table (sdpaPackedDeclines), on a packed graph the matcher
@@ -9630,7 +9711,7 @@ TEST(TestFlydslSdpaSequsedKKernelMatch, RunsOnTheRdnaPrefillAndAiwObjects)
     }
     auto both = sequsedKOnlySpec();
     both.seqLensQ = {100, 37};
-    EXPECT_FALSE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
+    EXPECT_TRUE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
 }
 
 TEST(TestFlydslSdpaSequsedKGraph, DeclinesWhatItCannotDeriveOrRead)
@@ -11190,6 +11271,237 @@ TEST(TestGpuFlydslSdpaAiwDispatch, WritesAHeadMajorLseThroughGappedKeyOriginsAtA
         expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
             spec, BF16_TOLERANCE, RdnaFamily::AIW);
     }
+}
+
+// Head-major packed Q/K/V/O ([H, T, D] with ragged_offset_multiplier == D), direct (D=64) and
+// through head-pad (D=7), compact and with per-batch lengths.
+TEST(TestGpuFlydslSdpaRdnaDispatch, ServesHeadMajorPackedOperandsDirectAndHeadPadded)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const int64_t headDim : {int64_t{64}, int64_t{7}})
+    {
+        for(const bool withLengths : {false, true})
+        {
+            SCOPED_TRACE("D=" + std::to_string(headDim)
+                         + (withLengths ? " with lengths" : " compact"));
+            auto spec = headMajorLse(sdpaGappedOriginsSpec(headDim, {}));
+            spec.layout = SdpaLayout::BHSD;
+            if(!withLengths)
+            {
+                spec.paddingMask = false;
+                spec.seqLensQ.clear();
+                spec.seqLensKv.clear();
+            }
+            for(const auto mask : RDNA_PACKED_MASKS)
+            {
+                SCOPED_TRACE(static_cast<int>(mask));
+                spec.mask = mask;
+                expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                    spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+            }
+        }
+    }
+}
+
+// AIW serves head-major packed Q/K/V/O compact (D=64 and head-pad D=7) and with seqused_k (D=64).
+TEST(TestGpuFlydslSdpaAiwDispatch, ServesHeadMajorPackedOperandsDirectAndHeadPadded)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const int64_t headDim : {int64_t{64}, int64_t{7}})
+    {
+        SCOPED_TRACE("compact D=" + std::to_string(headDim));
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(headDim, {}));
+        spec.layout = SdpaLayout::BHSD;
+        spec.paddingMask = false;
+        spec.seqLensQ.clear();
+        spec.seqLensKv.clear();
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+    {
+        SCOPED_TRACE("seqused_k D=64");
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}));
+        spec.layout = SdpaLayout::BHSD;
+        spec.omitSeqLenQ = true;
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified forward varlen ABI and aiw per-sequence varlen matcher coverage
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaRdnaGraphMatch, BindsFiveTablesArbitraryMultipliersAndCuSeqLen)
+{
+    constexpr int64_t Q_TAB = 910;
+    constexpr int64_t K_TAB = 911;
+    constexpr int64_t V_TAB = 912;
+    constexpr int64_t O_TAB = 913;
+    constexpr int64_t S_TAB = 914;
+    auto spec = packedSpec();
+    spec.stats = SdpaStats::LSE;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    using hipdnn_flatbuffers_sdk::data_objects::Graph;
+    using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+    const auto built = buildFlydslSdpaRdnaGraph(spec);
+    const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+    const auto addTable = [&](int64_t uid, const char* name) {
+        auto t = std::make_unique<TensorAttributesT>();
+        t->uid = uid;
+        t->name = name;
+        t->data_type = DataType::INT32;
+        t->dims = {3, 1, 1, 1};
+        t->strides = {1, 1, 1, 1};
+        t->alignment = 4;
+        graph->tensors.push_back(std::move(t));
+    };
+    addTable(Q_TAB, "q_tab");
+    addTable(K_TAB, "k_tab");
+    addTable(V_TAB, "v_tab");
+    addTable(O_TAB, "o_tab");
+    addTable(S_TAB, "s_tab");
+    for(auto& tensor : graph->tensors)
+    {
+        if(tensor == nullptr)
+        {
+            continue;
+        }
+        if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
+        {
+            tensor->ragged_offset_tensor_uid = Q_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+        {
+            tensor->ragged_offset_tensor_uid = K_TAB;
+            tensor->ragged_offset_multiplier = flydsl_sdpa::INT32_LIMIT + 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+        {
+            tensor->ragged_offset_tensor_uid = V_TAB;
+            tensor->ragged_offset_multiplier = 7;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+        {
+            tensor->ragged_offset_tensor_uid = O_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_STATS_UID)
+        {
+            tensor->ragged_offset_tensor_uid = S_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(Graph::Pack(builder, graph.get()));
+    const GraphFixture fixture(std::move(builder));
+    for(const auto* engine : {&FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_AIW})
+    {
+        const auto bound = matchesGraph(*engine, fixture.context());
+        ASSERT_TRUE(bound.has_value()) << engine->engineName;
+        const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*bound);
+        EXPECT_EQ(binding.raggedOffsetQ, Q_TAB);
+        EXPECT_EQ(binding.raggedOffsetK, K_TAB);
+        EXPECT_EQ(binding.raggedOffsetV, V_TAB);
+        EXPECT_EQ(binding.raggedOffsetO, O_TAB);
+        EXPECT_EQ(binding.raggedOffsetStats, S_TAB);
+        EXPECT_EQ(binding.mulQ, 1);
+        EXPECT_EQ(binding.mulK, flydsl_sdpa::INT32_LIMIT + 1);
+        EXPECT_EQ(binding.mulV, 7);
+    }
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, ServesCuSeqLenFormsOnPrefillAndAiwAndDeclinesOnDecode)
+{
+    const auto buildCu = [](bool packed, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+        auto spec = packed ? packedSpec() : SdpaGraphSpec{};
+        spec.batch = 2;
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        const auto addAux = [&](int64_t uid, const char* name, int64_t batchDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->name = name;
+            t->data_type = DataType::INT32;
+            t->dims = {batchDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            t->alignment = 4;
+            graph->tensors.push_back(std::move(t));
+        };
+        if(cuQ)
+        {
+            addAux(920, "cu_q", 3);
+        }
+        if(cuKv)
+        {
+            addAux(921, "cu_kv", 3);
+        }
+        if(seqQ)
+        {
+            addAux(922, "seq_q", 2);
+        }
+        if(seqKv)
+        {
+            addAux(923, "seq_kv", 2);
+        }
+        for(auto& node : graph->nodes)
+        {
+            if(auto* sdpa = node->attributes.AsSdpaAttributes())
+            {
+                sdpa->padding_mask = true;
+                sdpa->cu_seq_len_q_tensor_uid = cuQ ? std::optional<int64_t>{920} : std::nullopt;
+                sdpa->cu_seq_len_kv_tensor_uid = cuKv ? std::optional<int64_t>{921} : std::nullopt;
+                sdpa->seq_len_q_tensor_uid = seqQ ? std::optional<int64_t>{922} : std::nullopt;
+                sdpa->seq_len_kv_tensor_uid = seqKv ? std::optional<int64_t>{923} : std::nullopt;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        return builder;
+    };
+    const auto decodeKernel
+        = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 16, 32, 1, 0, std::nullopt, 1);
+    const auto aiwKernel = makeAiwKernel("bf16", 64, 0);
+    for(const bool packed : {false, true})
+    {
+        for(const auto& [cuQ, cuKv, seqQ, seqKv] : std::vector<std::tuple<bool, bool, bool, bool>>{
+                {true, true, false, false}, {true, false, false, true}, {false, true, true, false}})
+        {
+            const GraphFixture fixture(buildCu(packed, cuQ, cuKv, seqQ, seqKv));
+            const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+            ASSERT_TRUE(rdnaBound.has_value());
+            EXPECT_EQ(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*rdnaBound).queryCumulative, cuQ);
+            EXPECT_EQ(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*rdnaBound).keyCumulative, cuKv);
+            const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+            ASSERT_TRUE(aiwBound.has_value());
+            EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_AIW, fixture.context(), aiwKernel, *aiwBound));
+            const auto decodeBound = matchesGraph(FLYDSL_SDPA_RDNA_DECODE, fixture.context());
+            if(decodeBound.has_value())
+            {
+                EXPECT_FALSE(matchesKernel(
+                    FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decodeKernel, *decodeBound));
+            }
+        }
+    }
+    std::array<int32_t, 2> dummy = {0, 0};
+    EXPECT_EQ(flydsl_sdpa::queryLengthsArgument(dummy.data(), 7, 7, /*queryCumulative=*/true),
+              dummy.data());
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

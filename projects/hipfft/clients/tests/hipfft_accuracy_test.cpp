@@ -105,6 +105,9 @@ void fft_vs_reference(hipfft_params& params, bool round_trip)
     }
 }
 
+// as in rocfft-test, but useless here: the "manual" instance always exists
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(accuracy_test);
+
 // Test for comparison between FFTW and hipFFT.
 TEST_P(accuracy_test, vs_fftw)
 {
