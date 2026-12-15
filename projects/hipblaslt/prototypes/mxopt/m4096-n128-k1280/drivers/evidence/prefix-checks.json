@@ -1,0 +1,326 @@
+{
+  "code_candidate": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+  "all_identical": true,
+  "rows": [
+    {
+      "case": "m4096-n128-k1280",
+      "label": "tuned",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "d096cca4dede4a6447bde01432f36b26d764a135c60da5a284a34c3093ba7afd",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "tuned",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "e4a2af21dc7cada05c6bc2cd47342a07af842812c31ec86f93771b75dd893b5e",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "base",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "3d4490e76b647235990a6989e4447988f1317629025f602d4033ee4973ed5f13",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "base",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "de630698928a404f4310cd416b123956fac9c5dcd2065284e45f5429e531184d",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "miarchvgpr_generated",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "5dce94dc2232ed33ec29217cfbe9119cf13267ef88d4a99bf1fd6038b0c2069b",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "miarchvgpr_generated",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "523fa2b18e39659296ab16d319b3902f2e43dc09a93025788a9f9a20f51db423",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "specialized_generated",
+      "mode": 1,
+      "prefix": "fc212a82ee76e400797f569431f261bb25a3fa61",
+      "sha256": "c63bbfdbbb3a372ac3ad822fdd293a9f9fb94e4cbd078b573f1cf60e5b0b3542",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "specialized_generated",
+      "mode": 0,
+      "prefix": "fc212a82ee76e400797f569431f261bb25a3fa61",
+      "sha256": "2c2a3df45ab22b7d87c37344fa531dcfd49bbb45eb5281e67b1f36aefd60e928",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "unroll_generated",
+      "mode": 1,
+      "prefix": "95714c8aa1146c2f25d69f6da42d6489e919ae26",
+      "sha256": "1c339201edc5b85c5c5a8a99de53df78e176f6fc41059e68ae718e44bf3ad060",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "unroll_generated",
+      "mode": 0,
+      "prefix": "95714c8aa1146c2f25d69f6da42d6489e919ae26",
+      "sha256": "8c4f885ec8b78399e904e7fd9b1ae958f4c7c2a5b7309e776803e6880383ecef",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "ring_step",
+      "mode": 1,
+      "prefix": "fb77ae4a98a2f4d783c3b7f04abd5c8bce467eeb",
+      "sha256": "0893d96cdab33ef1af168b1c33bfa1c92de3338f77f87301baaa8697623325e6",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "ring_step",
+      "mode": 0,
+      "prefix": "fb77ae4a98a2f4d783c3b7f04abd5c8bce467eeb",
+      "sha256": "0ecd4fb3a1551a8b5e721fd92820b1c8989ef464a4eee85e5b33542f81c30fe3",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "kernarg_loads",
+      "mode": 1,
+      "prefix": "bb621b52a4d36ce1510d2fd1d1118927e2cec148",
+      "sha256": "92038df534f025d0199db35c2ccb5139fa98c8538aa86a4ac998e0b6dc8c9d1c",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "kernarg_loads",
+      "mode": 0,
+      "prefix": "bb621b52a4d36ce1510d2fd1d1118927e2cec148",
+      "sha256": "e8ae154dbd842a998acf131542dfc7ccd8f0fd0440147951b0dd7b6e548417bc",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "compact",
+      "mode": 1,
+      "prefix": "841b4f9b95fd40f11d91cb8e403ec038e4bc146f",
+      "sha256": "f0b2ea9770bf3963d6d5081e56d437f68342ad5ce9a464c40023ab9e9c48742e",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "compact",
+      "mode": 0,
+      "prefix": "841b4f9b95fd40f11d91cb8e403ec038e4bc146f",
+      "sha256": "6446f3583f7fcf0f46591aa8b7852623b9a01d09a3e814f92d0eee8901184c62",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "scales",
+      "mode": 1,
+      "prefix": "88ec1acfdaf0bd86af7f470966ada09c943f0e77",
+      "sha256": "0ad88a2695ecdcbb46a383e15e5587a2379d08f77b048b10d7d9f396f4a87ab4",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "scales",
+      "mode": 0,
+      "prefix": "88ec1acfdaf0bd86af7f470966ada09c943f0e77",
+      "sha256": "4952f76a4d1fb155a70963a90b4e5106a1ce8fb6818e58edae4c22c8a2e399ba",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "no_entry_activation",
+      "mode": 1,
+      "prefix": "f7c02076a3bd8b19ab4506ee849202366989500e",
+      "sha256": "426d046a9462069d0ea9d2596c726e1ae55de3c105e1921309a38ef885160d75",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "no_entry_activation",
+      "mode": 0,
+      "prefix": "f7c02076a3bd8b19ab4506ee849202366989500e",
+      "sha256": "c216faa23d860fb053cede1d5daa76ada7444a353fb30ec1b6d71d7c989df60e",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "mfma_interleave",
+      "mode": 1,
+      "prefix": "32bf4b33cf9bdb967775e1c4adfadc997a23c0e1",
+      "sha256": "36158477d42d1ff1d940ac757a8b1868c731255af0945a7b1626655ec83f162f",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "mfma_interleave",
+      "mode": 0,
+      "prefix": "32bf4b33cf9bdb967775e1c4adfadc997a23c0e1",
+      "sha256": "b4b819f967e3046c9d52f9be053586e8e3969d76c62be20cecbfb72beb2fa434",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "aligned_scale_hoist",
+      "mode": 1,
+      "prefix": "5410463537ef167599f9be3544e0d7f42a8b1c00",
+      "sha256": "d734c016f7faee5fafb5bc85dab25bd074b2cfbc3f41e3531f1381610bea5ca0",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "aligned_scale_hoist",
+      "mode": 0,
+      "prefix": "5410463537ef167599f9be3544e0d7f42a8b1c00",
+      "sha256": "0c8acf2f138fb09830147ca40e9ec6e8b60a24da5b2d94aa2d600c7d22b98535",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "specialized_epilogue",
+      "mode": 1,
+      "prefix": "bd4d786211d02d66d60f53814f09557e3650f6f1",
+      "sha256": "196f70b760bbbc43fa5af20e83d1686e96e4d60a39d6d2ee659108024331d017",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "specialized_epilogue",
+      "mode": 0,
+      "prefix": "bd4d786211d02d66d60f53814f09557e3650f6f1",
+      "sha256": "e5a8cd00dc4f434f239206de25793f4d42d3572077b8387841befec13ad03737",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "entry_fill",
+      "mode": 1,
+      "prefix": "0b3573230e9dce73fe2734bedd42221d8c577bd2",
+      "sha256": "9fe72d9f039da509635774ca6d40594efdb807a80c3386e4cc437f5e0d3d923a",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "entry_fill",
+      "mode": 0,
+      "prefix": "0b3573230e9dce73fe2734bedd42221d8c577bd2",
+      "sha256": "22d068053aab870b37eafe398c038c0021baab2d96118f0bad57fc97109ccea3",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "weight_window",
+      "mode": 1,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "0125af68209e29c9a9301631c952d182333888ca7178c4fc155eff574961294d",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "weight_window",
+      "mode": 0,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "1ace9ef588ec5a2780e7a4420479e67452bc58dc648002f8a6e4e7aac661b39e",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 1,
+      "prefix": "625891a509ca66fa11a6952b7a7678d69f940f75",
+      "sha256": "830c660a4b9f688160187407eba060ad1ab15d723d802d8b64391c8d1e1d56bd",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 0,
+      "prefix": "625891a509ca66fa11a6952b7a7678d69f940f75",
+      "sha256": "85e664e647aeb5cdd84bbbc1a3c61ff07c48f3f79a92c64ddd0a689ceddd1750",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "preshuffle_lds",
+      "mode": 1,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "46f211cfd1e7d962a341ebba964cce5ab1da737df9e4f1fb6a4135867e821789",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "preshuffle_lds",
+      "mode": 0,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "787053f0684a86edec3f956985c3f2d7866a9357581c10004f82b827222a8c83",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "no_entry_register_weights",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "81af742c79d7be1b488ec2cbd473049cb107e146c7f7969121d4ab11fd2a52a9",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "no_entry_register_weights",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "6d0eabace364454feed1512573c5c25c31c9eaa21e9da71895c2f087510bab7e",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "store_hint",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "35f47cdd0cd55777255a0b3c46de10d1132ded1d6ae1e5a1d8a531dba9d611d5",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "store_hint",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "c6a6f447bdf955e057e610009d6bcb12acc685d2022cdcfc8001a93f70e177de",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "wide_store",
+      "mode": 1,
+      "prefix": "4b774c7d78e0eed35d3ed4a45256d3fe1eadf6f9",
+      "sha256": "8de7f9b5a2d6f3a89f0c0ccb73257bdae5ebaebe720491df86344b6326de760b",
+      "identical": true
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "wide_store",
+      "mode": 0,
+      "prefix": "4b774c7d78e0eed35d3ed4a45256d3fe1eadf6f9",
+      "sha256": "85e664e647aeb5cdd84bbbc1a3c61ff07c48f3f79a92c64ddd0a689ceddd1750",
+      "identical": true
+    }
+  ]
+}
