@@ -1058,6 +1058,8 @@ inline std::optional<int64_t>
 /// is a knob pin, atomic_16bit_split_k=0, that drops exactly these instances before any plan
 /// is made -- the two-stage instances still split. The rocKE dispatcher states the same
 /// setting as ConvGroupedRequest.allow_16bit_atomic_split_k.
+/// No dtype term, unlike rocKE's predicate: parseAotInstance admits fp16 and bf16 only, so
+/// every parsed instance's dW is 16-bit; an fp32-dW catalog row must add the term here.
 inline bool usesPacked16BitAtomic(const ImplicitInstance& instance)
 {
     return instance.splitK > 1 && !instance.twoStage;
