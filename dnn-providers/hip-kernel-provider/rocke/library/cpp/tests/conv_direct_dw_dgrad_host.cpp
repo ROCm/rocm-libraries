@@ -84,12 +84,15 @@
 #include "rocke/instance_conv_winograd_gemm_wmma.h"
 #include "rocke/lower_llvm.h"
 
-/* Layout canary, as in test_mma_catalog_lookup.cpp: growing
- * rocke_direct_fwd_wmma_spec_t fails the build here until ROCKE_ABI_VERSION in
+/* Layout canaries, as in test_mma_catalog_lookup.cpp: growing
+ * rocke_direct_fwd_wmma_spec_t or rocke_direct_dgrad_wmma_spec_t fails the build here until ROCKE_ABI_VERSION in
  * rocke/abi.h moves with it. 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
 static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >= 8,
               "rocke_direct_fwd_wmma_spec_t changed size: bump ROCKE_ABI_VERSION in "
+              "rocke/abi.h, then update this pin");
+static_assert(sizeof(rocke_direct_dgrad_wmma_spec_t) == 144 && ROCKE_ABI_VERSION >= 28,
+              "rocke_direct_dgrad_wmma_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
 
@@ -98,13 +101,13 @@ static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (28 added the smallk/swizzle/skew/persist knobs). Editing
+ * ROCKE_ABI_VERSION too (29 added the smallk/swizzle/skew/persist knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
  * platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 28,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 29,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -320,8 +323,9 @@ static void check_wmma_padding(const char* kernel, Spec spec, Valid is_valid)
     CHECK(strstr(reason, "pad_w") != NULL, "%s reason names pad_w: %s", kernel, reason);
 }
 
-/* The direct and small-K WMMA forwards offset columns by PAD_W: they take a
- * column padding that differs from PAD, and still refuse pad_w below -1. */
+/* The direct and small-K WMMA forwards and the stride-1 WMMA dgrad offset
+ * columns by PAD_W: they take a column padding that differs from PAD, and
+ * still refuse pad_w below -1. */
 template <typename Spec, typename Valid>
 static void check_wmma_per_axis_padding(const char* kernel, Spec spec, Valid is_valid)
 {
@@ -348,7 +352,7 @@ static void test_wmma_kernels_refuse_per_axis_padding(void)
     check_wmma_per_axis_padding("direct_fwd_wmma", fwd, rocke_direct_fwd_wmma_is_valid_spec);
     rocke_direct_dgrad_wmma_spec_t dgrad = rocke_direct_dgrad_wmma_spec_default();
     dgrad.problem = dense_problem(13, 21, 64, 96);
-    check_wmma_padding("direct_dgrad_wmma", dgrad, rocke_direct_dgrad_wmma_is_valid_spec);
+    check_wmma_per_axis_padding("direct_dgrad_wmma", dgrad, rocke_direct_dgrad_wmma_is_valid_spec);
     rocke_fwd_smallc_wmma_spec_t smallc = rocke_fwd_smallc_wmma_spec_default();
     smallc.problem = dense_problem(32, 48, 3, 64);
     check_wmma_padding("fwd_smallc_wmma", smallc, rocke_fwd_smallc_wmma_is_valid_spec);
@@ -1048,6 +1052,54 @@ static void check_scheduler_reason(const char* kernel, Spec spec, Valid is_valid
           "%s sched bogus: %s",
           kernel,
           reason);
+}
+
+/* The dgrad WMMA validator's ping-pong, per-axis padding and packed-kpg
+ * refusals, with the text Python's dgrad_wmma_reason gives (a substring). */
+static void test_dgrad_wmma_new_refusals(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_dgrad_wmma_spec_t s = rocke_direct_dgrad_wmma_spec_default();
+    s.problem = dense_problem(13, 21, 64, 96);
+    s.problem.KH = 1;
+    s.problem.KW = 3;
+    s.problem.PAD = 0;
+    s.problem.pad_w = 3;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_dgrad_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "direct_dgrad_wmma accepted a pad_w wider than the filter");
+    CHECK(strstr(reason, "outside") != NULL, "pad_w reason: %s", reason);
+
+    s = rocke_direct_dgrad_wmma_spec_default();
+    s.problem = dense_problem(13, 21, 128, 32);
+    s.problem.groups = 16;
+    s.problem.cpg = 8;
+    s.problem.kpg = 2;
+    s.pack_groups = 2;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_dgrad_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "direct_dgrad_wmma accepted a packed kpg of 4");
+    CHECK(strstr(reason, "multiples of 8") != NULL, "packed kpg reason: %s", reason);
+
+    /* An unpacked kpg that is not a multiple of 8 stays refused too. */
+    s = rocke_direct_dgrad_wmma_spec_default();
+    s.problem = dense_problem(13, 21, 64, 36);
+    reason[0] = '\0';
+    CHECK(!rocke_direct_dgrad_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "direct_dgrad_wmma accepted an unpacked kpg of 36");
+    CHECK(strstr(reason, "multiples of 8") != NULL, "unpacked kpg reason: %s", reason);
+
+    s = rocke_direct_dgrad_wmma_spec_default();
+    s.problem = dense_problem(13, 21, 64, 96);
+    s.pingpong = true;
+    s.waves_c = 1;
+    s.waves_p = 5;
+    s.tiles_c = 1;
+    s.tiles_p = 1;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_dgrad_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "direct_dgrad_wmma accepted an odd ping-pong wave count");
+    CHECK(strstr(reason, "even wave count") != NULL, "ping-pong reason: %s", reason);
 }
 
 /* The dgrad WMMA and Winograd GEMM validators write the full text too (they
@@ -2000,6 +2052,7 @@ int main(void)
     test_problem_output_extents();
     test_fwd_wmma_scheduler_reason();
     test_dgrad_wmma_scheduler_reason();
+    test_dgrad_wmma_new_refusals();
     test_py_str_repr();
     test_stream_lower_name_overflow();
     test_pad_w_below_minus_one_refused();

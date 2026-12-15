@@ -215,11 +215,13 @@ extern "C" {
  * 27: rocke_fwd_flex_mfma_spec_t holds xcd as an int (0 off, 1 on, 2 or 3; it
  *     was a bool) and gained zl (int) after zf, which changes its size and the
  *     offsets of every later field.
- * 28: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
+ * 28: rocke_direct_dgrad_wmma_spec_t gained pingpong, pp_group, row_ring and
+ *     tap_ring at its end, which changes its size.
+ * 29: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
  *     swizzle_wgm, chiplet_chunk, num_xcds, commit_skew, load_spread, persist,
  *     num_cus and persist_ep (plus split_c and whole_halo) at its end, which
  *     changes its size. */
-#define ROCKE_ABI_VERSION 28
+#define ROCKE_ABI_VERSION 29
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
