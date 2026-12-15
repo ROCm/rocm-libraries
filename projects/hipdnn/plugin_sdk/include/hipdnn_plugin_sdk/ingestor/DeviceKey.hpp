@@ -56,7 +56,13 @@ struct DeviceKey
                && _properties.totalGlobalMem == other._properties.totalGlobalMem
                && _properties.memoryBusWidth == other._properties.memoryBusWidth
                && _properties.memoryClockRate == other._properties.memoryClockRate
-               && _properties.sharedMemPerBlock == other._properties.sharedMemPerBlock;
+               && _properties.sharedMemPerBlock == other._properties.sharedMemPerBlock
+               && _properties.clockRate == other._properties.clockRate
+               && _properties.l2CacheSize == other._properties.l2CacheSize
+               && _properties.regsPerBlock == other._properties.regsPerBlock
+               && _properties.xcdCount == other._properties.xcdCount
+               && _properties.physicalMultiProcessorCount
+                      == other._properties.physicalMultiProcessorCount;
     }
 
     bool operator!=(const DeviceKey& other) const
@@ -79,18 +85,23 @@ private:
     static uint64_t fold(const DeviceProperties& properties)
     {
         std::vector<uint8_t> stream;
-        stream.reserve(properties.gcnArchName.size() + 3 * sizeof(size_t) + 4 * sizeof(int));
+        stream.reserve(properties.gcnArchName.size() + 3 * sizeof(size_t) + 9 * sizeof(int));
 
         appendTrivial(stream, properties.gcnArchName.size());
         stream.insert(stream.end(), properties.gcnArchName.begin(), properties.gcnArchName.end());
         appendTrivial(stream, properties.warpSize);
         appendTrivial(stream, properties.multiProcessorCount);
-        // Memory fields separate same-arch boards with equal CU counts but different HBM,
-        // which must not share a winner-cache entry.
+        // Memory and compute facts separate same-arch boards or partition modes that must
+        // not share a winner-cache entry.
         appendTrivial(stream, properties.totalGlobalMem);
         appendTrivial(stream, properties.memoryBusWidth);
         appendTrivial(stream, properties.memoryClockRate);
         appendTrivial(stream, properties.sharedMemPerBlock);
+        appendTrivial(stream, properties.clockRate);
+        appendTrivial(stream, properties.l2CacheSize);
+        appendTrivial(stream, properties.regsPerBlock);
+        appendTrivial(stream, properties.xcdCount);
+        appendTrivial(stream, properties.physicalMultiProcessorCount);
 
         return hipdnn_data_sdk::utilities::fnv1aHash(stream.data(), stream.size());
     }

@@ -66,13 +66,17 @@ that exports every symbol:
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -131,6 +135,59 @@ class KernelArtifact:
         return len(self.hsaco)
 
 
+class KernelCompiler(Protocol):
+    """A compiler :func:`use_compiler` routes :func:`compile_kernel` to: called with
+    the kernel and the keyword arguments the caller gave ``compile_kernel``, it
+    returns the :class:`KernelArtifact` ``compile_kernel`` returns."""
+
+    def __call__(self, kernel: KernelDef, /, **options: Any) -> KernelArtifact: ...
+
+
+# The compiler use_compiler routes compile_kernel to, in its scope.
+_compiler_override: contextvars.ContextVar[KernelCompiler | None] = (
+    contextvars.ContextVar("rocke_compiler_override", default=None)
+)
+
+
+@contextmanager
+def use_compiler(compiler: KernelCompiler) -> Iterator[None]:
+    """Context: each :func:`compile_kernel` call inside returns
+    ``compiler(kernel, **options)``, ``options`` being the keyword arguments the
+    caller gave, instead of lowering and compiling. A run that records launches
+    without a GPU hands it a stand-in that returns an artifact holding a
+    placeholder code object. While ``compiler`` runs, ``compile_kernel``
+    compiles for real, so a compiler that only watches (counts the kernels, say)
+    can hand the call on to it. The previous compiler is back on exit, also when
+    the body raises; scopes nest, and each thread or task sees only its own (a
+    context variable)."""
+    token = _compiler_override.set(compiler)
+    try:
+        yield
+    finally:
+        _compiler_override.reset(token)
+
+
+def _routed_by_use_compiler(
+    compile_fn: Callable[..., KernelArtifact],
+) -> Callable[..., KernelArtifact]:
+    """``compile_fn``, or inside :func:`use_compiler` the scope's compiler, called
+    with the same kernel and keyword arguments; the one place a call is handed on."""
+
+    @functools.wraps(compile_fn)
+    def compile_or_route(kernel: KernelDef, /, **options: Any) -> KernelArtifact:
+        compiler = _compiler_override.get()
+        if compiler is None:
+            return compile_fn(kernel, **options)
+        token = _compiler_override.set(None)
+        try:
+            return compiler(kernel, **options)
+        finally:
+            _compiler_override.reset(token)
+
+    return compile_or_route
+
+
+@_routed_by_use_compiler
 def compile_kernel(
     kernel: KernelDef,
     *,
@@ -187,6 +244,8 @@ def compile_kernel(
     compiler does not accept raises
     :class:`~rocke.runtime.compiler_options.CompilerOptionNotAccepted` (a
     ``ValueError``) before anything is lowered or compiled.
+
+    Inside :func:`use_compiler` the call goes to that scope's compiler instead.
     """
     _lower_arch, isa = _resolve_compile_target(arch, isa)
     options = accepted_comgr_options(kernel)

@@ -467,8 +467,13 @@ class CDNA5ReadyQueue : public ReadyQueue {
         return globalReadInflight_.full();
     }
 
+    // DsSpread paces this region's ds_loads, unless every one of them is marked NoDsSpreadData:
+    // in a loop without local-read prefetch (unroll, no-global-load or no-load loop) each ds_load
+    // feeds a WMMA of the same trip, so a held load has no later trip to hide behind. Then the
+    // credit queue alone paces.
+    bool regionNoDsSpread_ = false;
     bool dsSpreadOn() const {
-        return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread;
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread && !regionNoDsSpread_;
     }
     int dsReadQueueDepth() const {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadQueueDepth;
@@ -3213,6 +3218,16 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                    IRList::iterator blockBegin, const RegionDependencies& deps) {
     regionDag_ = &deps.dag;
     carryQueuedWar();
+    {
+        bool anyDs = false;
+        bool allMarked = true;
+        for (const auto& n : deps.dag.nodes) {
+            if (!isDSRead(*n.inst)) continue;
+            anyDs = true;
+            if (n.inst->getModifier<NoDsSpreadData>() == nullptr) allMarked = false;
+        }
+        regionNoDsSpread_ = anyDs && allMarked;
+    }
     hardwareWmmaQueueDepth_ = 1;
     for (const auto& n : deps.dag.nodes) {
         if (!isMatrixInstruction(*n.inst)) continue;
@@ -4263,7 +4278,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     auto planDsSpread = [&]() {
         dsSpread_.reset();
         dsOverflow_ = false;
-        if (!dagFeatures.dsSpread) return;
+        if (!dsSpreadOn()) return;
         const int windowCycles = std::max(1, wmmaIssueConfig.latency);
         // The ds_loads in the order they issue: the scheduler chains them by dsReadPriority (the
         // hard constraints are merged into the DAG only after this runs), not by node id.
