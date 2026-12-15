@@ -23,7 +23,9 @@ Method, per shape:
    gate; smaller scales such as 0.2 flatten softmax) and rounded again. One
    chunked NumPy FP32 causal GQA reference over those exact inputs.
 3. Before timing, every arm runs once (rocKE outputs poisoned with 0xFF first) and
-   every output element is checked against the reference (``--atol`` / ``--rtol``).
+   every output element is checked against the reference (``--tolerance``,
+   default ``attention`` using ``attention_tolerance('bf16')``, element-wise and
+   row-RMS-relative; or ``allclose`` with ``--atol`` / ``--rtol``).
 4. ``--warmup`` round-robin launches per arm, then ``--rounds`` rounds with the arm
    order shuffled per round. Each arm's block is a HIP start event, ``--repeat``
    back-to-back launches with no host synchronization between them (rocKE
@@ -138,6 +140,85 @@ def _bf16_inputs(shape, scale: float, seed: int):
     return q, k, v
 
 
+def _tolerance_provenance(mode: str, atol: float, rtol: float) -> dict:
+    if mode == "attention":
+        from tests._attention_tolerance import attention_tolerance
+
+        tol = attention_tolerance("bf16")
+        return {
+            "mode": "attention",
+            "dtype": "bf16",
+            "atol": float(tol.atol),
+            "rtol": float(tol.rtol),
+            "row_rms_rtol": float(tol.row_rms_rtol),
+        }
+    if mode == "allclose":
+        return {"mode": "allclose", "atol": float(atol), "rtol": float(rtol)}
+    raise ValueError(f"unknown tolerance mode: {mode!r}")
+
+
+def _validate_output(
+    actual_bits: np.ndarray,
+    reference: np.ndarray,
+    *,
+    mode: str,
+    atol: float,
+    rtol: float,
+    chunk: int = 256,
+) -> dict:
+    """Check every BF16 output element against the FP32 reference, chunked on host."""
+    from rocke.numeric.bf16 import bf16_to_f32
+    from rocke.numeric.compare import Tolerance, tolerance_excess
+
+    if actual_bits.shape != reference.shape:
+        raise AssertionError(
+            f"output shape {actual_bits.shape} != reference {reference.shape}"
+        )
+    if not np.isfinite(reference).all():
+        raise AssertionError("FP32 reference contains nonfinite values")
+    if mode == "attention":
+        from tests._attention_tolerance import attention_tolerance
+
+        tol = attention_tolerance("bf16")
+        row_rms_rtol = float(tol.row_rms_rtol)
+    elif mode == "allclose":
+        tol = Tolerance(atol=atol, rtol=rtol)
+        row_rms_rtol = 0.0
+    else:
+        raise ValueError(f"unknown tolerance mode: {mode!r}")
+
+    max_abs = 0.0
+    max_rel = 0.0
+    max_excess = 0.0
+    for b in range(reference.shape[0]):
+        for qs in range(0, reference.shape[1], chunk):
+            sl = slice(qs, qs + chunk)
+            actual32 = bf16_to_f32(actual_bits[b, sl])
+            expected = reference[b, sl]
+            chunk_excess = tolerance_excess(actual32, expected, tol)
+            max_excess = max(max_excess, chunk_excess)
+            if not np.isfinite(actual32).all():
+                max_abs = float("nan")
+                max_rel = float("nan")
+            elif math.isfinite(max_abs):
+                diff = np.abs(actual32 - expected)
+                max_abs = max(max_abs, float(diff.max()))
+                max_rel = max(
+                    max_rel, float((diff / np.maximum(np.abs(expected), 1e-6)).max())
+                )
+    passed = bool(math.isfinite(max_excess) and max_excess <= 1.0)
+    return {
+        "passed": passed,
+        "max_abs": max_abs,
+        "max_rel": max_rel,
+        "max_excess": max_excess,
+        "tolerance": mode,
+        "atol": float(tol.atol),
+        "rtol": float(tol.rtol),
+        "row_rms_rtol": row_rms_rtol,
+    }
+
+
 def _run_shape(args, shape, stream, out_dir, rng, extra_arms, rows):
     import kernels.gfx942.attention_dense as dense
     from dispatch.attention import attention_tuning_spec
@@ -245,20 +326,35 @@ def _run_shape(args, shape, stream, out_dir, rng, extra_arms, rows):
             bits = b7._download_bf16(outputs[name], reference.shape)
         else:
             bits = extra_download(name)
-        max_abs, max_rel = b7.validate(bits, reference, atol=args.atol, rtol=args.rtol)
+        res = _validate_output(
+            bits,
+            reference,
+            mode=args.tolerance,
+            atol=args.atol,
+            rtol=args.rtol,
+        )
         rows["validation"].append(
             dict(
                 shape=shape.label,
                 arm=name,
                 stage=stage,
                 round=rnd,
-                max_abs=f"{max_abs:.6e}",
-                max_rel=f"{max_rel:.6e}",
-                atol=args.atol,
-                rtol=args.rtol,
-                passed=True,
+                max_abs=f"{res['max_abs']:.6e}",
+                max_rel=f"{res['max_rel']:.6e}",
+                max_excess=f"{res['max_excess']:.6e}",
+                tolerance=res["tolerance"],
+                atol=res["atol"],
+                rtol=res["rtol"],
+                row_rms_rtol=res["row_rms_rtol"],
+                passed=res["passed"],
             )
         )
+        if not res["passed"]:
+            raise AssertionError(
+                f"{shape.label}/{name} ({stage} {rnd}): failed {res['tolerance']} "
+                f"correctness gate (max_excess={res['max_excess']:.3g} > 1.0, "
+                f"max_abs={res['max_abs']:.3e})"
+            )
 
     for name in arms:
         launch[name]()
@@ -531,8 +627,26 @@ def main(argv: list[str] | None = None) -> int:
         "flatten softmax and can mask K/V row permutations)",
     )
     p.add_argument("--reference-chunk", type=int, default=128)
-    p.add_argument("--atol", type=float, default=1e-2)
-    p.add_argument("--rtol", type=float, default=1e-2)
+    p.add_argument(
+        "--tolerance",
+        choices=("attention", "allclose"),
+        default="attention",
+        help="correctness gate against the chunked FP32 reference: 'attention' "
+        "(default) uses attention_tolerance('bf16') (element-wise, row-RMS-relative); "
+        "'allclose' uses fixed --atol / --rtol",
+    )
+    p.add_argument(
+        "--atol",
+        type=float,
+        default=None,
+        help="absolute tolerance for --tolerance allclose (default 1e-2)",
+    )
+    p.add_argument(
+        "--rtol",
+        type=float,
+        default=None,
+        help="relative tolerance for --tolerance allclose (default 1e-2)",
+    )
     p.add_argument("--out-dir", default="~/rocke_qkla_vs_aiter_results")
     p.add_argument(
         "--extra-arms-script",
@@ -589,6 +703,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.accept_frozen_provenance or args.verify_against_git:
         p.error("--accept-frozen-provenance and --verify-against-git require --combine")
+    if args.tolerance == "attention" and (
+        args.atol is not None or args.rtol is not None
+    ):
+        p.error("--atol/--rtol apply only with --tolerance allclose")
+    args.atol = 1e-2 if args.atol is None else args.atol
+    args.rtol = 1e-2 if args.rtol is None else args.rtol
     if args.rounds < 3 or args.repeat <= 0 or args.warmup < 0:
         p.error("require rounds >= 3, repeat > 0 and warmup >= 0")
 
@@ -670,7 +790,7 @@ def main(argv: list[str] | None = None) -> int:
             "seed": args.seed,
             "inputs": f"N(0,1) -> bf16, x{args.input_scale} -> bf16",
             "timing": "HIP events around repeat back-to-back launches, no host sync",
-            "tolerance": {"atol": args.atol, "rtol": args.rtol},
+            "tolerance": _tolerance_provenance(args.tolerance, args.atol, args.rtol),
         },
     }
     (out_dir / "provenance.json").write_text(json.dumps(provenance, indent=1))
