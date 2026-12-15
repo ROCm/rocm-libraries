@@ -317,11 +317,12 @@ jobs:
             python -m unittest discover \
               -s shared/hostnumerics/python/tests -p 'test_*.py' -v
 
-  # Keep CPU-only analysis on the same sparse checkout and Ubuntu runner as the
-  # standalone tests; the shared clang-tidy workflow currently installs ROCm.
+  # Keep CPU-only analysis on the same sparse checkout as the standalone tests;
+  # the shared clang-tidy workflow currently installs ROCm. Analysis is the
+  # slowest standalone job, so it uses the 80-CPU Ubuntu 24.04 scale runner.
   clang-tidy:
     name: Clang-tidy
-    runs-on: ubuntu-24.04
+    runs-on: az-linux-scale-rocm-default-prod
     env:
       CXX: clang++-18
     steps:
