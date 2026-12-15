@@ -1,0 +1,733 @@
+{
+  "shape": [
+    1152,
+    2048,
+    5120
+  ],
+  "gpu": 3,
+  "screen_gpu": 3,
+  "slots": 63,
+  "mode": "standard",
+  "orders": 3,
+  "max_power_w": 1221.0,
+  "duplicate_noise_us": 0.0625284891279918,
+  "variants": {
+    "prod": {
+      "median_us": 27.006035759335475,
+      "per_order_us": [
+        27.006035759335475,
+        26.966449949476456,
+        27.03792481195359
+      ],
+      "paired_delta_tuned_us": 0.5127649458627879,
+      "paired_delta_tuned_pct": 1.9383497829990124,
+      "paired_delta_spread_us": 0.13932803320505727,
+      "spec": "prod=plain:prod:0:0",
+      "sha256": null,
+      "config": null
+    },
+    "current_tuned": {
+      "median_us": 26.465982860989044,
+      "per_order_us": [
+        26.573421841575986,
+        26.453685003613668,
+        26.465982860989044
+      ],
+      "paired_delta_tuned_us": 0.0,
+      "paired_delta_tuned_pct": 0.0,
+      "paired_delta_spread_us": 0.0,
+      "spec": "current_tuned=plain:/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s:198:8196:block=256,info0=0,sk=1152/2048/5120/128/96/128/1/198",
+      "sha256": "d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          6,
+          4,
+          1
+        ],
+        "DepthU": 128,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": true,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 0,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 0,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": -1,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c0": {
+      "median_us": 26.4834721883138,
+      "per_order_us": [
+        26.569134848458425,
+        26.4834721883138,
+        26.451249349684943
+      ],
+      "paired_delta_tuned_us": -0.0042869931175602005,
+      "paired_delta_tuned_pct": -0.016132634867719212,
+      "paired_delta_spread_us": 0.04452069600423414,
+      "spec": "c0=plain:/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s:198:8196:block=256,info0=0,sk=1152/2048/5120/128/96/128/1/198",
+      "sha256": "d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          6,
+          4,
+          1
+        ],
+        "DepthU": 128,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": true,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 0,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 0,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": -1,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c1": {
+      "median_us": 26.69614004710364,
+      "per_order_us": [
+        26.74701478746202,
+        26.69614004710364,
+        26.665559647575257
+      ],
+      "paired_delta_tuned_us": 0.19957678658621347,
+      "paired_delta_tuned_pct": 0.7540879461551772,
+      "paired_delta_spread_us": 0.06886209760393669,
+      "spec": "c1=plain:/sweep/kernels/a788432caae70d144d09fd6e14cdbefcaea91e91ee2752753a70269b515c5057.s:192:8196:block=256,info0=0,sk=1152/2048/5120/96/128/128/1/192",
+      "sha256": "a788432caae70d144d09fd6e14cdbefcaea91e91ee2752753a70269b515c5057",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8",
+          "BiasDataTypeList": [
+            "S",
+            "B"
+          ],
+          "Activation": true
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          6,
+          2,
+          1,
+          4
+        ],
+        "DepthU": 128,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": true,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 0,
+        "NonTemporalA": 0,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 0,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": -1,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c2": {
+      "median_us": 26.707887649536133,
+      "per_order_us": [
+        26.73186498974997,
+        26.681318737211683,
+        26.707887649536133
+      ],
+      "paired_delta_tuned_us": 0.2276337335980152,
+      "paired_delta_tuned_pct": 0.8604991462131633,
+      "paired_delta_spread_us": 0.08346164037310544,
+      "spec": "c2=plain:/sweep/kernels/3bfe5d7515b49e0afde94cc54450fda4293cc2b99e7cae35a9c39968f81b1eba.s:192:8196:block=256,info0=0,sk=1152/2048/5120/96/128/128/1/192",
+      "sha256": "3bfe5d7515b49e0afde94cc54450fda4293cc2b99e7cae35a9c39968f81b1eba",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          6,
+          2,
+          1,
+          4
+        ],
+        "DepthU": 128,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": true,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 0,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 0,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": -1,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c3": {
+      "median_us": 27.030421817113485,
+      "per_order_us": [
+        27.030421817113485,
+        27.00338817778088,
+        27.031459505595855
+      ],
+      "paired_delta_tuned_us": 0.5497031741672131,
+      "paired_delta_tuned_pct": 2.0779833663707787,
+      "paired_delta_spread_us": 0.10847666906931153,
+      "spec": "c3=plain:/sweep/kernels/41dd7df5a7306d1f9273ba77109d6ab8fc0e57f09be6810524fd98fafdd4c44e.s:192:8196:block=256,info0=0,sk=1152/2048/5120/96/128/128/1/192",
+      "sha256": "41dd7df5a7306d1f9273ba77109d6ab8fc0e57f09be6810524fd98fafdd4c44e",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8",
+          "BiasDataTypeList": [
+            "S",
+            "B"
+          ],
+          "Activation": true
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          6,
+          2,
+          1,
+          4
+        ],
+        "DepthU": 128,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": true,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 0,
+        "NonTemporalA": 0,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 0,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": true,
+        "WorkGroupMappingXCC": -1,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "flydsl": {
+      "median_us": 22.235258798750618,
+      "per_order_us": [
+        22.11952701447502,
+        22.235258798750618,
+        22.236497818477574
+      ],
+      "paired_delta_tuned_us": -4.22948504251147,
+      "paired_delta_tuned_pct": -15.980834963608123,
+      "paired_delta_spread_us": 0.2354686222379172
+    }
+  },
+  "validation": {
+    "prod": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-prod-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-prod-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-prod-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-prod-negative.json",
+        "rc": 0
+      }
+    },
+    "current_tuned": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-current_tuned-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-current_tuned-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-current_tuned-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-current_tuned-negative.json",
+        "rc": 0
+      }
+    },
+    "c0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0-negative.json",
+        "rc": 0
+      }
+    },
+    "c0p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c0p0-negative.json",
+        "rc": 0
+      }
+    },
+    "c1": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1-negative.json",
+        "rc": 0
+      }
+    },
+    "c1p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c1p0-negative.json",
+        "rc": 0
+      }
+    },
+    "c2": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2-negative.json",
+        "rc": 0
+      }
+    },
+    "c2p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c2p0-negative.json",
+        "rc": 0
+      }
+    },
+    "c3": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3-negative.json",
+        "rc": 0
+      }
+    },
+    "c3p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/basereq2048gpu3-c3p0-negative.json",
+        "rc": 0
+      }
+    }
+  }
+}

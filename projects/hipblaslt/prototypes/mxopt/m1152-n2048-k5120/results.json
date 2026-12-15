@@ -175,7 +175,7 @@
       "N": 2048,
       "K": 5120,
       "flydsl_us": 22.147704087770904,
-      "default_us": 26.981526154738205,
+      "default_us": 26.843290480356366,
       "default_kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1152-n2048-k5120/kernels/default/2048_5120_1152.disasm",
       "noise_us": 0.17710328102111106,
       "identical_copy_gap_us": 0.011702225758480012,
@@ -233,7 +233,7 @@
             "SourceSwap": false,
             "TileProcessingStrategy": "StreamK",
             "WorkAssignment": "StaticGrid",
-            "UniformSummationOrder": false,
+            "UniformSummationOrder": true,
             "GlobalSplitU": 0,
             "DirectToLdsA": true,
             "DirectToLdsB": true,
@@ -312,7 +312,7 @@
             "SourceSwap": false,
             "TileProcessingStrategy": "StreamK",
             "WorkAssignment": "StaticGrid",
-            "UniformSummationOrder": false,
+            "UniformSummationOrder": true,
             "GlobalSplitU": 0,
             "DirectToLdsA": true,
             "DirectToLdsB": true,
@@ -344,58 +344,65 @@
             "PostLoopStoreInNll": 1
           },
           "mxopts": [],
-          "description": "Best stock develop configuration from the tile search: MT128x96, MIWaveTile2x6, MIWaveGroup4x1, DU128, PGR2, LSU1, StreamK/grid198; ActivationFuncCall off, no MxOpts.",
+          "description": "Tuned stock configuration: MT128x96, MIWaveTile2x6, MIWaveGroup4x1, DU128, PGR2, StreamK/grid198; fastest validated stock re-search configuration, with uniform summation enabled and native kernel info1=8196.",
           "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1152-n2048-k5120/kernels/tilesearch-tuned-plsin1.s",
           "kernel_sha256": "d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871",
           "kernel_plsin0": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1152-n2048-k5120/kernels/tilesearch-tuned-plsin0.s",
           "kernel_plsin0_sha256": "4ced5cbd01e2539c404cf3afd054506ad827b98779ac7cf800affceb57f20b23",
-          "timing_source": "tilesearch m13-29 paired run",
-          "timing_evidence": "drivers/tilesearch-tunedrows-20261215/paired-summary.json",
-          "physical_gpu": 6,
-          "measurement_set": "tilesearch-1152_2048_5120",
-          "launch_spec": "c2968f9b8d9ac7995g198=plain:/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s:198:0:block=256,info0=0,sk=1152/2048/5120/128/96/128/0/198",
+          "timing_source": "basereq m13-29 paired run",
+          "timing_evidence": "drivers/basereq/paired-summary.json",
+          "physical_gpu": 2,
+          "measurement_set": "basereq2048native m13-29 paired run",
+          "launch_spec": "colduniform8196=plain:/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s:198:8196:block=256,info0=0,sk=1152/2048/5120/128/96/128/1/198",
           "post_loop_store_in_nll_mode": 1,
-          "validation_status": "tile-search full strict FP32 every slot; 20-repeat determinism; 300 stress; wrong-scale negative; head/tail guards; static findings retained",
+          "validation_status": "Both PLSIN modes: strict FP32 every slot, 20-repeat determinism, 300 stress, negative, head/tail guards; static scan retained.",
           "required_by": null,
           "required_by_evidence": null,
-          "median_us": 27.651760669854973,
+          "median_us": 26.43171643453931,
           "per_order_us": [
-            27.651760669854973,
-            27.66221624154311,
-            27.65106421250563
+            26.46741791376992,
+            26.43171643453931,
+            26.428910664149694
           ],
-          "delta_prev_us": 0.5101116803976176,
-          "delta_prev_pct": 1.8787187536379206,
-          "delta_prev_kind": "paired difference versus tilesearch default",
+          "delta_prev_us": -0.4143798162066723,
+          "delta_prev_pct": -1.5436997804345598,
+          "delta_prev_kind": "paired versus fresh default",
           "paired_previous_label": "prod",
           "paired_prev_by_order": [
-            0.49696335425743854,
-            0.5101116803976176,
-            0.5507657161125721
+            -0.3067099858844031,
+            -0.4697337983146568,
+            -0.4143798162066723
           ],
-          "delta_prev_spread_us": 0.05380236185513354,
-          "delta_flydsl_us": 5.4673479153559725,
+          "delta_prev_spread_us": 0.16302381243025366,
+          "delta_flydsl_us": 4.410746362474232,
           "paired_flydsl_by_order": [
-            5.476681085733269,
-            5.45186262864333,
-            5.4673479153559725
+            4.418035915919713,
+            4.393960559178915,
+            4.410746362474232
           ],
-          "delta_flydsl_spread_us": 0.024818457089939017,
-          "paired_default_us": 27.152104561145492,
+          "delta_flydsl_spread_us": 0.024075356740798526,
+          "paired_default_us": 26.843290480356366,
           "paired_default_per_order_us": [
-            27.154797315597534,
-            27.152104561145492,
-            27.10029849639306
+            26.774127899654324,
+            26.901450232853968,
+            26.843290480356366
           ],
-          "paired_flydsl_us": 22.183716297149658,
+          "paired_flydsl_us": 22.037755875360396,
           "paired_flydsl_per_order_us": [
-            22.175079584121704,
-            22.21035361289978,
-            22.183716297149658
+            22.049381997850208,
+            22.037755875360396,
+            22.018164301675462
           ],
-          "noise_us": 0.03599753746619072,
+          "noise_us": 0.16302381243025366,
           "plsin0_us": null,
-          "plsin0_timing_status": "validation only; not timed in paired run"
+          "plsin0_timing_status": "validated, not timed",
+          "generated_validation_launch_spec": "colduniform8196=plain:/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s:198:8196:block=256,info0=0,sk=1152/2048/5120/128/96/128/1/198",
+          "timing_backend": "generated stock kernel",
+          "launch_configuration": {
+            "grid": 198,
+            "kernel_info1": 8196,
+            "uniform_summation_order": true
+          }
         },
         {
           "opt": null,
@@ -436,13 +443,15 @@
             "delta_prev_pct": -2.0775174766281546,
             "paired_prev_spread_us": 0.17710328102111106
           },
-          "delta_prev_us": -1.1965416944943925,
-          "delta_prev_pct": -4.32718085759661,
+          "delta_prev_us": 0.023502540821269235,
+          "delta_prev_pct": 0.0889179515809181,
           "delta_prev_kind": "cross-run median difference",
           "delta_prev_timing_sources": {
             "base": "mxopt-v16 chain paired run",
             "tuned": "tilesearch m13-29 paired run"
-          }
+          },
+          "paired_prev_by_order": null,
+          "paired_previous_label": "tuned"
         },
         {
           "opt": "AIHPBLAS-5998-preshuffle",
@@ -1581,11 +1590,34 @@
       ],
       "final_paired_hand_gap_us": 0.3847713653857916,
       "timing_sources": {
-        "default": "mxopt-v16 chain paired run",
-        "chain_base_and_later": "mxopt-v16 chain paired run",
-        "tuned": "tilesearch m13-29 paired run"
+        "default": "basereq m13-29 paired run",
+        "tuned": "basereq m13-29 paired run",
+        "chain_base_onward": "original accepted mxopt-v16 paired run"
       },
-      "tuned_timing_noise_us": 0.03599753746619072
+      "tuned_timing_noise_us": 0.16302381243025366,
+      "default_per_order_us": [
+        26.774127899654324,
+        26.901450232853968,
+        26.843290480356366
+      ],
+      "default_vs_flydsl_us": 4.825126178680904,
+      "default_timing_source": "basereq m13-29 paired run",
+      "default_timing_evidence": "drivers/basereq/paired-summary.json",
+      "default_paired_flydsl_us": 22.037755875360396,
+      "default_paired_flydsl_per_order_us": [
+        22.049381997850208,
+        22.037755875360396,
+        22.018164301675462
+      ],
+      "historical_default_comparator": {
+        "default_us": 26.981526154738205,
+        "default_kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1152-n2048-k5120/kernels/default/2048_5120_1152.disasm"
+      },
+      "tuned_default_raw_results": [
+        "drivers/basereq/raw/basereq2048native-std-r1.json.gz",
+        "drivers/basereq/raw/basereq2048native-std-r2.json.gz",
+        "drivers/basereq/raw/basereq2048native-std-r3.json.gz"
+      ]
     }
   ],
   "hacks": [

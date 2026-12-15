@@ -1,0 +1,11 @@
+{
+  "gpu": 3,
+  "corrected_stock_median_us": 26.465982860989044,
+  "native_default_median_us": 27.006035759335475,
+  "paired_delta_default_us": -0.5127649458627879,
+  "paired_spread_us": 0.13932803320505727,
+  "duplicate_noise_us": 0.0625284891279918,
+  "orders": 3,
+  "max_power_w": 1221.0,
+  "best_tested_configuration_confirmed": true
+}

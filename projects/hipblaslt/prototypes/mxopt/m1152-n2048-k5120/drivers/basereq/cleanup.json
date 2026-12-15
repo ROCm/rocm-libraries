@@ -1,0 +1,43 @@
+{
+  "released_at": "2026-12-15T23:16:28.428383+00:00",
+  "gpus": [
+    {
+      "gpu": 2,
+      "container": "rkayaith-aiter-custom-hipblaslt-image-basereq-gpu2",
+      "running": false,
+      "bdf": "0000:65:00.0",
+      "busy_percent": 0,
+      "vram_bytes": 297754624,
+      "processes": [
+        {
+          "gpu": 2,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "gpu": 3,
+      "container": "rkayaith-aiter-custom-hipblaslt-image-basereq-gpu3",
+      "running": false,
+      "bdf": "0000:75:00.0",
+      "busy_percent": 0,
+      "vram_bytes": 297754624,
+      "processes": [
+        {
+          "gpu": 3,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "root_free_gib": 136.24370574951172,
+  "remaining_gpu_needs": []
+}

@@ -1,0 +1,623 @@
+{
+  "name": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT96x128x128_MI16x16x1_SN_LDSB0_AFC1_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GSUC0_GSUWGMRR0_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT6_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR0_PKA1_RAP0_SGROB0_SIA3_SS0_SU0_SUM0_SUS128_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_16_1_WGM0_WGMXCCn1_WGMXCCGn1_WQS0",
+  "kernelName": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT96x128x128_MI16x16x1_SN_LDSB0_AFC1_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT6_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR0_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_16_1_WGMXCCn1_WQS0",
+  "problemType": {
+    "operationIdentifier": "Contraction_l_Alik_Bljk_Cijk_Dijk",
+    "transA": true,
+    "transB": false,
+    "computeInputTypeA": "Float8",
+    "computeInputTypeB": "Float8",
+    "aType": "Float8",
+    "bType": "Float8",
+    "cType": "BFloat16",
+    "dType": "BFloat16",
+    "eType": "BFloat16",
+    "computeType": "Float",
+    "useBeta": true,
+    "useBias": 1,
+    "biasSrcWhiteList": [
+      3
+    ],
+    "useE": false,
+    "useGateResidual": false,
+    "gateResidualDataTypeWhiteList": [],
+    "useScaleAB": "Scalar",
+    "useScaleCD": false,
+    "useScaleAlphaVec": 1,
+    "biasDataTypeWhiteList": [
+      "Float",
+      "BFloat16"
+    ],
+    "highPrecisionAccumulate": true,
+    "useInitialStridesAB": false,
+    "useInitialStridesCD": false,
+    "stridedBatched": true,
+    "groupedGemm": false,
+    "useGradient": false,
+    "activationType": "Hipblaslt_all",
+    "activationArgLength": 2,
+    "activationComputeDataType": "Float",
+    "activationNoGuard": false,
+    "sparse": 0,
+    "f32XdlMathOp": "Float",
+    "supportDeviceUserArguments": true,
+    "outputAmaxD": false,
+    "outputPeerD": false,
+    "swizzleTensorA": false,
+    "swizzleTensorB": false,
+    "metadataLayout": 0,
+    "mxBlockA": 32,
+    "mxBlockB": 32,
+    "mxBlockFreeA": 1,
+    "mxBlockFreeB": 1,
+    "mxTypeA": "E8",
+    "mxTypeB": "E8",
+    "mxScaleFormat": 1,
+    "fusedA2A": "Disabled",
+    "stochasticRounding": false
+  },
+  "hardwarePredicate": {
+    "type": "AMDGPU",
+    "value": {
+      "type": "And",
+      "value": [
+        {
+          "type": "Processor",
+          "value": "gfx950"
+        },
+        {
+          "type": "PciChipId",
+          "value": 30112
+        }
+      ]
+    }
+  },
+  "problemPredicate": {
+    "type": "And",
+    "value": [
+      {
+        "type": "BoundSizeMultiple",
+        "index": -1,
+        "value": 32
+      },
+      {
+        "type": "OperationIdentifierEqual",
+        "value": "Contraction_l_Alik_Bljk_Cijk_Dijk"
+      },
+      {
+        "type": "BiasDataTypeWhiteList",
+        "value": [
+          "Float",
+          "BFloat16"
+        ]
+      },
+      {
+        "type": "GateResidualDataTypeWhiteList",
+        "value": []
+      },
+      {
+        "type": "BiasSrcWhiteList",
+        "value": [
+          3
+        ]
+      },
+      {
+        "type": "AmaxDCheck",
+        "value": false
+      },
+      {
+        "type": "PeerDCheck",
+        "value": false
+      },
+      {
+        "type": "ActivationEnumWhiteList",
+        "value": [
+          "None",
+          "Gelu",
+          "Relu",
+          "Sigmoid",
+          "Silu",
+          "Clamp"
+        ]
+      },
+      {
+        "type": "TypesEqual",
+        "value": [
+          "Float8",
+          "Float8",
+          "BFloat16",
+          "BFloat16",
+          "Float8",
+          "Float8"
+        ]
+      },
+      {
+        "type": "HighPrecisionAccumulate",
+        "value": true
+      },
+      {
+        "type": "Activation",
+        "value": "Hipblaslt_all"
+      },
+      {
+        "type": "ActivationComputeType",
+        "value": "Float"
+      },
+      {
+        "type": "ActivationNoGuard",
+        "value": false
+      },
+      {
+        "type": "UseGradient",
+        "value": false
+      },
+      {
+        "type": "UseBias",
+        "value": 1
+      },
+      {
+        "type": "UseE",
+        "value": false
+      },
+      {
+        "type": "UseGateResidual",
+        "value": false
+      },
+      {
+        "type": "DataTypeE",
+        "value": "BFloat16"
+      },
+      {
+        "type": "StridedBatched",
+        "value": true
+      },
+      {
+        "type": "GroupedGemm",
+        "value": false
+      },
+      {
+        "type": "UseScaleAB",
+        "value": "Scalar"
+      },
+      {
+        "type": "UseScaleCD",
+        "value": false
+      },
+      {
+        "type": "UseScaleAlphaVec",
+        "value": 1
+      },
+      {
+        "type": "Sparse",
+        "value": 0
+      },
+      {
+        "type": "F32XdlMathOp",
+        "value": "Float"
+      },
+      {
+        "type": "SupportDeviceUserArguments",
+        "value": true
+      },
+      {
+        "type": "SwizzleTensorA",
+        "value": false
+      },
+      {
+        "type": "SwizzleTensorB",
+        "value": false
+      },
+      {
+        "type": "FusedA2A",
+        "value": "Disabled"
+      },
+      {
+        "type": "MXBlockA",
+        "value": 32
+      },
+      {
+        "type": "DataTypeMXSA",
+        "value": "E8"
+      },
+      {
+        "type": "MXBlockFreeA",
+        "value": 1
+      },
+      {
+        "type": "MXBlockB",
+        "value": 32
+      },
+      {
+        "type": "DataTypeMXSB",
+        "value": "E8"
+      },
+      {
+        "type": "MXBlockFreeB",
+        "value": 1
+      },
+      {
+        "type": "LeadingFree0SizesGreaterOrEqual",
+        "value": 1
+      },
+      {
+        "type": "LeadingFree1SizesGreaterOrEqual",
+        "value": 1
+      },
+      {
+        "type": "KernelLanguageCompatible",
+        "value": "Assembly"
+      },
+      {
+        "type": "BufferLoadOffsetLimitCheck",
+        "value": {
+          "ShiftPtrElemB": 0,
+          "ShiftPtrElemA": 0,
+          "DUorMT1": 128,
+          "DUorMT0": 96
+        }
+      },
+      {
+        "type": "BufferLoadOffsetLimitCheck_Beta",
+        "value": 128
+      },
+      {
+        "type": "BufferStoreOffsetLimitCheck",
+        "value": 128
+      },
+      {
+        "type": "WorkgroupMappingXCCCheck",
+        "value": [
+          -1,
+          -1
+        ]
+      },
+      {
+        "type": "MXScaleFormatEquals",
+        "value": 1
+      }
+    ]
+  },
+  "taskPredicate": {
+    "type": "WorkspaceCheck"
+  },
+  "sizeMapping": {
+    "a2aSubRounds": 1,
+    "activationFused": true,
+    "adaptiveGemm": 0,
+    "adaptiveGemmGSUA": 0,
+    "adaptiveGemmNTAB": 0,
+    "BufferLoad": true,
+    "BufferStore": true,
+    "clusterDim": [
+      1,
+      1
+    ],
+    "CUOccupancy": 2,
+    "customMainLoopScheduling": 0,
+    "depthU": 128,
+    "DirectToLdsA": true,
+    "DirectToLdsB": true,
+    "DirectToVgprA": false,
+    "DirectToVgprB": false,
+    "enableLDSTrA": false,
+    "enableLDSTrB": false,
+    "ExpertSchedulingMode": 0,
+    "globalAccumulation": 4,
+    "globalSplitU": 0,
+    "globalSplitUCoalesced": false,
+    "globalSplitUPGR": 16,
+    "globalSplitUWorkGroupMappingRoundRobin": false,
+    "grvwA": 16,
+    "grvwB": 16,
+    "gwvwC": 4,
+    "gwvwD": 4,
+    "HalfPLR": 0,
+    "hasTemporalHint": false,
+    "LocalSplitU": 1,
+    "macroTile": [
+      96,
+      128,
+      1
+    ],
+    "magicDivAlg": 2,
+    "MathClocksUnrolledLoop": 0,
+    "matrixInstruction": [
+      16,
+      16,
+      128,
+      1
+    ],
+    "Multicast": 0,
+    "nonTemporalA": 0,
+    "nonTemporalB": 0,
+    "NonTemporalD": 0,
+    "NumLoadsCoalescedA": 1,
+    "NumLoadsCoalescedB": 1,
+    "OneLDSBuffer": false,
+    "packBatchDims": 0,
+    "prefetchAcrossPersistent": 0,
+    "PrefetchGL2": 0,
+    "PrefetchGlobalRead": 2,
+    "PrefetchLocalRead": 0,
+    "sourceKernel": false,
+    "SourceSwap": false,
+    "staggerStrideShift": 0,
+    "staggerU": 0,
+    "staggerUMapping": 0,
+    "streamKAtomic": 0,
+    "synchronizerSizePerWG": 2304,
+    "TDMInst": 0,
+    "TDMFuse": 0,
+    "temporalHintA": 0,
+    "temporalHintB": 0,
+    "temporalHintD": 0,
+    "threadTile": [
+      1,
+      1
+    ],
+    "tileProcessingStrategy": "StreamK",
+    "UnrollLoopSwapGlobalReadOrder": 0,
+    "UnrollMajorLDSA": 1,
+    "UnrollMajorLDSB": 1,
+    "useSubtileImpl": true,
+    "VectorWidthA": 1,
+    "VectorWidthB": 1,
+    "WavefrontSize": 64,
+    "WaveGroup": [
+      1,
+      4
+    ],
+    "waveNum": 4,
+    "WaveSeparateGlobalReadA": 0,
+    "WaveSeparateGlobalReadB": 0,
+    "workAssignment": "StaticGrid",
+    "workGroup": [
+      16,
+      16,
+      1
+    ],
+    "workGroupMapping": 0,
+    "workGroupMappingXCC": -1,
+    "workGroupMappingXCCGroup": -1,
+    "workspaceSizePerElemBias": 0,
+    "workspaceSizePerElemC": 4
+  },
+  "customKernel": {
+    "name": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT96x128x128_MI16x16x1_SN_LDSB0_AFC1_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT6_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR0_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_16_1_WGMXCCn1_WQS0",
+    "args": [
+      {
+        "type": "uint32",
+        "semantic": "GemmInfo"
+      },
+      {
+        "type": "uint32",
+        "semantic": "InternalArgs"
+      },
+      {
+        "type": "uint32",
+        "semantic": "InternalArgs1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "NumWorkGroups"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SizeFree0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SizeFree1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SizeFree2"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SizeSum"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressD"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressC"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressA"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressMXScaleA"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressB"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressMXScaleB"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressWorkspace"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressFlags"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideD0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideD1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideC0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideC1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideA0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideA1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideScaleA0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideScaleA1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideB0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideB1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideScaleB0"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideScaleB1"
+      },
+      {
+        "type": "uint32",
+        "semantic": "Alpha"
+      },
+      {
+        "type": "uint32",
+        "semantic": "Beta"
+      },
+      {
+        "type": "uint32",
+        "semantic": "ItersPerTile"
+      },
+      {
+        "type": "uint32",
+        "semantic": "MagicNumberItersPerTile"
+      },
+      {
+        "type": "uint32",
+        "semantic": "MagicShiftItersPerTile"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SKItersPerWG"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SKGrid"
+      },
+      {
+        "type": "uint32",
+        "semantic": "SKTilesAndSplit"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressScaleA"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressScaleB"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressScaleAlphaVec"
+      },
+      {
+        "type": "address",
+        "semantic": "AddressBias"
+      },
+      {
+        "type": "uint32",
+        "semantic": "BiasType"
+      },
+      {
+        "type": "uint32",
+        "semantic": "StrideBias"
+      },
+      {
+        "type": "float32",
+        "semantic": "ActivationArg"
+      },
+      {
+        "type": "float32",
+        "semantic": "ActivationArg",
+        "index": 1
+      },
+      {
+        "type": "uint32",
+        "semantic": "ActivationTypeArg"
+      },
+      {
+        "type": "uint64",
+        "semantic": "BatchOffsetD"
+      },
+      {
+        "type": "uint64",
+        "semantic": "BatchOffsetC"
+      },
+      {
+        "type": "uint64",
+        "semantic": "BatchOffsetA"
+      },
+      {
+        "type": "uint64",
+        "semantic": "BatchOffsetB"
+      }
+    ],
+    "macrotile": [
+      96,
+      128,
+      128
+    ],
+    "threads": [
+      256,
+      1,
+      1
+    ],
+    "grid": [
+      "PersistentWithBatch",
+      "One",
+      "One"
+    ],
+    "workspaceType": "None",
+    "workspaceSizePerElemC": 0,
+    "workspaceSizePerElemBias": 0,
+    "generated": true,
+    "uniformSummationOrder": false
+  },
+  "internalArgsSupport": {
+    "version": 3,
+    "persistentLoopArgsVersion": 0,
+    "gsu": false,
+    "wgm": true,
+    "staggerU": true,
+    "perTileExtraIters": true,
+    "useUniversalArgs": true,
+    "useSFC": false
+  },
+  "debugKernel": false,
+  "libraryLogicIndex": 90,
+  "index": 45113,
+  "solutionUid": 447680072160494889,
+  "ideals": {},
+  "linearModel": {}
+}
