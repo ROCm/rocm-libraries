@@ -797,7 +797,7 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
 
         SCOPED_TRACE(testing::Message() << "with k = " << k);
 
-        using offset_type = unsigned int;
+        using offset_type = size_in_type;
         std::vector<offset_type> offsets;
         unsigned int             segments_count = 0;
         size_t                   offset         = 0;
