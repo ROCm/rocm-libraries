@@ -43,6 +43,8 @@
 #else
 #define HIPBLASLT_VERSION_TWEAK     "@hipblaslt_VERSION_TWEAK@"
 #endif
+#define HIPBLASLT_BUILD_VERSION     "@hipblaslt_BUILD_VERSION@"
+#define HIPBLASLT_BUILD_VERSION_MAX_LENGTH @HIPBLASLT_BUILD_VERSION_MAX_LENGTH@
 /* clang-format on */
 
 #endif /* _HIPBLASLT_VERSION_H_ */
