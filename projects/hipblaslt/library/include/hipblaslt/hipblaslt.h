@@ -532,7 +532,20 @@ typedef enum {
    * ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT``. Set on A, with B in this order or in
    * ``HIPBLASLT_ORDER_COL``.
    */
-  HIPBLASLT_ORDER_COL256_R128_EXT = 104
+  HIPBLASLT_ORDER_COL256_R128_EXT = 104,
+  /**
+   * 6-bit data (``HIP_R_6F_E2M3``, ``HIP_R_6F_E3M2``) ordered in panels of 16 columns, each panel's
+   * 128-row tiles in turn. Column ``c`` stores its rows as a 6-bit bitstream, least significant bit
+   * first. A tile holds two planes: the first 16 bytes of each 32-row group of each column, then the
+   * last 8. With ``rows`` the number of rows, ``ct = c/16``, ``rt = row/128``,
+   * ``kg = (row%128)/32`` and ``o = 16*kg + c%16``, the tile starts at byte
+   * ``(ct*(rows/128) + rt)*1536``; byte ``j`` of the group's 24 is at ``16*o + j`` for ``j < 16``
+   * and at ``1024 + 8*o + (j - 16)`` otherwise. The number of columns (rows) has to be a multiple of
+   * 16 (128), and the leading dimension has to equal the number of rows. Requires
+   * ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``. Set on A, with B in
+   * ``HIPBLASLT_ORDER_COL``.
+   */
+  HIPBLASLT_ORDER_COL16_R128_EXT = 105
 } hipblasLtOrder_t;
 
 /** Matrix transform descriptor attributes to define details of the operation.
