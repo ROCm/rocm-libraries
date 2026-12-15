@@ -35,6 +35,7 @@
 #include "unit_test_internal_level2_bsrsv_test_matrix.hpp"
 
 #include "rocsparse_bsrsv.hpp"
+#include "rocsparse_bsrsv_info.hpp"
 #include "rocsparse_mat_info.hpp"
 
 #include "rocsparse.h"
@@ -45,7 +46,6 @@
 #include <limits>
 #include <memory>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace
@@ -491,11 +491,11 @@ namespace
             ASSERT_EQ(donor_clear(donor), rocsparse_status_success);
         }
 
-        // The zero pivot of a bsrsv container with 32-bit column indices.
-        static int32_t pivot_of(rocsparse_bsrsv_info container)
+        // The zero pivot of a bsrsv container with rocsparse_int column indices.
+        static rocsparse_int pivot_of(rocsparse_bsrsv_info container)
         {
-            int32_t value = -2;
-            EXPECT_EQ(container->get_indextype(), rocsparse_indextype_i32);
+            rocsparse_int value = -2;
+            EXPECT_EQ(container->get_indextype(), rocsparse::get_indextype<rocsparse_int>());
             EXPECT_NE(container->get_position(), nullptr);
             if(container->get_position() != nullptr)
             {
@@ -510,14 +510,14 @@ namespace
         // Lower solve through the analysis and pivot that container holds.
         rocsparse_status solve_container(rocsparse_bsrsv_info container)
         {
-            return solve_core<int32_t, int32_t>(
+            return solve_core<rocsparse_int, rocsparse_int>(
                 container->get(rocsparse_operation_none, rocsparse_fill_mode_lower),
                 container->get_indextype(),
-                static_cast<int32_t*>(container->get_position()));
+                static_cast<rocsparse_int*>(container->get_position()));
         }
 
         // Reuse borrows the bsric0 analysis into the bsrsv container of
-        // info.d, then a force writes into a separate destination, which
+        // info.d, then a force writes into a standalone destination, which
         // builds an analysis of its own and leaves the alias alone. Either side
         // can then go first. Clearing the donor hands the borrowed analysis to
         // the bsrsv container of info.d and leaves the destination's
@@ -534,13 +534,12 @@ namespace
             ASSERT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
                       borrowed);
 
-            level2::mat_info dest_info;
-            ASSERT_NE(dest_info.d, nullptr);
-            rocsparse_bsrsv_info dest = dest_info.d->get_bsrsv_info();
-            ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                                  rocsparse_analysis_policy_force,
-                                                  rocsparse_operation_none,
-                                                  dest)),
+            auto                 dest_owner = std::make_unique<_rocsparse_bsrsv_info>();
+            rocsparse_bsrsv_info dest       = dest_owner.get();
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_force,
+                                                              rocsparse_operation_none,
+                                                              dest)),
                       rocsparse_status_success);
 
             rocsparse::trm_info_t* const own
@@ -561,15 +560,13 @@ namespace
                 ASSERT_EQ(solve_container(dest), rocsparse_status_success);
                 expect_lower_solution();
 
-                ASSERT_EQ(rocsparse_destroy_mat_info(std::exchange(dest_info.d, nullptr)),
-                          rocsparse_status_success);
+                dest_owner.reset();
                 ASSERT_EQ((solve_stored<rocsparse_int, rocsparse_int>()), rocsparse_status_success);
                 expect_lower_solution();
             }
             else
             {
-                ASSERT_EQ(rocsparse_destroy_mat_info(std::exchange(dest_info.d, nullptr)),
-                          rocsparse_status_success);
+                dest_owner.reset();
                 EXPECT_EQ(donor_slot(donor_t::bsric0), borrowed);
                 EXPECT_EQ(
                     info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
@@ -774,9 +771,9 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_borrowed_bsrsm_structural_zer
     expect_reuse_reports_structural_zero(donor_t::bsrsm);
 }
 
-// The analysis goes to a container other than the one in the mat_info that
-// holds the donor. trm_t::uncouple would not see an alias stored there, so
-// reuse must not borrow the bsric0 analysis. The destination builds its own,
+// The analysis goes to a standalone container, which no mat_info holds.
+// trm_t::uncouple would not see an alias stored there, so reuse must not
+// borrow the bsric0 analysis. The destination builds its own,
 // which finds the structural zero itself, and the bsrsv container of the
 // mat_info stays empty. The destination's analysis survives the donor's clear
 // and goes with the destination.
@@ -785,14 +782,13 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_into_separate_destination_bui
     ASSERT_NO_FATAL_FAILURE(build(3));
     ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
 
-    level2::mat_info dest_info;
-    ASSERT_NE(dest_info.d, nullptr);
-    rocsparse_bsrsv_info dest = dest_info.d->get_bsrsv_info();
+    auto                 dest_owner = std::make_unique<_rocsparse_bsrsv_info>();
+    rocsparse_bsrsv_info dest       = dest_owner.get();
 
-    ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                          rocsparse_analysis_policy_reuse,
-                                          rocsparse_operation_none,
-                                          dest)),
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse,
+                                                      rocsparse_operation_none,
+                                                      dest)),
               rocsparse_status_success);
     rocsparse::trm_info_t* const own
         = dest->get(rocsparse_operation_none, rocsparse_fill_mode_lower);
@@ -806,9 +802,6 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_into_separate_destination_bui
     ASSERT_EQ(solve_container(dest), rocsparse_status_success);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     EXPECT_EQ(pivot_of(dest), 3);
-
-    EXPECT_EQ(rocsparse_destroy_mat_info(std::exchange(dest_info.d, nullptr)),
-              rocsparse_status_success);
 }
 
 TEST_F(internal_level2_bsrsv_analysis_reuse,

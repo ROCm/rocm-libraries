@@ -38,6 +38,9 @@ namespace rocsparse
     // container of info, reuse may borrow the bsric0, bsrilu0 or bsrsm analysis
     // held by info. Any other bsrsv_info gets an analysis of its own, because
     // only the containers of info are told when that analysis is freed.
+    // bsrsv_info must be the bsrsv container of info, or a container that no
+    // mat_info holds: the container of another mat_info can hold an alias of an
+    // analysis of that mat_info, which this call would delete.
     template <typename T, typename I, typename J>
     rocsparse_status bsrsv_analysis_template(rocsparse_handle          handle,
                                              rocsparse_direction       dir,
