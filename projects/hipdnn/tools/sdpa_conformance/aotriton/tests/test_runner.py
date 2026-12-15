@@ -1427,3 +1427,47 @@ def test_fwd_no_stats_refuses_adversarial_suite(runner, tmp_path):
             "adversarial",
             "--fwd-no-stats",
         )
+
+
+def test_adversarial_suite_fake_run_and_reconcile(real_run, monkeypatch):
+    adv_copy = layout.SDPA_ROOT / "adversarial"
+    shutil.copytree(
+        Path(__file__).resolve().parents[2] / "adversarial",
+        adv_copy,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    monkeypatch.setattr(
+        run_aotriton,
+        "passes",
+        lambda args: [("suite", [str(adv_copy)])],
+    )
+    status, out = real_run("--suite", "adversarial", "--fake", "always-decline")
+    assert status == 0
+
+    collected = [
+        line.strip()
+        for line in (out / "collected.txt").read_text().splitlines()
+        if line.strip()
+    ]
+    assert collected, "expected adversarial suite to collect cases"
+
+    rows = reconcile.read_rows(out / reconcile.CSV_NAME)
+    assert len(rows) == len(collected)
+    assert {r["nodeid"] for r in rows} == set(collected)
+    assert {r["outcome"] for r in rows} == {"declined"}
+
+    directions = {reconcile.direction_of(r["nodeid"]) for r in rows}
+    assert directions == {"fwd", "bwd"}
+    for r in rows:
+        mod = Path(r["nodeid"].split("::")[0]).name
+        expected_dir = "fwd" if mod.startswith("test_fwd_") else "bwd"
+        assert reconcile.direction_of(r["nodeid"]) == expected_dir
+
+    run_dir = out.parent / "run"
+    run_dir.mkdir()
+    (run_dir / "adversarial-1of1").symlink_to(out)
+    assert reconcile.main([str(run_dir), "--out", str(run_dir / "reconciled.csv")]) == 0
+    reconciled_rows = reconcile.read_rows(run_dir / "reconciled.csv")
+    assert len(reconciled_rows) == len(collected)
+    assert {r["outcome"] for r in reconciled_rows} == {"declined"}
+    assert completion.shard_gaps(out) == []

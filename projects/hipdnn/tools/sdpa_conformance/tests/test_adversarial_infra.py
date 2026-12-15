@@ -1,0 +1,360 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Unit tests for adversarial suite infrastructure, subprocess relay, and naming rules."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import torch
+
+_SDPA_ROOT = Path(__file__).resolve().parent.parent
+_AOTRITON_DIR = _SDPA_ROOT / "aotriton"
+for _p in (str(_SDPA_ROOT), str(_AOTRITON_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import reconcile  # noqa: E402
+import conformance_contract as contract  # noqa: E402
+from adversarial import _ref, _subprocess, guard_page  # noqa: E402
+
+
+def test_subprocess_json_relay_forwards_records(monkeypatch):
+    captured = []
+
+    class FakePlugin:
+        @staticmethod
+        def record_subprocess_call(rec):
+            captured.append(rec)
+
+    monkeypatch.setitem(sys.modules, "hipdnn_aotriton_plugin", FakePlugin)
+
+    records = [
+        {
+            "direction": "fwd",
+            "kind": "hipdnn",
+            "detail": "ENG_A",
+            "ranked": ["ENG_A", "ENG_B"],
+            "kernel": "kern-1",
+            "candidates": {"ENG_A": 4},
+        },
+        {"direction": "bwd", "kind": "declined", "detail": "unsupported"},
+        {"direction": "bwd", "kind": "error", "detail": "ENG_X"},
+    ]
+
+    def fake_run(
+        cmd, env=None, capture_output=False, text=False, timeout=None, cwd=None
+    ):
+        res_idx = cmd.index("--result-json") + 1
+        Path(cmd[res_idx]).write_text(json.dumps(records))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    _subprocess.run_in_subprocess("mod:fn", fake_mode=False)
+    assert captured == records
+
+
+@pytest.mark.parametrize(
+    "rc,stderr",
+    [
+        (-6, ""),
+        (-11, ""),
+        (134, ""),
+        (139, ""),
+        (1, "Memory access fault by GPU node-0 at 0xdeadbeef"),
+    ],
+)
+def test_subprocess_fault_classification(monkeypatch, rc, stderr):
+    def fake_run(
+        cmd, env=None, capture_output=False, text=False, timeout=None, cwd=None
+    ):
+        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(AssertionError, match="GPU memory access fault"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False)
+
+
+def test_subprocess_timeout_classification(monkeypatch):
+    def fake_run(
+        cmd, env=None, capture_output=False, text=False, timeout=None, cwd=None
+    ):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout or 120)
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(AssertionError, match="timed out"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False, timeout=5)
+
+
+def test_subprocess_decline_classification(monkeypatch):
+    records = [{"direction": "bwd", "kind": "declined", "detail": "unsupported shape"}]
+
+    def fake_run(
+        cmd, env=None, capture_output=False, text=False, timeout=None, cwd=None
+    ):
+        res_idx = cmd.index("--result-json") + 1
+        Path(cmd[res_idx]).write_text(json.dumps(records))
+        return subprocess.CompletedProcess(
+            cmd, _subprocess.DECLINE_EXIT_CODE, stdout="", stderr=""
+        )
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(
+        pytest.skip.Exception, match=r"^declined: bwd unsupported shape$"
+    ):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False)
+
+
+def test_guard_page_fake_mode_never_loads_libamdhip64(monkeypatch):
+    cdll_calls = []
+
+    def fail_cdll(name, *args, **kwargs):
+        cdll_calls.append(name)
+        raise AssertionError(f"unexpected ctypes.CDLL({name!r}) in fake/CPU mode")
+
+    monkeypatch.setattr(ctypes, "CDLL", fail_cdll)
+    monkeypatch.setattr(guard_page, "_HIP_LIB", None)
+
+    t = torch.arange(8, dtype=torch.float32)
+    copied = guard_page.fake_guarded_copy(t)
+    assert torch.equal(copied, t)
+    assert cdll_calls == []
+
+
+def test_adversarial_filename_convention_and_directions():
+    adv_dir = _SDPA_ROOT / "adversarial"
+    modules = sorted(p.name for p in adv_dir.glob("test_*.py"))
+    fwd = [m for m in modules if m.startswith("test_fwd_")]
+    bwd = [m for m in modules if m.startswith("test_bwd_")]
+
+    assert len(modules) == 11, f"expected 11 adversarial modules, found {modules}"
+    assert len(fwd) == 5, f"expected 5 test_fwd_*.py modules, found {fwd}"
+    assert len(bwd) == 6, f"expected 6 test_bwd_*.py modules, found {bwd}"
+    assert set(modules) == set(fwd) | set(
+        bwd
+    ), f"every adversarial/test_*.py must start with test_fwd_ or test_bwd_: {modules}"
+
+    for m in fwd:
+        assert reconcile.direction_of(f"adversarial/{m}::test_case") == "fwd"
+    for m in bwd:
+        assert reconcile.direction_of(f"adversarial/{m}::test_case") == "bwd"
+
+
+def test_subprocess_child_env_strips_parent_vars(monkeypatch):
+    for var in (
+        contract.INFLIGHT_DIR_ENV,
+        contract.PASS_SLUG_ENV,
+        contract.REPRO_CAPTURE_ENV,
+    ):
+        monkeypatch.setenv(var, "/tmp/parent-val")
+    env = _subprocess._child_env()
+    for var in (
+        contract.INFLIGHT_DIR_ENV,
+        contract.PASS_SLUG_ENV,
+        contract.REPRO_CAPTURE_ENV,
+    ):
+        assert var not in env
+    assert env["HSA_DISABLE_COREDUMP_ON_EXCEPTION"] == "1"
+    pp = env["PYTHONPATH"].split(os.pathsep)
+    assert str(_SDPA_ROOT) in pp
+    assert str(_AOTRITON_DIR) in pp
+
+
+def test_subprocess_main_bind_backend_first_and_kernel_log(monkeypatch, tmp_path):
+    import importlib.machinery
+    import types
+
+    import_order = []
+    res_path = tmp_path / "res.json"
+    mod_name = "fake_adv_entry_mod"
+    fake_entry_mod = types.ModuleType(mod_name)
+    fake_entry_mod.run = lambda payload: None
+    monkeypatch.setitem(sys.modules, mod_name, fake_entry_mod)
+
+    class FakeEngineDeclined(Exception):
+        def __init__(self, direction, reason):
+            super().__init__(reason)
+            self.direction = direction
+            self.reason = reason
+
+    fake_frontend = types.ModuleType("hipdnn_frontend")
+    fake_sdpa = types.ModuleType("hipdnn_sdpa")
+    fake_sdpa.EngineDeclined = FakeEngineDeclined
+    fake_sdpa.sdpa_fwd = lambda *a, **kw: "ENG_A"
+    fake_sdpa.sdpa_bwd = lambda *a, **kw: "ENG_B"
+    fake_sdpa.last_call = lambda d: None
+    fake_sdpa.missing_bindings = lambda: []
+    fake_sdpa.install_kernel_log = lambda: True
+
+    fake_plugin = types.ModuleType("hipdnn_aotriton_plugin")
+    fake_frontend.__spec__ = importlib.machinery.ModuleSpec("hipdnn_frontend", None)
+    fake_sdpa.__spec__ = importlib.machinery.ModuleSpec("hipdnn_sdpa", None)
+    fake_plugin.__spec__ = importlib.machinery.ModuleSpec(
+        "hipdnn_aotriton_plugin", None
+    )
+    fake_plugin._mapped_backends = lambda: ["/opt/rocm/lib/libhipdnn_backend.so"]
+    fake_plugin.backend_problem = lambda mapped, prefix: None
+
+    orig_import = __import__
+
+    def tracking_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in ("hipdnn_frontend", "hipdnn_sdpa"):
+            import_order.append(name)
+        return orig_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setitem(sys.modules, "hipdnn_frontend", fake_frontend)
+    monkeypatch.setitem(sys.modules, "hipdnn_sdpa", fake_sdpa)
+    monkeypatch.setitem(sys.modules, "hipdnn_aotriton_plugin", fake_plugin)
+    monkeypatch.setenv(contract.PREFIX_ENV, "/opt/rocm")
+    monkeypatch.setenv(contract.KERNEL_LOG_ENV, "1")
+    monkeypatch.setattr("builtins.__import__", tracking_import)
+
+    rc = _subprocess._main(
+        ["--entry", f"{mod_name}:run", "--result-json", str(res_path)]
+    )
+    assert rc == 0
+    assert import_order[:2] == ["hipdnn_frontend", "hipdnn_sdpa"]
+
+    # KERNEL_LOG_ENV=1 failure raises RuntimeError
+    fake_sdpa.install_kernel_log = lambda: False
+    with pytest.raises(RuntimeError, match="install_kernel_log"):
+        _subprocess._main(
+            ["--entry", f"{mod_name}:run", "--result-json", str(res_path)]
+        )
+    fake_sdpa.install_kernel_log = lambda: True
+
+    # backend_problem raises RuntimeError
+    fake_plugin.backend_problem = lambda mapped, prefix: "wrong prefix"
+    with pytest.raises(RuntimeError, match="wrong prefix"):
+        _subprocess._main(
+            ["--entry", f"{mod_name}:run", "--result-json", str(res_path)]
+        )
+    fake_plugin.backend_problem = lambda mapped, prefix: None
+
+    # missing_bindings raises RuntimeError
+    fake_sdpa.missing_bindings = lambda: ["sdpa_missing"]
+    with pytest.raises(RuntimeError, match="sdpa_missing"):
+        _subprocess._main(
+            ["--entry", f"{mod_name}:run", "--result-json", str(res_path)]
+        )
+
+
+def test_subprocess_child_wrappers_pinning_and_reference_pin(monkeypatch, tmp_path):
+    import types
+
+    class FakeEngineDeclined(Exception):
+        def __init__(self, direction, reason):
+            super().__init__(reason)
+            self.direction = direction
+            self.reason = reason
+
+    seen_engines = []
+    fake_sdpa = types.ModuleType("hipdnn_sdpa")
+    fake_sdpa.EngineDeclined = FakeEngineDeclined
+    fake_sdpa.sdpa_fwd = lambda *a, engine=None, **kw: (
+        seen_engines.append(engine),
+        engine or "AUTO",
+    )[1]
+    fake_sdpa.sdpa_bwd = lambda *a, engine=None, **kw: engine or "AUTO_BWD"
+    fake_sdpa.last_call = lambda d: None
+    monkeypatch.setitem(sys.modules, "hipdnn_sdpa", fake_sdpa)
+
+    records = []
+    res_path = tmp_path / "wrap_res.json"
+    _subprocess._install_child_wrappers(records, res_path)
+
+    monkeypatch.setenv(contract.ENGINE_ENV["fwd"], "ENG_PIN")
+    assert fake_sdpa.sdpa_fwd() == "ENG_PIN"
+    assert seen_engines == ["ENG_PIN"]
+    assert records[-1]["kind"] == "hipdnn"
+    assert records[-1]["detail"] == "ENG_PIN"
+
+    monkeypatch.setenv(contract.ENGINE_ENV["fwd"], contract.REFERENCE_PIN)
+    with pytest.raises(FakeEngineDeclined, match="pinned reference"):
+        fake_sdpa.sdpa_fwd()
+    assert records[-1] == {
+        "direction": "fwd",
+        "kind": "declined",
+        "detail": "pinned reference",
+    }
+
+
+def test_band_keep_sem005_and_unbounded_right():
+    with pytest.raises(ValueError, match="SEM-005"):
+        _ref.band_keep(_ref.Mask(alignment="tl", left=0, right=-1), 4, 4, "cpu")
+
+    keep_neg1 = _ref.band_keep(
+        _ref.Mask(alignment="tl", left=None, right=-1), 4, 4, "cpu"
+    )
+    keep_none = _ref.band_keep(
+        _ref.Mask(alignment="tl", left=None, right=None), 4, 4, "cpu"
+    )
+    assert torch.equal(keep_neg1, torch.ones((4, 4), dtype=torch.bool))
+    assert torch.equal(keep_neg1, keep_none)
+
+    keep_left_neg1 = _ref.band_keep(
+        _ref.Mask(alignment="tl", left=-1, right=0), 4, 4, "cpu"
+    )
+    keep_left_none = _ref.band_keep(
+        _ref.Mask(alignment="tl", left=None, right=0), 4, 4, "cpu"
+    )
+    assert torch.equal(keep_left_neg1, keep_left_none)
+
+    with pytest.raises(ValueError, match="mask.left=-2"):
+        _ref.band_keep(_ref.Mask(alignment="tl", left=-2, right=0), 4, 4, "cpu")
+    with pytest.raises(ValueError, match="mask.right=-2"):
+        _ref.band_keep(_ref.Mask(alignment="tl", left=None, right=-2), 4, 4, "cpu")
+
+
+@pytest.mark.parametrize(
+    "initial_records,expected_detail",
+    [
+        ([{"direction": "bwd", "kind": "hipdnn", "detail": ""}], "crash_eng_bwd"),
+        (
+            [{"direction": "bwd", "kind": "hipdnn", "detail": "pinned_bwd"}],
+            "pinned_bwd",
+        ),
+        ([], "crash_eng_bwd"),
+    ],
+)
+def test_subprocess_inflight_marker_backfill_on_crash(
+    monkeypatch, initial_records, expected_detail
+):
+    relayed = []
+    monkeypatch.setattr(_subprocess, "relay_records", relayed.extend)
+
+    def fake_run(cmd, env, capture_output, text, timeout, cwd):
+        res_idx = cmd.index("--result-json") + 1
+        Path(cmd[res_idx]).write_text(json.dumps(initial_records))
+        inflight_dir = Path(env[contract.INFLIGHT_DIR_ENV])
+        (inflight_dir / "main.json").write_text(
+            json.dumps(
+                {
+                    "direction": "bwd",
+                    "engine": "crash_eng_bwd",
+                    "bwd_engines": ["crash_eng_bwd", "fallback_eng"],
+                    "kernel": "kernel_abc",
+                }
+            )
+        )
+        return _subprocess.subprocess.CompletedProcess(cmd, -11, "", "SIGSEGV")
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(AssertionError, match="GPU memory access fault"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False)
+
+    assert len(relayed) == 1
+    assert relayed[0] == {
+        "direction": "bwd",
+        "kind": "hipdnn",
+        "detail": expected_detail,
+        "ranked": ["crash_eng_bwd", "fallback_eng"],
+        "kernel": "kernel_abc",
+    }
