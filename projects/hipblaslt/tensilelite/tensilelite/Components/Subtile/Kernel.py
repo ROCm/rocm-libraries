@@ -1724,6 +1724,7 @@ def mainLoop(writer, kernel):
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
         prefetchNextPartition=schedulerPartitionPrefetch,
+        trimOperandSets=getattr(writer, "_trimOperandSets", False),
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
         grLoadsPerAtom=grLoadsPerAtom,
         partitionOrder=schedulerPartitionOrder,

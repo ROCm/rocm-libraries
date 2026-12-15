@@ -275,6 +275,10 @@ from .Components.LoopModel.TdmRegion import _tailFoldRegionKDim, tailFoldRegionK
 # the verdicts judgeRegisterBudget assigns (a test asserts it).
 REGISTER_BUDGET_OVERFLOW_CODES = frozenset((1, 2, 4, 6))
 
+class OperandSetTrimRetry(Exception):
+  """A PostLoopStoreInNll kernel overflowed the VGPR cap with untrimmed operand sets."""
+
+
 @dataclass
 class TailOptParams:
   idx:                 int         = 0
@@ -442,7 +446,7 @@ class KernelWriterAssembly(KernelWriter):
           if occ is not None:
             kernel["CUOccupancy"] = occ
       else:
-        code = self._getKernelSource(kernel)
+        code = self._getKernelSourceFittingVgprs(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
@@ -450,6 +454,39 @@ class KernelWriterAssembly(KernelWriter):
       code = ""
       errcode = -2
     return (errcode, code)
+
+  def _operandSetTrimLeft(self, kernel) -> bool:
+    """True while generating a dual-period MXFP8 kernel that can still be generated again with trimmed operand sets."""
+    return getattr(self, "_operandSetTrimArmed", False) and not self._trimOperandSets \
+      and bool(kernel.get("_DualPeriodMXFP8"))
+
+  def _getKernelSourceFittingVgprs(self, kernel):
+    """_getKernelSource; a kernel that overflows the VGPR cap is generated once more with trimmed operand sets.
+
+    The partition-directed double buffer sizes both operand sets to the larger piece of an
+    uneven split (MIWaveTile 10 -> [6, 4]), though the second set only ever holds the smaller
+    piece. Trimming it changes the register numbering of every kernel with an uneven split,
+    so it is only done for a kernel that does not fit otherwise: one that fits is generated
+    once, exactly as before.
+    """
+    self._trimOperandSets = False
+    self._operandSetTrimArmed = True
+    fusedStoreEmitCount = getattr(self, "_fusedStoreEmitCount", 0)
+    try:
+      try:
+        return self._getKernelSource(kernel)
+      except OperandSetTrimRetry:
+        pass
+      except RuntimeError:
+        if self.states.overflowedResources not in (1, 4) or not self._operandSetTrimLeft(kernel):
+          raise
+      self._trimOperandSets = True
+      # The fused store numbers its labels with this counter; the discarded pass must not advance it.
+      self._fusedStoreEmitCount = fusedStoreEmitCount
+      return self._getKernelSource(kernel)
+    finally:
+      self._trimOperandSets = False
+      self._operandSetTrimArmed = False
 
   def getSgprOccupancy(self, sgprs):
     return self.states.regCaps["PhysicalMaxSgpr"]//sgprs
@@ -3327,6 +3364,8 @@ class KernelWriterAssembly(KernelWriter):
     if not self.states.postLoopStoreInNll:
       return
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
+      if self._operandSetTrimLeft(self.states.kernel):
+        raise OperandSetTrimRetry()
       printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
                 "It would be emitted as an empty shell and silently dropped from "
                 "the library."
@@ -3404,6 +3443,8 @@ class KernelWriterAssembly(KernelWriter):
     counts come from the kernel body, next to the pool estimate.
     """
     if not self.debugConfig.printSolutionRejectionReason:
+      return
+    if self.states.overflowedResources in (1, 4) and self._operandSetTrimLeft(kernel):
       return
     if self.states.overflowedResources == 1:
       msg = "too many vgprs"

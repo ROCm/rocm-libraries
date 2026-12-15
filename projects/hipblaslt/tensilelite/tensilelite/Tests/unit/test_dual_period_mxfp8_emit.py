@@ -710,7 +710,7 @@ def streamk_kernel(request):
     from mxfp8_scale_provenance import Kernel
     extra = {"StreamK": 3}
     if request.param == _MI_8X10:
-        # With the fused store this kernel needs 257 VGPRs, one over the cap.
+        # With the fused store this kernel only fits with trimmed operand sets; simulate the untrimmed one.
         extra["PostLoopStoreInNll"] = False
     res = _codegen_kernel(mi=request.param, extra=extra)
     assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
