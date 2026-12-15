@@ -13,9 +13,8 @@ can use it without pulling in the runtime, and ``builders.common.kda_host``
 re-exports it for the host launches.
 
 The gate has no C++ mirror yet: the C++ engine's validators check the kernel
-spec, never a launch shape. The hipDNN dispatcher wiring follow-up (the AICK-3697
-stack, not yet opened) MUST carry the same gate, or a request that wraps would be
-admitted there.
+spec, never a launch shape. The hipDNN dispatcher wiring must carry the same
+gate, or a request that wraps would be admitted there.
 """
 
 from __future__ import annotations

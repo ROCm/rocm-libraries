@@ -289,8 +289,7 @@ def _make_candidate(
             return False, why
         # The launch's own i32 span check (kernels.common.kda_i32_span), with the
         # request's kv group as the launch passes it. It has no C++ mirror yet: the
-        # hipDNN dispatcher wiring (AICK-3697 stack, not yet opened) must carry the
-        # same gate.
+        # hipDNN dispatcher wiring must carry the same gate.
         ok, why = i32_span_verdict(
             batch=int(req.batch),
             heads=int(req.num_v_heads),

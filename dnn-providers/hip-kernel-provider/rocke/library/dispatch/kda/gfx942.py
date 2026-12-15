@@ -159,8 +159,7 @@ def _make_candidate(
         # The launches index every packed tile with i32 element offsets, over every
         # partitioned stream (BH * parts): the same span check the host builders
         # run (kernels.common.kda_i32_span). It has no C++ mirror yet: the hipDNN
-        # dispatcher wiring (AICK-3697 stack, not yet opened) must carry the same
-        # gate.
+        # dispatcher wiring must carry the same gate.
         spec = spec_for(req)
         ok, why = i32_span_verdict(
             batch=int(req.workgroups),
