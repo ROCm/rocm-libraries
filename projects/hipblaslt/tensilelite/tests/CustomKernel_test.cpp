@@ -1594,7 +1594,7 @@ TEST(CustomKernelTest, Gfx950ScaleBatchStridesFollowTheBoundDimension)
                 solution.sizeMapping.globalSplitU = 1;
                 auto       device                 = probeDevice();
                 const auto invocation             = solution.generateCustomCall<false>(
-                    problem, ContractionInputs{}, device, StreamKSettings{});
+                    problem, ContractionInputs{}, device, StreamKSettings{}, GSUSettings{});
                 ASSERT_EQ(invocation.args.size(), sizeof(uint32_t));
                 uint32_t stride = 0;
                 std::memcpy(&stride, invocation.args.data(), sizeof(stride));
