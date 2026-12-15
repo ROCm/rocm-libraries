@@ -590,7 +590,7 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
     # The cumulative sum gives one thread a whole (row-group, channel) column,
     # so the block has to be a whole number of copies of the channel extent, and
     # the chunk has to split evenly into that many groups.
-    if t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
+    if spec.head_k <= 0 or t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
         return False, (
             f"block_size ({t.block_size}) must be a multiple of head_k "
             f"({spec.head_k}), at least 2x, for the grouped cumulative sum"
@@ -2769,6 +2769,8 @@ def is_valid_scan_spec(
         return False, f"unsupported arch {arch}"
     if spec.dtype not in _DTYPE_IR:
         return False, f"unsupported dtype {spec.dtype}"
+    if spec.head_k <= 0:
+        return False, f"head_k ({spec.head_k}) must be positive"
 
     if spec.value_splits not in _RAW_VALUE_SPLITS:
         return False, (

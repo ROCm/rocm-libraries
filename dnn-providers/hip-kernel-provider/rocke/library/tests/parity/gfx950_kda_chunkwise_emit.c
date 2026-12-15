@@ -229,6 +229,12 @@ static int make_case(long idx, kda_case_t* c)
         PREP(80, p->raw_inputs = true; p->fuse_qk_l2norm = true);
         FUSED(81, f->prefetch_inputs = false; f->overlay_lds = false);
 
+        /* ---- 82..85: non-positive head_k refused identically by both engines ---- */
+        PREP(82, p->head_k = 0);
+        PREP(83, p->head_k = -8);
+        SCAN(84, s->head_k = 0);
+        FUSED(85, f->head_k = 0);
+
     default:
         return -1;
     }

@@ -4461,6 +4461,12 @@ std::tuple<bool, const char*> py_is_valid_scan_spec(const rocke_gfx950_kda_chunk
         std::string e_2 = std::string("unsupported dtype ") + py::str(spec->dtype);
         return std::tuple<bool, const char*>{false, py::keep(e_2)};
     }
+    if(spec->head_k <= 0)
+    {
+        std::string e_head_k
+            = std::string("head_k (") + py::str(spec->head_k) + ") must be positive";
+        return std::tuple<bool, const char*>{false, py::keep(e_head_k)};
+    }
     if(!(spec->value_splits == 1 || spec->value_splits == 2 || spec->value_splits == 4
          || spec->value_splits == 8))
     {

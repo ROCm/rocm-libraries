@@ -52,8 +52,8 @@ _LOWERERS = {
     "scan": lower_kda_chunk_scan,
 }
 
-_VALID_INDICES = list(range(26)) + list(range(78, len(_CONFIGS)))
-_INVALID_INDICES = list(range(26, 78))
+_VALID_INDICES = list(range(26)) + list(range(78, 82))
+_INVALID_INDICES = list(range(26, 78)) + list(range(82, len(_CONFIGS)))
 
 
 def test_required_binding_symbols_present():

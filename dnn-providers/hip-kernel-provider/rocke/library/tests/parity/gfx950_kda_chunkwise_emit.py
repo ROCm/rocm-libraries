@@ -473,6 +473,15 @@ _CONFIGS = (
         KdaChunkFusedSpec(prefetch_inputs=False, overlay_lds=False),
         _ARCH,
     ),
+    # ---- 82..85: non-positive head_k refused identically by both engines ----
+    # 82: prep with head_k=0 (block_size % head_k would divide by zero)
+    ("prep", KdaChunkPrepSpec(head_k=0), _ARCH),
+    # 83: prep with negative head_k
+    ("prep", KdaChunkPrepSpec(head_k=-8), _ARCH),
+    # 84: scan with head_k=0
+    ("scan", KdaChunkScanSpec(head_k=0), _ARCH),
+    # 85: fused with head_k=0 (refused through its prep validator)
+    ("fused", KdaChunkFusedSpec(head_k=0), _ARCH),
 )
 
 
