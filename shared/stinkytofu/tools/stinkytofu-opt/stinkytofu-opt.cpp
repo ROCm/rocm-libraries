@@ -1033,6 +1033,7 @@ int main(int argc, char** argv) {
 
             stinkytofu::Backend backend(module);
             backend.runOptimization();
+            if (func.getStringMetaData(stinkytofu::kHazardVerifierReportKey)) analysisFailed = true;
 
             emitFunction(func);
         } else {

@@ -33,6 +33,7 @@
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/AsmVerifierPass.hpp"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/pipeline/BackendRegistry.hpp"
 #include "stinkytofu/pipeline/ModuleAdaptors.hpp"
@@ -447,6 +448,11 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // <outputDir>/<kernel>/accumulate_instruction_size_pass_debug.txt (same
         // layout as Backend).
         pm.addPass(createAccumulateInstructionSizePass(module));
+
+        // After every pass that inserts instructions, so it checks the stream the kernel ships
+        // with; before RemoveInstructionPass, a debug knob that may remove required instructions
+        // on purpose. A violation fails this kernel.
+        pm.addPass(createHazardVerifierPass());
 
         // Pass the whole-kernel function list so removal applies kernel-wide
         // (entry + callable functions).

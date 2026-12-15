@@ -1,0 +1,31 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertTensorOpVNopPass --HazardVerifierPass --print-output 2>&1
+#
+# HazardVerifierPass, rule TensorOpVNop: once InsertTensorOpVNopPass has run, every tensor op is
+# directly followed by a v_nop (back to back, before a branch, at a block end), so the verifier
+# reports nothing.
+
+# CHECK-NOT: VIOLATION
+# CHECK-LABEL: @tensor_op_vnop_ok
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: tensor_store_from_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_cbranch_scc1
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: Successors: ^next
+st.func @tensor_op_vnop_ok() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.tensor_store_from_lds"(s[0:3], s[4:11])
+  "st.s_cbranch_scc1"("next", SCC0)
+  Successors: ^next, ^fall
+^fall:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  Successors: ^next
+^next:
+  "st.s_endpgm"()
+}

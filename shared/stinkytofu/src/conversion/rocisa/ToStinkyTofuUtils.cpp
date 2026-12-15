@@ -60,6 +60,7 @@
 #include "instruction/mfma.hpp"
 #include "stinkytofu/Config/Config.h"
 #include "stinkytofu/Version.h"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/bindings/python/LogicalModule.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
@@ -2002,6 +2003,11 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
         // Forward all StinkyAsmModule methods
         void runOptimizationPipeline() {
             module_->runOptimizationPipeline();
+            // StinkyTofu is built without exceptions; raise the verifier's verdict here, so
+            // only this kernel fails.
+            if (auto report =
+                    module_->getFunction().getStringMetaData(stinkytofu::kHazardVerifierReportKey))
+                throw std::runtime_error(*report);
         }
 
         std::string getName() const {
