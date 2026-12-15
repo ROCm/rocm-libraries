@@ -142,7 +142,7 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentLayouts
 
 TEST(TestMiopenUnaryActivationChecks, DeclinesNonPackedTensorsWithDifferentStrides)
 {
-    // Padded rows on both sides.
+    // Padded rows on both sides: declined by workaround 16024.
     EXPECT_FALSE(isSupported(reluGraph(
         {2, 3, 4, 4}, std::vector<int64_t>{240, 80, 16, 2}, std::vector<int64_t>{192, 64, 16, 2})));
     // One packed and one padded side.
@@ -346,6 +346,8 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineSelfOverlappingLayout)
     expectFlatModes(false, {4, 4}, Strides{2, 3}, Strides{4, 1});
     expectFlatModes(false, {4, 4}, Strides{4, 1}, Strides{2, 3});
     expectFlatModes(false, {4, 4}, Strides{2, 3}, Strides{2, 3});
+    // Stride span overflow (non-unit extent * stride exceeds int64_t max) is also declined.
+    expectFlatModes(false, {2, 4}, Strides{INT64_MAX_VALUE, 1}, Strides{INT64_MAX_VALUE, 1});
 }
 
 TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDenseOrders)

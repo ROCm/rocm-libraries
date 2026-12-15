@@ -22,12 +22,16 @@ MiopenTensor createPlanTensor(
         tensorMap,
     int64_t uid)
 {
+#ifdef WORKAROUND_ISSUE_16023_FLAT_VIEW
     const auto& tensor = miopen_utils::findTensorAttributes(tensorMap, uid);
     const int64_t count = unary_activation_applicability::checkedFlatElementCount(tensor);
     return {uid,
             tensor.data_type(),
-            WORKAROUND_ISSUE_16023_FLAT_DIMS(count),
-            WORKAROUND_ISSUE_16023_FLAT_STRIDES(count)};
+            std::vector<int64_t>{1, 1, 1, count},
+            std::vector<int64_t>{count, count, count, 1}};
+#else
+    return miopen_utils::createTensor(tensorMap, uid);
+#endif
 }
 
 } // namespace
