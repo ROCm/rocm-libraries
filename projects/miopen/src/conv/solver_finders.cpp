@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <exception>
 #include <numeric>
-#include <thread>
 
 #include <miopen/conv_algo_name.hpp>
 #include <miopen/handle.hpp>
@@ -21,6 +20,7 @@
 #include <miopen/mlo_internal.hpp>
 #include <miopen/perf_field.hpp>
 #include <miopen/conv/data_invoke_params.hpp>
+#include <miopen/conv/naive_warmup.hpp>
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/solution.hpp>
@@ -348,23 +348,11 @@ static NaiveWarmup TryNaiveWithTimeout(const Handle& handle,
     const float naive_budget = NaiveBudgetMs(best_time);
     const auto deadline      = std::chrono::steady_clock::now() +
                           std::chrono::microseconds(static_cast<long long>(naive_budget * 1000));
-    bool finished = false;
-    while(std::chrono::steady_clock::now() < deadline)
-    {
-        if(hipEventQuery(ev_stop.get()) == hipSuccess)
-        {
-            finished = true;
-            break;
-        }
-        std::this_thread::yield();
-    }
-
-    if(finished)
+    if(const auto elapsed =
+           conv::WaitForNaiveWarmup(ev_start.get(), ev_stop.get(), deadline, naive_budget))
     {
         tracker.release(slot);
-        float warmup_elapsed = 0.0f;
-        (void)hipEventElapsedTime(&warmup_elapsed, ev_start.get(), ev_stop.get());
-        return {NaiveWarmup::Status::Completed, warmup_elapsed};
+        return {NaiveWarmup::Status::Completed, *elapsed};
     }
 
     // Hand the stop event over rather than destroying it: it is already recorded

@@ -132,8 +132,10 @@ and :doc:`Performance database <../conceptual/perfdb>`.
         | When enabled and a non-naive solver has already succeeded,
         | naive solver evaluation is launched on a separate HIP stream
         | with a wall-clock budget of ``MIOPEN_NAIVE_TIMEOUT_FACTOR``
-        | percent of the best non-naive time. If the naive kernel does
-        | not complete within the budget, it is skipped and the stream
+        | percent of the best non-naive time. At the deadline, Find
+        | checks once more for completion. If the host was delayed,
+        | a completed warmup whose GPU time fits the budget is still
+        | accepted. Otherwise the solver is skipped and the stream
         | is returned to an async pool for later reclamation. Naive
         | solvers are still used as a fallback when no non-naive solver
         | succeeds.
