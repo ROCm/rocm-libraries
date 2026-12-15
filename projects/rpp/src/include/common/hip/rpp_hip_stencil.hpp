@@ -35,30 +35,116 @@ SOFTWARE.
 
 namespace rpp {
 
-// Each block computes a kTileW x kTileH tile of outputs for every channel from an input tile,
-// padded by k/2, held in LDS as working-range floats with neighbours clamped to the ROI.
-constexpr int kStencilTileW = 32, kStencilTileH = 8, kStencilMaxChannels = 3;
+// Each thread moves and computes kStencilPx<T> adjacent pixels, one 4-byte word of T per channel;
+// a block computes a kStencilTileW<T> x kStencilTileH tile of outputs from an input tile, padded
+// by k/2, held in LDS in T with neighbours clamped to the ROI.
+constexpr int kStencilThreadsX = 32, kStencilTileH = 8;
+template <typename T>
+constexpr int kStencilPx = 4 / sizeof(T);
+template <typename T>
+constexpr int kStencilTileW = kStencilThreadsX * kStencilPx<T>;
 
-// The block's input tile origin, the image's ROI and op, all uniform across the block.
-template <typename Op>
-struct StencilBlock {
-    int2 size, tile;
-    const void* plane;
-    Op op;
+// The input tile for kernel size k: rows, words per row, and row pitch in elements.
+template <typename T>
+struct StencilTile {
+    int rows, words, pitch;
+    __host__ __device__ explicit StencilTile(int k)
+        : rows(kStencilTileH + k - 1),
+          words((kStencilTileW<T> + k - 1 + kStencilPx<T> - 1) / kStencilPx<T>),
+          pitch(words * kStencilPx<T>) {}
+    __host__ __device__ int plane() const {
+        return rows * pitch;
+    }
 };
 
-// Loads the (kTileH + k - 1) x pitch input tile of every channel into tile + c * planeSize.
 template <typename T>
-__device__ void load_stencil_tile(const T* img, HipPlaneSteps s, int channels, int2 size,
-                                  int2 origin, int k, int pitch, float* tile, int planeSize) {
-    const int rows = kStencilTileH + k - 1, n = rows * pitch;
-    for (int t = hipThreadIdx_y * kStencilTileW + hipThreadIdx_x; t < n;
-         t += kStencilTileW * kStencilTileH) {
-        const int ty = t / pitch, tx = t - ty * pitch;
-        const int y = min(max(origin.y + ty, 0), size.y - 1);
-        const int x = min(max(origin.x + tx, 0), size.x - 1);
-        const T* p = img + y * s.h + x * s.w;
-        for (int c = 0; c < channels; c++) tile[c * planeSize + t] = to_working1(p[c * s.c]);
+__device__ __forceinline__ uint32_t element_bits(T v) {
+    if constexpr (sizeof(T) == 1) {
+        uint8_t b;
+        __builtin_memcpy(&b, &v, 1);
+        return b;
+    } else if constexpr (sizeof(T) == 2) {
+        uint16_t b;
+        __builtin_memcpy(&b, &v, 2);
+        return b;
+    } else {
+        uint32_t b;
+        __builtin_memcpy(&b, &v, 4);
+        return b;
+    }
+}
+
+// Element q of a word of kStencilPx<T> elements.
+template <typename T>
+__device__ __forceinline__ T word_element(uint32_t w, int q) {
+    const uint32_t b = w >> (8 * sizeof(T) * q);
+    T v;
+    __builtin_memcpy(&v, &b, sizeof(T));
+    return v;
+}
+
+// Loads the input tile of every channel, origin at the tile's top-left, into tile + c * plane, one
+// word per thread and channel.
+template <int C, typename T>
+__device__ void load_stencil_tile(const T* img, HipPlaneSteps s, int2 size, int2 origin,
+                                  StencilTile<T> g, T* tile) {
+    constexpr int P = kStencilPx<T>;
+    uint32_t* words = reinterpret_cast<uint32_t*>(tile);
+    const int n = g.rows * g.words, planeWords = g.plane() / P, rowWords = g.pitch / P;
+    const bool pkd = C == 3 && s.w == 3;
+    for (int t = hipThreadIdx_y * kStencilThreadsX + hipThreadIdx_x; t < n;
+         t += kStencilThreadsX * kStencilTileH) {
+        const int r = t / g.words, j = t - r * g.words, x = origin.x + j * P;
+        const T* row = img + min(max(origin.y + r, 0), size.y - 1) * s.h;
+        uint32_t w[C] = {};
+        if (x >= 0 && x + P <= size.x) {
+            if (pkd) {
+                T e[C * P];
+                __builtin_memcpy(e, row + x * C, sizeof(e));
+                static_for<P>([&](auto q) {
+                    static_for<C>(
+                        [&](auto c) { w[c] |= element_bits(e[q * C + c]) << (8 * sizeof(T) * q); });
+                });
+            } else {
+                static_for<C>([&](auto c) { __builtin_memcpy(&w[c], row + x + c * s.c, 4); });
+            }
+        } else {
+            static_for<P>([&](auto q) {
+                const T* p = row + min(max(x + q, 0), size.x - 1) * s.w;
+                static_for<C>(
+                    [&](auto c) { w[c] |= element_bits(p[c * s.c]) << (8 * sizeof(T) * q); });
+            });
+        }
+        static_for<C>([&](auto c) { words[c * planeWords + r * rowWords + j] = w[c]; });
+    }
+}
+
+// Stores n (at most kStencilPx<T>) adjacent pixels at o, channel c's elements packed in w[c].
+template <int C, typename T>
+__device__ void store_stencil_pixels(T* o, HipPlaneSteps d, int n, const uint32_t (&w)[C]) {
+    constexpr int P = kStencilPx<T>;
+    if (C == 3 && d.w == 3) {
+        T e[C * P];
+        static_for<P>([&](auto q) {
+            static_for<C>([&](auto c) { e[q * C + c] = word_element<T>(w[c], q); });
+        });
+        if (n >= P) {
+            __builtin_memcpy(o, e, sizeof(e));
+        } else {
+            static_for<P>([&](auto q) {
+                if (q < n) static_for<C>([&](auto c) { o[q * C + c] = e[q * C + c]; });
+            });
+        }
+    } else {
+        static_for<C>([&](auto c) {
+            if (n >= P) {
+                __builtin_memcpy(o + c * d.c, &w[c], 4);
+            } else {
+                static_for<P>([&](auto q) {
+                    if (q < n) o[c * d.c + q] = word_element<T>(w[c], q);
+                });
+            }
+        });
     }
 }
 
@@ -70,7 +156,7 @@ __device__ bool begin_stencil_block(const T* src, HipPlaneSteps s, const RpptROI
                                     int2& out, const T*& img, Op& op) {
     z = hipBlockIdx_z;
     size = roi_size(roi, z, roiType);
-    out = {static_cast<int>(hipBlockIdx_x) * kStencilTileW,
+    out = {static_cast<int>(hipBlockIdx_x) * kStencilTileW<T>,
            static_cast<int>(hipBlockIdx_y) * kStencilTileH};
     if (out.x >= size.x || out.y >= size.y) return false;
     const int2 o = roi_origin(roi, z);
@@ -79,78 +165,129 @@ __device__ bool begin_stencil_block(const T* src, HipPlaneSteps s, const RpptROI
     return true;
 }
 
-// A separable op as a horizontal then a vertical pass over the LDS tile; k is a runtime value.
-template <typename T, typename MakeOp>
+// A separable op as a horizontal then a vertical pass, one channel at a time through a float
+// buffer of horizontal results; k is a runtime value.
+template <int C, typename T, typename MakeOp>
 __global__ void stencil_separable_hip_kernel(const T* __restrict__ src, HipPlaneSteps s,
-                                             T* __restrict__ dst, HipPlaneSteps d, int channels,
-                                             int k, const RpptROI* roi, RpptRoiType roiType,
+                                             T* __restrict__ dst, HipPlaneSteps d, int k,
+                                             const RpptROI* roi, RpptRoiType roiType,
                                              MakeOp makeOp) {
     using Op = std::decay_t<decltype(makeOp(0))>;
-    extern __shared__ float lds[];
+    constexpr int P = kStencilPx<T>, TW = kStencilTileW<T>;
+    extern __shared__ uint32_t lds[];
     __shared__ Op op;
     int z;
     int2 size, out;
     const T* img;
     if (!begin_stencil_block(src, s, roi, roiType, makeOp, z, size, out, img, op)) return;
-    const int half = k / 2, rows = kStencilTileH + k - 1, pitch = kStencilTileW + k - 1;
-    const int inSize = rows * pitch, hSize = rows * kStencilTileW;
-    float* in = lds;
-    float* h = lds + channels * inSize;
-    load_stencil_tile(img, s, channels, size, int2{out.x - half, out.y - half}, k, pitch, in,
-                      inSize);
-    __syncthreads();
-    const int tx = hipThreadIdx_x, ty = hipThreadIdx_y;
-    for (int c = 0; c < channels; c++)
-        for (int r = ty; r < rows; r += kStencilTileH) {
-            const float* p = in + c * inSize + r * pitch + tx;
-            float acc = op.first(p[0], 0);
-            for (int j = 1; j < k; j++) acc = op.step(acc, p[j], j);
-            h[c * hSize + r * kStencilTileW + tx] = acc;
+    const StencilTile<T> g(k);
+    T* in = reinterpret_cast<T*>(lds);
+    float* h = reinterpret_cast<float*>(lds + C * g.plane() / P);
+    load_stencil_tile<C>(img, s, size, int2{out.x - k / 2, out.y - k / 2}, g, in);
+    const int tx = hipThreadIdx_x, ty = hipThreadIdx_y, x = out.x + tx * P, y = out.y + ty;
+    uint32_t w[C] = {};
+    static_for<C>([&](auto c) {
+        __syncthreads();
+        const int spanWords = (P + k - 1 + P - 1) / P;
+        for (int r = ty; r < g.rows; r += kStencilTileH) {
+            const uint32_t* p = lds + (c * g.plane() + r * g.pitch) / P + tx;
+            float acc[P] = {};
+            for (int u = 0; u < spanWords; u++) {
+                const uint32_t word = p[u];
+                static_for<P>([&](auto b) {
+                    const float v = to_working1(word_element<T>(word, b));
+                    static_for<P>([&](auto q) {
+                        const int j = u * P + b - q;
+                        if (j == 0)
+                            acc[q] = op.first(v, 0);
+                        else if (j > 0 && j < k)
+                            acc[q] = op.step(acc[q], v, j);
+                    });
+                });
+            }
+            __builtin_memcpy(h + r * TW + tx * P, acc, sizeof(acc));
         }
-    __syncthreads();
-    const int x = out.x + tx, y = out.y + ty;
+        __syncthreads();
+        float acc[P];
+        const float* p = h + ty * TW + tx * P;
+        __builtin_memcpy(acc, p, sizeof(acc));
+        static_for<P>([&](auto q) { acc[q] = op.first(acc[q], 0); });
+        for (int i = 1; i < k; i++) {
+            float v[P];
+            __builtin_memcpy(v, p + i * TW, sizeof(v));
+            static_for<P>([&](auto q) { acc[q] = op.step(acc[q], v[q], i); });
+        }
+        static_for<P>([&](auto q) {
+            w[c] |= element_bits(from_working1<T>(op.finish(acc[q]))) << (8 * sizeof(T) * q);
+        });
+    });
     if (x >= size.x || y >= size.y) return;
-    T* o = dst + z * d.n + y * d.h + x * d.w;
-    for (int c = 0; c < channels; c++) {
-        const float* p = h + c * hSize + ty * kStencilTileW + tx;
-        float acc = op.first(p[0], 0);
-        for (int i = 1; i < k; i++) acc = op.step(acc, p[i * kStencilTileW], i);
-        o[c * d.c] = from_working1<T>(op.finish(acc));
-    }
+    store_stencil_pixels<C>(dst + z * d.n + y * d.h + x * d.w, d, size.x - x, w);
 }
 
 // The KxK window at p in an LDS tile of row pitch Pitch.
-template <int K, int Pitch>
+template <int K, int Pitch, typename T>
 struct HipTileWindow {
     static constexpr int kSize = K;
-    const float* p;
+    const T* p;
     __device__ float operator()(int i, int j) const {
-        return p[i * Pitch + j];
+        return to_working1(p[i * Pitch + j]);
     }
 };
 
-template <int K, typename T, typename MakeOp>
+// The KxK window of a thread's output Q, from the thread's K tile rows held as NW words each.
+template <int K, int Q, int NW, typename T>
+struct HipWordWindow {
+    static constexpr int kSize = K;
+    const uint32_t (&w)[K][NW];
+    __device__ float operator()(int i, int j) const {
+        constexpr int P = kStencilPx<T>;
+        return to_working1(word_element<T>(w[i][(Q + j) / P], (Q + j) % P));
+    }
+};
+
+template <int K, int C, typename T, typename MakeOp>
 __global__ void stencil_window_hip_kernel(const T* __restrict__ src, HipPlaneSteps s,
-                                          T* __restrict__ dst, HipPlaneSteps d, int channels,
-                                          const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+                                          T* __restrict__ dst, HipPlaneSteps d, const RpptROI* roi,
+                                          RpptRoiType roiType, MakeOp makeOp) {
     using Op = std::decay_t<decltype(makeOp(0))>;
-    constexpr int kRows = kStencilTileH + K - 1, kPitch = kStencilTileW + K - 1;
+    constexpr int P = kStencilPx<T>;
+    constexpr int kRows = kStencilTileH + K - 1;
+    constexpr int kPitch = (kStencilTileW<T> + K - 1 + P - 1) / P * P;
     constexpr int kPlane = kRows * kPitch;
-    __shared__ float tile[kStencilMaxChannels * kPlane];
+    __shared__ uint32_t tileWords[C * kPlane / P];
     __shared__ Op op;
     int z;
     int2 size, out;
     const T* img;
     if (!begin_stencil_block(src, s, roi, roiType, makeOp, z, size, out, img, op)) return;
-    load_stencil_tile(img, s, channels, size, int2{out.x - K / 2, out.y - K / 2}, K, kPitch, tile,
-                      kPlane);
+    T* tile = reinterpret_cast<T*>(tileWords);
+    load_stencil_tile<C>(img, s, size, int2{out.x - K / 2, out.y - K / 2}, StencilTile<T>(K), tile);
     __syncthreads();
-    const int tx = hipThreadIdx_x, ty = hipThreadIdx_y, x = out.x + tx, y = out.y + ty;
+    const int tx = hipThreadIdx_x, ty = hipThreadIdx_y, x = out.x + tx * P, y = out.y + ty;
     if (x >= size.x || y >= size.y) return;
-    T* o = dst + z * d.n + y * d.h + x * d.w;
-    for (int c = 0; c < channels; c++)
-        o[c * d.c] =
-            from_working1<T>(op(HipTileWindow<K, kPitch>{tile + c * kPlane + ty * kPitch + tx}));
+    uint32_t w[C] = {};
+    static_for<C>([&](auto c) {
+        if constexpr (K <= 5) {
+            // Small windows: read each row's words once and take every output's taps from them.
+            constexpr int NW = (P + K - 1 + P - 1) / P;
+            const uint32_t* p = tileWords + (c * kPlane + ty * kPitch) / P + tx;
+            uint32_t rows[K][NW];
+            static_for<K>([&](auto i) {
+                static_for<NW>([&](auto u) { rows[i][u] = p[i * kPitch / P + u]; });
+            });
+            static_for<P>([&](auto q) {
+                w[c] |= element_bits(from_working1<T>(op(HipWordWindow<K, q, NW, T>{rows})))
+                        << (8 * sizeof(T) * q);
+            });
+        } else {
+            const T* p = tile + c * kPlane + ty * kPitch + tx * P;
+            for (int q = 0; q < P; q++)
+                w[c] |= element_bits(from_working1<T>(op(HipTileWindow<K, kPitch, T>{p + q})))
+                        << (8 * sizeof(T) * q);
+        }
+    });
+    store_stencil_pixels<C>(dst + z * d.n + y * d.h + x * d.w, d, size.x - x, w);
 }
 
 // A params functor giving every image the same op.
@@ -170,29 +307,34 @@ RppStatus stencil_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, 
                       RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
     using Op = std::decay_t<decltype(makeOp(0))>;
     const int channels = static_cast<int>(srcDesc->c);
-    if (channels > kStencilMaxChannels) return RPP_ERROR_NOT_IMPLEMENTED;
-    const dim3 block(kStencilTileW, kStencilTileH, 1);
-    const dim3 grid((dstDesc->w + kStencilTileW - 1) / kStencilTileW,
-                    (dstDesc->h + kStencilTileH - 1) / kStencilTileH, dstDesc->n);
-    if constexpr (is_separable<Op>::value) {
-        const int rows = kStencilTileH + k - 1;
-        const size_t lds =
-            sizeof(float) * channels * rows * (kStencilTileW + k - 1 + kStencilTileW);
-        if (lds > 60 * 1024) return RPP_ERROR_NOT_IMPLEMENTED;
-        stencil_separable_hip_kernel<<<grid, block, lds, handle.GetStream()>>>(
-            src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc), channels, k, roi, roiType,
-            makeOp);
-    } else {
+    if (channels != 1 && channels != 3) return RPP_ERROR_NOT_IMPLEMENTED;
+    if constexpr (!is_separable<Op>::value)
         if (k != 3 && k != 5 && k != 7 && k != 9) return RPP_ERROR_NOT_IMPLEMENTED;
-        with_kernel_size(k, [&](auto K) {
-            stencil_window_hip_kernel<K><<<grid, block, 0, handle.GetStream()>>>(
-                src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc), channels, roi,
-                roiType, makeOp);
-            return 0;
-        });
-    }
-    HIP_CHECK_LAUNCH_RETURN();
-    return RPP_SUCCESS;
+    const dim3 block(kStencilThreadsX, kStencilTileH, 1);
+    const dim3 grid((dstDesc->w + kStencilTileW<T> - 1) / kStencilTileW<T>,
+                    (dstDesc->h + kStencilTileH - 1) / kStencilTileH, dstDesc->n);
+    const HipPlaneSteps s = hip_plane_steps(srcDesc), d = hip_plane_steps(dstDesc);
+    auto launch = [&](auto channelCount) {
+        constexpr int C = decltype(channelCount)::value;
+        if constexpr (is_separable<Op>::value) {
+            const StencilTile<T> g(k);
+            const size_t lds =
+                sizeof(T) * C * g.plane() + sizeof(float) * g.rows * kStencilTileW<T>;
+            if (lds > 60 * 1024) return RPP_ERROR_NOT_IMPLEMENTED;
+            stencil_separable_hip_kernel<C>
+                <<<grid, block, lds, handle.GetStream()>>>(src, s, dst, d, k, roi, roiType, makeOp);
+        } else {
+            with_kernel_size(k, [&](auto K) {
+                stencil_window_hip_kernel<K, C>
+                    <<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, roi, roiType, makeOp);
+                return 0;
+            });
+        }
+        HIP_CHECK_LAUNCH_RETURN();
+        return RPP_SUCCESS;
+    };
+    return channels == 1 ? launch(std::integral_constant<int, 1>{})
+                         : launch(std::integral_constant<int, 3>{});
 }
 
 }  // namespace rpp
