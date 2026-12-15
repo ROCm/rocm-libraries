@@ -1017,8 +1017,11 @@ def test_dense_swa_sinks_numeric_vs_fp32_reference(
     )
 
 
+# One binary over every shape and head config: rough gfx942 CI seconds, so the
+# CI shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(5)
 def test_one_sliding_window_binary_serves_every_shape_and_head_config():
     """The sliding-window twin of :func:`test_one_binary_serves_every_head_config`.
 
@@ -1119,15 +1122,51 @@ _SWZ_CONFIGS = (
 # keys. interleave only changes the qb_major body, so it rides that order alone. A
 # window of 1024 is at least as long as the keys for some configs and shorter for
 # others, so one binary balances causal work for some launches and not for others.
-# The hq_minor_swz rows run its larger config set; they declare rough gfx942
-# CI seconds so the CI shards and their workers share them (rocke.tests.ctest_shard).
+# The rows that share a dtype, a window and a config set launch the same inputs, so
+# they share their float64 references (the reference memo of _dense_numeric_gpu)
+# when they run in one process: the test keys its CI shards by those three
+# parameters (rocke_shard_group), so the rows of one set run in one shard and one
+# worker and compute the references once. Each row declares rough gfx942 CI
+# seconds, the hq_minor_swz rows more for their larger set, so the CI shards and
+# their workers share the sets (rocke.tests.ctest_shard).
+_PERSIST_ROW_COST = pytest.mark.rocke_shard_cost(5)
 _PERSIST_ONE_BINARY = [
-    pytest.param("fp16", "hkv_major", False, 0, _PERSIST_CONFIGS, id="hkv_major"),
-    pytest.param("fp16", "qb_major", False, 0, _PERSIST_CONFIGS, id="qb_major"),
     pytest.param(
-        "fp16", "qb_major", True, 0, _PERSIST_CONFIGS, id="qb_major-interleave"
+        "fp16",
+        "hkv_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="hkv_major",
+        marks=_PERSIST_ROW_COST,
     ),
-    pytest.param("fp16", "bt_hkv_minor", False, 0, _PERSIST_CONFIGS, id="bt_hkv_minor"),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        True,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major-interleave",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "bt_hkv_minor",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="bt_hkv_minor",
+        marks=_PERSIST_ROW_COST,
+    ),
     pytest.param(
         "fp16",
         "hq_minor_swz",
@@ -1138,10 +1177,22 @@ _PERSIST_ONE_BINARY = [
         marks=pytest.mark.rocke_shard_cost(14),
     ),
     pytest.param(
-        "bf16", "hkv_major", False, 128, _PERSIST_CONFIGS, id="hkv_major-swa128"
+        "bf16",
+        "hkv_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="hkv_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     pytest.param(
-        "bf16", "qb_major", False, 128, _PERSIST_CONFIGS, id="qb_major-swa128"
+        "bf16",
+        "qb_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="qb_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     *(
         pytest.param(
@@ -1151,7 +1202,11 @@ _PERSIST_ONE_BINARY = [
             1024,
             _SWZ_CONFIGS if name == "hq_minor_swz" else _PERSIST_CONFIGS,
             id=f"{name}-swa1024",
-            marks=[pytest.mark.rocke_shard_cost(12)] if name == "hq_minor_swz" else [],
+            marks=(
+                pytest.mark.rocke_shard_cost(12)
+                if name == "hq_minor_swz"
+                else _PERSIST_ROW_COST
+            ),
         )
         for name in ("qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz")
     ),
@@ -1160,6 +1215,7 @@ _PERSIST_ONE_BINARY = [
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_group("dtype", "window", "configs")
 @pytest.mark.parametrize(
     "dtype,persist_decode,interleave,window,configs", _PERSIST_ONE_BINARY
 )

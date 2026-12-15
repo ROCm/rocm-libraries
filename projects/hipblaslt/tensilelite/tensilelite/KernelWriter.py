@@ -65,6 +65,7 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
+from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
@@ -72,7 +73,7 @@ from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
-  read_immediate_component_reach as segReadImmediateReach
+  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup
 from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
@@ -82,7 +83,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
@@ -118,6 +119,31 @@ def _needsPreLoopLocalReadDrain(kernel, numItersPLR, preLoopLocalReadDrainEmitte
   # already emitted one; ForceUnrollSubIter does not change that dependency.
   return bool(numItersPLR and kernel["UseCustomMainLoopSchedule"]
               and not preLoopLocalReadDrainEmitted)
+
+
+def _loopReadsFeedOwnTrip(kernel, numItersPLR):
+  # Without local-read prefetch (numItersPLR == 0) every ds_load of a loop trip feeds the WMMAs
+  # of that trip: there is no next trip's read to hide behind them. CMS prefetches half of the
+  # reads before the loop even then, so it is left out.
+  return not numItersPLR and not kernel["UseCustomMainLoopSchedule"]
+
+
+def noDsSpreadModule(body):
+  # StinkyTofu's DsSpread does not pace a region whose ds_loads are all inside this module
+  # (kNoDsSpreadGroupName); the credit queue alone does.
+  noDsSpread = Module("noDsSpread")
+  noDsSpread.add(body)
+  return noDsSpread
+
+
+def moveIntoNoDsSpread(module):
+  # As noDsSpreadModule, but the module keeps its name and place: the StinkyTofu conversion
+  # finds the unroll loop by its top-level Module("loopBody") (the loopWithPrefetch group).
+  noDsSpread = Module("noDsSpread")
+  for item in module.items():
+    noDsSpread.add(item)
+  module.setItems([])
+  module.add(noDsSpread)
 
 
 def clusterBarrierSplitWaveLoop(kernel):
@@ -210,6 +236,7 @@ class ABMatrixInfo(MatrixInfo):
   gRDtlSwizzlePerpBlockSize: int    = -1
   gRDtlSwizzleParaBlockSize: int    = -1
   startVgprGL2PrefetchAddr: int = -1
+  startVgprGL2PrefetchRow: int = -1
 
 # States
 @dataclass(frozen=True)
@@ -389,6 +416,11 @@ class StateValues:
   # agpr file (subtile kernels with MIWaveTile0*MIWaveTile1 > agprs/4).  These are
   # live from the MFMA loop through the epilogue, so no store path may use them.
   subtileSpilledDRanges: list            = field(default_factory=list)
+  # FusedA2A: A2AGemm. B's row in the tile for the global read offset a2aRowAdjB counts from,
+  # and (kind, register, rows) of each B global read offset register: a "v" register holds
+  # that row plus `rows`, an "s" register `rows` more rows than the "v" one it is added to.
+  a2aRowB: object                        = None
+  a2aRowAdjB: list                       = field(default_factory=list)
   totalVgprs: int                        = 0
   totalSgprs: int                        = 0
   lastValuAB: int                        = 0
@@ -565,6 +597,21 @@ class StateValues:
   subtileHoistedAddrBlockN: int          = -1
   subtileHoistedAddrArm: int             = -1
   subtileStoreArmId: int                 = 0       # bumped per StoreState (store arm)
+  # Scale scheme per dimension (M/A, N/B) of an odd MX scale dimension of a
+  # subtile kernel, None otherwise: decided once in _initKernel
+  # (SubtileScaleEmit.oddScaleSchemes) and read from here everywhere.
+  oddScaleScheme: tuple                  = (None, None)
+  # "modtile": dimensions whose global read has been emitted with the row remap
+  # of the ownership (the only global-read path that implements it).
+  modTileGlobalReadDims: set             = field(default_factory=set)
+  # "modtile": {dim: [sgpr, placeholder module, emitted]} of the store arm being
+  # emitted.
+  modTileDist: dict                      = field(default_factory=dict)
+  # The partition of the per-wave MFMA tiles the subtile main loop was scheduled
+  # with: (size or piece list along M, along N), and the candidates tried before
+  # it with the reason each was passed over (Subtile/Kernel.py, mainLoop).
+  subtilePartition: Optional[tuple]      = None
+  subtilePartitionsPassedOver: tuple     = ()
   subtileFusedStoreNoActivation: bool    = False   # fused arm emits only the no-activation store body
   subtileM32ValidBlocksSgpr: Optional[int] = None  # SubtileMGuard SGPR
   subtileN16ValidBlocksSgpr: Optional[int] = None  # SubtileNGuard SGPR
@@ -713,6 +760,12 @@ def _emitGlobalReadsSplatFirst(kernel, tP1st, tP2nd, emit1st, emitMx, emit2nd):
   slots.append((tP2nd["tensorChar"], emit2nd))
   for _tc, emit in splatFirst(kernel, slots, key=lambda slot: slot[0]):
     emit()
+
+
+# Workgroup barriers postMainLoopBarrierCheckAndReset keeps, matched on their comments.
+_PLANNER_KEPT_BARRIERS = ("PGR bypass sync", "SDMA handshake sync",
+                          "ticket published", "ticket read",
+                          "every wave passed its last flag wait")
 
 
 ################################################################################
@@ -3862,11 +3915,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if papPrefetchUsesStagger:
         module.add(self.declareStaggerParms(kernel))
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
-      _emitGlobalReadsSplatFirst(
-        kernel, tensorParameters1st, tensorParameters2nd,
-        lambda: emitTensorLoad(tensorParameters1st),
-        lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-        lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      # Tag the loads with the bank they write (_papWriteToken); the token
+      # state after the issue is unchanged.
+      previousToken = self.states.ldsTensorTokenIdx
+      self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
+      try:
+        _emitGlobalReadsSplatFirst(
+          kernel, tensorParameters1st, tensorParameters2nd,
+          lambda: emitTensorLoad(tensorParameters1st),
+          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      finally:
+        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
@@ -4665,8 +4725,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                                skipBarrier=papPriorSync))
 
     # generate no Load Loop Body code
-    module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
-                                   NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr))
+    body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
+                               NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
+    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+      # Without local-read prefetch the NGLL and NLL ds_loads feed their own WMMAs, as in the
+      # unroll loop: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread
+      # must not pace them. With local-read prefetch they stay spread, the NLL included.
+      body = noDsSpreadModule(body)
+    module.add(body)
 
     if self.do["executeToLoopEnd"] and isOptNLL:
       module.add(self.functionEnd(kernel, addLabel=False))
@@ -4821,8 +4887,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, sgpr(tmp.idx), \
             comment="TailFolding: counterL <= PGR+GL2 (+1 if K tail)"))
       else:
-        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"], \
-          comment="counterL<=PGR+GL2"))
+        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"] \
+          + self.a2aGL2EarlyStop(kernel, tensorParametersB), comment="counterL<=PGR+GL2"))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchClearIncrement(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2Prefetch = Module()
@@ -5757,6 +5823,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment("Allocating v%s for %s GR"%(str(tileInfo.sharedVgprGROffset), tileInfo.tc))
       module.addComment("Allocating v%s for %s LR"%(str(tileInfo.sharedVgprLROffset), tileInfo.tc))
       module.addComment("Allocating v%s for %s LR Swap"%(str(tileInfo.sharedVgprLROffsetSwap), tileInfo.tc))
+    if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+      self.states.a2aRowB = self.vgprPool.checkOut(1, tag="a2aRowB")
+      self.states.a2aRowAdjB = []
+      module.addComment("Allocating v[%u] for B's GR row" % self.states.a2aRowB)
 
     # Re-base Address{A,B} before this iteration's in-place offset adds (tile
     # offset + StreamK K-offset + main-loop advance).
@@ -5881,6 +5951,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if tileInfo is None:
         continue
       tileInfo.deallocOffsetRegisters(self, kernel)
+    if self.states.a2aRowB is not None:
+      self.vgprPool.checkIn(self.states.a2aRowB)
+      self.states.a2aRowB = None
 
     # For subtile kernels, free SGPRs that were only needed during the main loop
     self.states.storeAlign8 = False
@@ -6096,6 +6169,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
+
+    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
+    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
+    # it, so put both after each tensor op of the final stream.
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
@@ -6487,7 +6568,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.add(SAddCU32(dst=sgpr(tmp.idx), src0=pgr, src1=0, comment="TailFolding: pre-loop GL2 threshold = PGR (+1 if K tail)"))
           module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR (+1 if K tail)"))
         else:
-          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr), comment="counterL<=PGR"))
+          gl2Stop = self.a2aGL2EarlyStop(kernel, tensorParametersB)
+          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + gl2Stop), comment="counterL<=PGR"))
         module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
         module.add(self.gl2PrefetchSkipPGR(kernel, tensorParametersA, tensorParametersB))
         module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6496,7 +6578,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             module.add(SAddU32(dst=sgpr(tmp.idx), src0=sgpr(tmp.idx), src1=1, comment="TailFolding: pre-loop GL2 threshold = PGR+1 (+1 if K tail)"))
             module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR+1 (+1 if K tail)"))
           else:
-            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr+1), comment="counterL<=PGR+1"))
+            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + 1 + gl2Stop), comment="counterL<=PGR+1"))
           module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
           module.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
           module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6606,7 +6688,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           isDTVGRSecondBuf = True if isDTV and lc == 0 else False
           # loop body code generation
           finalLoop = lc == loopCopies - 1
-          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and not kernel["SuppressNoLoadLoop"]:
             loop.add(self.a2aSecondCopyLabel(kernel, nta, ntb))
           loop.add(self._loopBody( kernel, tensorParametersA, tensorParametersB, pack, packPre, lc, loopCopies, finalLoop, isDTVGRSecondBuf=isDTVGRSecondBuf, nta=nta, ntb=ntb ))
           if self.states.numItersPLR == 0 and not finalLoop:
@@ -6615,12 +6697,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if self.states.dcpTokenGate:
               self._dcpAdvanceTokens("Read")
 
+      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+        # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
+        # on by a WMMA of the same trip (an exposed s_wait_dscnt), as in the no-load loop.
+        moveIntoNoDsSpread(loop)
       module.add(loop)
-      loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
-      strNtab = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA%s_NTB%s" % (nta, ntb)
       module.add(self.a2aNextSegment(kernel, tensorParametersA, tensorParametersB,
                                      stepBack=kernel["PrefetchGlobalRead"] >= 2,
-                                     targetLabel=Label(self.rapLabel("LoopBegin%s%s" % (loopChar, strNtab)), "")))
+                                     targetLabel=self.a2aLoopLabel(kernel, "LoopBegin", nta, ntb),
+                                     skipLabel=self.a2aLoopSkipLabel(kernel, nta, ntb)))
       module.add(self.emitHalfPlrPrefetchAcrossPersistentBlock(
           kernel, tensorParametersA, tensorParametersB))
 
@@ -8370,6 +8455,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.consts = ConstValues()
     self.states = StateValues(version=version, kernel=kernel, kernelName=getKernelNameMin(kernel, self.debugConfig.splitGSU))
+    # The scale scheme of the odd MIWaveTile dimensions: the kernel's one
+    # decision, made here before anything is emitted.
+    self.states.oddScaleScheme = oddScaleSchemes(kernel, self.states.kernelName)
     # Allocation capabilities stay fixed even when a GSU store branch temporarily
     # uses the ordinary policy. Execution hooks resolve that branch's policy.
     self.states.tileProcessing = TileProcessingSettings(supportsSubtileImpl=True)
@@ -8465,6 +8553,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
+    # - PAP with TDM, ReuseAcrossPersistent, PrefetchGL2, A2AGemm
     self.states.staggerUCode = True
     if self.states.tailloopInNll or \
        not kernel["BufferLoad"] or \
@@ -8472,7 +8561,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
        kernel["UseSubtileImpl"] or \
-       clusterEnabled(kernel["ClusterDim"]):
+       clusterEnabled(kernel["ClusterDim"]) or \
+       (kernel["PrefetchAcrossPersistent"] and kernel["TDMInst"] == 3) or \
+       kernel.get("ReuseAcrossPersistent", 0) or \
+       kernel["PrefetchGL2"] > 0 or \
+       kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1
@@ -9708,6 +9801,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # B-rotate asserts exactly two B local-read addresses, which this exposes at 128 KiB extents.
         if kernel.get("LDSSegmentBRotate"):
           numVgprMultiplierB = (maxOffsetB + maxLDSConstOffset - 1) // maxLDSConstOffset
+          if segBRotateMidGroup(kernel):
+            assert numVgprMultiplierB == 2, "LDSSegmentBRotate: odd B vIdx count needs two component registers"
+            numVgprMultiplierB = 3
         else:
           numVgprMultiplierB = maxOffsetB // maxLDSConstOffset + 1
         readWindowsB = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindowsB")
@@ -9756,7 +9852,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if mxsbRotateSplit(kernel):
         assert self.states.mxsb.numVgprLocalReadAddr == 1, \
           "LDSSegmentBRotate: split MXSB needs local-read offsets below 64K"
-        self.states.mxsb.numVgprLocalReadAddr = 2
+        self.states.mxsb.numVgprLocalReadAddr = 3 if mxsbRotateMidGroup(kernel) else 2
 
       # do not allocate local read address register if DirectToVgpr is enabled
       if kernel["DirectToVgprA"]:
@@ -10140,6 +10236,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.a.numVgprGlobalReadOffsets
         self.startVgprGlobalReadOffsetB = vgprIdx
         vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.b.numVgprGlobalReadOffsets
+        if kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and not kernel["UseSubtileImpl"]:
+          self.startVgprA2ARowB = vgprIdx
+          vgprIdx += 1
         if kernel["ProblemType"]["MXBlockA"]:
           self.startVgprGlobalReadOffsetMXSA = vgprIdx
           vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.mxsa.numVgprGlobalReadOffsets
@@ -10878,6 +10977,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - no staggerUCode
       # - TLUA false for A, TLUB false for B
       # - numSgprGlobalReadIncs is 1
+      # - the tensor's unroll dimension is not mirrored
       # - the MX scale layout is not swizzled: a swizzled (HostPreSwizzle /
       #   InMemorySwizzle) scale block advances by Size{tile}/MXBlockFree *
       #   DepthU/MXBlock*bpe per unroll step (MXBlockFree=1 is 1D; see
@@ -10891,27 +10991,29 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #   increments, the paired selects, the StreamK K-offset, the HalfPLR mask)
       mxSwizzledScale = kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle") \
                         and not kernel["UseSubtileImpl"]
+      unrollDim = kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]
+      unrollMirrored = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc]
       if isPersistent(kernel) and (not self.states.staggerUCode) and not self.tdmSeparateABDescriptors(kernel):
         if kernel["ProblemType"]["TLUA"] == False:
-          if self.states.a.numSgprGlobalReadIncs == 1:
+          if self.states.a.numSgprGlobalReadIncs == 1 and not unrollMirrored("A"):
             # use const GR Inc
             self.states.a.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.a.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockA"] and not mxSwizzledScale:
-            if self.states.mxsa.numSgprGlobalReadIncs == 1:
+            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSA"):
               # use const GR Inc
               self.states.mxsa.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
               self.states.mxsa.numSgprGlobalReadIncs = 0
         if kernel["ProblemType"]["TLUB"] == False:
-          if self.states.b.numSgprGlobalReadIncs == 1:
+          if self.states.b.numSgprGlobalReadIncs == 1 and not unrollMirrored("B"):
             # use const GR Inc
             self.states.b.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.b.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockB"] and not mxSwizzledScale:
-            if self.states.mxsb.numSgprGlobalReadIncs == 1:
+            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSB"):
               # use const GR Inc
               self.states.mxsb.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
@@ -11001,8 +11103,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # B-rotate: per-wave LocalReadAddrB+1 - LocalReadAddrB+0.
       # Defined here (not in defineVariableSgprs) because lraDeclareAddresses is emitted first.
       self.defineSgpr("BRotateLRDelta", 1)
+      if segBRotateMidGroup(kernel):
+        self.defineSgpr("BRotateMidDelta", 1)
       if mxsbRotateSplit(kernel):
         self.defineSgpr("MXSBRotateLRDelta", 1)
+      if mxsbRotateMidGroup(kernel):
+        self.defineSgpr("MXSBRotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # A/B descriptors alias on separate waves; each wave keeps its own ping/pong mask.
       self.defineSgpr("PairedTDMSwap", 1)
@@ -11288,6 +11394,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("SwapMXSB")
+        # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
+        # MIWaveTile) starts in the second half of a 32-row scale swizzle group
+        # for every other workgroup: remember that parity (set per tile in
+        # computeLoadSrd, consumed by the scale local-read address setup).  With
+        # several waves in the dim the macrotile is whole groups and the parity
+        # is per wave instead, computed in the setup code.
+        for _d, _tc in ((0, "MXSA"), (1, "MXSB")):
+          if isOddScaleDim(kernel, _d) and kernel["MIWaveGroup"][_d] == 1:
+            requiredUnalignedSgprVar.append("ScaleStartParity%s" % _tc)
       if kernel["ProblemType"]["Sparse"] and kernel["LocalWriteUseSgprMetadata"]:
         requiredUnalignedSgprVar.append("SwapMetadata")
 
@@ -12282,12 +12397,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     return ""
 
   @abc.abstractmethod
-  def a2aNextSegment(self, kernel, tPA, tPB, stepBack, targetLabel):
+  def a2aNextSegment(self, kernel, tPA, tPB, stepBack, targetLabel, skipLabel=None):
+    return ""
+
+  @abc.abstractmethod
+  def a2aLoopLabel(self, kernel, name, nta=0, ntb=0):
+    return ""
+
+  @abc.abstractmethod
+  def a2aLoopSkipLabel(self, kernel, nta=0, ntb=0):
     return ""
 
   @abc.abstractmethod
   def a2aSecondCopyLabel(self, kernel, nta=0, ntb=0):
     return ""
+
+  @abc.abstractmethod
+  def a2aGL2EarlyStop(self, kernel, tPB):
+    return 0
 
   ##############################################################################
   # A2A-GEMM Exit Tally
@@ -12630,6 +12757,37 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       and kernel["enableTDMA"] and kernel["enableTDMB"] \
       and numWaves > 1
 
+  def _papWriteToken(self, kernel):
+    """Token of the LDS bank a PAP group writes.
+
+    The group refills the bank the trip before it read: the NGLL with PGR2,
+    the last main-loop iteration with PGR1, the last RAP k-tile, or the
+    HalfPLR loop copy. The reads after it use the other bank. With
+    numItersPLR == 0 the read token still names that bank at the issue, since
+    the next trip swaps it at the start of its body. With numItersPLR >= 1 the
+    read-ahead has already swapped it to the bank read next, so the group
+    writes the other one. ldsTensorTokenIdx is no guide: no load advances it
+    in the NLLs.
+    The token barrier planner drops the barrier ahead of the issue and rebuilds
+    barriers from the tags alone, so a tag naming the other bank hides the other
+    waves' reads of this one from it.
+    The HalfPLR body, shared by every loop copy, has no single static bank; each
+    entry follows its copy's own TDM issue and the barrier ahead of it, after
+    which the copy reads only the other bank.
+    A spatial cluster keeps ldsTensorTokenIdx: persistentClusterPrefetchHandoff
+    already drains the reads, barriers and syncs the cluster ahead of the
+    group, and a bank tag would make the planner and the cluster barrier pass
+    add a second barrier and cluster sync of their own.
+    The decoupled-wave token mode tags from ldsTensorTokenIdxA/B, which this
+    does not touch; PAP rejects it.
+    """
+    assert not self.states.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
+    if persistentSpatialCluster(kernel):
+      return self.states.ldsTensorTokenIdx
+    if self.states.numItersPLR == 0:
+      return self.states.ldsReadTokenIdx
+    return self._nextLdsToken(self.states.ldsReadTokenIdx)
+
   def _needsSingleLoopPGRSync(self, kernel):
     # PGL1+ and a pre-loop local-read transition drain tensorcnt and barrier
     # before openLoop emits the one-tile escape. Only the unfenced PGL0 path
@@ -12699,8 +12857,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           keptItems.append(item)
         elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment \
-             and "SDMA handshake sync" not in item.comment:
+             and not any(kept in item.comment for kept in _PLANNER_KEPT_BARRIERS):
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast

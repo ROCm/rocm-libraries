@@ -128,12 +128,13 @@ def _parse_pool(pool_env: types.SimpleNamespace) -> Tuple[dict[str, Any], list[S
     """
     _pt_str, pool_path, pdata = bp._parsePoolFile(POOL_FILE)
     pool_entries = [(pool_path, pdata)]
-    solutions = bp._constructAllPoolSolutions(
+    stages = bp._poolSolutionStages(
         pool_entries,
         pool_env.assembler,
         pool_env.debugConfig,
         pool_env.isaInfoMap,
     )
+    solutions = bp.runBuildStages([stages], 1)[0].result()
     assert len(solutions) >= 1
     return pdata, solutions
 

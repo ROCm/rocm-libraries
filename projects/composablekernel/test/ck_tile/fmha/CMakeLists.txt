@@ -99,6 +99,16 @@ function(add_gtest_fwd test_group)
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
             endif()
+            # The head dims with normal forward instances in this build; the tests skip the others.
+            string(REGEX MATCHALL "(^|[;/])fmha_fwd_d[0-9]+_${type}_" built_sources "${sources}")
+            set(built_hdims "")
+            foreach(built_source ${built_sources})
+                string(REGEX REPLACE "^.*fmha_fwd_d([0-9]+)_.*$" "\\1" built_hdim "${built_source}")
+                list(APPEND built_hdims ${built_hdim})
+            endforeach()
+            list(REMOVE_DUPLICATES built_hdims)
+            list(JOIN built_hdims "," built_hdims_arg)
+            target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_BUILT_HDIMS=${built_hdims_arg})
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_QSCALE_SWEEP)
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_GPTOSS_SINK)
         endif()
@@ -232,6 +242,36 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 ${FMHA_QR_TDM_SCHED_TEST_TARGETS} ${target} PARENT_SCOPE)
         endif()
     endfunction()
+
+    # Pure host test: page-table address arithmetic, no GPU needed.
+    add_gtest_executable(test_ck_tile_fmha_tdm_page_tracker test_tdm_page_tracker.cpp)
+    if(TARGET test_ck_tile_fmha_tdm_page_tracker)
+        target_include_directories(test_ck_tile_fmha_tdm_page_tracker
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        # Keep the labels add_gtest_executable set (SMOKE_TEST): LABELS replaces the list.
+        get_test_property(test_ck_tile_fmha_tdm_page_tracker LABELS common_labels)
+        set_tests_properties(test_ck_tile_fmha_tdm_page_tracker PROPERTIES
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_tdm_page_tracker)
+        # script/dependency-parser/smart_build_ci.sh force-builds the ninja
+        # target `${TEST_NAME}` and runs `ctest -R ${TEST_NAME}` with an
+        # unanchored regex that also selects this test; without the edge
+        # below the binary is never built and ctest reports Not Run.
+        add_dependencies(${TEST_NAME} test_ck_tile_fmha_tdm_page_tracker)
+    endif()
+
+    # Pure host test: fmha_fwd_pagedkv_tdm_sched_applicable is a plain bool function, no GPU
+    # needed. ${PROJECT_SOURCE_DIR} (for the "example/ck_tile/01_fmha/fmha_fwd.hpp" include)
+    # is already on the include path globally, see test/CMakeLists.txt.
+    add_gtest_executable(test_ck_tile_fmha_qr_tdm_sched_paged_gate
+        test_qr_tdm_sched_paged_gate.cpp)
+    if(TARGET test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+        get_test_property(test_ck_tile_fmha_qr_tdm_sched_paged_gate LABELS common_labels)
+        set_tests_properties(test_ck_tile_fmha_qr_tdm_sched_paged_gate PROPERTIES
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+        add_dependencies(${TEST_NAME} test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+    endif()
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_config
         test_qr_tdm_sched_config.cpp)
@@ -391,6 +431,23 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_layout.cpp)
         if(dtype STREQUAL "fp16")
             target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_TDM_V128_TEST_FP16=1)
+        endif()
+    endforeach()
+
+    # Built like the generated qr_pagedkv_tdm_sched blobs (expert scheduling mode, denormal
+    # flush), which the default gfx125x build does not compile.
+    foreach(dtype IN ITEMS bf16 fp16)
+        set(target test_ck_tile_fmha_qr_tdm_sched_paged_${dtype})
+        add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_paged.cpp)
+        if(TARGET ${target})
+            # Same edge as test_ck_tile_fmha_tdm_page_tracker above.
+            add_dependencies(${TEST_NAME} ${target})
+            target_compile_options(${target} PRIVATE -Wno-float-equal
+                -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
+            if(dtype STREQUAL "fp16")
+                target_compile_definitions(${target} PRIVATE
+                    CK_TILE_FMHA_QR_TDM_SCHED_PAGED_TEST_FP16=1)
+            endif()
         endif()
     endforeach()
 

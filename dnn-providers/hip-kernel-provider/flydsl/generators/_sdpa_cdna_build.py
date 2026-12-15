@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -48,7 +47,7 @@ from ._codeobject import (
     kernel_names,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import (
     SDPA_CDNA_FAMILY_CONSTANTS,
     SDPA_CDNA_TIERS,
@@ -177,7 +176,7 @@ _PARAMS = {
         # offset, the offset's by-value part (two words), the keep threshold and the
         # scale (vendored-kernel modification 32).
         ("RowOffQ", "tensor"),
-        ("RowOffKv", "tensor"),
+        ("RowOffK", "tensor"),
         ("DropoutSeed", "tensor"),
         ("DropoutOffset", "tensor"),
         ("dropout_offset2_lo", "i32"),
@@ -186,6 +185,14 @@ _PARAMS = {
         ("dropout_scale", "f32"),
         # V's own group size, Hq / Hv (vendored-kernel modification 42).
         ("v_group", "i32"),
+        ("RowOffV", "tensor"),
+        ("RowOffO", "tensor"),
+        ("RowOffLse", "tensor"),
+        ("mul_q", "i32"),
+        ("mul_k", "i32"),
+        ("mul_v", "i32"),
+        ("mul_o", "i32"),
+        ("mul_lse", "i32"),
     ),
 }
 
@@ -234,8 +241,12 @@ _BLOCK_THREADS = {
 # object as `llvm_options`. On gfx942 at head_dim 64 the register-pressure trackers
 # keep the objects under the occupancy step (three waves per SIMD) the runtime
 # strides otherwise push them past; at 128 they cut registers but schedule the loop
-# measurably worse, so they apply only where they were measured to help.
-_GENERIC_LLVM_OPTIONS = {("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True}}
+# measurably worse, so they apply only where they were measured to help. On gfx90a at
+# head_dim 160, disabling machine LICM keeps every instance at 0 VGPR spills.
+_GENERIC_LLVM_OPTIONS = {
+    ("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True},
+    ("gfx90a", 160): {"disable-machine-licm": True},
+}
 
 # The same trackers on gfx942's bf16 head_dim 128 non-causal 128-row objects without
 # a mask, bias, dropout or key alignment (the model shape's tile; a sink is fine), by
@@ -301,15 +312,25 @@ def _llvm_options(instance: Instance, arch: str) -> dict:
         knobs.get("kv_align", 0),
     ) in _GENERIC_TRACKER_OBJECTS:
         return {"amdgpu-use-amdgpu-trackers": True}
-    return dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    opts = dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    if (
+        arch == "gfx942"
+        and instance.dtype == "bf16"
+        and knobs["head_dim"] == 64
+        and knobs["causal"] == 0
+        and knobs.get("has_bias", 0) == 1
+        and knobs.get("bias_kstrided", 0) == 1
+        and knobs.get("has_dropout", 0) == 1
+    ):
+        opts["disable-machine-licm"] = True
+    return opts
 
 
-def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
+def _build_one(instance: Instance, arch: str) -> bytes:
     """Compile one instance; return its code object."""
     import torch  # noqa: PLC0415  (after prepare(); meta tensors only)
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
     dtype = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32}[
         instance.dtype
     ]
@@ -404,11 +425,10 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
         bias = torch.empty(
             _TRACE_BATCH, heads, _TRACE_SEQ, _TRACE_SEQ, dtype=dtype, device="meta"
         )
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
     else:
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _max_flat_workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -512,20 +532,19 @@ def _as_built(op: str, instance: Instance) -> Instance:
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
-    op, arch, shipped, keep_ir = task
+    op, arch, shipped = task
     instance = _as_built(op, shipped)
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{shipped.name}-") as tmp:
-        dump_dir = Path(keep_ir) / shipped.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir, arch)
-        except Exception as exc:
-            raise GeneratorError(f"{shipped.name}: {exc}") from exc
+    try:
+        return _build_one(instance, arch)
+    except Exception as exc:
+        raise GeneratorError(f"{shipped.name}: {exc}") from exc
 
 
 def generate(
     op: str, arch: str, out_root: Path, keep_ir: Path | None = None
 ) -> Path | None:
     """Build every instance of @p op for @p arch; None when the op has none there."""
+    del keep_ir
     instances = instances_for(op, arch)
     if not instances:
         print(f"{op} has no instances for {arch}; nothing to build")
@@ -544,7 +563,7 @@ def generate(
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(op, arch, shipped, keep_ir) for shipped in instances],
+        [(op, arch, shipped) for shipped in instances],
         arch,
         lambda task: task[2].name,
     )
@@ -635,12 +654,6 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     # Refused before compiling: these kernels are CDNA MFMA code.
@@ -653,7 +666,7 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        generate(op, args.arch, args.out_dir, args.keep_ir)
+        generate(op, args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
