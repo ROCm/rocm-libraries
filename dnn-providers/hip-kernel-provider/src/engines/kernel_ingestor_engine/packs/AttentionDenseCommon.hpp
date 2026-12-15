@@ -903,8 +903,8 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  *
  * An arch that serves a bias also reads, under its bias contract (and only there), the
  * bias's `bias.uid` and its three strides, each in [0, MAX_BIAS_INDEX]; the largest bias
- * element the saved shape reaches must be at most MAX_BIAS_INDEX, the same bounds the graph
- * match puts on a graph's attn_mask.
+ * element the saved shape reaches must be at most MAX_BIAS_INDEX (SdpaAdditiveBias.hpp), the
+ * same bounds the graph match puts on a graph's attn_mask.
  *
  * @throws HipdnnPluginException with a load refusal when the dispatch name is neither
  *         contract, or when a value is missing, extra, of another type or out of range.
