@@ -181,6 +181,28 @@ Step-0 winner, and the "vs Step-0 winner" column in Results is blank for them.
 | 1g. Q staged through LDS | row-contiguous Q loads, transposed in LDS |
 | 1h. O staged through LDS | O stored as whole 128 B lines |
 
+### Notation
+
+The softmax path works in the **base-2 log domain**: raw `Q · Kᵀ` products are
+scaled in fp32 by `qk_scale = softmax_scale · log2(e)` (`LOG2E` in
+`library/kernels/gfx942/attention_dense.py`), and exponentials use base-2
+`exp2` (`v_exp_f32` under `use_exp2_fast=True`, or `llvm.exp2`).
+
+| Symbol | Shape / type | Domain / log base | Meaning |
+|---|---|---|---|
+| `s_raw(j)` | `[block_m, block_n]` per CTA (`[32, 64]` per wave), fp32 | Linear (unscaled) | Raw tile-`j` score block `Q · K(j)ᵀ` produced by `QK(j)` MFMAs (`qk_raw_steps`). |
+| `s(j)` | `[block_m, block_n]` per CTA, fp32 | Base-2 log (`qk_scale = softmax_scale · log2(e)`) | Scaled tile-`j` scores `s_raw(j) · qk_scale` carried into step `j`; masked causal entries are set to `-1e30` (`_MASK_SENTINEL`). |
+| `m` | `[block_m]` per CTA (per query row), fp32 | Base-2 log | Running row maximum of `s(j)`, seeded at `-1e30`; updated as `m_new = max(m, max_k s(j))`. |
+| `alpha` | `[block_m]` per CTA (per query row), fp32 | Linear in `(0, 1]` (via `exp2`) | Online-softmax rescale factor `exp2(m − m_new)` (argument `≤ 0`). |
+| `p(j)` | `[block_m, block_n]` per CTA, fp32 → bf16 packs | Linear in `[0, 1]` (via `exp2`) | Unnormalized tile-`j` weights `exp2(s(j) − m_new)` (argument `≤ 0`), rounded to bf16 for `PV(j)`. |
+| `l` | `[block_m]` per CTA (per query row), fp32 | Linear | Running softmax row sum `∑ exp2(s_k − m)`, updated as `l_new = l · alpha + ∑ p(j)`; under `qk_lookahead`, each 32-lane half holds a partial sum in the loop and adds the halves once after the loop. |
+| `O` | `[block_m, D]` per CTA, fp32 → bf16 on store | Linear | Output accumulator rescaled by `alpha` each tile and divided by `l` in the epilogue. |
+| `X` | scalar int | — | `chiplet_num_xcds` (static spec field, default 8 on gfx942). |
+| `NP` | scalar int | — | `num_persistent`, persistent CTA count (`304` in measured layout; `NP / X` CTAs per XCD). |
+| `NQB` | scalar int | — | Query blocks per head, `⌈Sq / block_m⌉` (`nqb` fast-division divisor). |
+| `H` | scalar int | — | Query heads owned per XCD, `Hq / X` (requires `Hq % X == 0`). |
+| `ratio` | scalar int | — | GQA group size `Hq / Hkv`, consecutive Q heads sharing one KV head (`gqa` fast-division divisor). |
+
 ### 1a. Two K slots and two V^T slots, one barrier per tile
 
 `QK(j+1)` reads K slot `(j+1) % 2`, while `K(j+2)` is written into slot `j % 2`.
@@ -192,14 +214,19 @@ fill the 64 KiB LDS.
 
 ### 1b. Software pipelining one tile deep
 
-- Pipeline step `j` enters with the scores `s(j)` (tile `j`'s Q·Kᵀ block) already
-  computed. It issues `QK(j+1)`
-  while it runs tile `j`'s softmax head: row max, the rescale factor `alpha`, the
-  O rescale, and the first P packs.
-- `PV(j)` then carries the remaining P packs, the scale of `s(j+1)` and the
-  `K(j+2)` DMA.
-- The prologue computes `s(0)`. The epilogue runs the last tile's softmax and PV
-  from the carried `s`.
+- Pipeline step `j` enters with tile `j`'s base-2 scaled scores
+  `s(j) = s_raw(j) · (softmax_scale · log2(e))` already computed. It issues
+  `QK(j+1)` (accumulating unscaled raw scores `s_raw(j+1) = Q · K(j+1)ᵀ`) while
+  it runs tile `j`'s softmax head in the base-2 domain: causal mask (on diagonal
+  tiles), row max `m_new = max(m, max_k s(j))`, rescale factor
+  `alpha = exp2(m − m_new)`, `O` rescale by `alpha`, and the first
+  `p(j) = exp2(s(j) − m_new)` bf16 packs.
+- `PV(j)` then carries the remaining `p(j)` packs and partial row-sum `l`
+  update, scales `s_raw(j+1)` by `softmax_scale · log2(e)` into `s(j+1)`, and
+  issues the `K(j+2)` DMA.
+- The prologue computes `s_raw(0)` and scales it into `s(0)`. The epilogue adds
+  the two lane-half partial `l` sums and runs the last tile's softmax and PV
+  from the carried `s(last_j)`.
 
 ### 1c. Fenced MFMA/VALU interleave
 
