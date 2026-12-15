@@ -6,12 +6,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <iostream>
 #include <span>
 #include <stdexcept>
 #include <string>
 
+#include <roc/hostnumerics/arithmetic.hpp>
+#include <roc/hostnumerics/axis_reduction.hpp>
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/gemm.hpp>
 #include <roc/hostnumerics/generation.hpp>
@@ -177,9 +180,12 @@ void higherLevelOperations() {
                    probabilities.loadAs<float>({0, 1}, conversion) - 1.0f) < 1e-6f,
           "Softmax row does not sum to one.");
 
-    const Tensor centered = input - mean(input, 0, true);
-    const Tensor normalized = centered / sqrt(mean(centered * centered, 0, true) + 1e-5f);
-    check(std::abs(normalized.loadAs<float>({0, 0}, conversion) + 1.0f) < 1e-5f,
+    // A row's mean can lie between adjacent Float32 values. Widen before centering.
+    const Tensor x = input.copyConvertedTo(ScalarType::Float64, conversion);
+    const Tensor centered = x - mean(x, 1, true);
+    const Tensor normalized = centered / sqrt(mean(centered * centered, 1, true) + 1e-5);
+    const double expected = -0.5 / std::sqrt(0.25 + 1e-5);
+    check(std::abs(normalized.loadAs<double>({0, 0}, conversion) - expected) < 1e-14,
           "LayerNorm first value mismatch.");
 
     StructuredSparsityPattern pattern{
