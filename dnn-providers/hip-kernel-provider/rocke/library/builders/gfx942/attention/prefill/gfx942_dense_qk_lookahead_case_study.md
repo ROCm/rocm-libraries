@@ -456,7 +456,8 @@ At these measured configurations only:
 
 To separate the effect of `persist_decode="xcd_local"`, the six accompanying
 knobs, and `qk_lookahead=True` itself, four rocKE arms were timed together at
-this head on all 12 shapes across three seeds (`942`, `943`, `944`):
+this head on all 12 shapes across three seeds (`942`, `943`, `944`) with
+`--input-scale 1.0` (`provenance.json` `method.inputs`: `"N(0,1) -> bf16, x1.0 -> bf16"`):
 `production` (`gfx942_dense` default), `xcd_local` (default body with
 `persist_decode="xcd_local"`), `qkla_off` (`QKLA_KNOBS` with
 `qk_lookahead=False`: `block_m=256`, `lds_num_buffers=2`, `v_reg_prefetch=True`,
@@ -632,8 +633,14 @@ Harness:
    the replay record (`spec_id`, `tuning_id`, `config_key`, knobs, `spec_hash`).
    It replays the record before timing and aborts on a mismatch. It compiles one
    HSACO per arm and records its static resources.
-2. All arms share one input set: N(0, 1) rounded to bf16, scaled by 0.2, and
-   rounded again.
+2. All arms in a run share one input set: `N(0, 1)` rounded to bf16, scaled by
+   `--input-scale`, and rounded to bf16 again. The earlier AITER comparison
+   table used `--input-scale 0.2`; the harness default was then changed to `1.0`,
+   so the current-head three-seed ablation chain (`provenance.json`
+   `method.inputs`: `"N(0,1) -> bf16, x1.0 -> bf16"`) and the current-head
+   Step-0 re-timing (`dense_step0_lever_sweep.py`, unit-scale `N(0, 1)` bf16)
+   both ran at input scale `1.0`. The earlier AITER table and the current-head
+   tables therefore used different input scales.
 3. All arms in a run execute in one process on one dedicated HIP stream (four
    arms in both the earlier AITER run and the current-head rocKE ablation run).
    Each arm gets 10 round-robin warmup launches. Then come 5 rounds, with the
@@ -743,11 +750,14 @@ install AITER separately at the commit listed under Results. From the rocke
 root, run the three seeds and combine them:
 
 ```
-python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --seed 942 --out-dir <dir>/run1
-python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --seed 943 --out-dir <dir>/run2
-python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --seed 944 --out-dir <dir>/run3
+python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --input-scale 1.0 --seed 942 --out-dir <dir>/run1
+python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --input-scale 1.0 --seed 943 --out-dir <dir>/run2
+python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --input-scale 1.0 --seed 944 --out-dir <dir>/run3
 python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --combine <dir>/run1 <dir>/run2 <dir>/run3
 ```
+
+Pass `--input-scale 0.2` (and `--extra-arms-script` for the external AITER
+plugin) to match the input distribution of the earlier AITER comparison table.
 
 Step-0 lever sweep: on a `develop` checkout at
 `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (whose six source hashes are listed
