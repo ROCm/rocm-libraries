@@ -99,6 +99,22 @@ _STATE_FEATURES = frozenset({"initial_state", "final_state"})
 # path moves the dispatcher with it.
 _FUSED_TILE = KdaChunkFusedSpec().tile
 _SPLIT_TILE = KdaTileSpec()
+_I32_MAX = (1 << 31) - 1
+
+
+def _check_i32_span(req: KdaRequest) -> Tuple[bool, str]:
+    bh = int(req.batch) * int(req.num_heads)
+    tseq = int(req.seqlen)
+    chunk = int(req.effective_chunk_size)
+    dk, dv = int(req.head_k), int(req.head_v)
+    max_elems = max(bh * tseq * max(dk, dv, chunk), bh * dv * dk)
+    if max_elems > _I32_MAX:
+        return (
+            False,
+            f"tensor element span {max_elems} exceeds signed i32 index limit "
+            f"{_I32_MAX} (2**31 - 1)",
+        )
+    return True, "ok"
 
 
 def _fused_tile(req: KdaRequest) -> KdaTileSpec:
@@ -188,6 +204,9 @@ def _make_candidate(
         ):
             return False, opt_in_reason
         ok, why = _selector_matches(req, candidate)
+        if not ok:
+            return False, why
+        ok, why = _check_i32_span(req)
         if not ok:
             return False, why
         # Capability already cleared arch, dtype and chunk, so the spec
