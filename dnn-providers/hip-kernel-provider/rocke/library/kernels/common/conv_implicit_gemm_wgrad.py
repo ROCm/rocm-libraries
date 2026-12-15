@@ -439,6 +439,18 @@ def make_dw_descriptor_dynamic(
 _DEFAULT_WS_REPLICAS = 8
 
 
+def wgrad_launch_grid(
+    gx: int, gy: int, groups: int, group_merge: int, split_k: int
+) -> tuple[int, int, int]:
+    """The launch grid of an implicit-GEMM wgrad kernel at split-K degree
+    ``split_k``: ``gx``/``gy`` tile the GEMM (``ConvArgs.grid()`` of the
+    unmerged problem), and the conv group and the K-slice share z, so
+    ``z = groups / group_merge * split_k`` (:attr:`WgradConvSpec.grid_groups`
+    times the degree). One place for the dispatcher, the AOT adapter and the
+    benchmark: ``ConvArgs.grid()``'s own z does not know about ``group_merge``."""
+    return (gx, gy, max(1, groups) // max(1, group_merge) * split_k)
+
+
 @dataclass(frozen=True)
 class WgradConvSpec:
     """One concrete implicit-GEMM backward-weight convolution configuration.

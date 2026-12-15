@@ -57,9 +57,12 @@ from builders.common._conv_aot_common import (
     INT32_MAX as _INT32_MAX,
     MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS,
     MAX_GRID_DIM as _MAX_GRID_DIM,
+    ceil_div as _ceil_div,
     fits_i32 as _fits_i32,
     fnv1a64,
     grid_reason as _grid_reason,
+    launch_values as _common_launch_values,
+    require_packaged_flavor as _require_flavor,
 )
 from dispatch.grouped_convolution import DEFAULT_LLVM_FLAVORS, ConvGroupedRequest
 from kernels.common import conv_direct_grouped as _direct
@@ -486,10 +489,6 @@ MFMA_WORKSPACE_ALIGNMENT = 256
 #: Record and magic-table widths of the implicit-GEMM ``sub_gemm_buf``, in i32.
 SUB_GEMM_RECORD_FIELDS = 22
 SUB_GEMM_MAGIC_FIELDS = 8
-
-
-def _ceil_div(a: int, b: int) -> int:
-    return -(-a // b)
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -1658,12 +1657,9 @@ def conv_dgrad_aot_launch_problem(
 
 
 def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
-    """``ConvArgs.to_launch_values`` past the operands and their sizes, as
-    ``(name, value)`` pairs in ABI order; the record-table pointer is left out (the
+    """The shared ``launch_values``; the record-table pointer is left out (the
     plan binds it as a buffer)."""
-    values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
-    names = [name for name, _ in conv_args.arg_names()]
-    return tuple((name, values[name]) for name in names[6:] if name != "sub_gemm_buf")
+    return _common_launch_values(conv_args, bytes_, omit=("sub_gemm_buf",), **extra)
 
 
 def _covered(extent: int, runs) -> bool:
@@ -2020,48 +2016,11 @@ def conv_dgrad_aot_runtime_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _flavor_rank(flavor: str) -> int:
-    return int(flavor.removeprefix("llvm"))
-
-
-def _current_llvm_flavor() -> str:
-    """The LLVM flavor this process's COMGR resolves to
-    (:func:`rocke.core.lower_llvm._resolve_llvm_flavor`).
-
-    The one place a *library* caller reaches that private name: a second
-    caller importing it straight from ``rocke.core.lower_llvm`` would be a
-    second toolchain pin (``rocke.tests.toolchain_pins``, library code only)
-    for the same debt this module already carries. A caller outside this
-    module imports this wrapper instead -- see
-    ``convolution_backward_filter._require_packaged_flavor``.
-    """
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
-
-    return _resolve_llvm_flavor()
-
-
 def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
-    """Refuse to package under an LLVM older than the catalog's.
-
-    The catalog's instances are the kernels the rocKE sweep measured, lowered for the
-    target's flavor (gfx950 and gfx942 ``llvm22``, gfx1250 ``llvm24``) and compiled by a
-    COMGR of that LLVM or newer. A pack step that resolves an older COMGR -- the ROCm
-    the build found, rather than the one the sweep ran -- lowers for its flavor and
-    gets that LLVM's code generation: the same configuration, but compiled to more
-    registers and slower code, shipped without a word. Point
-    ``HIPKERNELPROVIDER_ROCKE_COMGR_LIB`` at a COMGR of that LLVM or newer (and
-    ``HIPKERNELPROVIDER_ROCKE_LLVM_FLAVOR`` at the flavor to lower exactly as the
-    sweep did; that pin is build-wide, so a build packing gfx1250 with another
-    engine pins ``llvm24``).
-    """
-    flavor = _current_llvm_flavor()
-    if _flavor_rank(flavor) < _flavor_rank(target.llvm_flavor):
-        raise ValueError(
-            f"{target.engine} packages {target.llvm_flavor} kernels, but this "
-            f"process lowers to {flavor} (an older COMGR): set "
-            f"HIPKERNELPROVIDER_ROCKE_COMGR_LIB to a COMGR of LLVM "
-            f"{_flavor_rank(target.llvm_flavor)} or newer"
-        )
+    """Refuse to package under an LLVM older than the catalog's (gfx950 and
+    gfx942 ``llvm22``, gfx1250 ``llvm24``): see
+    :func:`builders.common._conv_aot_common.require_packaged_flavor`."""
+    _require_flavor(target.engine, target.llvm_flavor)
 
 
 def _build_conv_dgrad_aot(spec: ConvDgradAotSpec, arch: str) -> KernelDef:

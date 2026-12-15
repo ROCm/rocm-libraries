@@ -19,12 +19,18 @@ from builders.common.convolution_backward_filter import _implicit_gemm_probe
 
 
 @pytest.mark.parametrize(
-    ("grouped", "group_merge", "groups"),
-    [(0, 1, 1), (1, 1, 2), (1, 4, 4), (1, 8, 8)],
+    ("grouped", "group_merge"),
+    [(0, 1), (1, 1), (1, 4), (1, 8)],
 )
-def test_probe_groupedness_matches_instance(grouped, group_merge, groups):
+def test_probe_groupedness_matches_instance(grouped, group_merge):
+    """The probe is rocKE's own ``_probe_problem("wgrad", caps)``: grouped
+    exactly when the instance is, and for a merged (depthwise) one a group
+    count the merge degree divides, one channel per group."""
     probe = _implicit_gemm_probe(
         SimpleNamespace(grouped=grouped, group_merge=group_merge)
     )
-    assert probe.groups == groups
+    assert (probe.groups > 1) == bool(grouped or group_merge > 1)
+    assert probe.groups % group_merge == 0
     assert probe.C % probe.groups == 0 and probe.K % probe.groups == 0
+    if group_merge > 1:
+        assert probe.C == probe.K == probe.groups

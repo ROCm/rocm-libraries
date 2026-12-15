@@ -16,17 +16,24 @@ class _ReachedOffer(Exception):
     pass
 
 
-def _spec(split_k, two_stage):
-    def to_identity():
-        raise _ReachedOffer
+def _reached_offer():
+    raise _ReachedOffer
 
+
+# The opt-out is decided from the identity alone; anything that passes it goes
+# on to the problem (rocKE's offer), which the stub makes observable.
+_PROBLEM = SimpleNamespace(to_problem=_reached_offer)
+
+
+def _spec(split_k, two_stage):
+    identity = SimpleNamespace(split_k=split_k, two_stage=two_stage, dtype_d="fp16")
     return SimpleNamespace(
-        split_k=split_k, two_stage=two_stage, to_identity=to_identity
+        split_k=split_k, two_stage=two_stage, to_identity=lambda: identity
     )
 
 
 def test_single_stage_split_k_is_refused():
-    plan, why = _implicit_plan(_spec(2, 0), None, allow_16bit_atomic_split_k=False)
+    plan, why = _implicit_plan(_spec(2, 0), _PROBLEM, allow_16bit_atomic_split_k=False)
     assert plan is None
     assert "16-bit atomic split-K disabled" in why
 
@@ -38,5 +45,5 @@ def test_single_stage_split_k_is_refused():
 def test_other_instances_reach_the_offer(split_k, two_stage, allow):
     with pytest.raises(_ReachedOffer):
         _implicit_plan(
-            _spec(split_k, two_stage), None, allow_16bit_atomic_split_k=allow
+            _spec(split_k, two_stage), _PROBLEM, allow_16bit_atomic_split_k=allow
         )

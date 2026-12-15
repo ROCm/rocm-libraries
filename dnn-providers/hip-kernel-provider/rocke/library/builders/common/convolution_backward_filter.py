@@ -77,11 +77,14 @@ from builders.common._conv_aot_common import (
     fits_i32 as _fits_i32,
     fnv1a64,
     grid_reason as _grid_reason,
+    launch_values as _launch_values,
+    require_packaged_flavor as _require_flavor,
 )
 from dispatch.grouped_convolution import (
     DEFAULT_LLVM_FLAVORS_BY_DIRECTION,
     ConvGroupedRequest,
 )
+from dispatch.grouped_convolution import direct_geometry as _direct_geometry
 from kernels.common import conv_direct_grouped as _direct
 from kernels.common import conv_implicit_gemm_wgrad as _wgrad
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
@@ -383,10 +386,6 @@ _FAMILY_DEFAULTS = {
     **{name: 0 for name in _DIRECT_CAPABILITY_FIELDS},
     **_KNOB_DEFAULTS,
 }
-
-
-def _ceil_div(a: int, b: int) -> int:
-    return -(-a // b)
 
 
 # ---------------------------------------------------------------------------
@@ -1235,30 +1234,23 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
 
 def _implicit_gemm_probe(spec: Gfx950ConvWgradAotSpec) -> ConvProblem:
     """A problem to validate/build an implicit-GEMM wgrad instance against,
-    when none of the real ones it will actually run is at hand: the binary
-    bakes no geometry of its own to probe (unlike dgrad), so any concrete,
-    *valid* problem is as good as another for building the shape-generic IR
-    (kpack's packing step calls the builder with no problem in hand at all --
-    see :func:`build_gfx950_conv_wgrad_aot`). ``group_merge`` is depthwise-only
-    and must divide groups, so the probe is tailored to it rather than
-    "merely big enough".
+    when none of the real ones it will actually run is at hand: rocKE's own
+    ``_probe_problem("wgrad", caps)`` (the one every rocKE wgrad build uses)
+    with the instance's capability axes, not a mirror of it. The binary bakes
+    no geometry of its own to probe, so any valid problem builds the same
+    shape-generic IR (kpack's packing step calls the builder with no problem in
+    hand at all -- see :func:`build_gfx950_conv_wgrad_aot`) -- except that the
+    probe's ``groups`` is NOT free: the builder decides grouped vs ungrouped IR
+    from it, and a ``grouped=1`` instance built on an ungrouped probe would
+    compile to a binary that reads and writes group 0's slab for every group.
+    ``caps["grouped"]`` and ``caps["group_merge"]`` (depthwise-only, dividing
+    the probe's groups) carry exactly those axes. The built IR of every
+    catalog instance is identical to the one the former local probe gave."""
+    from kernels.conv.aot_jobs import _probe_problem
 
-    The probe's ``groups`` is NOT free, though: the builder decides grouped vs
-    ungrouped IR from it (``groups > 1`` emits the ``z // ks_count`` group
-    decode and the per-group dY/X/dW/workspace offsets). A ``grouped=1``
-    instance built on an ungrouped probe compiles to an ungrouped binary that
-    the host still admits for grouped problems, and every group then reads and
-    writes group 0's slab -- so the probe must be grouped exactly when the
-    instance claims to be.
-    """
-    if spec.group_merge > 1:
-        g = spec.group_merge
-        return ConvProblem(N=1, Hi=16, Wi=16, C=g, K=g, Y=3, X=3, pH=1, pW=1, groups=g)
-    if spec.grouped:
-        return ConvProblem(
-            N=1, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1, groups=2
-        )
-    return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+    return _probe_problem(
+        "wgrad", {"grouped": bool(spec.grouped), "group_merge": spec.group_merge}
+    )
 
 
 def _instance_id_error(spec: Gfx950ConvWgradAotSpec) -> str:
@@ -1552,14 +1544,6 @@ def gfx950_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
     raise ValueError(f"unknown step ABI {abi!r}")
 
 
-def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
-    """``ConvArgs.to_launch_values`` past the operands and their sizes, as
-    ``(name, value)`` pairs in ABI order."""
-    values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
-    names = [name for name, _ in conv_args.arg_names()]
-    return tuple((name, values[name]) for name in names[6:])
-
-
 def gfx950_conv_wgrad_aot_split_k(
     spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
 ) -> int:
@@ -1611,8 +1595,7 @@ def _implicit_plan(
     # unmerged problem (ConvArgs.grid()'s own z does not know about
     # group_merge, so z is recomputed here instead).
     gx, gy, _ = args.grid()
-    grid_groups = max(1, problem.groups) // max(1, spec.group_merge)
-    grid = (gx, gy, grid_groups * split_k)
+    grid = _wgrad.wgrad_launch_grid(gx, gy, problem.groups, spec.group_merge, split_k)
     why = _grid_reason(grid, threads, _INT32_MAX)
     if why:
         return None, f"wgrad tile grid: {why}"
@@ -1723,17 +1706,6 @@ def _implicit_two_stage_plan(
         ),
         "ok",
     )
-
-
-def _direct_geometry(rocke_spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """``(grid, block)`` of a built direct spec: the six families that carry
-    ``launch_geometry()`` (as for ``DwWgradFoldSpec``), or ``DirectConvWgradSpec``
-    (``direct_wgrad``), which ``conv_direct_grouped.direct_launch_geometry``
-    handles by isinstance -- mirrors ``dispatch.grouped_convolution._direct_geometry``
-    for the subset of spec classes wgrad actually has."""
-    if hasattr(rocke_spec, "launch_geometry"):
-        return rocke_spec.launch_geometry()
-    return _direct.direct_launch_geometry(rocke_spec)
 
 
 def _stores_native_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
@@ -2009,27 +1981,10 @@ def gfx950_conv_wgrad_aot_runtime_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _flavor_rank(flavor: str) -> int:
-    return int(flavor.removeprefix("llvm"))
-
-
 def _require_packaged_flavor() -> None:
     """Refuse to package under an LLVM older than the catalog's -- see
-    ``builders.common.convolution_backward_data._require_packaged_flavor``,
-    whose rationale applies unchanged. Reads the current flavor through that
-    module's ``_current_llvm_flavor`` rather than importing
-    ``rocke.core.lower_llvm`` again here: one library-code caller of that
-    private name is the toolchain-pins gate's recorded debt
-    (``rocke.tests.toolchain_pins``), not two."""
-    from builders.common.convolution_backward_data import _current_llvm_flavor
-
-    flavor = _current_llvm_flavor()
-    if _flavor_rank(flavor) < _flavor_rank(PACKAGED_LLVM_FLAVOR):
-        raise ValueError(
-            f"hipkernel:Gfx950ConvWgradAot packages {PACKAGED_LLVM_FLAVOR} kernels, "
-            f"but this process lowers to {flavor} (an older COMGR): set "
-            f"HIPKERNELPROVIDER_ROCKE_COMGR_LIB to a COMGR of LLVM 22 or newer"
-        )
+    :func:`builders.common._conv_aot_common.require_packaged_flavor`."""
+    _require_flavor("hipkernel:Gfx950ConvWgradAot", PACKAGED_LLVM_FLAVOR)
 
 
 def build_gfx950_conv_wgrad_aot(

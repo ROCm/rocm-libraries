@@ -508,7 +508,9 @@ def _grid_for_wgrad_spec(spec, split_k: int):
     tile_m, tile_n = spec.tile_m, spec.tile_n
     gx = (spec.grid_N + tile_n - 1) // tile_n
     gy = (spec.grid_M + tile_m - 1) // tile_m
-    return (gx, gy, spec.grid_groups * split_k)
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+    return wgrad_launch_grid(gx, gy, spec.problem.groups, spec.group_merge, split_k)
 
 
 def sample_combos(combos: list, frac: float, seed: int) -> list:
@@ -6844,10 +6846,9 @@ def _grid_for(direction, problem, ident, split_k=None):
             problem, direction="wgrad", tile_m=tm, tile_n=tn, tile_k=ident.tile_k
         ).grid()
         sk = split_k if split_k is not None else max(1, ident.split_k)
-        # A group-merged kernel runs one workgroup per Gm groups; the group
-        # and the K-slice share z (z = groups/Gm * split_k).
-        grid_groups = max(1, problem.groups) // max(1, ident.group_merge)
-        return gx, gy, grid_groups * sk
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+        return wgrad_launch_grid(gx, gy, problem.groups, ident.group_merge, sk)
     if direction == "dgrad":
         return ConvArgs.from_problem(
             problem, direction="dgrad", tile_m=tm, tile_n=tn

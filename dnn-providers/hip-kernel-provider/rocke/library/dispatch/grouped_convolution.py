@@ -144,6 +144,7 @@ from kernels.conv.direct_variants import (
 )
 from kernels.common.conv_implicit_gemm import ConvProblem
 from kernels.common.conv_implicit_gemm_dgrad import fold_width
+from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
 from kernels.conv.kernel_identity import (
     KernelIdentity,
     dgrad_sub_gemms,
@@ -660,7 +661,7 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
     return spec is not None, why
 
 
-def _direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+def direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """``(grid, block)`` of a built direct spec, mirroring the AOT run path's
     own dispatch (:func:`benchmarks.common.direct_kernel_sweep._conv_step`):
     a few spec classes carry ``grid()`` + ``threads_per_block`` as two
@@ -705,7 +706,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
         return (spec_launch_block_size(spec), 1, 1)
     # The block a spec launches at reads only the knobs, so any shape the
     # spec accepts at construction answers it -- the probe's grid (computed
-    # along the way by _direct_geometry) is discarded.
+    # along the way by direct_geometry) is discarded.
     probe = DirectConvProblem(
         N=1,
         H=16,
@@ -725,7 +726,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
     spec = make_direct_spec(
         identity.algorithm, probe, _instance_knobs(identity), identity.wave_size
     )
-    return _direct_geometry(spec)[1]
+    return direct_geometry(spec)[1]
 
 
 def _split_c(identity: KernelIdentity) -> int:
@@ -881,7 +882,7 @@ def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
         launch_spec, why = _direct_launch_spec(spec.identity, req)
         if launch_spec is None:
             raise ValueError(f"{spec.name} cannot run this request: {why}")
-        return _direct_geometry(launch_spec)[0]
+        return direct_geometry(launch_spec)[0]
     ident = spec.identity
     from kernels.common.conv_args import ConvArgs
 
@@ -908,8 +909,7 @@ def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
             tile_k=ident.tile_k,
         ).grid()
         split_k = _wgrad_split_k(ident, req)
-        grid_groups = max(1, req.G) // max(1, ident.group_merge)
-        return (gx, gy, grid_groups * split_k)
+        return wgrad_launch_grid(gx, gy, req.G, ident.group_merge, split_k)
     gx, gy, gz = ConvArgs.from_problem(
         _gemm_problem(req), tile_m=ident.tile_m, tile_n=ident.tile_n
     ).grid()
