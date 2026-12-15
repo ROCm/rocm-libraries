@@ -50,7 +50,9 @@ struct PpSpec
 
 /* What pp_mfma_reason takes besides the spec: the family's name in the
  * reasons, the block_k values its weight staging takes (block_k_reason
- * refuses the rest) and whether it needs the transposing LDS read. */
+ * refuses the rest), whether it needs the transposing LDS read, whether it
+ * also takes valid padding and whether it takes grouped problems (one group
+ * per block, the per-group channel counts baked). */
 struct PpFamily
 {
     const char* family;
@@ -59,6 +61,7 @@ struct PpFamily
     const char* block_k_reason;
     bool needs_ds_read_tr;
     bool valid_ok; /* PAD 0 is accepted next to 'same' padding */
+    bool groups_ok = false; /* grouped problems: one group per block */
 };
 
 long pp_lds_bytes(const PpSpec& s);
@@ -79,6 +82,9 @@ struct PpCtx
     V lane, wave_k, wave_g, k0, C, K, c0, c2, oob, w_rsrc;
     V w_bufs[2], w_addr[2];
     std::function<V(V, V)> lds_at;
+    /* Grouped problems: the block's first reduction channel (g * cpg; NULL
+     * when dense). C and K above are then the baked per-group counts. */
+    V g_c = NULL;
     /* Lane values a PpWeights computed and the pipeline reuses instead of
      * emitting its own (NULL: not computed): l_row, l_gran, lane_c
      * (dma_geometry; l_row and l_gran go together), l16 (a_geometry). */
