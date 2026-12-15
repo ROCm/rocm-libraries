@@ -20,6 +20,7 @@ add_executable(hostnumerics-package-test
     "${HOSTNUMERICS_SOURCE_DIR}/tests/mx_storage_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/sentinel_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/two_of_four_metadata_test.cpp"
+    "${HOSTNUMERICS_SOURCE_DIR}/tests/softmax_layer_norm_test.cpp"
 )
 target_link_libraries(hostnumerics-package-test PRIVATE roc::hostnumerics GTest::gtest_main)
 add_executable(hostnumerics-amd-gpu-layout-package-test

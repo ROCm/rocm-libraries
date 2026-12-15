@@ -48,6 +48,9 @@ stages.
 - [Two-of-four metadata](include/roc/hostnumerics/two_of_four_metadata.hpp),
   which packs retained positions into bytes, with a
   [Python example](python/tests/test_two_of_four_metadata.py).
+- [Softmax](include/roc/hostnumerics/softmax.hpp) and
+  [LayerNorm](include/roc/hostnumerics/layer_norm.hpp), which normalize slices
+  along a tensor axis, with [Python examples](python/tests/test_normalization.py).
 - [AMD GPU MX scale layouts](include/roc/hostnumerics/amd_gpu_layout/mx.hpp),
   which copy scales into the physical storage orders that AMD GPU kernels
   read, with tutorials in the [MX scale layout tests](tests/amd_gpu_mx_layout_test.cpp).

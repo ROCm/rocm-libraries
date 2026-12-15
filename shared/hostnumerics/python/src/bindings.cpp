@@ -28,4 +28,5 @@ NB_MODULE(_hostnumerics, module) {
 Each pair (i, j) contributes i + 4*j, low nibble first. The UInt8 result
 replaces the even axis extent n with ceil(n / 4). For example, the six
 positions [0, 2, 1, 3, 0, 1] produce the two bytes [0xd8, 0x04].)doc");
+    roc::hostnumerics::python_bindings::registerNormalizationBindings(module);
 }
