@@ -19,12 +19,14 @@
  *   alibi_invariant_lane_terms(b, s, lane_key)      rocke_attn_alibi_invariant_lane_terms(b, s, lane_key, out)
  *   alibi_invariant_tile_offsets(b, s, k0, a0, n)   rocke_attn_alibi_invariant_tile_offsets(b, s, k0, a0, n, out)
  *   alibi_tiled_state(b, ...)                       rocke_attn_alibi_tiled_state(b, &in, &out)
+ *   check_alibi_mode(..., modes=DENSE_ALIBI_MODES)  rocke_attn_alibi_check_dense_mode(mode, alibi, msg, cap)
+ *   alibi_slope_log2(b, head, num_heads=<int>, ...) rocke_attn_alibi_slope_log2_baked(b, head, H, p)
+ *   alibi_dense_anchor(b, query, ...)               rocke_attn_alibi_dense_anchor(b, query, ...)
+ *   alibi_dense_prologue(b, head, ...)              rocke_attn_alibi_dense_prologue(b, &in, &out)
+ *   alibi_lse_shift(b, slope_log2, anchor, query)   rocke_attn_alibi_lse_shift(b, s, a, q)
  *
- * Only the runtime (i32 value) head count is ported: the tiled kernels read the
- * head count as a kernel argument, and the dense kernels that bake it have no
- * hand-written C++ twin. The emitted op sequence (constants included) matches
- * the Python helper exactly, so callers stay byte-identical with their Python
- * kernels.
+ * The emitted op sequence (constants included) matches the Python helper
+ * exactly, so callers stay byte-identical with their Python kernels.
  */
 #ifndef ROCKE_HELPER_ROCKE_INSTANCES_COMMON__ATTENTION_ALIBI_H
 #define ROCKE_HELPER_ROCKE_INSTANCES_COMMON__ATTENTION_ALIBI_H
@@ -69,6 +71,13 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
                                         char* msg,
                                         size_t msg_cap);
 
+/* The dense spec check of ``mode`` (NULL or "auto" = the arch's pick): the
+ * dense bodies serve every mode but post_score and have none of the tiled 2D
+ * paths a fused mode refuses. NULL when it passes, else ``msg`` holding the
+ * Python check_alibi_mode message. */
+const char*
+    rocke_attn_alibi_check_dense_mode(const char* mode, bool use_alibi, char* msg, size_t msg_cap);
+
 /* NULL when ALiBi combines with the sinks and LSE output asked for, else the
  * Python alibi_mask_reason message (a static string): both need the top-left
  * diagonal. */
@@ -82,6 +91,12 @@ rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
                                            rocke_value_t* head,
                                            rocke_value_t* num_heads,
                                            rocke_value_t* slopes);
+
+/* rocke_attn_alibi_slope_log2 for a head count baked into the kernel. */
+rocke_value_t* rocke_attn_alibi_slope_log2_baked(rocke_ir_builder_t* b,
+                                                 rocke_value_t* head,
+                                                 int num_heads,
+                                                 rocke_value_t* slopes);
 
 /* Key offset of accumulator element i (0..15) within its 32-key block in the
  * transposed 32x32 MFMA C layout, the lane's (lane / 32) * 4 not included. */
@@ -186,6 +201,60 @@ typedef struct rocke_attn_alibi_tiled_state
 void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
                                   const rocke_attn_alibi_tiled_in_t* in,
                                   rocke_attn_alibi_tiled_state_t* out);
+
+/* A dense query's anchor: the causal diagonal, shifted by the baked
+ * ``anchor_off`` off the top-left one, else the last key (``seqlen_kv_v``, or
+ * the baked ``seqlen_kv`` when it is NULL). */
+rocke_value_t* rocke_attn_alibi_dense_anchor(rocke_ir_builder_t* b,
+                                             rocke_value_t* query,
+                                             bool causal,
+                                             int anchor_off,
+                                             rocke_value_t* seqlen_kv_v,
+                                             int seqlen_kv);
+
+/* Inputs of rocke_attn_alibi_dense_prologue (the arguments of the Python
+ * alibi_dense_prologue). num_heads_v: the i32 head count argument, or NULL for
+ * the baked num_heads; lane: the lane whose 32x32 C column is its query. */
+typedef struct rocke_attn_alibi_dense_in
+{
+    rocke_value_t* head;
+    rocke_value_t* num_heads_v;
+    int num_heads;
+    rocke_value_t* slopes;
+    rocke_value_t* qk_scale;
+    rocke_value_t* q_tok0;
+    rocke_value_t* lane_h;
+    rocke_value_t* lane;
+    bool causal;
+    int anchor_off;
+    rocke_value_t* seqlen_kv_v;
+    int seqlen_kv;
+    bool invariant;
+} rocke_attn_alibi_dense_in_t;
+
+/* The Python AlibiDensePrologue; anchor0 and seed are NULL unless invariant. */
+typedef struct rocke_attn_alibi_dense
+{
+    rocke_value_t* slope;
+    rocke_value_t* slope_raw;
+    rocke_value_t* query;
+    rocke_value_t* anchor;
+    rocke_value_t* lane_key;
+    rocke_value_t* anchor0;
+    rocke_value_t* seed;
+} rocke_attn_alibi_dense_t;
+
+/* ALiBi state of a dense body's wave (transposed 32x32 layout). */
+void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
+                                     const rocke_attn_alibi_dense_in_t* in,
+                                     rocke_attn_alibi_dense_t* out);
+
+/* slope_log2 * (anchor - query): add it to the log2-domain row max before the
+ * LSE store to undo the anchor. */
+rocke_value_t* rocke_attn_alibi_lse_shift(rocke_ir_builder_t* b,
+                                          rocke_value_t* slope_log2,
+                                          rocke_value_t* anchor,
+                                          rocke_value_t* query);
 
 #ifdef __cplusplus
 }

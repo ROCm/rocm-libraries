@@ -168,8 +168,8 @@ class AttentionDenseSpec:
     # is null, are hipDNN's, derived from the query head count.
     use_alibi: bool = field(default=False, kw_only=True)
     # How the ALiBi term enters the scores (DENSE_ALIBI_MODES), or "auto", the
-    # arch's measured pick for the body (``resolved_alibi_mode``). Not mirrored in
-    # C++ specs or hipDNN descriptors, which take "auto".
+    # arch's measured pick for the body (``resolved_alibi_mode``). hipDNN
+    # descriptors do not carry it, so they take "auto".
     alibi_mode: str = field(default="auto", kw_only=True)
 
     @classmethod

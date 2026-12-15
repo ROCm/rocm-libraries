@@ -52,7 +52,7 @@ struct DenseSpec
     rocke_gfx950_attention_dense_spec_t spec = rocke_gfx950_attention_dense_spec_default();
     // The C API borrows NUL-terminated UTF-8. Pin the source objects rather
     // than copying or interning the strings (including the original dtype).
-    std::array<py::object, 5> strings;
+    std::array<py::object, 6> strings;
 
     explicit DenseSpec(const py::dict& d)
     {
@@ -110,7 +110,8 @@ struct DenseSpec
                    text("persist_decode", b.persist_decode),
                    text("nonpersist_decode", b.nonpersist_decode),
                    text("kv_storage_dtype", spec.kv_storage_dtype, true),
-                   text("pv_loop_order", spec.pv_loop_order, true)};
+                   text("pv_loop_order", spec.pv_loop_order, true),
+                   text("alibi_mode", b.alibi_mode)};
         field("causal", b.causal);
         field("sliding_window", b.sliding_window);
         field("ragged", b.ragged);
@@ -155,15 +156,8 @@ struct DenseSpec
         field("scalar_dma_offset", spec.scalar_dma_offset);
         field("scalar_mask_key", spec.scalar_mask_key);
         field("use_alibi", b.use_alibi);
-        const char* alibi_mode = nullptr; // not mirrored in the C spec (see its header)
-        text("alibi_mode", alibi_mode);
         if(recognized != d.size())
             throw py::type_error(std::string("unexpected field in ") + DENSE_SPEC_OWNER);
-        // Until the C++ builder emits the ALiBi term, refuse rather than build an
-        // ALiBi-less kernel for an ALiBi spec.
-        if(b.use_alibi)
-            throw py::value_error(std::string(DENSE_SPEC_OWNER)
-                                  + ": use_alibi is not yet supported by the C++ builder");
     }
 };
 

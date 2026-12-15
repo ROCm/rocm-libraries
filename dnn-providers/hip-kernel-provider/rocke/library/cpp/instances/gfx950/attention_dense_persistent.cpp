@@ -6,12 +6,14 @@
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
 #include <cassert>
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string_view>
 
 namespace rocke_dense_gfx950
@@ -21,6 +23,8 @@ namespace
 constexpr int max_d_tiles = max_head_size / 32, max_kk_steps = max_block_n / 16;
 using Scores = std::array<V, max_block_n / 32 * 16>; // [nsub][MFMA accumulator element]
 using Carry = std::array<V, 2 + max_d_tiles + max_kk_steps>;
+// pre_qk_invariant: the wave-uniform ALiBi offset of each 32-key sub-block.
+using Offsets = std::array<V, max_block_n / 32>;
 
 // Braced tuple operands preserve the original, observable left-to-right node order.
 #define OP DENSE_OP
@@ -56,10 +60,14 @@ struct Persistent
     const bool k_major
         = std::string_view(rocke_gfx950_attention_dense_resolved_pv_loop_order(&s)) == "k_major";
     const int iglp = rocke_gfx950_attention_dense_resolved_iglp_mode(&s);
+    const bool alibi = p.use_alibi;
+    const char* alibi_mode = rocke_gfx950_attention_dense_resolved_alibi_mode(&s);
+    const bool alibi_invariant = alibi && std::strcmp(alibi_mode, "pre_qk_invariant") == 0;
 
     DecodeRuntime rt{};
     V stride_q_p{}, stride_k_p{}, n_ktiles_p{};
-    V q{}, k{}, v{}, o{}, sinks{}, lse{}, qk_scale{}, neg_inf{}, rcp_ln2{}, one_f{};
+    V q{}, k{}, v{}, o{}, sinks{}, alibi_slopes{}, alibi_slope_t{}, lse{}, qk_scale{}, neg_inf{},
+        rcp_ln2{}, one_f{};
     V wave{}, lane{}, lane_m{}, lane_h{}, d_base{}, wave_s{};
     struct DMATile
     {
@@ -76,6 +84,7 @@ struct Persistent
 
     // Re-established per work item, inside the grid-stride loop.
     V q_tok0{}, k_base{}, vline{}, velem_lane{};
+    rocke_attn_alibi_dense_t alibi_state{};
     std::array<V, max_head_size / 16> q_packs{};
     int rescale_id = 0;
 
@@ -178,6 +187,8 @@ struct Persistent
         }
         if(p.use_sinks)
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
+        if(alibi)
+            alibi_slopes = pointer_param(b, "alibi_slopes_ptr", rocke_f32(), false, 4);
         if(s.emit_lse)
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
         // The 12 stride params, last; only the strided body reads them.
@@ -314,6 +325,27 @@ struct Persistent
         if(!work.hkv)
             work.hkv = decode_hkv(b, s, rt, work.hq);
         q_tok0 = OP(add, OP(mul, work.qb, c(bm)), OP(mul, wave, c(32)));
+        if(alibi)
+        {
+            rocke_attn_alibi_dense_in_t in{};
+            in.head = work.hq;
+            in.num_heads_v = runtime ? rt.num_query_heads : nullptr;
+            in.num_heads = p.num_query_heads;
+            in.slopes = alibi_slopes;
+            in.qk_scale = qk_scale;
+            in.q_tok0 = q_tok0;
+            in.lane_h = lane_h;
+            in.lane = lane;
+            in.causal = p.causal;
+            in.anchor_off = right;
+            in.seqlen_kv_v = runtime ? rt.seqlen_kv : nullptr;
+            in.seqlen_kv = int(p.seqlen_kv);
+            in.invariant = alibi_invariant;
+            rocke_attn_alibi_dense_prologue(b, &in, &alibi_state);
+            // Raw units where the body folds the scale, else log2.
+            if(std::strcmp(alibi_mode, "pre_qk") != 0)
+                alibi_slope_t = fold_scale ? alibi_state.slope_raw : alibi_state.slope;
+        }
         if(strided)
         {
             // This work item's slabs: Q from its slab with its own token stride, K and V
@@ -577,11 +609,34 @@ struct Persistent
         async_load(vt, buf, key0);
     }
 
-    void do_qk(Scores& scores, V kbuf)
+    // offs is filled for a folded-scale pre_qk_invariant body only.
+    bool do_qk(Scores& scores, V kbuf, V tile_idx, Offsets& offs)
     {
+        const bool pre_qk = alibi && std::strcmp(alibi_mode, "pre_qk") == 0;
+        const bool post_qk = alibi && std::strcmp(alibi_mode, "post_qk") == 0;
+        std::array<V, max_block_n / 32 * 16> bias{};
+        if(alibi && !alibi_invariant)
+        {
+            V key0 = OP(mul, tile_idx, c(bn));
+            rocke_attn_alibi_tile_bias(b,
+                                       pre_qk ? alibi_state.slope_raw : alibi_slope_t,
+                                       key0,
+                                       alibi_state.lane_key,
+                                       alibi_state.anchor,
+                                       n_sub,
+                                       bias.data());
+        }
+        if(alibi_invariant)
+        {
+            V key0 = OP(mul, tile_idx, c(bn));
+            rocke_attn_alibi_invariant_tile_offsets(
+                b, alibi_slope_t, key0, alibi_state.anchor0, n_sub, offs.data());
+        }
         for(int ns = 0; ns < n_sub; ++ns)
         {
-            V acc = OP(zero_vec_f32, 16);
+            V acc = pre_qk            ? OP(vec_pack, &bias[ns * 16], 16, rocke_f32())
+                    : alibi_invariant ? alibi_state.seed
+                                      : OP(zero_vec_f32, 16);
             V kline{}, base{}, row{};
             if(wide)
             {
@@ -616,9 +671,20 @@ struct Persistent
             for(int i = 0; i < 16; ++i)
             {
                 V x = OP(vec_extract, acc, i);
-                scores[16 * ns + i] = fold_scale ? x : OP(fmul, x, qk_scale);
+                V term = post_qk                            ? bias[ns * 16 + i]
+                         : (alibi_invariant && !fold_scale) ? offs[ns]
+                                                            : nullptr;
+                if(fold_scale && term)
+                    scores[16 * ns + i] = OP(fadd, x, term);
+                else if(fold_scale)
+                    scores[16 * ns + i] = x;
+                else if(term)
+                    scores[16 * ns + i] = OP(fma, x, qk_scale, term);
+                else
+                    scores[16 * ns + i] = OP(fmul, x, qk_scale);
             }
         }
+        return alibi_invariant && fold_scale;
     }
 
     void mask(Scores& scores, V tile_idx, bool lower, bool upper)
@@ -736,11 +802,23 @@ struct Persistent
         V m, alpha, skip;
     };
 
-    MaxUpdate softmax_max(const Scores& scores, V old_m)
+    MaxUpdate softmax_max(const Scores& scores, const Offsets* offs, V old_m)
     {
         V local = neg_inf;
-        for(int i = 0; i < n_scores; ++i)
-            local = OP(fmax, local, scores[i]);
+        for(int ns = 0; ns < n_sub; ++ns)
+        {
+            if(!offs)
+            {
+                for(int i = 0; i < 16; ++i)
+                    local = OP(fmax, local, scores[16 * ns + i]);
+                continue;
+            }
+            // pre_qk_invariant: the sub-block's offset completes the term of its max.
+            V sub_max = neg_inf;
+            for(int i = 0; i < 16; ++i)
+                sub_max = OP(fmax, sub_max, scores[16 * ns + i]);
+            local = OP(fmax, local, OP(fadd, sub_max, (*offs)[ns]));
+        }
         V tile_max = half_reduce(local, true);
         if(fold_scale)
             tile_max = OP(fmul, tile_max, qk_scale);
@@ -764,6 +842,16 @@ struct Persistent
     V probability(V x, V m, V neg_m)
     {
         return exp2(fold_scale ? OP(fma, x, qk_scale, neg_m) : OP(fsub, x, m));
+    }
+
+    // The folded-scale neg_m of each sub-block; pre_qk_invariant moves it by the
+    // sub-block's offset.
+    std::array<V, max_block_n / 32> exp_offsets(const Offsets* offs, V neg_m)
+    {
+        std::array<V, max_block_n / 32> neg_ms{};
+        for(int ns = 0; ns < n_sub; ++ns)
+            neg_ms[ns] = offs ? OP(fma, (*offs)[ns], qk_scale, neg_m) : neg_m;
+        return neg_ms;
     }
 
     V row_sum(const Scores& probs)
@@ -802,9 +890,17 @@ struct Persistent
 
     // PV uses the previous tile's P. In the steady state, schedule this tile's
     // exponentials into the PV cluster; in the epilogue, only PV remains.
-    V pv(V* out, const V* carry, V buf, Scores* scores = nullptr, V m = nullptr)
+    V pv(V* out,
+         const V* carry,
+         V buf,
+         Scores* scores = nullptr,
+         const Offsets* offs = nullptr,
+         V m = nullptr)
     {
         V neg_m = scores && fold_scale ? OP(fneg, m) : nullptr;
+        std::array<V, max_block_n / 32> neg_ms{};
+        if(scores)
+            neg_ms = exp_offsets(offs, neg_m);
         int slot = 0;
         for(int step = 0; step < kk_steps * d_tiles; ++step)
         {
@@ -816,7 +912,7 @@ struct Persistent
                 continue;
             int n_emit = std::min(exp_per, n_scores - slot);
             for(int i = 0; i < n_emit; ++i, ++slot)
-                (*scores)[slot] = probability((*scores)[slot], m, neg_m);
+                (*scores)[slot] = probability((*scores)[slot], m, neg_ms[slot / 16]);
             if(sched_group)
             {
                 OP(sched_group_barrier, ROCKE_SCHED_DS_READ, s.pv_sched_group_ds_read, 0);
@@ -828,7 +924,7 @@ struct Persistent
         if(!scores)
             return nullptr;
         for(; slot < n_scores; ++slot)
-            (*scores)[slot] = probability((*scores)[slot], m, neg_m);
+            (*scores)[slot] = probability((*scores)[slot], m, neg_ms[slot / 16]);
         return half_reduce(row_sum(*scores), false);
     }
 
@@ -881,7 +977,8 @@ struct Persistent
         V vbuf_prev = OP(mod, OP(add, j, c(nbuf - 1)), c(nbuf));
         wait_barrier(loop_vmcnt);
         Scores scores;
-        do_qk(scores, kbuf);
+        Offsets offs{};
+        const Offsets* offs_p = do_qk(scores, kbuf, j, offs) ? &offs : nullptr;
         V next_key0{};
         if(early_k)
         {
@@ -893,7 +990,7 @@ struct Persistent
             mask(scores, j, lower, upper);
         if(key_bound)
             mask_keys(scores, j);
-        MaxUpdate update = softmax_max(scores, carry[0]);
+        MaxUpdate update = softmax_max(scores, offs_p, carry[0]);
         if(pv_fence)
             OP(sched_barrier, s.pv_sched_fence_mask);
         if(s.pv_priority)
@@ -901,7 +998,7 @@ struct Persistent
         Carry next;
         next[0] = update.m;
         V* o_acc = next.data() + 2;
-        V l_tile = pv(o_acc, carry, vbuf_prev, &scores, update.m);
+        V l_tile = pv(o_acc, carry, vbuf_prev, &scores, offs_p, update.m);
         if(s.pv_priority)
             OP(s_setprio, 0);
         if(p.lazy_rescale)
@@ -953,7 +1050,8 @@ struct Persistent
         load_tile(buf1, OP(add, start, c(1)));
         wait_barrier(0);
         Scores scores;
-        do_qk(scores, buf);
+        Offsets offs0{};
+        const Offsets* offs0_p = do_qk(scores, buf, start, offs0) ? &offs0 : nullptr;
         mask(scores, start, sw > 0, p.causal);
         if(kbound)
             mask_keys(scores, start);
@@ -963,10 +1061,11 @@ struct Persistent
             V sink_h = OP(global_load, sinks, hq, dtype, 2);
             m_init = OP(fmul, OP(cast_to_f32, sink_h), rcp_ln2);
         }
-        MaxUpdate update = softmax_max(scores, m_init);
+        MaxUpdate update = softmax_max(scores, offs0_p, m_init);
         V neg_m = fold_scale ? OP(fneg, update.m) : nullptr;
+        const auto neg_ms = exp_offsets(offs0_p, neg_m);
         for(int i = 0; i < n_scores; ++i)
-            scores[i] = probability(scores[i], update.m, neg_m);
+            scores[i] = probability(scores[i], update.m, neg_ms[i / 16]);
         V l_tile = half_reduce(row_sum(scores), false);
         init[0] = update.m;
         init[1] = p.use_sinks ? OP(fadd, l_tile, OP(fmul, one_f, update.alpha)) : l_tile;
@@ -1087,7 +1186,21 @@ struct Persistent
         {
             V index = OP(add, OP(mul, OP(add, OP(mul, e.bt, hq_count()), e.hq), sq()), qtok);
             V exists = OP(cmp_lt, qtok, sq());
-            dense_lse_output(b, lse, index, m_i, l_i, exists, has_key, lane_h, sinks, e.hq, dtype);
+            V m_lse = m_i;
+            if(alibi && (!p.causal || right))
+            {
+                V slope_e
+                    = runtime
+                          ? rocke_attn_alibi_slope_log2(b, e.hq, rt.num_query_heads, alibi_slopes)
+                          : rocke_attn_alibi_slope_log2_baked(
+                                b, e.hq, p.num_query_heads, alibi_slopes);
+                V anchor_e = rocke_attn_alibi_dense_anchor(
+                    b, qtok, p.causal, right, runtime ? rt.seqlen_kv : nullptr, int(p.seqlen_kv));
+                V shift = rocke_attn_alibi_lse_shift(b, slope_e, anchor_e, qtok);
+                m_lse = OP(fadd, m_lse, shift);
+            }
+            dense_lse_output(
+                b, lse, index, m_lse, l_i, exists, has_key, lane_h, sinks, e.hq, dtype);
         }
         if(p.ragged)
         {

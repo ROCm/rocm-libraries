@@ -61,19 +61,21 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
 
         rocke_b_s_waitcnt(b, LOOP_VMCNT, -1, -1);
         rocke_b_s_barrier_bare(b);
-        Scores s = do_qk(kbuf);
+        Offsets offs{};
+        Scores s = do_qk(kbuf, j, offs);
+        const Offsets* offs_p = ALIBI_INVARIANT ? &offs : nullptr;
         if(USE_BIAS)
             add_bias(s, j);
         if(lower || upper)
             do_mask(s, j, lower, upper);
         if(kbound)
             do_kbound_mask(s, j);
-        auto [m_new, alpha, skip] = softmax_max(s, m_i);
+        auto [m_new, alpha, skip] = softmax_max(s, offs_p, m_i);
         if(PV_FENCE)
             rocke_b_sched_barrier(b, PV_FENCE_MASK);
         if(PV_PRIORITY)
             rocke_b_s_setprio(b, PV_PRIORITY);
-        auto [p_vals, l_tile] = pv_fused_exp(o_acc, p_prev, vbuf_prev, s, m_new);
+        auto [p_vals, l_tile] = pv_fused_exp(o_acc, p_prev, vbuf_prev, s, offs_p, m_new);
         if(PV_PRIORITY)
             rocke_b_s_setprio(b, 0);
 

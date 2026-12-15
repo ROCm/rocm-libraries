@@ -1351,11 +1351,14 @@ rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
  * (head_size / num_query_heads / num_kv_heads / dtype / num_segments, plus
  * emit_lse), concatenated. */
 /* The reduce's LSE under the segment's ALiBi needs the top-left diagonal, as
- * reduce_spec_for refuses. */
-static bool t3d_reduce_emit_lse(const py::dict& d, const rocke_unified_attention_3d_tiled_spec_t& s)
+ * each arch's reduce_spec_for refuses: gfx950 reads the segment's
+ * causal_top_left, gfx942 serves no top-left segment (causal_top_left false). */
+static bool t3d_reduce_emit_lse(const py::dict& d,
+                                const rocke_unified_attention_3d_tiled_spec_t& s,
+                                bool causal_top_left)
 {
     const bool emit_lse = reduce_emit_lse_of(d, s.emit_lse);
-    const char* why = rocke_attn_alibi_mask_reason(s.use_alibi, false, emit_lse, s.causal_top_left);
+    const char* why = rocke_attn_alibi_mask_reason(s.use_alibi, false, emit_lse, causal_top_left);
     if(why != nullptr)
         throw std::runtime_error(why);
     return emit_lse;
@@ -1378,7 +1381,7 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     Store st;
     rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
     const char* target = arch.c_str();
-    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s);
+    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s, false);
     std::string out = t3d942_segment_ll(s, target);
     rocke_unified_attention_reduce_tiled_spec_t r
         = rocke_unified_attention_reduce_tiled_spec_default();
@@ -1451,7 +1454,7 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
     Store st;
     rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
     const char* a = arch.c_str();
-    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s);
+    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s, s.causal_top_left);
     std::string out;
     /* segment */
     {
@@ -1522,7 +1525,7 @@ std::string t3d950_reduce_lower(const py::dict& d, const std::string& arch)
     r.num_segments = s.num_segments;
     r.has_waves_per_eu = s.has_waves_per_eu;
     r.waves_per_eu = s.waves_per_eu;
-    r.emit_lse = t3d_reduce_emit_lse(d, s);
+    r.emit_lse = t3d_reduce_emit_lse(d, s, s.causal_top_left);
     r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
     char* ll = nullptr;
     char err[ROCKE_ERR_MSG_CAP];

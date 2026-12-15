@@ -178,6 +178,7 @@ const StrField k_str_fields[] = {
     {"dtype", &rocke_attention_dense_spec_t::dtype},
     {"persist_decode", &rocke_attention_dense_spec_t::persist_decode},
     {"nonpersist_decode", &rocke_attention_dense_spec_t::nonpersist_decode},
+    {"alibi_mode", &rocke_attention_dense_spec_t::alibi_mode},
 };
 
 /* Fill one spec field from its JSON value. Returns false for a field this C++

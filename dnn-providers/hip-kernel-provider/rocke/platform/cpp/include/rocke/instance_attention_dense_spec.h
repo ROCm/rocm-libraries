@@ -115,9 +115,9 @@ extern const rocke_dense_tile_geometry_t
 #define ROCKE_ATTENTION_DENSE_REASON_CAP 512
 #define ROCKE_ATTENTION_DENSE_NAME_CAP 512
 
-/* AttentionDenseSpec, field for field in Python declaration order (alibi_mode
- * is not mirrored). dtype, persist_decode, and nonpersist_decode are
- * caller-owned strings (not copied). */
+/* AttentionDenseSpec, field for field in Python declaration order. dtype,
+ * persist_decode, nonpersist_decode, and alibi_mode are caller-owned strings
+ * (not copied). */
 typedef struct rocke_attention_dense_spec
 {
     /* Problem shape and semantics. */
@@ -153,6 +153,7 @@ typedef struct rocke_attention_dense_spec
     const char* nonpersist_decode; /* "auto" */
     int chiplet_num_xcds; /* 8 */
     bool use_alibi; /* False (kw_only) */
+    const char* alibi_mode; /* "auto" (kw_only); NULL is read as "auto" */
 } rocke_attention_dense_spec_t;
 
 /* The dataclass defaults. The six shape fields have no Python default and are
@@ -207,6 +208,13 @@ const char*
     rocke_attention_dense_spec_resolved_nonpersist_decode(const rocke_attention_dense_spec_t* spec,
                                                           bool lookahead);
 
+/* @property resolved_alibi_mode: NULL with ALiBi off, else the spec's
+ * alibi_mode, or ``auto_mode`` (the concrete spec's _auto_alibi_mode) for
+ * "auto". The base pick is ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE. */
+#define ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE "pre_qk_invariant"
+const char* rocke_attention_dense_spec_resolved_alibi_mode(const rocke_attention_dense_spec_t* spec,
+                                                           const char* auto_mode);
+
 /* The _*_name_parts hooks of kernel_name(), filled by the concrete spec. */
 #define ROCKE_ATTENTION_DENSE_MAX_NAME_PARTS 8
 #define ROCKE_ATTENTION_DENSE_NAME_PART_CAP 32
@@ -227,8 +235,7 @@ typedef struct rocke_attention_dense_name_parts
     char persist_decode[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
     /* Resolved non-persistent decode tag; "" for qb_minor. */
     char nonpersist_decode[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
-    /* "am" + the token of resolved_alibi_mode (the subclass's
-     * _auto_alibi_mode); "" with ALiBi off. */
+    /* "am" + the token of resolved_alibi_mode; "" with ALiBi off. */
     char alibi[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
 } rocke_attention_dense_name_parts_t;
 

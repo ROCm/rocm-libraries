@@ -188,7 +188,8 @@ extern "C" {
  *     rocke_attention_dense_check_kv_segments takes the additive bias.
  * 24: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
  *     = "auto") after use_additive_bias, at its end, which changes its size;
- *     rocke_attention_dense_spec_t gained use_alibi at its end and
+ *     rocke_attention_dense_spec_t gained use_alibi and alibi_mode
+ *     (const char*, NULL = "auto") at its end and
  *     rocke_attention_dense_name_parts_t gained alibi (the ALiBi name token)
  *     at its end, which changes both sizes and that of
  *     rocke_gfx950_attention_dense_spec_t, which holds the dense spec. */

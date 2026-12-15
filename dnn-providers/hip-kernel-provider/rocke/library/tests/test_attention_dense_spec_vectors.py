@@ -96,12 +96,6 @@ CPP_MIRROR = "platform/cpp/instances/common/attention_dense_spec.cpp"
 # This golden's name in the golden index, printed in its re-record command.
 GOLDEN_NAME = "attention_dense_spec_vectors"
 
-# Builder-only fields the C++ port does not mirror (hipDNN descriptors take their
-# defaults): kept out of the vectors (fields, defaults, case specs) and their
-# rejects out of the reject sites. Each must default to a value that leaves every
-# mirrored answer unchanged.
-_NON_MIRRORED_FIELDS = ("alibi_mode",)
-
 _BASE = dict(
     batch=1,
     seqlen_q=512,
@@ -285,6 +279,19 @@ _CASES: tuple[dict, ...] = (
         use_alibi=True, paged=True, block_size=16, num_kv_blocks=64, sliding_window=256
     ),
     dict(use_alibi=True, varlen=True),
+    # alibi_mode: the check runs before the use_alibi rules.
+    dict(use_alibi=True, alibi_mode="bogus"),
+    dict(use_alibi=True, alibi_mode="post_score"),
+    dict(alibi_mode="post_qk"),
+    dict(alibi_mode="bogus"),
+    dict(use_alibi=True, alibi_mode="post_qk"),
+    dict(use_alibi=True, alibi_mode="pre_qk"),
+    dict(use_alibi=True, alibi_mode="pre_qk_invariant"),
+    dict(use_alibi=True, alibi_mode="post_qk", sliding_window=128),
+    dict(use_alibi=True, causal=False, alibi_mode="pre_qk_invariant"),
+    dict(use_alibi=True, head_size=64),
+    dict(use_alibi=True, head_size=64, lds_k_group_pad=0, block_m=128, causal=False),
+    dict(use_alibi=True, alibi_mode="bogus", varlen=True),
     # The ALiBi rejects come before the sinks ones.
     dict(
         use_alibi=True,
@@ -542,6 +549,9 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(use_alibi=True, use_sinks=True, sliding_window=128),
         # "auto" ALiBi mode: pre_qk where the base picks pre_qk_invariant.
         dict(use_alibi=True, causal=False),
+        dict(use_alibi=True, head_size=64, causal=False),  # D64: invariant
+        dict(use_alibi=True, alibi_mode="post_qk"),
+        dict(use_alibi=True, causal=False, alibi_mode="pre_qk_invariant"),
     ),
     _G942: (
         {},  # runtime shape: head and shape parts off
@@ -579,9 +589,7 @@ _HOOKS = (
 
 
 def _field_names() -> list[str]:
-    return [
-        f.name for f in fields(AttentionDenseSpec) if f.name not in _NON_MIRRORED_FIELDS
-    ]
+    return [f.name for f in fields(AttentionDenseSpec)]
 
 
 def _defaults() -> dict:
@@ -590,7 +598,7 @@ def _defaults() -> dict:
     return {
         f.name: f.default
         for f in fields(AttentionDenseSpec)
-        if f.default is not MISSING and f.name not in _NON_MIRRORED_FIELDS
+        if f.default is not MISSING
     }
 
 
@@ -1134,6 +1142,19 @@ def _gfx950_cases():
         # The base's ALiBi + LSE rule reads gfx950's emit_lse field.
         dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
         dict(use_alibi=True, emit_lse=True),  # top-left causal: accepted
+        dict(use_alibi=True, use_additive_bias=True),
+        dict(use_alibi=True, use_additive_bias=True, alibi_mode="post_qk"),
+        dict(use_alibi=True, use_additive_bias=True, alibi_mode="bogus"),
+        dict(use_alibi=True, use_sinks=True, right_bound=64),
+        dict(use_alibi=True, use_sinks=True, right_bound=64, causal=False),
+        dict(use_alibi=True, use_sinks=True, emit_lse=True),
+        dict(use_alibi=True, alibi_mode="post_qk", emit_lse=True, right_bound=64),
+        dict(use_alibi=True, causal=False, emit_lse=True),
+        dict(use_alibi=True, head_size=64, causal=False, alibi_mode="auto"),
+        dict(use_alibi=True, alibi_mode="pre_qk", persistent=True, num_persistent=4),
+        dict(use_alibi=True, alibi_mode="post_qk", persistent=True, num_persistent=4),
+        dict(use_alibi=True, causal=False, persistent=True, num_persistent=4),
+        dict(use_alibi=True, right_bound=64),
         dict(arch="gfx942"),
         dict(arch="gfx942", lds_num_buffers=3),
         dict(lds_v_row_pad=-8),

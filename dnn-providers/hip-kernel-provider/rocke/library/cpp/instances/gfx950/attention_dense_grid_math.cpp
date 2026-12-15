@@ -26,12 +26,24 @@ void pv_steps(const Spec& spec, int d_tiles, int kk_steps, F step)
 }
 }
 
-Scores Grid::do_qk(V kbuf)
+Scores Grid::do_qk(V kbuf, V tile_idx, Offsets& offs)
 {
     Scores scores{};
+    const bool pre_qk = ALIBI && std::strcmp(ALIBI_MODE, "pre_qk") == 0;
+    const bool post_qk = ALIBI && std::strcmp(ALIBI_MODE, "post_qk") == 0;
+    std::array<V, max_block_n / 32 * 16> bias{};
+    if(ALIBI && !ALIBI_INVARIANT)
+    {
+        V key0 = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+        rocke_attn_alibi_tile_bias(
+            b, alibi.slope_raw, key0, alibi.lane_key, alibi.anchor, N_SUB, bias.data());
+    }
     for(int n = 0; n < N_SUB; ++n)
     {
-        V acc = DENSE_OP(zero_vec_f32, 16);
+        // ALiBi seeds the accumulator, so the MFMA adds the bias for free.
+        V acc = pre_qk            ? DENSE_OP(vec_pack, &bias[n * 16], 16, rocke_f32())
+                : ALIBI_INVARIANT ? alibi.seed
+                                  : DENSE_OP(zero_vec_f32, 16);
         V row = K_GROUP == 1 ? DENSE_OP(add, DENSE_OP(const_i32, n * 32), lane_m)
                              : DENSE_OP(add, DENSE_OP(const_i32, n * (32 / K_GROUP)), k_lane_grp);
         for(int ks = 0; ks < K_STEPS; ++ks)
@@ -45,6 +57,15 @@ Scores Grid::do_qk(V kbuf)
         }
         for(int i = 0; i < 16; ++i)
             scores[n][i] = DENSE_OP(vec_extract, acc, i);
+        if(post_qk)
+            for(int i = 0; i < 16; ++i)
+                scores[n][i] = DENSE_OP(fadd, scores[n][i], bias[n * 16 + i]);
+    }
+    if(ALIBI_INVARIANT)
+    {
+        V key0 = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+        rocke_attn_alibi_invariant_tile_offsets(
+            b, alibi.slope_raw, key0, alibi.anchor0, N_SUB, offs.data());
     }
     return scores;
 }
@@ -189,12 +210,24 @@ V Grid::p_exp(V s, V neg_m)
     return exp2(DENSE_OP(fma, s, qk_scale, neg_m));
 }
 
-std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, V m_i)
+std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, const Offsets* offs, V m_i)
 {
     V local = neg_inf;
     for(int n = 0; n < N_SUB; ++n)
+    {
+        if(offs == nullptr)
+        {
+            for(V s : scores[n])
+                local = DENSE_OP(fmax, local, s);
+            continue;
+        }
+        // pre_qk_invariant: the sub-block's offset completes the term of its max.
+        V sub_max = neg_inf;
         for(V s : scores[n])
-            local = DENSE_OP(fmax, local, s);
+            sub_max = DENSE_OP(fmax, sub_max, s);
+        V shifted = DENSE_OP(fadd, sub_max, (*offs)[n]);
+        local = DENSE_OP(fmax, local, shifted);
+    }
     V raw = DENSE_OP(fmax, local, DENSE_OP(warp_shuffle_xor, local, 32));
     // Into the log2 domain (bias-on scores are already there).
     V tile = USE_BIAS ? raw : DENSE_OP(fmul, raw, qk_scale);
@@ -251,15 +284,24 @@ void Grid::rescale_o(Acc& out, V alpha)
     }
 }
 
-std::pair<Scores, V>
-    Grid::pv_fused_exp(Acc& out, const Packs& packs, V vbuf, const Scores& scores, V m_new)
+std::array<V, max_block_n / 32> Grid::exp_offsets(const Offsets* offs, V neg_m)
+{
+    std::array<V, max_block_n / 32> neg_ms{};
+    for(int n = 0; n < N_SUB; ++n)
+        neg_ms[n] = offs ? DENSE_OP(fma, (*offs)[n], qk_scale, neg_m) : neg_m;
+    return neg_ms;
+}
+
+std::pair<Scores, V> Grid::pv_fused_exp(
+    Acc& out, const Packs& packs, V vbuf, const Scores& scores, const Offsets* offs, V m_new)
 {
     V neg_m = DENSE_OP(fneg, m_new);
+    const auto neg_ms = exp_offsets(offs, neg_m);
     Scores p{};
     int slot = 0;
     auto emit = [&] {
         int n = slot / 16, i = slot % 16;
-        p[n][i] = p_exp(scores[n][i], neg_m);
+        p[n][i] = p_exp(scores[n][i], neg_ms[n]);
         ++slot;
     };
     int per = rocke_gfx950_attention_dense_resolved_exp_per_pv_step(&spec);

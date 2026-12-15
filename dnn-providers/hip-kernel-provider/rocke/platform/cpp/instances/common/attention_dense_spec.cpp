@@ -488,6 +488,7 @@ rocke_attention_dense_spec_t rocke_attention_dense_spec_default(void)
     s.nonpersist_decode = "auto";
     s.chiplet_num_xcds = 8;
     s.use_alibi = false;
+    s.alibi_mode = "auto";
     return s;
 }
 
@@ -731,6 +732,13 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         if(s->causal_bottom_right)
             ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right is not yet supported with paged KV");
     }
+    {
+        char msg[ROCKE_ATTENTION_DENSE_REASON_CAP];
+        const char* why
+            = rocke_attn_alibi_check_dense_mode(s->alibi_mode, s->use_alibi, msg, sizeof(msg));
+        if(why != NULL)
+            ROCKE_SPEC_FAIL(reason, cap, "%s", why);
+    }
     if(s->use_alibi)
     {
         if(s->paged)
@@ -823,6 +831,16 @@ const char*
     return "bt_hkv_minor";
 }
 
+const char* rocke_attention_dense_spec_resolved_alibi_mode(const rocke_attention_dense_spec_t* s,
+                                                           const char* auto_mode)
+{
+    if(s == NULL || !s->use_alibi)
+        return NULL;
+    if(s->alibi_mode != NULL && strcmp(s->alibi_mode, "auto") != 0)
+        return s->alibi_mode;
+    return auto_mode;
+}
+
 rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense_spec_t* s,
                                                      bool lookahead,
                                                      rocke_attention_dense_name_parts_t* out)
@@ -846,13 +864,15 @@ rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense
     snprintf(out->persist_decode, sizeof(out->persist_decode), "%s", p != NULL ? p->tag : "");
     snprintf(
         out->nonpersist_decode, sizeof(out->nonpersist_decode), "%s", np != NULL ? np->tag : "");
-    /* Python AttentionDenseSpec._auto_alibi_mode; the C struct has no alibi_mode
-     * (hipDNN takes "auto"). */
-    if(s->use_alibi)
-        snprintf(out->alibi,
-                 sizeof(out->alibi),
-                 "am%s",
-                 rocke_attn_alibi_mode_token("pre_qk_invariant"));
+    const char* alibi_mode = rocke_attention_dense_spec_resolved_alibi_mode(
+        s, ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE);
+    if(alibi_mode != NULL)
+    {
+        const char* token = rocke_attn_alibi_mode_token(alibi_mode);
+        if(token == NULL)
+            return ROCKE_ERR_VALUE;
+        snprintf(out->alibi, sizeof(out->alibi), "am%s", token);
+    }
     return ROCKE_OK;
 }
 

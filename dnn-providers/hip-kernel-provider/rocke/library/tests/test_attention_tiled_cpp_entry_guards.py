@@ -1456,6 +1456,25 @@ def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python
     assert str(py_err.value) in str(cpp_err.value)
 
 
+def test_gfx942_split_kv_lse_reduce_refuses_alibi_even_with_a_top_left_request(
+    rocke_engine,
+):
+    """gfx942's ``reduce_spec_for`` passes ``causal_top_left=False``: a binding
+    dict that carries ``causal_top_left`` must not lift the refusal."""
+    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, num_segments=4)
+    spec = Gfx942Spec3D(**kw, use_alibi=True)
+    with pytest.raises(ValueError, match="ALiBi with LSE output") as py_err:
+        gfx942_reduce_spec_for(spec, emit_lse=True)
+    fields = {
+        **dataclasses.asdict(spec),
+        "reduce_emit_lse": True,
+        "causal_top_left": True,
+    }
+    with pytest.raises(Exception) as cpp_err:
+        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(fields, "gfx942")
+    assert str(py_err.value) in str(cpp_err.value)
+
+
 _NON_TRANSPOSED_32X32 = {
     "gfx942": dict(
         head_size=128,

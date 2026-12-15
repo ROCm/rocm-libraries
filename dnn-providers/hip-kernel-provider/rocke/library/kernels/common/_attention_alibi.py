@@ -34,9 +34,10 @@ One kernel serves both slope sources: the pointer is a kernel argument, so the
 choice is uniform and costs a few prologue instructions, and hipDNN (which has
 no slopes tensor) binds a null pointer to the same binary.
 
-The dense kernels have no hand-written C++ twin (the C++ engine lowers their IR
-generically); the unified tiled kernels do, so the helpers they call are mirrored
-in ``cpp/instances/common/_attention_alibi.cpp``.
+The unified tiled kernels and the gfx950 dense kernel have hand-written C++
+twins, so the helpers they call are mirrored in
+``cpp/instances/common/_attention_alibi.cpp``; the gfx942 dense kernel has none
+(the C++ engine lowers its IR generically).
 """
 
 from __future__ import annotations
@@ -121,8 +122,8 @@ def check_alibi_mode(
     """Spec check of an ``alibi_mode``: ``modes`` are the ones the kernel
     implements, the flags name the tiled 2D paths a fused mode cannot run on.
     ``score_bias_kinds`` names the path's score biases in the message ("QQ",
-    "QQ or additive"). Mirrored by ``rocke_attn_alibi_check_mode`` (tiled 2D
-    only: the dense C++ spec has no ``alibi_mode``)."""
+    "QQ or additive"). Mirrored by ``rocke_attn_alibi_check_mode`` (tiled 2D)
+    and ``rocke_attn_alibi_check_dense_mode`` (dense)."""
     if mode == "auto":
         return
     if mode not in modes:

@@ -4081,13 +4081,12 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             return b.fsub(s_val, m_new)
 
         def exp_offsets(offs, m_new, neg_m):
-            """Per sub-block (m_new, neg_m) for exp_arg; pre_qk_invariant moves them
-            by the sub-block's offset."""
+            """Per sub-block (m_new, neg_m) for exp_arg; pre_qk_invariant on a
+            folded-scale body moves neg_m by the sub-block's offset (do_qk already
+            added it to the scores otherwise)."""
             if offs is None:
                 return [(m_new, neg_m)] * N_SUB
-            if FOLD_SCALE:
-                return [(m_new, b.fma(t, qk_scale, neg_m)) for t in offs]
-            return [(b.fsub(m_new, t), None) for t in offs]
+            return [(m_new, b.fma(t, qk_scale, neg_m)) for t in offs]
 
         def row_sum(p):
             if not FOLD_SCALE:

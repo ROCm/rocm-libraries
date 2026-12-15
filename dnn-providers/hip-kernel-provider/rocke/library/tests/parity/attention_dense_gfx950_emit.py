@@ -35,6 +35,8 @@ _EMPTY_WINDOW = dict(seqlen_q=256, seqlen_kv=64, sliding_window=64)
 # Additive attention bias, an fp32 [B|1, Hq|1, Sq|1, Skv] tensor added to the
 # scaled scores (grid body only).
 _BIAS = dict(use_additive_bias=True)
+# ALiBi with hipDNN's built-in slopes (null slopes pointer at run time).
+_ALIBI = dict(use_alibi=True)
 _PAGED = dict(
     paged=True,
     block_size=16,
@@ -197,6 +199,52 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # ---- grid body: ALiBi ("auto" picks pre_qk_invariant on D64 or causal) ----
+    dict(causal=False, **_ALIBI),  # 111: auto pre_qk
+    dict(**_ALIBI),  # 112: auto pre_qk_invariant
+    dict(head_size=64, causal=False, **_ALIBI),  # 113: D64 auto pre_qk_invariant
+    dict(alibi_mode="post_qk", **_ALIBI),  # 114
+    dict(alibi_mode="pre_qk", **_ALIBI),  # 115
+    dict(use_sinks=True, emit_lse=True, **_ALIBI),  # 116: no LSE shift
+    dict(emit_lse=True, causal=False, **_ALIBI),  # 117: LSE shift
+    dict(emit_lse=True, right_bound=64, **_ALIBI),  # 118: LSE shift (lookahead)
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_ALIBI),  # 119: baked heads
+    dict(
+        seqlen_q=300, seqlen_kv=500, ragged=True, causal=False, emit_lse=True, **_ALIBI
+    ),  # 120
+    dict(dtype="fp16", causal=False, alibi_mode="post_qk", **_ALIBI),  # 121
+    dict(seqlen_q=256, causal_bottom_right=True, **_ALIBI),  # 122: moving diagonal
+    dict(sliding_window=256, alibi_mode="pre_qk", **_ALIBI),  # 123
+    dict(kv_segments=2, causal=False, **_ALIBI),  # 124
+    dict(block_n=128, **_ALIBI),  # 125: four sub-block offsets
+    dict(kv_storage_dtype="fp8e4m3", **_ALIBI),  # 126
+    # ---- persistent body: ALiBi ----
+    dict(**_PERSIST, **_ALIBI),  # 127: auto pre_qk_invariant, folded scale
+    dict(causal=False, **_PERSIST, **_ALIBI),  # 128: auto pre_qk
+    dict(alibi_mode="post_qk", **_PERSIST, **_ALIBI),  # 129
+    dict(alibi_mode="pre_qk", **_PERSIST, **_ALIBI),  # 130
+    dict(
+        sliding_window=256, alibi_mode="pre_qk_invariant", **_PERSIST, **_ALIBI
+    ),  # 131: unfolded scale
+    dict(head_size=64, **_PERSIST, **_ALIBI),  # 132
+    dict(**_WIDE, **_ALIBI),  # 133
+    dict(alibi_mode="post_qk", **_WIDE, **_ALIBI),  # 134
+    dict(emit_lse=True, causal=False, **_PERSIST, **_ALIBI),  # 135: LSE recompute
+    dict(emit_lse=True, right_bound=64, **_PERSIST, **_ALIBI),  # 136
+    dict(use_sinks=True, emit_lse=True, **_PERSIST, **_ALIBI),  # 137: no LSE shift
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST, **_ALIBI),  # 138
+    dict(
+        seqlen_q=300,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        emit_lse=True,
+        **_PERSIST,
+        **_ALIBI,
+    ),  # 139
+    dict(
+        sliding_window=256, alibi_mode="post_qk", **_PERSIST, **_ALIBI
+    ),  # 140: unfolded post_qk
 )
 
 
