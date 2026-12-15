@@ -18,7 +18,8 @@
 //   - random inputs: within the rounding bound of the output type and f32 accumulation;
 //   - every variant of a shape gives that shape's reference bits (a schedule hint never changes the arithmetic:
 //     each accumulator sees its MFMAs / WMMAs in the same order).
-// Exit 77 (skipped) on a target with neither kernel.
+// Exit 77 (skipped) on a target with neither kernel. A third argument --compile-only compiles every variant for the
+// target and runs nothing (ctest jitkc_gemm_sched_compile_<target>, label nogpu: the CPU gate of the same variants).
 #include "jitkc/jitkc.h"
 
 #include <hip/hip_runtime_api.h>
@@ -51,7 +52,8 @@ int build(jitkcContext_t* ctx,
           const std::string& knobs,
           const std::string& target,
           Loaded& l,
-          std::string& why)
+          std::string& why,
+          bool load)
 {
     jitkcKernel_t* k = nullptr;
     jitkcDiag_t* d = nullptr;
@@ -76,6 +78,10 @@ int build(jitkcContext_t* ctx,
     {
         why = jitkcDiagMessage(d);
         return s == JITKC_STATUS_UNSUPPORTED ? 2 : 1;
+    }
+    if(!load)
+    {
+        return 0;
     }
     const void* co = nullptr;
     size_t cosz = 0;
@@ -286,6 +292,8 @@ int main(int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "tests/kernels/gemm_sched";
     const std::string target = argc > 2 ? argv[2] : "gfx942";
+    // --compile-only: every variant compiles for `target` (no GPU, no HIP call): the nogpu gate of this test
+    const bool compileOnly = argc > 3 && std::string(argv[3]) == "--compile-only";
     const bool gfx11 = target.starts_with("gfx11");
     jitkcContext_t* ctx = nullptr;
     jitkcContextCreate(nullptr, &ctx);
@@ -319,7 +327,7 @@ int main(int argc, char** argv)
                           + (std::strchr(major, 'b') != nullptr ? R"(,"b_major":"k")" : "")
                           + (*kread != '\0' ? std::string(R"(,"kread":")") + kread + "\"" : "")
                           + extra + "}";
-                    const int r = build(ctx, desc, knobs, target, l, why);
+                    const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
                     if(r == 2)
                     {
                         break; // this kernel is not for this target
@@ -336,6 +344,11 @@ int main(int argc, char** argv)
                         continue;
                     }
                     ++ran;
+                    if(compileOnly)
+                    {
+                        jitkcArtifactDestroy(l.art);
+                        continue;
+                    }
                     for(int e = 0; e < 2; ++e)
                     {
                         std::vector<uint8_t> out;
@@ -369,7 +382,7 @@ int main(int argc, char** argv)
                           + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "") + oknobs + "}";
                     const std::string label = std::string(kernel).substr(11) + "/" + shape + "/M"
                                               + std::to_string(m) + oknobs;
-                    const int r = build(ctx, desc, knobs, target, l, why);
+                    const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
                     if(r != 0)
                     {
                         std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
@@ -377,6 +390,11 @@ int main(int argc, char** argv)
                         continue;
                     }
                     ++ran;
+                    if(compileOnly)
+                    {
+                        jitkcArtifactDestroy(l.art);
+                        continue;
+                    }
                     for(int e = 0; e < 2; ++e)
                     {
                         std::vector<uint8_t> out;

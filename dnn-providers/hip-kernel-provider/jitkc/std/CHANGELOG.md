@@ -5,6 +5,10 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] block.gemm: no hot-loop schedule region when a copy plan's last round is partial (its idle chunks are
+  guarded by a device if, which a schedule region cannot hold): a 288-row tile on 256 threads with AGPR accumulators
+  failed to compile once the AGPR blocks kept their hints. tests: jitkc_gemm_sched_compile_<gfx90a|gfx942|gfx950>
+  (nogpu) compiles every test_gemm_sched variant. Kernels that compiled before keep their code objects.
 - [minor] block.gemm (9): `acc = "auto"` is target-aware: AGPR accumulators on gfx90a / gfx942 when the register
   estimate passes 256 (LLVM's VGPR form there copies the accumulators through AGPRs, bf16 also spilled), VGPRs on
   gfx950 (LLVM keeps those tiles clean there; AGPRs measured 0.90-1.15x). tools/gemm_tile_plan.py counts the waves

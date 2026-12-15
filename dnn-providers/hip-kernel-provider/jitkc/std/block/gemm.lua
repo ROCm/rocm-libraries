@@ -630,6 +630,16 @@ local function sched_of(self, opts)
     error("std.block.gemm: sched must be \"none\", \"auto\" or \"hotloop\", got " .. tostring(mode))
   end
   local depth = (opts and opts.depth) or 1
+  -- A copy plan whose last round is partial guards its idle chunks with a device if (std.copy valid): the step is not
+  -- straight-line code, which a schedule region must be (a 288-row tile on 256 threads: 4.5 rounds)
+  for _, cp in ipairs({self.cpA, self.cpB}) do
+    for _, e in ipairs(cp.entries) do
+      if e.valid then
+        jitkc.note("std.sched.hotloop", {form = "off", reason = "guarded copy rounds"})
+        return nil
+      end
+    end
+  end
   -- Register guard: the pattern keeps two K steps of fragments and the global loads in flight live at once. When
   -- accumulators + 2 steps of fragments + the load registers (x2 when carried) + 48 for addresses and temporaries
   -- reach the lane's register file (256 VGPRs wave32, 512 VGPRs + AGPRs CDNA), the loop gets no hints. Measured:
