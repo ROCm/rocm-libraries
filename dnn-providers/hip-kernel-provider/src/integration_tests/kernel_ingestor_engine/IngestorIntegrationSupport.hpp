@@ -119,6 +119,31 @@ inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool
                 : std::vector<int64_t>{c * h * w, 1, w * c, c};
 }
 
+/// Which of a convolution's three operands, in its engine's order (X, W, Y forward; dY, W,
+/// dX for dgrad), a graph stores packed NCHW (W as KCYX) rather than NHWC (W as KYXC).
+using NchwOperands = std::array<bool, 3>;
+
+/// The storages the forward NCHW device tests run: every operand NCHW, then each alone
+/// (the other two NHWC), so each operand's transpose is exercised by itself.
+inline std::vector<NchwOperands> nchwOperandCases()
+{
+    return {{true, true, true}, {true, false, false}, {false, true, false}, {false, false, true}};
+}
+
+/// @p nchw as a trace label: the operands stored NCHW, e.g. "NCHW: X W".
+inline std::string nchwLabel(const NchwOperands& nchw)
+{
+    std::string label = "NCHW:";
+    for(size_t i = 0; i < nchw.size(); ++i)
+    {
+        if(nchw[i])
+        {
+            label += std::array<const char*, 3>{" X", " W", " Y"}[i];
+        }
+    }
+    return label;
+}
+
 namespace detail
 {
 

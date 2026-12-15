@@ -6,6 +6,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -262,6 +263,20 @@ inline GraphSpec convSpec(const ConvShape& shape,
     spec.stride = {shape.sH, shape.sW};
     spec.dilation = {shape.dH, shape.dW};
     spec.prePadding = spec.postPadding = {shape.pH, shape.pW};
+    return spec;
+}
+
+/// @p spec with the operands @p layouts marks (X, W, Y) restrided packed NCHW (W as KCYX).
+inline GraphSpec withNchw(GraphSpec spec, const std::array<bool, 3>& layouts)
+{
+    for(size_t i = 0; i < layouts.size(); ++i)
+    {
+        if(layouts[i])
+        {
+            const auto& d = spec.tensors[i].dims;
+            spec.tensors[i].strides = {d[1] * d[2] * d[3], d[2] * d[3], d[3], 1};
+        }
+    }
     return spec;
 }
 

@@ -117,9 +117,6 @@ struct Variant
     size_t implicitArms = 0;
 };
 
-/// Which of X, W and Y a graph stores packed NCHW (W as KCYX) rather than NHWC.
-using NchwOperands = std::array<bool, 3>;
-
 inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
                                              const ConvProblem& problem = {},
                                              const NchwOperands& nchw = {},
@@ -153,19 +150,20 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
         .set_dilation({problem.dilationH, problem.dilationW})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
     const auto y = graph->conv_fprop(x, w, attributes);
-    // The frontend infers an NHWC output's dims/strides from the input; an NCHW one is set.
-    y->set_uid(3).set_name("Y").set_output(true).set_data_type(dtype);
-    if(nchw[2])
-    {
-        const auto ho = (problem.hi + 2 * problem.padH - problem.dilationH * (problem.y - 1) - 1)
-                            / problem.strideH
-                        + 1;
-        const auto wo = (problem.wi + 2 * problem.padW - problem.dilationW * (problem.x - 1) - 1)
-                            / problem.strideW
-                        + 1;
-        y->set_dim({problem.n, problem.k, ho, wo})
-            .set_stride(packedStrides({problem.n, problem.k, ho, wo}, true));
-    }
+    // Y's storage is always stated: left to the frontend, it would follow X's, so an X-only
+    // NCHW graph would store Y NCHW too.
+    const auto ho = (problem.hi + 2 * problem.padH - problem.dilationH * (problem.y - 1) - 1)
+                        / problem.strideH
+                    + 1;
+    const auto wo = (problem.wi + 2 * problem.padW - problem.dilationW * (problem.x - 1) - 1)
+                        / problem.strideW
+                    + 1;
+    y->set_uid(3)
+        .set_name("Y")
+        .set_output(true)
+        .set_data_type(dtype)
+        .set_dim({problem.n, problem.k, ho, wo})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[2]));
     return graph;
 }
 
@@ -408,6 +406,58 @@ protected:
         const auto validator
             = createAllCloseValidator(frontendToSdkDataType(dtype), 0.001F, relativeTolerance);
         EXPECT_TRUE(validator->allClose(cpu.getTensor(3), gpu.getTensor(3)));
+    }
+
+    /// OperandsMatchCpuReference: NCHW operands (W as KCYX) run through NHWC copies in the
+    /// workspace. On the parameter's graph, every operand NCHW and each alone
+    /// (nchwOperandCases), served by the unbenchmarked plan's instance and checked against
+    /// the reference.
+    void nchwOperandsMatchCpuReference()
+    {
+        const auto& variant = GetParam();
+        unsigned int seed = 79;
+        for(const auto& nchw : nchwOperandCases())
+        {
+            SCOPED_TRACE(nchwLabel(nchw));
+            const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+            EXPECT_GT(_workspaceSize, 0);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+        }
+    }
+
+    /// OperandsRefuseAMissingOrMisalignedWorkspace: an NCHW operand's NHWC copy lives in
+    /// the caller's workspace, so a plan that copies one refuses to launch without a
+    /// workspace or with one off 16-byte alignment, before any kernel runs.
+    void nchwOperandsRefuseAMissingOrMisalignedWorkspace()
+    {
+        const auto& variant = GetParam();
+        const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+        ASSERT_GT(_workspaceSize, 0);
+        auto [serialized, serializationError] = graph->to_binary();
+        ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+        const auto wrapper
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+                serialized.data(), serialized.size());
+        GraphTensorBundle gpu(wrapper.getTensorMap());
+        auto buffers = gpu.toDeviceVariantPack();
+
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(
+            misaligned.err_msg.find("on NCHW operands requires a workspace aligned to 16 bytes"),
+            std::string::npos)
+            << misaligned.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
     std::filesystem::path winnerShardPath() const

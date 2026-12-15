@@ -209,9 +209,6 @@ inline std::vector<DgradVariant> dtypeVariants()
             DgradVariant{"Bf16", DataType::BFLOAT16, std::nullopt}};
 }
 
-/// Which of dY, W and dX a graph stores packed NCHW (W as KCYX) rather than NHWC.
-using NchwOperands = std::array<bool, 3>;
-
 /// @p alignment is each tensor's declared byte alignment; anything but 16 makes the graph
 /// need graph schema 1.3.0. @p nchw marks the operands stored NCHW.
 inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,

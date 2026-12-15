@@ -310,9 +310,6 @@ std::vector<FwdVariant> graphVariants()
     return variants;
 }
 
-/// Which of X, W and Y a graph stores packed NCHW (W as KCYX) instead of NHWC (W as KYXC).
-using NchwOperands = std::array<bool, 3>;
-
 /// X stored NHWC, W KYXC, Y NHWK; the operands @p nchw marks stored NCHW (W KCYX) instead.
 std::shared_ptr<Graph>
     buildFwdGraph(DataType dtype, const FwdProblem& problem, const NchwOperands& nchw = {})
@@ -329,8 +326,7 @@ std::shared_ptr<Graph>
     x->set_uid(X_UID)
         .set_name("X")
         .set_dim({p.n, p.c, p.hi, p.wi})
-        .set_stride(nchw[0] ? std::vector<int64_t>{p.c * p.hi * p.wi, p.hi * p.wi, p.wi, 1}
-                            : std::vector<int64_t>{p.c * p.hi * p.wi, 1, p.wi * p.c, p.c})
+        .set_stride(packedStrides({p.n, p.c, p.hi, p.wi}, nchw[0]))
         .set_data_type(dtype);
     // W [K, C/groups, Y, X] stored KYXC (KCYX when NCHW) over the group's channels.
     const auto cpg = p.cpg();
@@ -338,8 +334,7 @@ std::shared_ptr<Graph>
     w->set_uid(W_UID)
         .set_name("W")
         .set_dim({p.k, cpg, p.y, p.x})
-        .set_stride(nchw[1] ? std::vector<int64_t>{cpg * p.y * p.x, p.y * p.x, p.x, 1}
-                            : std::vector<int64_t>{cpg * p.y * p.x, 1, p.x * cpg, cpg})
+        .set_stride(packedStrides({p.k, cpg, p.y, p.x}, nchw[1]))
         .set_data_type(dtype);
 
     ConvFpropAttributes attributes;
@@ -355,8 +350,7 @@ std::shared_ptr<Graph>
     y->set_uid(Y_UID)
         .set_name("Y")
         .set_dim({p.n, p.k, ho, wo})
-        .set_stride(nchw[2] ? std::vector<int64_t>{p.k * ho * wo, ho * wo, wo, 1}
-                            : std::vector<int64_t>{p.k * ho * wo, 1, wo * p.k, p.k})
+        .set_stride(packedStrides({p.n, p.k, ho, wo}, nchw[2]))
         .set_output(true)
         .set_data_type(dtype);
     return graph;
@@ -1046,31 +1040,6 @@ TEST_P(IntegrationGpuGfx1250ConvFwdAot, CappedBenchmarkMatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(executeAndVerify(*recreated, variant.dtype, reference));
 }
 
-// NCHW operands (W as KCYX) run through NHWC copies in the workspace: all three NCHW, and X
-// or Y alone, served by the unbenchmarked plan and checked against the reference.
-TEST_P(IntegrationGpuGfx1250ConvFwdAot, NchwOperandsMatchCpuReference)
-{
-    const auto& variant = GetParam();
-    const auto& graphCase = graphOf(variant);
-    unsigned int seed = 79;
-    for(const auto& nchw :
-        std::vector<NchwOperands>{{true, true, true}, {true, false, false}, {false, false, true}})
-    {
-        SCOPED_TRACE(std::to_string(nchw[0]) + std::to_string(nchw[1]) + std::to_string(nchw[2]));
-        auto reference = makeReference(variant, graphCase.problem, seed++, nchw);
-        const auto graph = buildFwdGraph(variant.dtype, graphCase.problem, nchw);
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
-        int64_t workspaceSize = -1;
-        const auto result = graph->get_workspace_size(workspaceSize);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        if(nchw[0] && nchw[1] && nchw[2])
-        {
-            EXPECT_GT(workspaceSize, 0);
-        }
-        ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
-    }
-}
-
 // The engine advertises only the families that serve the graph: a dilated 3x3 has no
 // direct_fwd_wmma instance, so that family is not offered, and pinning it builds no plan
 // and selects no kernel (the knob never falls back to another family).
@@ -1101,6 +1070,36 @@ TEST_F(IntegrationGpuGfx1250ConvFwdAot, AFamilyThatDoesNotServeTheGraphIsNotOffe
     const auto selection = std::string("engine '") + ENGINE_NAME + detail::SELECTED_KERNEL_LOG;
     EXPECT_FALSE(recorder.hasLogContaining(selection)) << "Captured logs:\n"
                                                        << recorder.getRecordedLogsAsString();
+}
+
+// ---- Per graph: NCHW operands, a device test kept out of the quick tier ----
+
+// The NCHW checks run every graph on the device: an instantiation under the Standard prefix
+// keeps them out of the quick tier.
+class IntegrationGpuGfx1250ConvFwdAotNchw : public IntegrationGpuGfx1250ConvFwd
+{
+};
+
+// NCHW operands (W as KCYX) run through NHWC copies in the workspace: every operand NCHW
+// and each alone (nchwOperandCases), served by the unbenchmarked plan and checked against
+// the reference.
+TEST_P(IntegrationGpuGfx1250ConvFwdAotNchw, OperandsMatchCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& graphCase = graphOf(variant);
+    unsigned int seed = 79;
+    for(const auto& nchw : nchwOperandCases())
+    {
+        SCOPED_TRACE(nchwLabel(nchw));
+        auto reference = makeReference(variant, graphCase.problem, seed++, nchw);
+        const auto graph = buildFwdGraph(variant.dtype, graphCase.problem, nchw);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        int64_t workspaceSize = -1;
+        const auto result = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        EXPECT_GT(workspaceSize, 0);
+        ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+    }
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----
@@ -1189,6 +1188,11 @@ TEST_P(IntegrationGpuGfx1250ConvFwdAotCatalog, EveryInstanceMatchesCpuReference)
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx1250ConvFwdAot,
+                         ::testing::ValuesIn(graphVariants()),
+                         [](const auto& info) { return info.param.name; });
+
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         IntegrationGpuGfx1250ConvFwdAotNchw,
                          ::testing::ValuesIn(graphVariants()),
                          [](const auto& info) { return info.param.name; });
 

@@ -684,20 +684,6 @@ TEST(TestGfx942ConvFwdDispatch, ChecksItsOwnBindingsAndReachesCodeLoading)
     expectReachesCodeLoading(handler, fixture.context(), *bound, merged);
 }
 
-/// @p spec with the operands @p layouts marks (X, W, Y) restrided packed NCHW (W as KCYX).
-GraphSpec withNchw(GraphSpec spec, const std::array<bool, 3>& layouts)
-{
-    for(size_t i = 0; i < layouts.size(); ++i)
-    {
-        if(layouts[i])
-        {
-            const auto& d = spec.tensors[i].dims;
-            spec.tensors[i].strides = {d[1] * d[2] * d[3], d[2] * d[3], d[3], 1};
-        }
-    }
-    return spec;
-}
-
 /// The tile-shaped NCHW transpose kernel of vector width @p width as
 /// gfx942_conv_fwd_aot_nchw_transpose.kdp.json gives it, its code in @p archive.
 KernelDefinition nchwTransposeKernel(int64_t width, const std::string& archive)

@@ -382,55 +382,18 @@ class IntegrationGpuGfx950ConvFwdAotNchw : public IntegrationGpuGfx950ConvFwdAot
 {
 };
 
-// NCHW operands (W as KCYX) run through NHWC copies in the workspace: every graph, all
-// operands NCHW and X or Y alone, served by the unbenchmarked plan's instance and checked
-// against the reference.
+// NCHW operands through NHWC copies in the workspace, checked against the reference
+// (IntegrationGpuConvFwdAotBase::nchwOperandsMatchCpuReference).
 TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
 {
-    const auto& variant = GetParam();
-    unsigned int seed = 79;
-    for(const auto& nchw :
-        std::vector<NchwOperands>{{true, true, true}, {true, false, false}, {false, false, true}})
-    {
-        SCOPED_TRACE(std::to_string(nchw[0]) + std::to_string(nchw[1]) + std::to_string(nchw[2]));
-        const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-        EXPECT_GT(_workspaceSize, 0);
-        ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
-    }
+    nchwOperandsMatchCpuReference();
 }
 
-// An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies one
-// refuses to launch without a workspace or with one off 16-byte alignment, before any
-// kernel runs.
+// A plan that copies an NCHW operand refuses a missing or misaligned workspace before any
+// kernel runs (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingOrMisalignedWorkspace).
 TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingOrMisalignedWorkspace)
 {
-    const auto& variant = GetParam();
-    const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
-    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-    ASSERT_GT(_workspaceSize, 0);
-    auto [serialized, serializationError] = graph->to_binary();
-    ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
-    const auto wrapper
-        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
-            serialized.data(), serialized.size());
-    GraphTensorBundle gpu(wrapper.getTensorMap());
-    auto buffers = gpu.toDeviceVariantPack();
-
-    const auto missing = graph->execute(_handle, buffers, nullptr);
-    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
-    void* workspace = nullptr;
-    ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
-    const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
-    const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
-    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
-    EXPECT_NE(misaligned.err_msg.find("on NCHW operands requires a workspace aligned to 16 bytes"),
-              std::string::npos)
-        << misaligned.err_msg;
-    // The refusals launched nothing; the aligned workspace still serves the graph.
-    const auto served = graph->execute(_handle, buffers, workspace);
-    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
-    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    nchwOperandsRefuseAMissingOrMisalignedWorkspace();
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
