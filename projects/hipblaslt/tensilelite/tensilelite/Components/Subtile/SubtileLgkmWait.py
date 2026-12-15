@@ -42,9 +42,11 @@ _MFMA_SOURCES = ("a", "b", "mxsa", "mxsb")
 
 
 def _vgprIndices(container):
-  """Concrete VGPR indices a register operand covers, empty for anything else."""
-  if container is None or getattr(container, "regType", None) != 'v' or container.regName is not None:
+  """VGPR indices a register operand covers: empty for anything but a VGPR, None for a named VGPR (index unknown)."""
+  if container is None or getattr(container, "regType", None) != 'v':
     return ()
+  if container.regName is not None:
+    return None
   return range(container.regIdx, container.regIdx + container.regNum)
 
 
@@ -61,7 +63,13 @@ def _lrModules(emList):
 
 
 def _moduleReads(lrs):
-  return [frozenset(_vgprIndices(inst.dst)) for em in lrs for inst in em.instructions]
+  """Registers each read fills in issue order; None for a read whose destination is unknown."""
+  reads = []
+  for em in lrs:
+    for inst in em.instructions:
+      indices = _vgprIndices(inst.dst)
+      reads.append(None if indices is None else frozenset(indices))
+  return reads
 
 
 def _moduleKeys(lrs):
@@ -76,26 +84,33 @@ def _slotHistory(emList):
 
 
 def _slotOperands(emList):
-  """VGPRs the MFMAs and the scale fix-ups of a slot read."""
-  regs = set()
+  """VGPRs the MFMAs and the scale fix-ups of a slot read; None when one of them is not known."""
+  containers = []
   for em in emList:
     if em.opType == 'mfma':
       for inst in em.instructions:
-        for attr in _MFMA_SOURCES:
-          regs.update(_vgprIndices(getattr(inst, attr, None)))
+        containers += [getattr(inst, attr, None) for attr in _MFMA_SOURCES]
     elif em.opType == 'scale_fix':
       for inst in em.instructions:
-        for param in inst.getParams()[1:]:
-          regs.update(_vgprIndices(param))
+        containers += inst.getParams()[1:]
+  regs = set()
+  for container in containers:
+    indices = _vgprIndices(container)
+    if indices is None:
+      return None
+    regs.update(indices)
   return regs
 
 
 def _readsBehindProducers(operands, history):
-  """Fewest reads issued after the latest read of any operand register; None when no read of them is in `history`."""
+  """Fewest reads issued after the latest read of any operand register; None when no read of them is in `history`.
+
+  history lists the registers each read fills, None for a read of unknown destination, which may fill any of them.
+  """
   pending = set(operands)
   fewest = None
   for behind, written in enumerate(reversed(history)):
-    hit = pending & written
+    hit = pending if written is None else pending & written
     if not hit:
       continue
     pending -= hit
@@ -131,7 +146,8 @@ def _collisionRegisters(wait, slots):
       return None
     for em in found:
       for inst in em.instructions:
-        regs.update(_vgprIndices(inst.dst))
+        # A read of unknown destination adds nothing; counting is by name, the registers only label the wait.
+        regs.update(_vgprIndices(inst.dst) or ())
   return regs
 
 
@@ -185,15 +201,33 @@ def _countGrWait(wait, emList, byId, slots, own, predHistories):
   return min(min(counts), MAX_LGKM_COUNT), collided
 
 
+def _countMfmaWait(operands, predHistories, own):
+  """lgkmcnt of the wait of an MFMA slot, or None when the slot consumes no VGPR and the wait is dropped."""
+  if operands is None:
+    return 0
+  if not operands:
+    return None
+  # A producer is at most one body back, as a tensor reads no further ahead than its K chunks (d_t <= nkg_t),
+  # so an operand with none in range is produced by something unknown and keeps the full drain.
+  counts = [_readsBehindProducers(operands, [regs for _, regs in past + own]) for past in predHistories or [[]]]
+  # No producer on some path may mean one that is still in flight, so drain fully.
+  if None in counts:
+    return 0
+  # Registers no read writes (loop-invariant ones such as the scale permute selector) are not waited for.
+  return min(min(counts), MAX_LGKM_COUNT)
+
+
 def assignCountedLgkmWaits(emitted_3d, predecessors):
   """Give every counted wait_lr of a body the lgkmcnt that covers the reads it has to see retired.
 
   emitted_3d: [partition][subIterK][EmittedModule] with instructions populated.
   predecessors: the bodies that can run right before this one.
 
-  The wait of an MFMA covers the registers its slot consumes; one whose slot
-  consumes no register that a read in range writes is dropped, as nothing it
-  could wait for is in flight. The wait of a global read covers its collision
+  The wait of an MFMA covers the registers its slot consumes; it is dropped
+  only when the slot consumes no VGPR at all. An operand of unknown index, or
+  one that no read of a predecessor path writes, keeps the full drain, except
+  that registers no read writes are ignored while another operand has a
+  producer. The wait of a global read covers its collision
   reads and keeps the full drain when they cannot be placed.
   """
   slots = _flatSlots(emitted_3d)
@@ -212,11 +246,8 @@ def assignCountedLgkmWaits(emitted_3d, predecessors):
                                     comment="Wait for the LR this GR collides with: %s" % _formatRegisters(collided))]
     mfmaWaits = [w for w in waits if not w.source.collisions]
     if mfmaWaits:
-      operands = _slotOperands(emList)
-      # A producer is at most one body back, as a tensor reads no further ahead than its K chunks (d_t <= nkg_t).
-      counts = [_readsBehindProducers(operands, [regs for _, regs in past + own]) for past in predHistories or [[]]]
-      counts = [c for c in counts if c is not None]
+      count = _countMfmaWait(_slotOperands(emList), predHistories, own)
       for em in mfmaWaits:
-        em.instructions = [SWaitCnt(dscnt=min(min(counts), MAX_LGKM_COUNT), vlcnt=-1, vscnt=-1,
-                                    comment="Wait for the LR this slot consumes")] if counts else []
+        em.instructions = [] if count is None else [
+            SWaitCnt(dscnt=count, vlcnt=-1, vscnt=-1, comment="Wait for the LR this slot consumes")]
     own += _slotHistory(emList)

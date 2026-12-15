@@ -18,6 +18,7 @@ import re
 import types
 
 import pytest
+import rocisa
 from rocisa.instruction import SWaitCnt
 
 from subtile_mxfp8_odd_test_helpers import solve as _solve
@@ -31,6 +32,7 @@ from tensilelite.Components.Subtile.LogicalScheduler import (
     SchedulerConfig,
     WaitLROp,
 )
+from tensilelite.SolutionStructs.Solution import subtileDeepPlrRefusal
 
 pytestmark = pytest.mark.unit
 
@@ -183,6 +185,10 @@ def _vreg(first, num=4):
     return types.SimpleNamespace(regType='v', regName=None, regIdx=first, regNum=num)
 
 
+def _namedVreg():
+    return types.SimpleNamespace(regType='v', regName='x', regIdx=-1, regNum=4)
+
+
 def _lrModule(tensor, first, slot, *, before=None, regs=4, chunk=None, mt=0):
     placement = LRPlacement(tensor=tensor, mtIteration=mt,
                             tiles=MFMATileRange(chunk if chunk is not None else slot, (chunk if chunk is not None else slot) + 1, 0, 1),
@@ -192,7 +198,8 @@ def _lrModule(tensor, first, slot, *, before=None, regs=4, chunk=None, mt=0):
 
 
 def _mfmaModule(*operands):
-    inst = types.SimpleNamespace(a=_vreg(operands[0]), b=_vreg(operands[1]), mxsa=None, mxsb=None)
+    a, b = (_vreg(op) if isinstance(op, int) else op for op in operands[:2])
+    inst = types.SimpleNamespace(a=a, b=b, mxsa=None, mxsb=None)
     return EmittedModule(moduleId=next(_ids), instructions=[inst], source=_FakeMfma())
 
 
@@ -257,11 +264,78 @@ def test_the_count_is_clamped_to_the_four_bits_of_lgkmcnt():
     assert _count(wait) == SLW.MAX_LGKM_COUNT == 15
 
 
-def test_an_mfma_wait_without_a_producer_in_range_is_dropped():
+def test_an_mfma_wait_without_a_producer_in_range_drains_fully():
     wait = _waitModule()
     body = _body([wait, _mfmaModule(10, 20)])
     SLW.assignCountedLgkmWaits(body, [])
+    assert _count(wait) == 0
+
+
+def test_an_mfma_wait_whose_producer_is_in_no_predecessor_history_drains_fully():
+    """The producer is two bodies back: the near predecessor only holds other reads."""
+    near = _body([_mfmaModule(0, 0), _lrModule('B', 50, slot=0), _lrModule('B', 54, slot=0)])
+    wait = _waitModule()
+    body = _body([_lrModule('A', 40, slot=0)], [wait, _mfmaModule(10, 10)])
+    SLW.assignCountedLgkmWaits(body, [near])
+    assert _count(wait) == 0
+
+
+def test_an_mfma_wait_drains_fully_when_one_predecessor_has_no_producer():
+    found = _body([_mfmaModule(0, 0), _lrModule('A', 10, slot=0), _lrModule('B', 50, slot=0), _lrModule('B', 54, slot=0)])
+    missing = _body([_mfmaModule(0, 0), _lrModule('A', 70, slot=0)])
+    wait = _waitModule()
+    body = _body([wait, _mfmaModule(10, 10)])
+    SLW.assignCountedLgkmWaits(body, [found, missing])
+    # with the producer in `found` alone the count would be 2.
+    assert _count(wait) == 0
+
+
+def test_an_mfma_wait_with_a_named_operand_drains_fully():
+    producer = _lrModule('A', 10, slot=0)
+    wait = _waitModule()
+    body = _body([_mfmaModule(0, 0), producer], [_lrModule('B', 20, slot=1)], [wait, _mfmaModule(10, _namedVreg())])
+    SLW.assignCountedLgkmWaits(body, [])
+    # the index of the named operand is unknown, so the count of 1 for v10 alone is not enough.
+    assert _count(wait) == 0
+
+
+def test_a_read_with_a_named_destination_may_fill_any_operand():
+    named = _lrModule('B', 20, slot=1)
+    named.instructions[0].dst = _namedVreg()
+    wait = _waitModule()
+    body = _body([_mfmaModule(0, 0), _lrModule('A', 10, slot=0)], [named], [_lrModule('B', 50, slot=2)],
+                 [wait, _mfmaModule(10, 10)])
+    SLW.assignCountedLgkmWaits(body, [])
+    # the named read may fill v10 and one read follows it; counting the A read of slot 0 would give 2.
+    assert _count(wait) == 1
+
+
+def test_an_mfma_wait_whose_slot_consumes_no_vgpr_is_dropped():
+    scalar = types.SimpleNamespace(regType='s', regName=None, regIdx=4, regNum=2)
+    wait = _waitModule()
+    body = _body([_mfmaModule(0, 0), _lrModule('A', 10, slot=0)], [wait, _mfmaModule(None, scalar)])
+    SLW.assignCountedLgkmWaits(body, [])
     assert wait.instructions == []
+
+
+def test_an_operand_no_read_writes_is_ignored_while_another_has_a_producer():
+    """The scale permute selector is loop invariant and written by no local read."""
+    wait = _waitModule()
+    body = _body([_mfmaModule(0, 0), _lrModule('A', 10, slot=0)], [_lrModule('B', 20, slot=1)],
+                 [wait, _mfmaModule(10, 99)])
+    SLW.assignCountedLgkmWaits(body, [])
+    assert _count(wait) == 1
+
+
+def test_ds_reads_stay_in_emitted_order_where_the_deep_lookahead_runs():
+    """The counts assume the emitted order of the reads is their schedule order.
+
+    Nothing reorders them on gfx950: ScheduleIterAlg 4 (StinkyTofu) has no backend for it, and the
+    deep lookahead is refused on every other architecture, which keeps this invariant.
+    """
+    assert not rocisa.isSupportedByStinkyTofu((9, 5, 0))
+    state = {"ProblemType": {}, "PrefetchLocalRead": 2, "ISA": (12, 5, 0)}
+    assert "implemented for gfx950 only" in subtileDeepPlrRefusal(state, False, False)
 
 
 def test_the_reads_of_a_slot_chain_in_tensor_order_when_it_has_an_mfma():
@@ -321,6 +395,15 @@ def test_a_global_read_wait_keeps_the_full_drain_when_the_collision_read_is_not_
     other = _lrModule('A', 10, slot=0)
     wait = _waitModule(collisions=[_lrModule('B', 30, slot=3).source])
     body = _body([_mfmaModule(0, 0), other], [wait])
+    SLW.assignCountedLgkmWaits(body, [[]])
+    assert wait.instructions == _FULL_DRAIN
+
+
+def test_a_global_read_wait_keeps_the_full_drain_when_the_collision_read_is_not_in_the_predecessor_history():
+    collided = _lrModule('A', 10, slot=1)
+    wait = _waitModule(collisions=[collided.source])
+    # the read is in the body, but after the wait, and no predecessor issued it.
+    body = _body([wait], [_mfmaModule(0, 0), collided])
     SLW.assignCountedLgkmWaits(body, [[]])
     assert wait.instructions == _FULL_DRAIN
 
