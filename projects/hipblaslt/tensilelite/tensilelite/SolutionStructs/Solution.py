@@ -2539,7 +2539,7 @@ class Solution(collections.abc.Mapping):
         can split K (GlobalSplitU other than 0 or 1) but its grid launches one
         GSU slice per tile.
     """
-    ck = state["CustomKernel"]
+    customKernelState = state["CustomKernel"]
 
     # CustomKernels.py derives the macrotile from MatrixInstruction / MIWaveTile
     # in custom.config, then from an MTxxx token in the kernel name. Any kernel
@@ -2549,13 +2549,13 @@ class Solution(collections.abc.Mapping):
     # dense enumeration (--algo_method 1) dies with SIGFPE as soon as that
     # solution is costed. Kernels that already encode MT in the name
     # or declare MI in custom.config are unchanged.
-    macrotile = list(ck.get("macrotile") or [])
+    macrotile = list(customKernelState.get("macrotile") or [])
     macrotile += [0] * (3 - len(macrotile))
     for i, key in enumerate(("MacroTile0", "MacroTile1", "DepthU")):
       value = macrotile[i] if macrotile[i] > 0 else state.get(key, 0)
       if not isinstance(value, int) or value <= 0:
         raise RuntimeError(
-          f"Custom kernel '{ck.get('name', '?')}' has no usable {key}: it is absent "
+          f"Custom kernel '{customKernelState.get('name', '?')}' has no usable {key}: it is absent "
           f"from the kernel's custom.config, the kernel name encodes no MTxxx token, "
           f"and the consuming logic file does not supply one.")
       macrotile[i] = value
@@ -2563,21 +2563,21 @@ class Solution(collections.abc.Mapping):
     # Keep the block the C++ runtime deserializes in step with the solution:
     # ContractionSolution reads customKernel.macrotile directly for custom-kernel
     # tile and workspace sizing.
-    ck["macrotile"] = macrotile
+    customKernelState["macrotile"] = macrotile
 
     # A split-K kernel reduces into D only once every GSU slice of a tile has
     # arrived, so a grid sized from tile counts alone would return success with D
     # unwritten. GSU and persistent grids account for the split themselves.
     # GlobalSplitU -1 lets the runtime pick a split above 1.
     gsu = state.get("GlobalSplitU", 1)
-    grid = ck.get("grid", [])
+    grid = customKernelState.get("grid", [])
     oneSlicePerTile = all(
       g in ("One", "TilesX", "TilesY", "Batch", "TilesXY", "TilesXYBatch",
             "RocRollerStreamK") for g in grid)
     if gsu not in (0, 1) and oneSlicePerTile:
       raise RuntimeError(
-        f"Custom kernel '{ck.get('name', '?')}' runs with GlobalSplitU {gsu}, but its "
-        f"CustomKernel grid {grid} launches one GSU slice per tile; use TilesYGSU "
+        f"Custom kernel '{customKernelState.get('name', '?')}' runs with GlobalSplitU "
+        f"{gsu}, but its CustomKernel grid {grid} launches one GSU slice per tile; use TilesYGSU "
         f"or TilesXYBatchGSU.")
     # The same grid cannot honor a runtime GSU override either; clearing the flag
     # rejects one during solution selection instead of failing at launch.
@@ -2587,15 +2587,15 @@ class Solution(collections.abc.Mapping):
     # The three rocRoller Stream-K pieces have to travel together. A kernarg
     # without the grid and workspace, or a grid without the kernargs, makes
     # the host size a flag region the kernel does not own.
-    skArgs = [a.get("semantic") for a in (ck.get("args") or [])
+    skArgs = [a.get("semantic") for a in (customKernelState.get("args") or [])
               if str(a.get("semantic", "")).startswith("RR_SK")]
     skGrid = any(g == "RocRollerStreamK" for g in grid)
-    skWorkspace = ck.get("workspaceType") == "RocRollerStreamK"
+    skWorkspace = customKernelState.get("workspaceType") == "RocRollerStreamK"
     if skArgs or skGrid or skWorkspace:
       if not (skArgs and skGrid and skWorkspace):
         raise RuntimeError(
-          f"Custom kernel '{ck.get('name', '?')}' mixes rocRoller Stream-K "
-          f"pieces: grid {grid}, workspaceType {ck.get('workspaceType')!r}, "
+          f"Custom kernel '{customKernelState.get('name', '?')}' mixes rocRoller Stream-K "
+          f"pieces: grid {grid}, workspaceType {customKernelState.get('workspaceType')!r}, "
           f"RR_SK arguments {skArgs}. The RocRollerStreamK grid, the "
           f"RocRollerStreamK workspace and the RR_SK kernargs are one kernel.")
 
@@ -2619,7 +2619,8 @@ class Solution(collections.abc.Mapping):
     state["PackedC0IndicesX"] = []
     state["ThreadTile0"] = 0
     state["ThreadTile1"] = 0
-    state["NumThreads"] = ck["threads"][0] * ck["threads"][1] * ck["threads"][2]
+    state["NumThreads"] = (customKernelState["threads"][0] * customKernelState["threads"][1]
+                           * customKernelState["threads"][2])
 
     numElementsPerWorkGroup = state["MacroTile0"] * state["MacroTile1"]
     state["NumElementsPerThread"] = numElementsPerWorkGroup // state["NumThreads"]
@@ -2635,15 +2636,16 @@ class Solution(collections.abc.Mapping):
     # above, sized like assignDerivedParameters' computeBytes.  custom.config's
     # own ProblemType is advisory -- LibraryIO overwrites it with the logic
     # file's -- so read the type from state.  An explicit declaration wins.
-    if ck.get("workspaceType", "None") == "None" \
+    if customKernelState.get("workspaceType", "None") == "None" \
        and state["_GlobalAccumulation"] == 'PartialsBuffer':
-      ck["workspaceType"]          = "StreamKWithReduction"
-      ck["workspaceSizePerElemC"]  = int(state["ProblemType"]["ComputeDataType"].numBytes())
+      customKernelState["workspaceType"]          = "StreamKWithReduction"
+      customKernelState["workspaceSizePerElemC"]  = int(
+        state["ProblemType"]["ComputeDataType"].numBytes())
 
-    state["_WorkspaceSizePerElemC"] = ck.get("workspaceSizePerElemC", 0)
+    state["_WorkspaceSizePerElemC"] = customKernelState.get("workspaceSizePerElemC", 0)
     state["_WorkspaceSizePerElemBias"] = 0
     if state["ProblemType"]["UseBias"] and state["ProblemType"]["Gradient"]:
-      state["_WorkspaceSizePerElemBias"] = ck.get("workspaceSizePerElemBias", 0)
+      state["_WorkspaceSizePerElemBias"] = customKernelState.get("workspaceSizePerElemBias", 0)
 
     mi = state.get("MatrixInstruction", [])
     state.setdefault("EnableMatrixInstruction", isinstance(mi, list) and len(mi) >= 4)
@@ -3162,13 +3164,9 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if fusedA2A == "GemmA2A" and isa[:2] not in ((9, 4), (9, 5), (12, 5)):
+      if isa[:2] not in ((9, 4), (9, 5), (12, 5)):
         reject(state, printRejectionReason,
-               "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
-        return
-      if fusedA2A != "GemmA2A" and isa[:2] not in ((9, 4), (9, 5)):
-        reject(state, printRejectionReason,
-               "FusedA2A=%s requires a gfx94x/gfx95x ISA" % fusedA2A)
+               "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
         return
       if isPersistent(state):
         reject(state, printRejectionReason,
@@ -3212,6 +3210,36 @@ class Solution(collections.abc.Mapping):
 
     if fusedA2A == "A2AGemm":
       _disableRuntimeStaggerU(state)
+      if isa[:2] == (12, 5):
+        if not state["TDMInst"]:
+          reject(state, printRejectionReason, "FusedA2A=A2AGemm on gfx1250 requires TDMInst")
+          return
+        if state["A2ASubRounds"] != 1:
+          reject(state, printRejectionReason, "A2ASubRounds > 1 is not implemented on gfx1250")
+          return
+        if state["UseSubtileImpl"]:
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl with FusedA2A=A2AGemm is not implemented on gfx1250")
+          return
+        if state["TDMSplit"]:
+          reject(state, printRejectionReason,
+                 "TDMSplit with FusedA2A=A2AGemm is not implemented on gfx1250")
+          return
+        if state["HalfPLR"] and state["PrefetchGlobalRead"] != 2:
+          reject(state, printRejectionReason,
+                 "HalfPLR with FusedA2A=A2AGemm requires PrefetchGlobalRead=2 on gfx1250")
+          return
+        if state["ScheduleIterAlg"] == 2 or state["UnrollLoopSwapGlobalReadOrder"]:
+          reject(state, printRejectionReason,
+                 "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm "
+                 "are not implemented on gfx1250")
+          return
+        if state["ClusterDim"] != [1, 1] and state["ClusterAIDMapping"] != -1:
+          reject(state, printRejectionReason,
+                 "ClusterAIDMapping with ClusterDim and FusedA2A=A2AGemm is not implemented on gfx1250")
+          return
+        if state["PrefetchGL2"]:
+          state["PrefetchGL2SAddr"] = True
       if not state["ProblemType"]["DataTypeB"].isBFloat16():
         reject(state, printRejectionReason, "FusedA2A=A2AGemm requires a bf16 B")
         return
@@ -4105,6 +4133,9 @@ class Solution(collections.abc.Mapping):
               or (state["ProblemType"]["Sparse"] and state["DirectToVgprSparseMetadata"]))):
         state["ExpandPointerSwap"] = False
 
+    if state["ProblemType"]["FusedA2A"] == "A2AGemm" and isa[:2] == (12, 5):
+      state["ExpandPointerSwap"] = False
+
     #################################################################
     # ForceUnrollSubIter requirements
     # - Needs PGR > 0, double buffer
@@ -4875,6 +4906,7 @@ class Solution(collections.abc.Mapping):
       if not isaInfoMap[isa].archCaps["HasSchedMode"]: return 0
       if state["ProblemType"]["Sparse"]: return 0
       if state["ProblemType"]["DataType"].isSingle(): return 0
+      if state["ProblemType"]["FusedA2A"] == "A2AGemm": return 0
 
       # parameters not tested yet:
       supportedParameters = {
@@ -5477,6 +5509,14 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason,
                  "TDMIterateMode %s requires TLU%s to be False" % (tc, tc))
           return
+
+      if state["TDMInst"] and state["EnableMatrixInstruction"] and \
+         state["ProblemType"]["FusedA2A"] == "A2AGemm" and \
+         (not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state)):
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm with TDM loads requires A and B on one wave-separated "
+               "descriptor set")
+        return
 
       Solution.checkAndAssignWaveSeparateGlobalRead(state, 'A', printRejectionReason)
       Solution.checkAndAssignWaveSeparateGlobalRead(state, 'B', printRejectionReason)

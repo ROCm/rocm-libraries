@@ -37,6 +37,18 @@
             "linux"
           ]
         }
+      },
+      {
+        "cases": [
+          "1_64_7_7_fp16_nhwc_postpad1x1_prepad1x1_resample_modeavgpool_exclude_padding",
+          "1_9_4_2_6_fp32_ndhwc_postpad0x1x0_prepad1x0x1_resample_modeavgpool_exclude_padding",
+          "2_17_5_6_fp32_nhwc_postpad1x1_prepad1x1_resample_modeavgpool_include_padding"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
       }
     ]
   },

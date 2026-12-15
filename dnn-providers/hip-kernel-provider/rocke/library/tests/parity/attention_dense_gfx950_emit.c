@@ -51,6 +51,7 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
 #define MANUAL_OFF              \
     OPT(pv_sched_fence, false); \
     OPT(pv_sched_group_template, false)
+#define BIAS s->use_additive_bias = true
     switch(idx)
     {
         ROW(0, (void)0);
@@ -137,19 +138,35 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(80, PERSIST(256); LENGTHS(500, 500); b->ragged = true; s->emit_lse = true);
         ROW(81, b->head_size = 64; b->block_m = 256; b->block_n = 256);
         ROW(82, PERSIST(256); b->head_size = 64; b->block_m = 256; b->block_n = 256);
-        ROW(83, s->scalar_dma_offset = true);
-        ROW(84, b->head_size = 64; s->scalar_dma_offset = true);
-        ROW(85, PERSIST(256); s->scalar_dma_offset = true);
-        ROW(86, PERSIST(256); b->head_size = 64; s->scalar_dma_offset = true);
-        ROW(87, s->scalar_mask_key = true);
-        ROW(88, b->sliding_window = 256; s->right_bound = 64; s->scalar_mask_key = true);
-        ROW(89, LENGTHS(500, 500); b->ragged = true; b->causal = false; s->scalar_mask_key = true);
-        ROW(90, PERSIST(256); b->sliding_window = 256; s->scalar_mask_key = true);
-        ROW(91, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
+        ROW(83, BIAS);
+        ROW(84, BIAS; s->emit_lse = true);
+        ROW(85, BIAS; s->emit_lse = true; b->head_size = 64; b->dtype = "fp16"; b->causal = false);
+        ROW(86, BIAS; LENGTHS(500, 500); b->ragged = true);
+        ROW(87, BIAS; LENGTHS(300, 500); b->ragged = true; b->causal = false);
+        ROW(88, BIAS; LENGTHS(500, 500); b->ragged = true; s->emit_lse = true);
+        ROW(89, BIAS; b->sliding_window = 256);
+        ROW(90, BIAS; EMPTY_WINDOW);
+        ROW(91, BIAS; s->emit_lse = true; EMPTY_WINDOW);
+        ROW(92, BIAS; b->varlen = true; b->batch = 2);
+        ROW(93, BIAS; b->varlen = true; b->batch = 2; s->emit_lse = true);
+        ROW(94, BIAS; b->varlen = true; b->batch = 2; b->sliding_window = 256);
+        ROW(95, BIAS; b->use_sinks = true; s->emit_lse = true);
+        ROW(96, BIAS; s->right_bound = 64);
+        ROW(97, BIAS; b->head_size = 64; b->block_m = 128);
+        ROW(98, BIAS; s->causal_diag_split = false);
+        ROW(99, s->scalar_dma_offset = true);
+        ROW(100, b->head_size = 64; s->scalar_dma_offset = true);
+        ROW(101, PERSIST(256); s->scalar_dma_offset = true);
+        ROW(102, PERSIST(256); b->head_size = 64; s->scalar_dma_offset = true);
+        ROW(103, s->scalar_mask_key = true);
+        ROW(104, b->sliding_window = 256; s->right_bound = 64; s->scalar_mask_key = true);
+        ROW(105, LENGTHS(500, 500); b->ragged = true; b->causal = false; s->scalar_mask_key = true);
+        ROW(106, PERSIST(256); b->sliding_window = 256; s->scalar_mask_key = true);
+        ROW(107, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_mask_key = true);
-        ROW(92, s->scalar_dma_offset = true; s->scalar_mask_key = true);
-        ROW(93, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
-        ROW(94, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
+        ROW(108, s->scalar_dma_offset = true; s->scalar_mask_key = true);
+        ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
+        ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
     default:
         return -1;
@@ -162,6 +179,7 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
 #undef PERSIST
 #undef WIDE
 #undef MANUAL_OFF
+#undef BIAS
     return 0;
 }
 
