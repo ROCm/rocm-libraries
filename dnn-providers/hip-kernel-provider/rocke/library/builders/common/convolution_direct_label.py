@@ -65,7 +65,13 @@ LABEL_ALGORITHMS = {
         # two launches: the weight format (into the workspace), then the conv
         "direct_fwd_rr_mfma",
     ),
-    "dgrad": ("direct_dgrad_pp_mfma", "direct_depthwise_dgrad_win"),
+    "dgrad": (
+        "direct_dgrad_pp_mfma",
+        "direct_depthwise_dgrad_win",
+        # the stride-1 dgrad as the rr forward over dY: its weight format reads the
+        # dgrad's own filter (``dg``), no transpose
+        "direct_fwd_rr_mfma",
+    ),
 }
 
 #: Direct variants whose launch reads block_q, so it cannot carry an ordinal.
@@ -164,11 +170,20 @@ class Gfx950ConvDirectLabelAotSpec:
 
 
 def label_engine_direction(identity: KernelIdentity) -> str | None:
-    """The engine direction (fwd / dgrad) that runs ``identity``'s algorithm, or None."""
+    """The engine direction (fwd / dgrad) of ``identity``'s own cache direction that
+    runs its algorithm, or None."""
+    own = identity.direction.removeprefix("direct_")
+    if identity.algorithm in LABEL_ALGORITHMS.get(own, ()):
+        return own
     for direction, algorithms in LABEL_ALGORITHMS.items():
         if identity.algorithm in algorithms:
             return direction
     return None
+
+
+def label_engines(identity: KernelIdentity) -> tuple:
+    """Every engine direction whose packs take ``identity``'s algorithm."""
+    return tuple(d for d, algorithms in LABEL_ALGORITHMS.items() if identity.algorithm in algorithms)
 
 
 def direct_label_reason(label: str, arch: str = _ARCH) -> str | None:
@@ -244,8 +259,9 @@ RR_ALGORITHM = "direct_fwd_rr_mfma"
 RR_LAUNCHES = ("wfmt", "conv")
 
 
-def rr_wfmt_label_identity(label: str) -> KernelIdentity:
-    """The weight-format helper an rr instance launches first (plan_for's rr branch)."""
+def rr_wfmt_label_identity(label: str, dg: bool = False) -> KernelIdentity:
+    """The weight-format helper an rr instance launches first (plan_for's rr branch;
+    ``dg``: the dgrad-via-forward form reading the dgrad's own filter, _rr_dg_plan)."""
     identity = KernelIdentity.from_label(label)
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     nwk = 4 if knobs.get("k4w") else 2
@@ -257,6 +273,7 @@ def rr_wfmt_label_identity(label: str) -> KernelIdentity:
             int(knobs.get("kw16", 4)),
             identity.filter_w,
             nwk,
+            dg,
         ),
         llvm_flavor=identity.llvm_flavor,
     )
@@ -280,6 +297,26 @@ def build_gfx950_conv_direct_label_aot_rr_wfmt(
     if not ok:
         raise ValueError(f"invalid rr instance: {why}")
     helper = rr_wfmt_label_identity(spec.instance_id)
+    kernel, _meta = direct_kernel_for_job(direct_job_for_identity(helper), arch, helper.dtype_a)
+    return kernel
+
+
+def supports_gfx950_conv_direct_label_aot_rr_wfmt_dg(
+    spec: Gfx950ConvDirectLabelAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx950_conv_direct_label_aot_rr_wfmt_dg`."""
+    return supports_gfx950_conv_direct_label_aot_rr_wfmt(spec, arch=arch)
+
+
+def build_gfx950_conv_direct_label_aot_rr_wfmt_dg(
+    spec: Gfx950ConvDirectLabelAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The first launch of an rr instance in the dgrad engine: the weight format that
+    reads the dgrad's own filter (flipped, C and K swapped)."""
+    ok, why = supports_gfx950_conv_direct_label_aot_rr_wfmt_dg(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid rr instance: {why}")
+    helper = rr_wfmt_label_identity(spec.instance_id, dg=True)
     kernel, _meta = direct_kernel_for_job(direct_job_for_identity(helper), arch, helper.dtype_a)
     return kernel
 

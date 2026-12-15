@@ -84,8 +84,8 @@ def main(argv=None) -> int:
         identity = None
         if why is None:
             identity = KernelIdentity.from_label(label)
-            if lab.label_engine_direction(identity) != args.direction:
-                why = f"{identity.algorithm} runs in the {lab.label_engine_direction(identity)} engine"
+            if args.direction not in lab.label_engines(identity):
+                why = f"{identity.algorithm} runs in the {lab.label_engines(identity)} engine(s)"
         if why is not None:
             dropped[label] = why
             continue
@@ -116,7 +116,8 @@ def main(argv=None) -> int:
     if any(e["rr"] for e in entries) and args.rr_udd is None:
         parser.error("rr labels need --rr-udd")
     rr_udd = json.loads(args.rr_udd.read_text()) if args.rr_udd else None
-    builders = {"wfmt": BUILDER + "_rr_wfmt", "conv": BUILDER}
+    # The dgrad engine's rr formats the dgrad's own filter (the dg weight format).
+    builders = {"wfmt": BUILDER + "_rr_wfmt" + ("_dg" if args.direction == "dgrad" else ""), "conv": BUILDER}
     for dtype, rr in (("fp16", False), ("bf16", False), ("fp16", True), ("bf16", True)):
         mine = [e for e in entries if e["metadata"]["dtype"] == dtype and e["rr"] == rr]
         suffix = f"_label{'_rr' if rr else ''}_{dtype}"
@@ -133,7 +134,13 @@ def main(argv=None) -> int:
             digest = hashlib.sha1(e["label"].encode()).hexdigest()[:20]
             body = {
                 "version": "1.1" if rr else "1.0",
-                "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "label:" + e["label"])),
+                # a forward label in the dgrad bundle is also a kernel of the forward one
+                "id": str(
+                    uuid.uuid5(
+                        _common.INSTANCE_UUID_NAMESPACE,
+                        "label:" + e["label"] + ("@dgrad" if args.direction == "dgrad" and e["label"].startswith("fwd-") else ""),
+                    )
+                ),
                 "name": f"{bundle['name']}{suffix}_{digest}",
             }
             if rr:

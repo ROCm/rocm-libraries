@@ -72,7 +72,7 @@ def graph_problem(graph: dict, direction: str):
     return (n, c, k, h, wi, kh, kw, *par["stride"], *par["pre_padding"], *par["dilation"], c // cpg, dtype)
 
 
-def label_record(identity, problem, rocke) -> str:
+def label_record(identity, problem, rocke, dgrad=False) -> str:
     DirectConvProblem, identity_supports_problem, plan_for = rocke
     n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
     if h == 1 and kh == 1 and ph == 0:
@@ -85,6 +85,16 @@ def label_record(identity, problem, rocke) -> str:
     )
     if p.Ho < 1 or p.Wo < 1:
         return "D"
+    if dgrad and identity.direction == "direct_fwd":
+        # the stride-1 dgrad as a forward over dY (dgrad_via_fwd_plans / _rr_dg_plan):
+        # the forward plan of the transposed problem, dense only
+        from kernels.common.conv_direct_grouped import dgrad_4c_transposed_problem
+
+        if sh != 1 or g != 1:
+            return "D"
+        p = dgrad_4c_transposed_problem(p)
+        if p.PAD < 0 or p.pad_w < -1 or p.Ho < 1 or p.Wo < 1:
+            return "D"
     ok, _ = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
     if not ok:
         return "D"
@@ -161,7 +171,7 @@ def emit(args) -> int:
     with open(args.cases, "w") as cases, open(args.records, "w") as records:
         for name, prob, label, ident in pairs:
             cases.write(f"{name}\t{' '.join(str(v) for v in prob)}\t{label}\n")
-            rec = label_record(ident, prob, rocke)
+            rec = label_record(ident, prob, rocke, args.direction == "dgrad")
             accepted += rec[0] in "AB"
             records.write(f"{name}\t{label}\t{rec}\n")
     print(f"problems {len(problems)} labels {len(labels)} pairs {len(pairs)} accepted {accepted}")

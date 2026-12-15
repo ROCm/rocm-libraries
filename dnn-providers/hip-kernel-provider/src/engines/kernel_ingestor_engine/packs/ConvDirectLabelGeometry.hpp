@@ -713,12 +713,13 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         plan.kernargs = detail::dgradKernargs(*p);
         return plan;
     }
-    if(s.family != Family::PP_DGRAD)
+    if(s.family != Family::PP_DGRAD && s.family != Family::RR)
     {
         return std::nullopt;
     }
     const auto p = detail::directProblem(problem);
-    if(!p || !detail::capsServe(s.label.caps, *p) || !detail::dimsServe(*p))
+    if(!p || !detail::dimsServe(*p)
+       || (s.family != Family::RR && !detail::capsServe(s.label.caps, *p)))
     {
         return std::nullopt;
     }
@@ -735,6 +736,17 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
                           p->stride,
                           p->dilH,
                           p->dilW};
+    if(s.family == Family::RR)
+    {
+        // rr: the forward plan of the transposed problem (its caps are the transposed
+        // problem's), dense only (the dg weight format reads a dense filter), stride 1.
+        if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1
+           || t.wo() < 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t))
+        {
+            return std::nullopt;
+        }
+        return detail::forwardOn(s, t);
+    }
     // The forward validator on the transposed problem: stride 1, undilated, square odd
     // 'same' filters (baked), so the transposed output is dX's extent.
     if(t.stride != 1 || t.dilH != 1 || t.dilW != 1 || t.padH != t.padW || t.ho() != p->h

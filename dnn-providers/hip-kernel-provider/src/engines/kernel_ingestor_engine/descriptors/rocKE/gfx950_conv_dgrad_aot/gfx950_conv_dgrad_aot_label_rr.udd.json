@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "5e642364-15d2-5c5c-ba72-dc49528ccb14",
+  "name": "Gfx950ConvDgradAot label rr dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch"
+}

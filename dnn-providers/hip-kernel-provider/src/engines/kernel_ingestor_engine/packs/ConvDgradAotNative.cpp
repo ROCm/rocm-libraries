@@ -108,6 +108,9 @@ struct Engine
     /// kernel (its single-launch ones dispatch through dispatchSymbol).
     std::string_view nativeSplitCDispatchSymbol;
     std::string_view nativePwDispatchSymbol;
+    /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
+    /// "wfmt" and "conv". Empty: the engine ships none.
+    std::string_view labelRrDispatchSymbol = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
@@ -122,7 +125,8 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "_gfx950_conv_dgrad.problem",
                                &gfx950ConvDgradAotKpackModuleCache,
                                "hipkernel.gfx950_conv_dgrad_aot.nchw_split_c_dispatch",
-                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"};
+                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch"};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
@@ -603,8 +607,12 @@ std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition
     const KernelMetadata metadata{kernel};
     const auto* label = metadata.stringField("instance_id");
     const auto* dtype = metadata.stringField("dtype");
-    if(target.arch != "gfx950" || !kernel.sources.empty()
-       || kernel.source.kind != KernelSourceKind::KPACK
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    if(target.arch != "gfx950" || !prebuilt
        || metadata.intField("wave_size") != std::optional<int64_t>(direct_label::WAVE_SIZE)
        || label == nullptr || dtype == nullptr)
     {
@@ -613,8 +621,10 @@ std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition
     auto instance = direct_label::parseInstance(*label);
     if(!instance
        || (instance->family != direct_label::Family::PP_DGRAD
-           && instance->family != direct_label::Family::WIN_DGRAD)
-       || instance->label.dtype != *dtype)
+           && instance->family != direct_label::Family::WIN_DGRAD
+           && instance->family != direct_label::Family::RR)
+       || instance->label.dtype != *dtype
+       || (instance->family == direct_label::Family::RR) == kernel.sources.empty())
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping label kernel " << *label);
         return std::nullopt;
@@ -750,12 +760,27 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
     dgrad::Plan plan;
     plan.launched = p;
     plan.geometry = matched.geometry;
+    auto weights = dgrad::Buffer::W;
+    if(launch->wfmtGrid)
+    {
+        // rr: the weight format (the "wfmt" launch, marked TRANSPOSE_RTC: a label kernel
+        // loads it from its own sources, not as a helper) reads the dgrad's own filter
+        // into the formatted weights at workspace offset 0, which the conv reads.
+        plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
+        plan.steps.push_back(dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                                             dgrad::Abi::TRANSFORM_RTC,
+                                             *launch->wfmtGrid,
+                                             launch->wfmtBlock,
+                                             {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                                             {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+        weights = dgrad::Buffer::WS_T;
+    }
     plan.steps.push_back(dgrad::makeStep(
         dgrad::PlanKernel::SELF,
         launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD,
         launch->grid,
         launch->block,
-        {dgrad::Buffer::DY, dgrad::Buffer::W, dgrad::Buffer::DX},
+        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
         std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
     return plan;
 }
@@ -809,6 +834,9 @@ struct NativeStagedPlan
 /// The launches of a native kernel's `sources` (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
 /// none for a single launch, conv and reduce for split-C, conv and scatter for dpw:.
 constexpr const char* NATIVE_CONV_LAUNCH = "conv";
+/// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
+constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
+constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
 constexpr const char* NATIVE_REDUCE_LAUNCH = "reduce";
 constexpr const char* NATIVE_SCATTER_LAUNCH = "scatter";
 
@@ -1573,9 +1601,18 @@ template <const Engine& E>
 class ConvDgradDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
-    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader)
+    /// @p launchNames: the launches every kernel of a pack this handler dispatches declares
+    /// (empty for single-launch packs; "wfmt" and "conv" for the rr label packs).
+    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader,
+                                      std::set<std::string> launchNames = {})
         : _loader(loader)
+        , _launchNames(std::move(launchNames))
     {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return _launchNames;
     }
 
     /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
@@ -1640,6 +1677,19 @@ public:
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
+            if(prepared.label && !kernel.sources.empty())
+            {
+                // A two-launch label kernel (rr): both launches come from its own sources.
+                const auto* launchName = step.kernel == dgrad::PlanKernel::SELF
+                                             ? LABEL_RR_CONV_LAUNCH
+                                             : LABEL_RR_WFMT_LAUNCH;
+                steps.push_back({loadKernel(_loader,
+                                            context,
+                                            launchKernelDefinition(kernel, launchName),
+                                            step),
+                                 std::move(step)});
+                continue;
+            }
             if(step.kernel == dgrad::PlanKernel::SELF)
             {
                 steps.push_back({loadKernel(_loader, context, kernel, step), std::move(step)});
@@ -1842,6 +1892,7 @@ public:
 
 private:
     const compilation::KpackKernelLoader& _loader;
+    std::set<std::string> _launchNames;
 };
 
 template <const Engine& E>
@@ -1879,6 +1930,16 @@ const NativeDgradDispatchHandler<E>& nativePwDispatchHandler()
     return s_handler;
 }
 
+/// The rr label packs' handler (Engine::labelRrDispatchSymbol): the weight format, then
+/// the conv, both from the kernel's own sources.
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& labelRrDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(
+        nativeLoader<E>(), {LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH});
+    return s_handler;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
@@ -1896,6 +1957,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.nativePwDispatchSymbol.empty())
     {
         scope.add(std::string(E.nativePwDispatchSymbol), &nativePwDispatchHandler<E>());
+    }
+    if(!E.labelRrDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.labelRrDispatchSymbol), &labelRrDispatchHandler<E>());
     }
 }
 
