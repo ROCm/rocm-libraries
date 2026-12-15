@@ -331,9 +331,11 @@ end
 -- read) and takes the other half from lane l ^ 16 (v_permlanex16, one a dword), each lane then placing the two
 -- halves in K order (v_cndmask on the half): half the LDS bytes for 4 permlanex16 and 8 cndmask a fragment
 -- (replicate = "xchg"). korder false (replicate = "xchg_k"): no cndmask, each lane keeps its own half first, so the
--- upper half-wave holds K 8..15, 0..7 for A and B alike; the products are unchanged only if the instruction pairs
--- every A element with the B element of the same half-wave (UNVERIFIED until the GPU test, tests/test_gemm_sched.cpp,
--- matches the reference bits). For an unswizzled std.lds tile (pad); other layouts are returned as they are.
+-- upper half-wave holds K 8..15, 0..7 for A and B alike; the products are unchanged because the instruction pairs
+-- every A element with the B element of the same half-wave (VERIFIED(test): tests/test_gemm_sched.cpp on gfx1151 and
+-- gfx1101). Timed, both forms are a loss or neutral against "lds" on gfx11 (VALU shares the vector ALU with WMMA;
+-- kb/playbooks/gemm-wmma.md), so "lds" is the default. For an unswizzled std.lds tile (pad); other layouts are
+-- returned as they are.
 local function half_xchg(L, W, korder)
   if L.swizzle or L.regs or L.kmajor or not L.stride then return L end
   local shuffle = jitkc.import("std.shuffle")

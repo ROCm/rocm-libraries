@@ -148,14 +148,21 @@ follows `std.target` `sched_hotloop`, which is set from the measurements below o
 - **128 accumulators a lane (RDNA).** hipBLASLt's best gfx1201 16-bit kernel runs a 128x128x32 tile on 4 waves (64x64
   a wave, 128 accumulators a lane, 256 VGPRs, two LDS buffers, register prefetch 2). `std.block.gemm` builds that
   tile (`gemm_sched_wmma` bm = bn = 128): gfx1151 / gfx1101 251 VGPRs, no spill at prefetch 2; gfx1201 spilled 36
-  bytes at prefetch 2 with pad-8 tiles and none at prefetch 1 (248 VGPRs) or with `lds = "auto"` (239). VERIFIED(compiler);
-  timing pending.
+  bytes at prefetch 2 with pad-8 tiles and none at prefetch 1 (248 VGPRs) or with `lds = "auto"` (239). VERIFIED(compiler).
+  Timed as square GEMMs against the 128x64 tile at prefetch 2, the 128x128 tile at prefetch 1 ran 1.09-1.10x on gfx1201
+  up to 4096 and 0.89x at 8192, 0.66-0.81x on gfx1151 and 0.68-0.99x on gfx1101. On an f16 NCHW pointwise forward
+  convolution layer of the large-GEMM class, autotuning with the large tiles in the catalog picked them on all three:
+  128x128x16 on gfx1151 (1.14x, 0.81 of the best BLAS library), 256x128x32 on 4x2 waves on gfx1201 (1.16x, 0.85 of
+  hipBLASLt's best) and 128x128x16 on gfx1101 (1.02x). So 128-accumulator tiles are catalog candidates for autotuning, not
+  the block's default. VERIFIED(timing gfx1151, gfx1201, gfx1101).
 - **gfx11 replicated fragments (`replicate`).** gfx11 WMMA takes each A / B fragment in both half-waves, so every lane
   reads the whole 32-byte run (twice gfx12's LDS bytes for the same tile: 32 against 16 b128 reads a K tile at
   128x128). `replicate = "xchg"` reads half a lane and swaps halves with `v_permlanex16`, placing them in K order with
   `v_cndmask`: LDS reads 32 -> 16 a K tile, VALU 46 -> 238 (6 more a WMMA). `"xchg_k"` skips the reorder: VALU 46 ->
-  110, if the hardware pairs A and B within a half-wave (UNVERIFIED). WMMA and VALU share the vector ALU on gfx11, so
-  either pays only where LDS bounds the loop. VERIFIED(compiler, gfx1151); timing pending.
+  110, because the hardware pairs A and B within a half-wave (VERIFIED(test): `xchg_k` results match the `lds` tile
+  within tolerance on gfx1151 and gfx1101). WMMA and VALU share the vector ALU on gfx11, so either pays only where
+  LDS bounds the loop. Timed as square GEMMs against `"lds"`: `"xchg"` ran 0.92-0.98x on gfx1151 and gfx1101 (one case
+  1.03x) and `"xchg_k"` 0.96-1.06x, so `"lds"` stays the default. VERIFIED(compiler, gfx1151; timing gfx1151, gfx1101).
 
 ## Quantized / dequant GEMM
 
@@ -238,4 +245,15 @@ holds columns tn x idx + j), so every K element of a lane's run is one 16-byte l
 MFMA operands are packed with `v_perm` (one per operand dword pair: 64 per K tile of 64 MFMAs, 1 per MFMA at tm = 2;
 fewer per MFMA as tm grows). The same tile: 295 instructions a K tile against about 458 with the gather (AGPR accumulators),
 no B LDS tile (LDS 20 KB against 52 KB), outputs identical bits. Use register prefetch 1: at depth 2 LLVM copied the
-tile's registers each K tile (64 `v_mov_b64`). VERIFIED(compiler); timing pending.
+tile's registers each K tile (64 `v_mov_b64`). VERIFIED(compiler). Store the tile's rows as vectors: with one
+element store per output the epilogue dominated (a 256x256 conv tile ran 2.2x slower than with vector stores).
+Timed on gfx942 (MI325X), f16 and bf16 square GEMMs: 128x256 (2x1 waves) and 256x256 (4x1 waves, one stage) regs
+tiles ran 1.17-1.30x the 128x128 K-major gather tile at 4096 and 8192, and 0.36-0.47x at 2048, where 64-128
+workgroups leave most of the 304 CUs idle (the same large-tile cost as any big tile, not the register route). On an
+f16 NCHW pointwise forward convolution layer of the large-GEMM class, the best regs tile (128x256, 2x2 waves, two
+stages) ran 0.90x the engine's 256x256 VGPR gather tile, so it is a catalog candidate, not a default. 256x256 on 4x2
+waves (one stage) ran 0.87x the 128x256 2x2 tile although each wave's tile, registers (126 VGPRs + 128 AGPRs),
+occupancy (2 waves a SIMD) and LDS (18 KB) are the same. The difference is the workgroup: its 512 threads fill the CU
+alone, and its single A stage needs two barriers a K tile across all 8 waves, where two 256-thread double-buffered
+workgroups need one each and wait independently (model reasoning from the ISA, not profiled). Prefer two stages and
+256-thread workgroups for regs tiles. VERIFIED(compiler; timing MI325X).
