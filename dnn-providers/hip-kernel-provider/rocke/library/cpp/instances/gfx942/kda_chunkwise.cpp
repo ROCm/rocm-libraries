@@ -3621,6 +3621,12 @@ std::tuple<bool, const char*> py_is_valid_scan_spec(const rocke_gfx942_kda_chunk
         std::string e_2 = std::string("unsupported dtype ") + py::str(spec->dtype);
         return std::tuple<bool, const char*>{false, py::keep(e_2)};
     }
+    if(spec->head_k <= 0)
+    {
+        std::string e_head_k
+            = std::string("head_k (") + py::str(spec->head_k) + ") must be positive";
+        return std::tuple<bool, const char*>{false, py::keep(e_head_k)};
+    }
     rocke_gfx942_kda_tile_spec_t t = spec->tile;
     const rocke_mfma_atom_t* scan_atom_3 = py_KdaChunkScanSpec_scan_atom(spec);
     std::tuple<bool, const char*> check_scan_partition_4

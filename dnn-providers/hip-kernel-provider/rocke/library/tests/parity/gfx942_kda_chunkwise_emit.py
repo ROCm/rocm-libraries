@@ -310,6 +310,13 @@ _CONFIGS = (
     ("prep", KdaChunkPrepSpec(dtype="x\x85y\u00e9"), _ARCH),
     # 62: both quote kinds -> single-quoted repr with the single quote escaped
     ("prep", KdaChunkPrepSpec(dtype="a'b\"c\n"), _ARCH),
+    # ---- 63..65: non-positive head_k refused identically by both scan validators ----
+    # 63: scan head_k == 0 (every later scan check is a modulo)
+    ("scan", KdaChunkScanSpec(head_k=0), _ARCH),
+    # 64: scan head_k < 0
+    ("scan", KdaChunkScanSpec(head_k=-16), _ARCH),
+    # 65: scan head_k < 0, multiple of the atom width
+    ("scan", KdaChunkScanSpec(head_k=-128), _ARCH),
 )
 
 

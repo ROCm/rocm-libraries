@@ -174,6 +174,11 @@ static int make_case(long idx, kda_case_t* c)
              p->dtype = "x\xc2\x85"
                         "y\xc3\xa9");
         PREP(62, p->dtype = "a'b\"c\n");
+
+        /* ---- 63..65: non-positive head_k refused identically by both scan validators ---- */
+        SCAN(63, s->head_k = 0);
+        SCAN(64, s->head_k = -16);
+        SCAN(65, s->head_k = -128);
     default:
         return -1;
     }

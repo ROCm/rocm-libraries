@@ -2402,6 +2402,8 @@ def is_valid_scan_spec(
         return False, f"unsupported arch {arch}"
     if spec.dtype not in _DTYPE_IR:
         return False, f"unsupported dtype {spec.dtype}"
+    if spec.head_k <= 0:
+        return False, f"head_k ({spec.head_k}) must be positive"
 
     t = spec.tile
     ok, why = _check_scan_partition(spec.scan_atom, t, spec.head_k, spec.head_v)
