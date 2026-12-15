@@ -22,6 +22,7 @@
 #include "rocke/helper_rocke.helpers.activations.h"
 #include "rocke/helper_rocke.helpers.atoms.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
+#include "rocke/intexpr.h"
 #include "rocke/ir_internal.h"
 
 const int ROCKE_GFX950_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_CHUNK_SIZES_N] = {16, 32};
@@ -69,7 +70,7 @@ namespace
 inline int64_t checked_add64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_add_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_add(a, b, &out))
         throw ckc::ValueError("integer overflow in spec size calculation");
     return out;
 }
@@ -77,7 +78,7 @@ inline int64_t checked_add64(int64_t a, int64_t b)
 inline int64_t checked_mul64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_mul_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_mul(a, b, &out))
         throw ckc::ValueError("integer overflow in spec size calculation");
     return out;
 }
