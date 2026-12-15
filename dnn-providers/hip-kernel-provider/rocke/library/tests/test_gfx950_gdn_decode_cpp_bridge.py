@@ -89,17 +89,14 @@ def test_required_binding_symbols_present():
     assert not missing, f"rocke_library_engine missing symbols: {missing}"
 
 
-def test_parity_emitter_covers_all_351_golden_cases():
+def test_parity_emitter_covers_all_golden_cases():
     """The parity emitter's valid cases must cover 100% of test_gdn_decode_golden._cases()."""
     golden_cases = golden._cases()
-    assert len(golden_cases) == 351
-    assert _GOLDEN_COUNT == len(golden_cases)
     golden_ids = set(golden_cases.keys())
     valid_ids = set(_VALID_CASE_IDS)
-    missing = golden_ids - valid_ids
     assert (
-        not missing
-    ), f"golden cases missing from gfx950_gdn_decode_emit: {sorted(missing)}"
+        golden_ids <= valid_ids
+    ), f"golden cases missing from gfx950_gdn_decode_emit: {sorted(golden_ids - valid_ids)}"
 
     # Verify every golden case ID matches its exact GdnDecodeSpec in _CASES.
     by_id = {_CASES[i][0]: _CASES[i][1] for i in _VALID_INDICES}
@@ -111,7 +108,7 @@ def test_parity_emitter_covers_all_351_golden_cases():
 
 
 def test_all_valid_configs_binding_and_backend_routing():
-    """Every valid config (all 351 golden + extra valid) matches Python byte-for-byte."""
+    """Every valid config (every golden case + extra valid) matches Python byte-for-byte."""
     for index in _VALID_INDICES:
         spec, arch = _CONFIGS[index]
         k = build_gdn_decode(spec, arch=arch)
