@@ -26,7 +26,7 @@ from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
     dgrad_4c_transposed_problem,
 )
-from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec, nchw_fwd_knobs
 from kernels.conv import direct_aot_jobs as daj
 from kernels.conv.direct_variants import (
     DIRECT_NCHW_DGRAD_FPROP,
@@ -271,8 +271,6 @@ def test_plan_single_split_and_chunks():
     from benchmarks.common.direct_kernel_sweep import plan_for
 
     rows = daj._DGRAD_FPROP_GEOMS
-    from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
-
     knobs = list(nchw_fwd_knobs(1, rows=rows))
     plain = next(k for k in knobs if k.get("split_c", 1) == 1 and not k.get("w_tail"))
     split = next(k for k in knobs if k.get("split_c", 1) > 1 and not k.get("w_tail"))
@@ -316,11 +314,17 @@ def test_plan_single_split_and_chunks():
 
 
 def test_aot_rows_and_count():
-    """122 knobs per dtype, each validating on its probe, all forward knobs
-    (the 3x3 ones: rows of the forward's own grid, no new geometry)."""
+    """145 knobs per dtype, each validating on its probe, all forward knobs
+    (the 3x3 ones: rows of the forward's own grid, no new geometry, except the
+    searched w_tail rows of _DGRAD_FPROP_S12_P1 / _P0: 20 + 3)."""
     caps = daj.DIRECT_CAPABILITIES[_V]
     assert caps[0] == "dgrad"
     n = 0
+    s12 = [
+        dict(k)
+        for rows in (daj._DGRAD_FPROP_S12_P1, daj._DGRAD_FPROP_S12_P0)
+        for k in nchw_fwd_knobs(1, rows=rows)
+    ]
     fwd33 = [
         dict(k)
         for k in daj._knob_grid(
@@ -336,9 +340,9 @@ def test_aot_rows_and_count():
         grid = [dict(k) for k in daj._knob_grid(_V, _ARCH, "fp16", c)]
         assert built == grid, c
         if (c.KH, c.KW, c.PAD, c.PAD_W) == (3, 3, 1, 1):
-            assert all(k in fwd33 for k in grid)
+            assert all(k in fwd33 or k in s12 for k in grid)
         n += len(built)
-    assert n == 122
+    assert n == 145
 
 
 def test_ir_flip_and_shape_invariance():
