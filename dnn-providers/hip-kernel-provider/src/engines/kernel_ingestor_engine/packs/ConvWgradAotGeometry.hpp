@@ -315,9 +315,9 @@ struct DirectInstance
     /// Whole-store native-dtype dW (DirectWgradTiledSpec.dw16), always paired with
     /// oneSplit (is_valid_wgrad_tiled_spec). A dw16=false binary writes a scalar fp32 per
     /// element (atomically unless oneSplit), 4 bytes, through FLAT global stores/atomics;
-    /// FLAT accesses carry no buffer resource and so no range clamp (CDNA4 ISA, Ch. 10: no
-    /// resource constant, so no range check -- unlike MUBUF's NumRecords range check,
-    /// §9.1.5.1, which clamps the implicit-GEMM edge tiles), and this engine
+    /// FLAT accesses carry no buffer resource and so no range clamp (CDNA4 ISA §10.2: no V#;
+    /// §10.4: global addressing -- unlike MUBUF's NumRecords range check, §9.1.5.1, which
+    /// clamps the implicit-GEMM edge tiles), and this engine
     /// allocates dW at its native 2-byte width, so such a binary is never bound to dW:
     /// directPlan points it at a zeroed fp32 workspace and casts that into dW with
     /// HELPER_REDUCE at TILED_CAST_WS_REPLICAS (castsFp32Dw; the adapter's _direct_plan).
@@ -1111,7 +1111,8 @@ inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitIn
     }
     if(instance.splitK > 1 && !instance.twoStage)
     {
-        // The packed <2 x dtype> atomic needs an even dW row whatever the store width.
+        // The packed <2 x dtype> atomic (CDNA4 ISA §12.15, GLOBAL_ATOMIC_PK_ADD_F16/BF16: one
+        // pair in a 32-bit dword) needs an even dW row whatever the store width.
         // vectorSizeC == 0 fails closed: Python re-derives the store width from
         // WgradConvSpec.default_vector_sizes, which is not ported (see above).
         const auto wgN = p.y * p.x * g.cpg;
