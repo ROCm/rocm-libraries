@@ -6,6 +6,7 @@
 #include "ConvShapeCatalog.hpp"
 #include "QuickCases.hpp"
 
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 
 #include <cmath>
@@ -18,6 +19,7 @@ using namespace gpu_conv_fwd_ref_test;
 using namespace gpu_conv_ref_test;
 
 using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
+using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 
@@ -388,11 +390,23 @@ TEST(TestGpuConvFwdRefValidation, ThrowsOnOutputDimValueMismatch)
 TEST(TestGpuConvFwdRefValidation, ThrowsOnZeroDimAndGroupDivisibility)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> zeroX({1, 1, 0, 4});
-    Tensor<float> w({1, 1, 3, 3});
-    Tensor<float> zeroY({1, 1, 0, 2});
-    EXPECT_THROW(GpuFpReferenceConvolution::fprop<float>(
-                     zeroX, w, zeroY, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}),
+    EXPECT_THROW(GpuFpReferenceConvolution::fprop(DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  nullptr,
+                                                  nullptr,
+                                                  nullptr,
+                                                  Vec{1, 1, 0, 4},
+                                                  Vec{1, 1, 3, 3},
+                                                  Vec{1, 1, 0, 2},
+                                                  Vec{0, 0, 4, 1},
+                                                  Vec{9, 9, 3, 1},
+                                                  Vec{0, 0, 2, 1},
+                                                  Vec{1, 1},
+                                                  Vec{1, 1},
+                                                  Vec{0, 0},
+                                                  Vec{0, 0}),
                  std::invalid_argument);
 
     Tensor<float> xBadGroup({1, 4, 4, 4});
