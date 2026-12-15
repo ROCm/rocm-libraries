@@ -227,6 +227,44 @@ static void test_knob_refusals(void)
     s.chunk = true;
     expect_refused(
         "chunk without k4w", &s, "gfx950", "chunk: k4w 3x3 tiles only (no unfold / grp)");
+    /* one refused spec per chunk clause: 3x3 tiles, no grp, the whole batch in i32 */
+    {
+        rocke_fwd_rr_mfma_spec_t c = base_spec();
+        c.problem.N = 2;
+        c.problem.H = 18;
+        c.problem.W = 29;
+        c.problem.kpg = 256;
+        c.k4w = true;
+        c.chunk = true;
+        char reason[256];
+        CHECK(rocke_fwd_rr_mfma_is_valid_spec(&c, "gfx950", reason, sizeof reason),
+              "chunk row refused: %s",
+              reason);
+        const char* tiles = "chunk: k4w 3x3 tiles only (no unfold / grp)";
+        const char* whole = "chunk: the whole input / output must fit the i32 buffer range";
+        s = c;
+        s.k4w = false;
+        expect_refused("chunk without k4w", &s, "gfx950", tiles);
+        s = c;
+        s.problem.KW = 1;
+        s.problem.pad_w = 0;
+        expect_refused("chunk 3x1", &s, "gfx950", tiles);
+        s = c;
+        s.problem.groups = 2;
+        s.grp = true;
+        expect_refused("chunk grp", &s, "gfx950", tiles);
+        s = c;
+        s.problem.N = 1000;
+        s.problem.H = 34;
+        s.problem.W = 34;
+        s.problem.cpg = 1024;
+        expect_refused("chunk input batch", &s, "gfx950", whole);
+        s = c;
+        s.problem.N = 5000;
+        s.problem.H = 34;
+        s.problem.W = 34;
+        expect_refused("chunk output batch", &s, "gfx950", whole);
+    }
     s = three_by_one();
     s.c64 = true;
     s.kw16 = 2;
@@ -294,6 +332,12 @@ static void test_wfmt_refusals(void)
     w.threads = 100;
     expect_wfmt_refused(
         "wfmt threads 100", &w, "gfx950", "threads must be a multiple of 64 in [64, 1024]");
+    w.threads = 0;
+    expect_wfmt_refused(
+        "wfmt threads 0", &w, "gfx950", "threads must be a multiple of 64 in [64, 1024]");
+    w.threads = 2048;
+    expect_wfmt_refused(
+        "wfmt threads 2048", &w, "gfx950", "threads must be a multiple of 64 in [64, 1024]");
 }
 
 int main(void)

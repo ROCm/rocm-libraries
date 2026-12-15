@@ -276,6 +276,35 @@ def test_rr_reasons():
         build_fwd_rr_mfma(replace(ok, kw16=1))
 
 
+def test_rr_chunk_reasons():
+    """One refused spec per ``chunk`` clause (and the wfmt ``threads`` range)."""
+    ok = FwdRrMfmaSpec(
+        problem=_rr_problem(N=2, H=18, W=29, C=128, K=256), k4w=True, chunk=True
+    )
+    assert fwd_rr_mfma_reason(ok) is None
+    tiles = "chunk: k4w 3x3 tiles only (no unfold / grp)"
+    whole = "chunk: the whole input / output must fit the i32 buffer range"
+
+    def why(spec=ok, **kw):
+        return fwd_rr_mfma_reason(replace(spec, problem=replace(spec.problem, **kw)))
+
+    assert fwd_rr_mfma_reason(replace(ok, k4w=False)).startswith("chunk")
+    assert why(KW=1, PAD=1, pad_w=0) == tiles
+    grouped = replace(ok, grp=True, problem=replace(ok.problem, groups=2))
+    assert fwd_rr_mfma_reason(grouped) == tiles
+    # Each side alone: the per-image bounds pass, the whole batch does not.
+    assert why(N=1000, H=34, W=34, cpg=1024) == whole
+    assert why(N=5000, H=34, W=34) == whole
+    assert why(N=500, H=34, W=34) is None
+    # The wfmt helper's threads range: both bounds and the multiple of 64.
+    wf = FwdRrWfmtSpec(problem=ok.problem)
+    bound = "threads must be a multiple of 64 in [64, 1024]"
+    for threads in (0, 32, 2048):
+        assert fwd_rr_wfmt_reason(replace(wf, threads=threads)) == bound
+    for threads in (64, 1024):
+        assert fwd_rr_wfmt_reason(replace(wf, threads=threads)) is None
+
+
 def test_rr_wfmt_reasons():
     """The weight-format helper takes the conv's dtype and arch gate and its
     layout knobs; C and K are kernargs, so no extent is checked."""
@@ -496,6 +525,7 @@ def _rr_describe_specs():
     ):
         specs.append(replace(ok, problem=replace(ok.problem, **pkw)))
     three_by_one = _rr_problem(KW=1, pad=1, pad_w=0)
+    chunk_p = _rr_problem(N=2, H=34, W=34, C=128, K=256)
     for spec in (
         replace(ok, kw16=1),
         replace(ok, odd_c=True),
@@ -514,6 +544,10 @@ def _rr_describe_specs():
         FwdRrMfmaSpec(problem=replace(ok.problem, cpg=64), one_c=True, odd_c=True),
         FwdRrMfmaSpec(problem=replace(ok.problem, cpg=136), c_tail=True),
         FwdRrMfmaSpec(problem=replace(ok.problem, cpg=128), c_tail=True),
+        FwdRrMfmaSpec(problem=chunk_p, k4w=True, chunk=True),
+        FwdRrMfmaSpec(problem=replace(chunk_p, KW=1, pad_w=0), k4w=True, chunk=True),
+        FwdRrMfmaSpec(problem=replace(chunk_p, N=1000, cpg=1024), k4w=True, chunk=True),
+        FwdRrMfmaSpec(problem=replace(chunk_p, N=5000), k4w=True, chunk=True),
     ):
         specs.append(spec)
     return specs
@@ -564,6 +598,8 @@ def test_rr_wfmt_describe_matches_python():
         replace(ok, fw=2),
         replace(ok, nwk=3),
         replace(ok, threads=100),
+        replace(ok, threads=0),
+        replace(ok, threads=2048),
     ]
     for arch in ("gfx950", "gfx942", "gfx1250"):
         for spec in specs:
