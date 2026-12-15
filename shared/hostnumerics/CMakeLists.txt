@@ -51,6 +51,7 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/sampling.hpp
             include/roc/hostnumerics/detail/prime.hpp
             include/roc/hostnumerics/expected.hpp
+            include/roc/hostnumerics/detail/layout_offset.hpp
             include/roc/hostnumerics/layout.hpp
             include/roc/hostnumerics/reshape_permutation.hpp
             include/roc/hostnumerics/storage_size.hpp

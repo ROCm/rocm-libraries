@@ -40,6 +40,7 @@ test_categories:
       - "hipdnn_golden_sdpa_bwd_generator_python_tests"
       - "hipdnn_golden_sdpa_fwd_paged_generator_python_tests"
       - "hipdnn_sdpa_bwd_bundle_generator_python_tests"
+      - "hipdnn_batchnorm_inference_bundle_generator_python_tests"
       - "hipdnn_integration_tests_benchmark_reference_refusal"
       - "hipdnn_integration_tests_reference_compute_refusal"
     labels:
@@ -62,6 +63,7 @@ test_categories:
       - "hipdnn_golden_sdpa_bwd_generator_python_tests"
       - "hipdnn_golden_sdpa_fwd_paged_generator_python_tests"
       - "hipdnn_sdpa_bwd_bundle_generator_python_tests"
+      - "hipdnn_batchnorm_inference_bundle_generator_python_tests"
       - "hipdnn_integration_tests_benchmark_reference_refusal"
       - "hipdnn_integration_tests_reference_compute_refusal"
     labels:

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2023 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -207,56 +207,219 @@ INSTANTIATE_ROTG_CHECK_NUMERICS(rocblas_double_complex* const*, double* const*)
 //
 // kernels and launcher
 
+// Range the rotations scale their inputs into: the smallest normal number and the largest finite
+// power of the radix
+template <typename U>
+__forceinline__ __device__ __host__ U rocblas_rotg_safmin()
+{
+    return std::numeric_limits<U>::min();
+}
+
+template <typename U>
+__forceinline__ __device__ __host__ U rocblas_rotg_safmax()
+{
+    return 2 / std::numeric_limits<U>::min();
+}
+
 template <typename T, typename U, std::enable_if_t<!rocblas_is_complex<T>, int> = 0>
 __forceinline__ __device__ __host__ void rocblas_rotg_calc(T& a, T& b, U& c, T& s)
 {
-    T scale = rocblas_abs(a) + rocblas_abs(b);
-    if(scale == 0.0)
+    T anorm = rocblas_abs(a);
+    T bnorm = rocblas_abs(b);
+    if(bnorm == 0)
     {
-        c = 1.0;
-        s = 0.0;
-        a = 0.0;
-        b = 0.0;
+        // b == 0: identity rotation. r = a, so a is not modified
+        c = 1;
+        s = 0;
+        b = 0;
+    }
+    else if(anorm == 0)
+    {
+        // a == 0: the rotation swaps a and b, so r = b
+        c = 0;
+        s = 1;
+        a = b;
+        b = 1;
     }
     else
     {
-        T sa  = a / scale;
-        T sb  = b / scale;
-        T r   = scale * sqrt(sa * sa + sb * sb);
-        T roe = rocblas_abs(a) > rocblas_abs(b) ? a : b;
-        r     = copysign(r, roe);
-        c     = a / r;
-        s     = b / r;
-        T z   = 1.0;
-        if(rocblas_abs(a) > rocblas_abs(b))
+        // a and b nonzero: general rotation.
+        // Scale by max(|a|, |b|) rather than |a| + |b|, which can overflow when r does not
+        T roe   = anorm > bnorm ? a : b;
+        T scale = rocblas_abs(roe);
+        scale   = scale < rocblas_rotg_safmin<T>() ? rocblas_rotg_safmin<T>() : scale;
+        scale   = scale > rocblas_rotg_safmax<T>() ? rocblas_rotg_safmax<T>() : scale;
+        T sa    = a / scale;
+        T sb    = b / scale;
+        T r     = copysign(scale * sqrt(sa * sa + sb * sb), roe);
+        c       = a / r;
+        s       = b / r;
+        // z, returned in b, lets c and s be recovered: s when |a| > |b|, else 1 / c (1 if c == 0)
+        T z = 1;
+        if(anorm > bnorm)
             z = s;
-        if(rocblas_abs(b) >= rocblas_abs(a) && c != 0.0)
-            z = 1.0 / c;
+        else if(c != 0)
+            z = 1 / c;
         a = r;
         b = z;
     }
 }
 
+template <typename T>
+__forceinline__ __device__ __host__ auto rocblas_rotg_abssq(const T& t)
+{
+    return std::real(t) * std::real(t) + std::imag(t) * std::imag(t);
+}
+
+template <typename T>
+__forceinline__ __device__ __host__ auto rocblas_rotg_absmax(const T& t)
+{
+    auto re = rocblas_abs(std::real(t));
+    auto im = rocblas_abs(std::imag(t));
+    return re > im ? re : im;
+}
+
+// c is real and nonnegative. When a == 0, r = |b| is real and s = conj(b) / |b|; otherwise r = a / c.
+// The inputs are scaled so that no intermediate result overflows or underflows unless r does.
 template <typename T, typename U, std::enable_if_t<rocblas_is_complex<T>, int> = 0>
 __forceinline__ __device__ __host__ void rocblas_rotg_calc(T& a, T& b, U& c, T& s)
 {
-    if(rocblas_abs(a) != 0.)
+    const U safmin = rocblas_rotg_safmin<U>();
+    const U safmax = rocblas_rotg_safmax<U>();
+    const U rtmin  = sqrt(safmin);
+
+    auto clamp = [=](U x) { return x < safmin ? safmin : (x > safmax ? safmax : x); };
+
+    const T f = a;
+    const T g = b;
+    T       r;
+    if(g == T(0))
     {
-        auto scale = rocblas_abs(a) + rocblas_abs(b);
-        auto sa    = rocblas_abs(a / scale);
-        auto sb    = rocblas_abs(b / scale);
-        auto norm  = scale * sqrt(sa * sa + sb * sb);
-        auto alpha = a / rocblas_abs(a);
-        c          = rocblas_abs(a) / norm;
-        s          = alpha * conj(b) / norm;
-        a          = alpha * norm;
+        // b == 0: identity rotation, r = a
+        c = 1;
+        s = 0;
+        r = f;
+    }
+    else if(f == T(0))
+    {
+        // a == 0: r = |b| and s = conj(b) / |b|
+        c = 0;
+        if(std::real(g) == 0 || std::imag(g) == 0)
+        {
+            // b purely real or imaginary: |b| is its largest component, computed exactly
+            U d = rocblas_rotg_absmax(g);
+            s   = conj(g) / d;
+            r   = d;
+        }
+        else
+        {
+            U g1    = rocblas_rotg_absmax(g);
+            U rtmax = sqrt(safmax / 2);
+            if(g1 > rtmin && g1 < rtmax)
+            {
+                // |b| computed directly, without overflow or underflow
+                U d = sqrt(rocblas_rotg_abssq(g));
+                s   = conj(g) / d;
+                r   = d;
+            }
+            else
+            {
+                // |b| very large or small: compute it with b scaled near 1
+                U u  = clamp(g1);
+                T gs = g / u;
+                U d  = sqrt(rocblas_rotg_abssq(gs));
+                s    = conj(gs) / d;
+                r    = d * u;
+            }
+        }
     }
     else
     {
-        c = 0;
-        s = {1, 0};
-        a = b;
+        // a and b nonzero: general rotation
+        U f1    = rocblas_rotg_absmax(f);
+        U g1    = rocblas_rotg_absmax(g);
+        U rtmax = sqrt(safmax / 4);
+        if(f1 > rtmin && f1 < rtmax && g1 > rtmin && g1 < rtmax)
+        {
+            // a and b in a safe range: no scaling needed
+            U f2 = rocblas_rotg_abssq(f);
+            U g2 = rocblas_rotg_abssq(g);
+            U h2 = f2 + g2;
+            if(f2 >= h2 * safmin)
+            {
+                // usual case: c = |a| / sqrt(|a|^2 + |b|^2) does not underflow
+                c     = sqrt(f2 / h2);
+                r     = f / c;
+                rtmax = rtmax * 2;
+                if(f2 > rtmin && h2 < rtmax)
+                    s = conj(g) * (f / sqrt(f2 * h2));
+                else
+                    s = conj(g) * (r / h2);
+            }
+            else
+            {
+                // |a| much smaller than |b|: compute c and r so they do not underflow
+                U d = sqrt(f2 * h2);
+                c   = f2 / d;
+                if(c >= safmin)
+                    r = f / c;
+                else
+                    r = f * (h2 / d);
+                s = conj(g) * (f / d);
+            }
+        }
+        else
+        {
+            // scale g by the larger of |f| and |g|, and f separately when it is much smaller
+            U u  = clamp(f1 > g1 ? f1 : g1);
+            T gs = g / u;
+            U g2 = rocblas_rotg_abssq(gs);
+            U w, f2, h2;
+            T fs;
+            if(f1 / u < rtmin)
+            {
+                // |a| much smaller than |b|: scale a by its own size too
+                U v = clamp(f1);
+                w   = v / u;
+                fs  = f / v;
+                f2  = rocblas_rotg_abssq(fs);
+                h2  = f2 * w * w + g2;
+            }
+            else
+            {
+                // a and b of similar size: scale both by u
+                w  = 1;
+                fs = f / u;
+                f2 = rocblas_rotg_abssq(fs);
+                h2 = f2 + g2;
+            }
+            if(f2 >= h2 * safmin)
+            {
+                // usual case: c = |a| / sqrt(|a|^2 + |b|^2) does not underflow
+                c     = sqrt(f2 / h2);
+                r     = fs / c;
+                rtmax = rtmax * 2;
+                if(f2 > rtmin && h2 < rtmax)
+                    s = conj(gs) * (fs / sqrt(f2 * h2));
+                else
+                    s = conj(gs) * (r / h2);
+            }
+            else
+            {
+                // |a| much smaller than |b|: compute c and r so they do not underflow
+                U d = sqrt(f2 * h2);
+                c   = f2 / d;
+                if(c >= safmin)
+                    r = fs / c;
+                else
+                    r = fs * (h2 / d);
+                s = conj(gs) * (fs / d);
+            }
+            c = c * w;
+            r = r * u;
+        }
     }
+    a = r;
 }
 
 template <rocblas_int NB, typename T, typename U>
