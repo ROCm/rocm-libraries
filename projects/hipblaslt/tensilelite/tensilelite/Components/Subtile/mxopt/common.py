@@ -821,9 +821,9 @@ def common_n32_splitk_parts(kernel):
 
 
 def common_n32_splitk_grid(kernel):
-    """Pad the eight-XCD owner grid only when scoped partial stores request it."""
+    """Pad the eight-XCD owner grid only for split-K tile colocation."""
     tiles = kernel["MxDescriptorM"]//32
-    if mxopt.variant(kernel,"partial-store-scope") == "n32":
+    if mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
         tiles = (tiles+7)//8*8
     return tiles*common_n32_splitk_parts(kernel)
 

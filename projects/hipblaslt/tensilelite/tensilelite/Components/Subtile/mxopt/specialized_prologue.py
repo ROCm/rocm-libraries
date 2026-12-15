@@ -762,7 +762,7 @@ def specialized_prologue_splitk128_entry(writer, kernel, entry, atoms, ready):
         module.add(mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_save_beta(writer))
     for name, value in [("ItersPerTile",20),("SKItersPerWG",5),("skGrid",grid),("skTiles",tile_count),
                         ("StrideA0I",5120),("StrideB1J",5120)]:
-        if n32 and name == "SKItersPerWG" and mxopt.variant(kernel,"partial-store-scope") == "n32":
+        if n32 and name == "SKItersPerWG" and mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
             continue
         if not n32 and mxopt.enabled(kernel, "prologue-trim"):
             module.add(mxopt.prologue_trim.prologue_trim_splitk128_compare(kernel, sgpr(name), value))
@@ -791,8 +791,8 @@ def specialized_prologue_splitk128_entry(writer, kernel, entry, atoms, ready):
         if not retained_slot:
             if n32 and splits == 5:
                 module.add(mxopt.five_way_split_k.five_way_split_k_n32_slot(raw,str(sgpr(slot_index)),(tile,split,koffset,offset)))
-            elif n32 and mxopt.variant(kernel,"partial-store-scope") == "n32":
-                module.add(mxopt.partial_store_scope.partial_store_scope_n32_slot(raw,str(sgpr(slot_index)),(tile,split)))
+            elif n32 and mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
+                module.add(mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_slot(raw,str(sgpr(slot_index)),(tile,split)))
             elif splits == 5:
                 module.add(mxopt.five_way_split_k.five_way_split_k_slot(raw, str(sgpr(slot_index)), (tile,split,koffset,offset)))
             elif mxopt.enabled(kernel, "weight-sharing-xcd-map"):

@@ -371,15 +371,15 @@ def kernarg_preload_loads_n32_weights(writer, kernel, raw):
         srd,slot,row,split,stride = lease.idx,lease.idx+4,lease.idx+5,lease.idx+6,lease.idx+7
         if splits == 5:
             module.add(mxopt.five_way_split_k.five_way_split_k_n32_slot(raw,str(sgpr(slot)),(row,split,stride,srd)))
-        elif mxopt.variant(kernel,"partial-store-scope") == "n32":
-            module.add(mxopt.partial_store_scope.partial_store_scope_n32_slot(raw,str(sgpr(slot)),(row,split)))
+        elif mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
+            module.add(mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_slot(raw,str(sgpr(slot)),(row,split)))
         else:
             xcc = kernel["WorkGroupMappingXCC"]
             module.add(SAndB32(dst=sgpr(slot),src0=sgpr(raw),src1=xcc-1))
             module.add(SMulI32(dst=sgpr(slot),src0=sgpr(slot),src1=grid//xcc))
             module.add(SLShiftRightB32(dst=sgpr(row),src=sgpr(raw),shiftHex=xcc.bit_length()-1))
             module.add(SAddU32(dst=sgpr(slot),src0=sgpr(slot),src1=sgpr(row)))
-        if mxopt.variant(kernel,"partial-store-scope") == "n32":
+        if mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
             module.add(SCmpGeU32(src0=sgpr(slot),src1=kernel["MxDescriptorM"]//32*splits))
             module.add(SCBranchSCC1(labelName=idle.getLabelName()))
         # Keep the early-load mapping above all native address-atom VGPRs.
@@ -414,7 +414,7 @@ def kernarg_preload_loads_n32_weights(writer, kernel, raw):
             module.add(SAddU32(dst=sgpr(srd),src0=sgpr(srd),src1=4096))
             module.add(SAddCU32(dst=sgpr(srd+1),src0=sgpr(srd+1),src1=0))
     writer.vgprPool.checkIn(address)
-    if mxopt.variant(kernel,"partial-store-scope") == "n32":
+    if mxopt.splitk_xcd_colocation.splitk_xcd_colocation_n32_gate(kernel):
         ready=Label(writer.labels.getNameInc("MxoptN32EarlyActive"),"")
         module.add(SBranch(labelName=ready.getLabelName()))
         module.add(idle)

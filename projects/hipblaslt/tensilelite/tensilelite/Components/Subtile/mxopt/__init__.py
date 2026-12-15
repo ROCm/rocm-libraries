@@ -49,6 +49,7 @@ _VARIANTS = {
     'entry-fill': {'', 'splitk128'},
     'wide-output-store': {'', 'n32', 'n2048', 'splitk128'},
     'per-tile-scale-distribution': {''},
+    'splitk-xcd-colocation': {'n32'},
     'partial-store-scope': {'', 'n32'},
     'staged-packed-sum': {'', 'n32'},
     'own-partial-in-registers': {''},
