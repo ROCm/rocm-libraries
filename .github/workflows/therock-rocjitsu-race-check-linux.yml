@@ -45,11 +45,13 @@ on:
       random_gemm_seed:
         type: number
         default: 0
-  # Test the artifacts of a completed rocm-libraries Multi-Arch run.
+  # Test the artifacts of a completed rocm-libraries Multi-Arch run. The selected
+  # run must include packaged rocjitsu as well as the BLAS runtime and tests;
+  # older runs without packaged rocjitsu cannot be replayed.
   workflow_dispatch:
     inputs:
       artifact_run_id:
-        description: "Completed rocm-libraries Multi-Arch run to test"
+        description: "Completed rocm-libraries Multi-Arch run with BLAS, tests, and packaged rocjitsu"
         type: string
         required: true
       amdgpu_families:
