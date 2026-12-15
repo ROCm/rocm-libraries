@@ -27,6 +27,7 @@ namespace hipblaslt::hostnumerics
     using ::roc::hostnumerics::generate;
     using ::roc::hostnumerics::generateAt;
     using ::roc::hostnumerics::GenerationRecipe;
+    using ::roc::hostnumerics::Layout;
     using ::roc::hostnumerics::MxDataGeneration;
     using ::roc::hostnumerics::MxGenerationOptions;
     using ::roc::hostnumerics::MxScaleGenerationMode;
@@ -722,11 +723,14 @@ namespace hipblaslt::hostnumerics
         const std::optional<::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan>& kMajorPlan,
         std::span<std::byte>                                                          output)
     {
-        const auto source = generated.scales.rawEncodedBackingStorage();
+        const auto& scales = generated.scales;
+        const auto  source = scales.rawEncodedBackingStorage();
         if(generated.blockAxis > 1)
             throw std::invalid_argument("hipBLASLt MX block axis must be 0 or 1.");
-        if(source.size() != generated.scales.shape().elementCount())
-            throw std::invalid_argument("hipBLASLt MX scales require one byte per scale.");
+        if(scalarTypeInfo(scales.type()).storageBits != 8 || source.size() != scales.elementCount()
+           || scales.shape().rank() != 2
+           || scales.layout() != Layout::contiguousLastDimensionFastest(scales.shape()))
+            throw std::invalid_argument("hipBLASLt MX scales require a compact matrix of bytes.");
         if(output.size() != (kMajorPlan ? kMajorPlan->physicalByteCount() : source.size()))
             throw std::invalid_argument("hipBLASLt MX scale output has the wrong size.");
         if(!kMajorPlan)
@@ -736,7 +740,7 @@ namespace hipblaslt::hostnumerics
         }
 
         const auto copy = [&](const auto& plan) {
-            if(generated.scales.shape() != plan.transform().naturalShape())
+            if(scales.shape() != plan.transform().naturalShape())
                 throw std::invalid_argument("hipBLASLt MX scale shape does not match its plan.");
             if(source.size() != output.size())
                 std::ranges::fill(output, std::byte{0});

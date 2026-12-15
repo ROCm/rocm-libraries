@@ -103,9 +103,10 @@ namespace hipblaslt::hostnumerics
     MxScaleStorageLayout mxScaleStorageLayoutForFormat(hipblaslt_scaling_format scalingFormat,
                                                        std::string_view         archName);
 
-    // Without a plan, keep the generated scale order. A plan always consumes
-    // [M or N, K blocks], even for square shapes. The output must hold exactly
-    // one batch of scale bytes, including any padding, and not overlap the input.
+    // Input is the compact byte matrix from generateMx, not a strided view.
+    // Without a plan, keep the generated order. Otherwise orient it as
+    // [M or N, K blocks] using blockAxis, even for square shapes. Output holds
+    // exactly one batch of bytes, including padding, and must not overlap input.
     void copyMxScalesForDevice(
         const ::roc::hostnumerics::MxTensor&                                          generated,
         const std::optional<::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan>& kMajorPlan,
