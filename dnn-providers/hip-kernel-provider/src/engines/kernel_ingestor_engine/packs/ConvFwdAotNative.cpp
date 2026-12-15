@@ -45,14 +45,16 @@
 
 /**
  * @file ConvFwdAotNative.cpp
- * @brief hipkernel:Gfx950ConvFwdAot and hipkernel:Gfx1250ConvFwdAot: rocKE's shape-generic
- * forward-convolution AOT instances.
+ * @brief hipkernel:Gfx950ConvFwdAot, hipkernel:Gfx942ConvFwdAot and hipkernel:Gfx1250ConvFwdAot:
+ * rocKE's shape-generic forward-convolution AOT instances.
  *
- * One native pack for both engines, as ConvDgradAotNative.cpp is for dgrad: the graph
+ * One native pack for the three engines, as ConvDgradAotNative.cpp is for dgrad: the graph
  * match, the kernel matcher, the candidate filter, the score and the dispatch are written
  * once over an Engine (its arch, wave size, symbols and tokens). What differs is how a
  * kernel's metadata decodes into an instance and how that instance admits and launches a
- * problem: on gfx950 conv::AotInstance and conv::DirectInstance (Gfx950ConvFwdGeometry.hpp),
+ * problem: on gfx950 and gfx942 conv::AotInstance and conv::DirectInstance
+ * (Gfx950ConvFwdGeometry.hpp; the gfx942 engine shares gfx950's decoding and launch rules
+ * and refuses only the gfx950-only windowed depthwise kernel, Engine::windowedDepthwise),
  * on gfx1250 a gfx1250_conv_fwd::CatalogKernel (Gfx1250ConvFwdGeometry.hpp, the port of
  * rocKE's dispatcher for that arch's instance list). Both launch through rocKE's two
  * forward conv ABIs (conv_abi.py), so one dispatch handler runs both.
@@ -75,6 +77,9 @@ struct Engine
     std::string_view arch;
     int64_t waveSize;
     std::string_view name;
+    /// Whether the engine launches direct_depthwise_win: its Toeplitz MFMA form is
+    /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
+    bool windowedDepthwise;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -100,6 +105,7 @@ constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 constexpr Engine GFX950_ENGINE{"gfx950",
                                64,
                                "hipkernel:Gfx950ConvFwdAot",
+                               true,
                                "hipkernel.gfx950_conv_fwd_aot.graph_match",
                                "hipkernel.gfx950_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx950_conv_fwd_aot.score",
@@ -111,11 +117,27 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
                                true};
+constexpr Engine GFX942_ENGINE{"gfx942",
+                               64,
+                               "hipkernel:Gfx942ConvFwdAot",
+                               false,
+                               "hipkernel.gfx942_conv_fwd_aot.graph_match",
+                               "hipkernel.gfx942_conv_fwd_aot.kernel_match",
+                               "hipkernel.gfx942_conv_fwd_aot.score",
+                               "hipkernel.gfx942_conv_fwd_aot.dispatch",
+                               "hipkernel.gfx942_conv_fwd_aot.split_c_dispatch",
+                               "gfx942_conv_fwd.x.uid",
+                               "gfx942_conv_fwd.w.uid",
+                               "gfx942_conv_fwd.y.uid",
+                               "_gfx942_conv_fwd.problem",
+                               &gfx942ConvFwdAotKpackModuleCache,
+                               false};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch, and no NCHW
 /// transpose.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
                                 "hipkernel:Gfx1250ConvFwdAot",
+                                false,
                                 "hipkernel.gfx1250_conv_fwd_aot.graph_match",
                                 "hipkernel.gfx1250_conv_fwd_aot.kernel_match",
                                 "hipkernel.gfx1250_conv_fwd_aot.score",
@@ -1147,6 +1169,11 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
+    if(const auto* direct = std::get_if<conv::DirectInstance>(&*prepared.instance);
+       direct != nullptr && direct->variant == conv::DirectVariant::WIN && !E.windowedDepthwise)
+    {
+        return std::nullopt;
+    }
     auto launch = aotInstanceLaunch(matched, *prepared.instance);
     if(!launch)
     {
@@ -1207,6 +1234,12 @@ double
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
     {
+        // The score is also called on its own (fallback ranking, tests): refuse here too
+        // a windowed-depthwise kernel this engine does not launch.
+        if(direct->variant == conv::DirectVariant::WIN && !E.windowedDepthwise)
+        {
+            return -1.0;
+        }
         // win packages both a pure-depthwise arm (cpg == 1, which competes with
         // std/spatial/tiled/col) and a grouped one (cpg a multiple of 8): only the
         // former is pure depthwise.
@@ -1286,8 +1319,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         return keep;
     }
     const auto& problem = matched->problem;
-    const auto selected
-        = sel::widestVectorSelection(keys, problem.c / problem.groups, problem.k / problem.groups);
+    // On gfx950 and gfx942 the implicit-GEMM instances run the width-folded problem, so its
+    // channel run decides the widest load width (a 3-channel patch embedding folds to
+    // X * 3 and loads wide); gfx1250's catalog kernels read the problem itself
+    // (ConvFwdAotTarget.width_folded_selection in convolution_forward.py).
+    const auto launched = isGfx1250(E) ? problem : conv::implicitGemmLaunchProblem(problem);
+    const auto selected = sel::widestVectorSelection(
+        keys, launched.c / launched.groups, problem.k / problem.groups);
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
         keep[implicitGemm[j]] = selected[j];
@@ -1805,6 +1843,8 @@ private:
 template <const Engine& E>
 const compilation::KpackKernelLoader& aotKpackLoader()
 {
+    // The registries retain non-owning pointers; the loader and the handlers below live
+    // for the process, including across provider handle destruction and recreation.
     static const compilation::KpackKernelLoader s_loader(E.moduleCache());
     return s_loader;
 }
@@ -1848,6 +1888,12 @@ compilation::KpackModuleCache& gfx950ConvFwdAotKpackModuleCache()
     return s_moduleCache;
 }
 
+compilation::KpackModuleCache& gfx942ConvFwdAotKpackModuleCache()
+{
+    static compilation::KpackModuleCache s_moduleCache;
+    return s_moduleCache;
+}
+
 compilation::KpackModuleCache& gfx1250ConvFwdAotKpackModuleCache()
 {
     static compilation::KpackModuleCache s_moduleCache;
@@ -1862,6 +1908,16 @@ void registerGfx950ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 void resetGfx950ConvFwdAotModuleCache()
 {
     gfx950ConvFwdAotKpackModuleCache().clear();
+}
+
+void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<GFX942_ENGINE>(scope);
+}
+
+void resetGfx942ConvFwdAotModuleCache()
+{
+    gfx942ConvFwdAotKpackModuleCache().clear();
 }
 
 void registerGfx1250ConvFwdAotSymbols(SymbolScope<Handle>& scope)

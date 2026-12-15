@@ -297,9 +297,12 @@ void registerGfx942AttentionUnified2DSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942AttentionUnified2DModuleCache();
 
-/// @see packs/ConvFwdAotNative.cpp (hipkernel:Gfx950ConvFwdAot)
+/// @see packs/ConvFwdAotNative.cpp, which serves all three forward AOT engines (gfx950,
+/// gfx942 and gfx1250)
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();
+void registerGfx942ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx942ConvFwdAotModuleCache();
 
 /// A preference between two engines that accept the same graph: when both are in a call's
 /// applicable list, @p preferred is listed ahead of @p other.
@@ -378,6 +381,15 @@ void setConvDgradAotBatchChunkByteLimitForTesting(int64_t limit);
 /// hipkernel:Gfx1250ConvDgradAot have made in this
 /// process, one per batch slice: how a test sees that a plan ran sliced. FOR TESTS ONLY.
 int64_t convDgradAotImplicitLaunchCountForTesting();
+
+/// The engine name attention_general_bwd.ued.json declares; read by the pack table, the
+/// pack's decline log lines and its descriptor census.
+inline constexpr std::string_view ATTENTION_GENERAL_BWD_ENGINE_NAME
+    = "hipkernel:AttentionGeneralBwd";
+
+/// @see packs/AttentionGeneralBwdNative.cpp
+void registerAttentionGeneralBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAttentionGeneralBwdModuleCache();
 
 /// Drops every pack's cached kpack modules and closes every kpack archive
 /// SharedKpackArchives retains, so the next dispatch re-reads its archive from disk. Leases

@@ -28,8 +28,10 @@
  * kernels, see make_f32_cfg; from index 318 the gfx1250 wave32 and
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
  * index 356 the small-C wgrad stems of the AOT grid and from index 371 the
- * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t)
- * identically to the
+ * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t;
+ * from index 410 the register-reduction knobs, indices 427..460 reserved for
+ * sibling changes, and from index 461 the
+ * rocke_dw_wgrad_mfma_spec_t adir form) identically to the
  * Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
@@ -179,6 +181,19 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_PP_CFG_BASE 364
 /* WIP knobs of the direct wgrad kernels follow the 7 ping-pong ones. */
 #define WGRAD_WIP_CFG_BASE 371
+/* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
+#define REG_KNOB_CFG_BASE 410
+/* Indices 427..460 and 464..526 belong to sibling changes to this emitter; until
+ * they land both engines refuse them (not "unknown config", which ends the
+ * family). */
+#define RESERVED_CFG_BASE 427
+/* rocke_dw_wgrad_mfma_spec_t adir follows the first reserved block (461..463). */
+#define DW_ADIR_CFG_BASE 461
+/* The second reserved block starts past the adir configs. */
+#define RESERVED_END_CFG_BASE 464
+/* The flex kernels' helpers (tiled weight transpose, split-C folds of the flex
+ * split degrees, two tiled transposes to reject) follow the reserved indices. */
+#define FLEX_HELPER_CFG_BASE 527
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3036,6 +3051,63 @@ static int make_wgrad_auto_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* The flex kernels' helpers, emitted as FLEX_HELPER_CFG_BASE + idx (see
+ * _flex_helper_spec in the Python emitter). Returns 0 on success, -1 if
+ * unknown. */
+static int make_flex_helper_cfg(int idx,
+                                int* kind,
+                                rocke_direct_transpose_weights_dgrad_spec_t* st,
+                                rocke_direct_conv_split_reduce_spec_t* sred)
+{
+    memset(st, 0, sizeof(*st));
+    *sred = rocke_direct_conv_split_reduce_spec_default();
+    *kind = KIND_SPLIT_REDUCE;
+    switch(idx)
+    {
+    case 0: /* fp16 3x3, partial k / c tiles */
+        *kind = KIND_TRANSPOSE;
+        st->problem = mk_gp(1, 72, 136, 3, 1, "fp16");
+        st->runtime_channels = true;
+        st->tiled = true;
+        return 0;
+    case 1: /* bf16 2x2, two groups */
+        *kind = KIND_TRANSPOSE;
+        st->problem = mk_gp(2, 64, 40, 2, 0, "bf16");
+        st->runtime_channels = true;
+        st->tiled = true;
+        return 0;
+    case 2:
+        sred->dtype = "fp16";
+        sred->split_c = 3;
+        return 0;
+    case 3:
+        sred->dtype = "bf16";
+        sred->split_c = 6;
+        return 0;
+    case 4:
+        sred->dtype = "fp16";
+        sred->split_c = 12;
+        return 0;
+    case 5:
+        sred->dtype = "bf16";
+        sred->split_c = 16;
+        return 0;
+    case 6: /* must reject: cpg 12 (16-byte granules would cross a row) */
+        *kind = KIND_TRANSPOSE;
+        st->problem = mk_gp(1, 12, 64, 3, 1, "fp16");
+        st->runtime_channels = true;
+        st->tiled = true;
+        return 0;
+    case 7: /* must reject: tiled needs runtime channels */
+        *kind = KIND_TRANSPOSE;
+        st->problem = mk_gp(1, 64, 64, 3, 1, "fp16");
+        st->tiled = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* Tiled wgrad ping-pong on one wave group, emitted as WGRAD_PP_CFG_BASE + idx
  * (see _wgrad_pp_spec in the Python emitter). Returns 0 on success, -1 if
  * unknown. */
@@ -3085,6 +3157,44 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
         ts->problem.H = 13;
         ts->rows_per_seg = 0;
         ts->target_blocks = 64;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* DwWgradMfmaSpec adir, emitted as DW_ADIR_CFG_BASE + idx (see _dw_adir_spec
+ * in the Python emitter): with swz and xcd_pair, at stride 2 (7x7) and with
+ * two packed images. Returns 0 on success, -1 if unknown. */
+static int make_dw_adir_cfg(int idx, rocke_dw_wgrad_mfma_spec_t* dm)
+{
+    *dm = rocke_dw_wgrad_mfma_spec_default();
+    switch(idx)
+    {
+    case 0: /* adir + swz + xcd_pair */
+        dm->problem = mk_dwp(96);
+        dm->rows_per_chunk = 32;
+        dm->target_blocks = 4096;
+        dm->adir = true;
+        dm->swz = true;
+        dm->xcd_pair = true;
+        return 0;
+    case 1: /* adir at stride 2, 7x7 */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 7, 7, 3, 2);
+        dm->problem.H = 28;
+        dm->problem.W = 28;
+        dm->q_tiles = 4;
+        dm->adir = true;
+        return 0;
+    case 2: /* adir with two packed images */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 5, 5, 0, 1);
+        dm->problem.H = 10;
+        dm->problem.W = 6;
+        dm->q_tiles = 5;
+        dm->unfold_n = 2;
+        dm->adir = true;
         return 0;
     default:
         return -1;
@@ -3353,6 +3463,170 @@ static int make_wgrad_wip_cfg(int idx,
         }
         tp->runtime_channels = true;
         tp->tiled = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* Register-reduction knobs on spatial (dot2) and dgrad_stream
+ * (prune_zero_slots, waves_per_eu), emitted as REG_KNOB_CFG_BASE + idx
+ * (mirrors Python _reg_knob_spec). */
+static int make_reg_knob_cfg(int idx,
+                             int* kind,
+                             rocke_direct_depthwise_spatial_spec_t* ssp,
+                             rocke_direct_depthwise_dgrad_stream_spec_t* sdgs,
+                             const char** arch)
+{
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 0: /* spatial dot2 odd KW=11 bf16 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 16, 16, 3, 11, 5, 1, "bf16");
+        ssp->block_waves = 1;
+        ssp->dot2 = true;
+        return 0;
+    case 1: /* spatial dot2 KW=5 fp16 block_waves=2 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 12, 12, 8, 5, 2, 1, "fp16");
+        ssp->block_waves = 2;
+        ssp->dot2 = true;
+        return 0;
+    case 2: /* spatial dot2 1x1 tail-only bf16 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 10, 10, 4, 1, 0, 1, "bf16");
+        ssp->block_waves = 1;
+        ssp->dot2 = true;
+        return 0;
+    case 3: /* spatial dot2 stride=2 bf16 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 14, 14, 3, 3, 1, 2, "bf16");
+        ssp->block_waves = 1;
+        ssp->dot2 = true;
+        return 0;
+    case 4: /* must reject: spatial dot2 on gfx942 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 12, 12, 3, 3, 1, 1, "bf16");
+        ssp->block_waves = 1;
+        ssp->dot2 = true;
+        *arch = "gfx942";
+        return 0;
+    case 5: /* must reject: spatial dot2 on fp32 */
+        *kind = KIND_SPATIAL;
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = mk_dw_problem(2, 12, 12, 3, 3, 1, 1, "fp32");
+        ssp->block_waves = 1;
+        ssp->dot2 = true;
+        return 0;
+    case 6: /* dgrad stream prune_zero_slots + waves_per_eu=3, stride=2 5x5 bf16 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 16, 16, 192, 5, 2, 2, "bf16");
+        sdgs->block_w = 16;
+        sdgs->block_waves = 1;
+        sdgs->prune_zero_slots = true;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 3;
+        return 0;
+    case 7: /* dgrad stream prune_zero_slots only, stride=1 3x3 fp16 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 1, "fp16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->prune_zero_slots = true;
+        return 0;
+    case 8: /* dgrad stream prune_zero_slots with 0 carried slots (KH=1, PAD=0) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 12, 12, 64, 1, 0, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->prune_zero_slots = true;
+        return 0;
+    case 9: /* dgrad stream cpl=2 + waves_per_eu=4 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 128, 3, 1, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->cpl = 2;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 4;
+        return 0;
+    case 10: /* must reject: prune_zero_slots with cpl=2 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 128, 3, 1, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->cpl = 2;
+        sdgs->prune_zero_slots = true;
+        return 0;
+    case 11: /* must reject: waves_per_eu=0 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 0;
+        return 0;
+    case 12: /* dgrad stream prune_zero_slots + waves_per_eu=3 on gfx942 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 16, 16, 192, 5, 2, 2, "bf16");
+        sdgs->block_w = 16;
+        sdgs->block_waves = 1;
+        sdgs->prune_zero_slots = true;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 3;
+        *arch = "gfx942";
+        return 0;
+    case 13: /* dgrad stream prune_zero_slots + waves_per_eu=3 on gfx1250 wave32 */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 2, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->wave_size = 32;
+        sdgs->prune_zero_slots = true;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 3;
+        *arch = "gfx1250";
+        return 0;
+    case 14: /* dgrad stream prune_zero_slots on fp32 (gfx950) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 1, "fp32");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->prune_zero_slots = true;
+        return 0;
+    case 15: /* dgrad stream cpl=2 + waves_per_eu=3 (stride=2 5x5 bf16, gfx950) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 16, 16, 192, 5, 2, 2, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->cpl = 2;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 3;
+        return 0;
+    case 16: /* must reject: waves_per_eu=9 (> 8) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 9;
         return 0;
     default:
         return -1;
@@ -3769,7 +4043,42 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= WGRAD_WIP_CFG_BASE)
+    if(idx >= FLEX_HELPER_CFG_BASE)
+    {
+        if(make_flex_helper_cfg(idx - FLEX_HELPER_CFG_BASE, &kind, &stp, &sred) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+    }
+    else if(idx >= RESERVED_END_CFG_BASE)
+    {
+        fprintf(stderr, "config index %d is reserved\n", idx);
+        return 1;
+    }
+    else if(idx >= DW_ADIR_CFG_BASE)
+    {
+        if(make_dw_adir_cfg(idx - DW_ADIR_CFG_BASE, &swd.dw_mfma) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_MFMA;
+    }
+    else if(idx >= RESERVED_CFG_BASE)
+    {
+        fprintf(stderr, "config index %d is reserved\n", idx);
+        return 1;
+    }
+    else if(idx >= REG_KNOB_CFG_BASE)
+    {
+        if(make_reg_knob_cfg(idx - REG_KNOB_CFG_BASE, &kind, &ssp, &sdgs, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+    }
+    else if(idx >= WGRAD_WIP_CFG_BASE)
     {
         if(make_wgrad_wip_cfg(idx - WGRAD_WIP_CFG_BASE, &kind, &swd, &stp) != 0)
         {

@@ -76,6 +76,8 @@ rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_de
     s.dense = false;
     s.lds_swz = false;
     s.xcd_tiles = false;
+    s.dma = false;
+    s.wdma = false;
     return s;
 }
 
@@ -453,6 +455,28 @@ static void dw_win_swz_chunks(const rocke_direct_depthwise_dgrad_win_spec_t* spe
     *n_out = mo + 1;
 }
 
+/* dma_in_chunks(): the swizzled dY span rounded up to whole block-wide copies. */
+static int dw_win_dma_in_chunks(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
+{
+    dw_swz_side_t lay[2];
+    int n_in = 0, n_out = 0;
+    dw_win_swz_spec_layout(spec, lay);
+    dw_win_swz_chunks(spec, lay, &n_in, &n_out);
+    const int threads = rocke_direct_depthwise_dgrad_win_threads_per_block(spec);
+    return (int)rocke_ceil_div(n_in, threads) * threads;
+}
+
+/* wdma_slot_chunks(): one filter row of a wave's 16 channels (KW x cpg). */
+static int dw_win_wdma_slot_chunks(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
+{
+    return ROCKE_DW_WIN_DENSE_CH * spec->problem.KW * spec->problem.cpg * 2 / 16;
+}
+
+static int dw_win_wdma_slots(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
+{
+    return spec->prefetch_rows < spec->problem.KH ? spec->prefetch_rows : spec->problem.KH;
+}
+
 int rocke_direct_depthwise_dgrad_win_mfma_lds_bytes(
     const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
@@ -462,6 +486,16 @@ int rocke_direct_depthwise_dgrad_win_mfma_lds_bytes(
         int n_in = 0, n_out = 0;
         dw_win_swz_spec_layout(spec, lay);
         dw_win_swz_chunks(spec, lay, &n_in, &n_out);
+        if(spec->dma)
+        {
+            long long w = 0;
+            if(spec->wdma)
+                w = (long long)dw_win_wdma_slots(spec) * spec->block_waves
+                    * dw_win_wdma_slot_chunks(spec);
+            return (int)(((spec->prefetch_rows + 1) * (long long)dw_win_dma_in_chunks(spec)
+                          + 2 * n_out + w)
+                         * 16);
+        }
         return 2 * (n_in + n_out) * 16;
     }
     return (int)rocke_dw_mfma_lds_bytes(dw_win_mfma_in_passes(spec),
@@ -487,7 +521,7 @@ rocke_status_t rocke_direct_depthwise_dgrad_win_kernel_name(
     if(spec->mfma)
         n = snprintf(out,
                      out_cap,
-                     "%s_r%ds%dp%d_wv%d_bh%d_f%d_pf%d_mfma%s%s%s%s%s%s%s",
+                     "%s_r%ds%dp%d_wv%d_bh%d_f%d_pf%d_mfma%s%s%s%s%s%s%s%s%s",
                      name,
                      p->KH,
                      p->KW,
@@ -502,7 +536,9 @@ rocke_status_t rocke_direct_depthwise_dgrad_win_kernel_name(
                      spec->out_stride == 2 || (!spec->fwd && p->stride == 2) ? "_s2" : "",
                      spec->dense ? "_dn" : "",
                      spec->lds_swz ? "_sw" : "",
-                     spec->xcd_tiles ? "_xc" : "");
+                     spec->xcd_tiles ? "_xc" : "",
+                     spec->dma ? "_dma" : "",
+                     spec->wdma ? "_wd" : "");
     else
         n = snprintf(out,
                      out_cap,
@@ -635,6 +671,13 @@ static bool
         if(spec->xcd_tiles && spec->wave_size != 64)
             ROCKE_SPEC_FAIL(
                 reason, cap, "xcd_tiles needs the wave64 MFMA (got wave_size=%d)", spec->wave_size);
+        if(spec->dma
+           && !(spec->lds_swz && spec->dense && spec->wave_size == 64
+                && (spec->fwd || p->stride == 1)))
+            ROCKE_SPEC_FAIL(
+                reason, cap, "dma needs the dense lds_swz form (wave64, stride-1 window)");
+        if(spec->wdma && !spec->dma)
+            ROCKE_SPEC_FAIL(reason, cap, "wdma needs the dma form");
         if(spec->prefetch_rows > ROCKE_DW_DGRAD_MFMA_MAX_PREFETCH_ROWS)
             ROCKE_SPEC_FAIL(reason,
                             cap,
@@ -670,8 +713,8 @@ static bool
                         spec->w_fold,
                         spec->prefetch_rows,
                         spec->dense ? "True" : "False");
-    else if(spec->lds_swz || spec->xcd_tiles)
-        ROCKE_SPEC_FAIL(reason, cap, "lds_swz and xcd_tiles require mfma");
+    else if(spec->lds_swz || spec->xcd_tiles || spec->dma || spec->wdma)
+        ROCKE_SPEC_FAIL(reason, cap, "lds_swz, xcd_tiles and dma require mfma");
     {
         const long long dy = (long long)p->N * Ho * Wo * p->groups * p->cpg * 2;
         const long long dx = (long long)p->N * p->H * p->W * p->groups * p->cpg * 2;
@@ -837,6 +880,49 @@ V* rocke_dconv_trunc_f32_elem(rocke_ir_builder_t* b, bool bf16, V* val)
     return bf16 ? rocke_b_trunc_f32_to_bf16(b, val) : rocke_b_trunc_f32_to_f16(b, val);
 }
 
+void rocke_dconv_pack_dot2_weights(rocke_ir_builder_t* b,
+                                   bool bf16,
+                                   const rocke_type_t* io_type,
+                                   V* const* raw_w,
+                                   int raw_stride,
+                                   int KH,
+                                   int KW,
+                                   V* zero_f32,
+                                   V** out_pk,
+                                   int out_stride)
+{
+    const int n_pairs = (KW + 1) / 2;
+    V* zero_half = (KW % 2) ? rocke_dconv_trunc_f32_elem(b, bf16, zero_f32) : NULL;
+    for(int r = 0; r < KH; ++r)
+    {
+        V* const* row = raw_w + (size_t)r * (size_t)raw_stride;
+        V** dst = out_pk + (size_t)r * (size_t)out_stride;
+        for(int k = 0; k < n_pairs; ++k)
+        {
+            V* comps[2] = {row[2 * k], 2 * k + 1 < KW ? row[2 * k + 1] : zero_half};
+            dst[k] = rocke_b_vec_pack(b, comps, 2, io_type);
+        }
+    }
+}
+
+V* rocke_dconv_dot2_tail_pair(rocke_ir_builder_t* b, const rocke_type_t* io_type, V* val)
+{
+    V* bits = rocke_b_bitcast(b, val, rocke_i16());
+    V* z = rocke_b_zext(b, bits, rocke_i32());
+    return rocke_b_vec_bitcast(b, z, rocke_vector_type(b, io_type, 2));
+}
+
+int rocke_dconv_dot2_pair_order(int KW, int* out_order)
+{
+    const int n_pairs = (KW + 1) / 2;
+    int idx = 0;
+    if(KW % 2)
+        out_order[idx++] = n_pairs - 1;
+    for(int k = 0; k < (KW % 2 ? n_pairs - 1 : n_pairs); ++k)
+        out_order[idx++] = k;
+    return n_pairs;
+}
+
 /* ===================================================================== *
  *  VALU / dot2 form
  * ===================================================================== */
@@ -909,23 +995,20 @@ static rocke_kernel_def_t* dw_win_build_valu(rocke_ir_builder_t* b,
     std::vector<std::vector<V*>> weights(KH);
     if(DOT2)
     {
-        std::vector<std::vector<V*>> raw_w(KH, std::vector<V*>(KW));
+        std::vector<V*> raw_w((size_t)KH * (size_t)KW);
         for(int r = 0; r < KH; ++r)
             for(int s = 0; s < KW; ++s)
             {
                 V* c = rocke_b_const_i32(b, (r * KW + s) * 2);
                 V* off = rocke_b_add(b, w_lane, c);
-                raw_w[r][s] = rocke_dconv_buf_load_half(b, bf16, b_rsrc, off, c0);
+                raw_w[(size_t)r * (size_t)KW + (size_t)s]
+                    = rocke_dconv_buf_load_half(b, bf16, b_rsrc, off, c0);
             }
-        V* zero_half = NULL;
-        if(KW % 2)
-            zero_half = rocke_dconv_trunc_f32_elem(b, bf16, zero_f32);
+        std::vector<V*> packed((size_t)KH * (size_t)N_PAIRS);
+        rocke_dconv_pack_dot2_weights(
+            b, bf16, io_type, raw_w.data(), KW, KH, KW, zero_f32, packed.data(), N_PAIRS);
         for(int r = 0; r < KH; ++r)
-            for(int k = 0; k < N_PAIRS; ++k)
-            {
-                V* comps[2] = {raw_w[r][2 * k], 2 * k + 1 < KW ? raw_w[r][2 * k + 1] : zero_half};
-                weights[r].push_back(rocke_b_vec_pack(b, comps, 2, io_type));
-            }
+            weights[r].assign(packed.begin() + r * N_PAIRS, packed.begin() + (r + 1) * N_PAIRS);
     }
     else
     {
@@ -1031,20 +1114,10 @@ static rocke_kernel_def_t* dw_win_build_valu(rocke_ir_builder_t* b,
             }
             std::vector<V*> tail;
             if(KW % 2)
-            {
-                const rocke_type_t* v2 = rocke_vector_type(b, io_type, 2);
                 for(int j = 0; j < BW; ++j)
-                {
-                    V* bits = rocke_b_bitcast(b, raw[j], rocke_i16());
-                    V* z = rocke_b_zext(b, bits, rocke_i32());
-                    tail.push_back(rocke_b_vec_bitcast(b, z, v2));
-                }
-            }
-            std::vector<int> k_order;
-            if(KW % 2)
-                k_order.push_back(N_PAIRS - 1);
-            for(int k = 0; k < (KW % 2 ? N_PAIRS - 1 : N_PAIRS); ++k)
-                k_order.push_back(k);
+                    tail.push_back(rocke_dconv_dot2_tail_pair(b, io_type, raw[j]));
+            std::vector<int> k_order(N_PAIRS);
+            rocke_dconv_dot2_pair_order(KW, k_order.data());
             for(size_t i = 0; i < rs.size(); ++i)
             {
                 const int r = rs[i];
@@ -1210,6 +1283,8 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     const int CH_PAD = BLOCK_CH + ROCKE_DW_DGRAD_MFMA_CH;
     const int PF = spec->prefetch_rows;
     const bool SW = spec->lds_swz;
+    const bool DMA = spec->dma;
+    const bool WD = spec->wdma;
     const bool FWD = spec->fwd;
     const int S = spec->out_stride;
     /* WIP: a stride-2 dgrad is the stride-1 dgrad over dY upsampled with zeros
@@ -1401,7 +1476,9 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             V* c2 = rocke_b_const_i32(b, 2);
             c_loc2 = rocke_b_mul(b, cm, c2);
         }
-        for(int r = 0; r < KH; ++r)
+        /* With wdma the rows are filled one by one from the LDS slots (see
+         * dma_w / read_w below). */
+        for(int r = 0; r < (WD ? 0 : KH); ++r)
             for(int s_ = 0; s_ < KW; ++s_)
                 for(int h = 0; h < H32; ++h)
                 {
@@ -1695,28 +1772,77 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     const int n_in = F * U * PER_PX;
     const int in_passes = rocke_ceil_div(n_in, THREADS);
     const int in_px = rocke_ceil_div(in_passes * THREADS, PER_PX);
-    const int i_shape[3] = {2, SW ? sw_in_n : in_px, SW ? ROCKE_DW_DGRAD_MFMA_CH : CH_PAD};
+    /* dma: prefetch_rows + 1 ring buffers of dma_in_chunks() 16-byte slots. */
+    const int NBUF = PF + 1;
+    const int NSD = DMA ? dw_win_dma_in_chunks(spec) : 0;
+    const int i_shape[3] = {
+        DMA ? NBUF : 2, DMA ? NSD : (SW ? sw_in_n : in_px), SW ? ROCKE_DW_DGRAD_MFMA_CH : CH_PAD};
     V* i_smem = rocke_b_smem_alloc(b, io_type, i_shape, 3, "dy_stage");
     V* c_U = rocke_b_const_i32(b, U);
     std::vector<rocke_dw_win_plan_t> in_plan;
-    for(int i = 0; i < in_passes; ++i)
+    const int n_dma = DMA ? NSD / THREADS : 0;
+    for(int i = 0; i < (DMA ? n_dma : in_passes); ++i)
     {
         V* ci = rocke_b_const_i32(b, i * THREADS);
         V* idx = rocke_b_add(b, tid, ci);
-        V* px = rocke_b_div(b, idx, c_per_px);
-        V* im = rocke_b_mod(b, idx, c_per_px);
-        V* ch8 = rocke_b_mul(b, im, c8);
-        V* pd = rocke_b_div(b, px, c_U);
-        V* img_i = rocke_b_add(b, img0, pd);
-        V* pm = rocke_b_mod(b, px, c_U);
-        V* cp = rocke_b_const_i32(b, COL0);
-        V* pmp = rocke_b_add(b, pm, cp);
-        V* wo = rocke_b_add(b, x0, pmp);
+        V* px;
+        V* ch8;
+        V* img_i;
+        V* wo;
+        V* slot_ok = NULL;
+        if(DMA)
+        {
+            /* LDS slot idx of the swizzled ring buffer: invert sw_at (image
+             * pitch, pixel, rotated chunk) to the source pixel and chunk. */
+            const dw_swz_side_t& L = lay[0];
+            V* k_img = rocke_b_const_i32(b, L.img);
+            V* fi = rocke_b_div(b, idx, k_img);
+            V* k_img2 = rocke_b_const_i32(b, L.img);
+            V* rem = rocke_b_mod(b, idx, k_img2);
+            V* lo = rocke_b_div(b, rem, c_per_px);
+            V* cs = rocke_b_mod(b, rem, c_per_px);
+            if(L.rot)
+            {
+                V* a = rocke_b_add(b, cs, c_per_px);
+                V* kr = rocke_b_const_i32(b, L.rot);
+                V* lr = rocke_b_div(b, lo, kr);
+                V* lm = rocke_b_mod(b, lr, c_per_px);
+                V* sb = rocke_b_sub(b, a, lm);
+                cs = rocke_b_mod(b, sb, c_per_px);
+            }
+            V* fu = rocke_b_mul(b, fi, c_U);
+            px = rocke_b_add(b, fu, lo);
+            ch8 = rocke_b_mul(b, cs, c8);
+            img_i = rocke_b_add(b, img0, fi);
+            V* kc = rocke_b_const_i32(b, COL0);
+            V* lc = rocke_b_add(b, lo, kc);
+            wo = rocke_b_add(b, x0, lc);
+            V* kf = rocke_b_const_i32(b, F);
+            V* s1 = rocke_b_cmp_lt(b, fi, kf);
+            V* ku = rocke_b_const_i32(b, U * PER_PX);
+            V* s2 = rocke_b_cmp_lt(b, rem, ku);
+            slot_ok = rocke_b_land(b, s1, s2);
+        }
+        else
+        {
+            px = rocke_b_div(b, idx, c_per_px);
+            V* im = rocke_b_mod(b, idx, c_per_px);
+            ch8 = rocke_b_mul(b, im, c8);
+            V* pd = rocke_b_div(b, px, c_U);
+            img_i = rocke_b_add(b, img0, pd);
+            V* pm = rocke_b_mod(b, px, c_U);
+            V* cp = rocke_b_const_i32(b, COL0);
+            V* pmp = rocke_b_add(b, pm, cp);
+            wo = rocke_b_add(b, x0, pmp);
+        }
         V* ch_i = rocke_b_add(b, ch_blk, ch8);
-        V* cn = rocke_b_const_i32(b, n_in);
-        V* l1 = rocke_b_cmp_lt(b, idx, cn);
+        if(slot_ok == NULL)
+        {
+            V* cn = rocke_b_const_i32(b, n_in);
+            slot_ok = rocke_b_cmp_lt(b, idx, cn);
+        }
         V* l2 = rocke_b_cmp_lt(b, img_i, p_N);
-        V* ok = rocke_b_land(b, l1, l2);
+        V* ok = rocke_b_land(b, slot_ok, l2);
         if(IS > 1)
         {
             /* dY_up column wo is dY column wo / 2 when even, zero when odd. */
@@ -1784,8 +1910,212 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     std::vector<V*> row_ok(n_rows, NULL);
     /* A zero row of dY_up (IS > 1): never loaded, staged or multiplied. */
     std::vector<bool> zero_row(n_rows, false);
+    /* VMEM ops in issue order: "d<row>" copies, "w<row>" weight copies, "s"
+     * stores (dma: the explicit s_waitcnt vmcnt of each row counts them). */
+    std::vector<std::string> vm_log;
+    V* dma_base = NULL;
+    if(DMA)
+    {
+        V* addr = rocke_b_smem_addr_of(b, i_smem);
+        V* kw16 = rocke_b_const_i32(b, atom.wave * 16);
+        V* m = rocke_b_mul(b, wave, kw16);
+        V* z = rocke_b_zext(b, m, rocke_i64());
+        V* pa = rocke_b_smem_ptr_add(b, addr, z);
+        V* tr = rocke_b_trunc(b, pa, rocke_i32());
+        dma_base = rocke_b_readfirstlane(b, tr);
+    }
+    /* _dma_lds_at: 16-byte buffer_load ... lds of every lane into LDS at the
+     * wave-uniform base plus the constant imm (inline asm; the kernel's
+     * explicit s_waitcnt vmcnt before the barrier is the only wait). The
+     * hazard recognizer cannot see inside the asm either: on GFX9 an LDS DMA
+     * reading M0 right after an SALU write of M0 needs one wait state, so the
+     * s_nop 0 is explicit. */
+    auto dma_lds_at = [&](V* rsrc, V* base, long long imm, V* voff, V* soff) {
+        const std::string tmpl = "s_add_u32 m0, $3, " + std::to_string(imm)
+                                 + "\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
+        V* ops[4] = {voff, rsrc, soff, base};
+        rocke_b_inline_asm(
+            b, tmpl.c_str(), "v,s,s,s,~{m0},~{scc},~{memory}", ops, 4, NULL, 0, NULL);
+    };
+
+    const int WSC = WD ? dw_win_wdma_slot_chunks(spec) : 0;
+    const int NWS = WD ? dw_win_wdma_slots(spec) : 0;
+    const int WAVES = spec->block_waves;
+    V* w_smem = NULL;
+    V* w_dma_base = NULL;
+    std::vector<V*> w_src;
+    V *tr_j = NULL, *tr_el = NULL, *tr_half = NULL;
+    if(WD)
+    {
+        /* Per-wave weight slots: slot q of wave w at chunk (q * WAVES + w) * WSC. */
+        const int w_shape[2] = {NWS * WAVES * WSC, ROCKE_DW_DGRAD_MFMA_CH};
+        w_smem = rocke_b_smem_alloc(b, io_type, w_shape, 2, "w_stage");
+        V* addr = rocke_b_smem_addr_of(b, w_smem);
+        V* kw16 = rocke_b_const_i32(b, WSC * 16);
+        V* m = rocke_b_mul(b, wave, kw16);
+        V* z = rocke_b_zext(b, m, rocke_i64());
+        V* pa = rocke_b_smem_ptr_add(b, addr, z);
+        V* tr = rocke_b_trunc(b, pa, rocke_i32());
+        w_dma_base = rocke_b_readfirstlane(b, tr);
+        for(int i = 0; i < WSC / atom.wave; ++i)
+        {
+            V* ke = rocke_b_const_i32(b, i * atom.wave);
+            V* e = rocke_b_add(b, lane, ke);
+            V* off;
+            if(FWD)
+            {
+                /* Chunk e = channel m's (KW x cpg) filter row, 16 B piece rem. */
+                const int per_m = KW * CPG / 8;
+                V* kp = rocke_b_const_i32(b, per_m);
+                V* dv = rocke_b_div(b, e, kp);
+                V* a = rocke_b_add(b, c_wave, dv);
+                V* kc = rocke_b_const_i32(b, kk_bytes);
+                V* m1 = rocke_b_mul(b, a, kc);
+                V* kp2 = rocke_b_const_i32(b, per_m);
+                V* md = rocke_b_mod(b, e, kp2);
+                V* m2 = rocke_b_mul(b, md, c16);
+                off = rocke_b_add(b, m1, m2);
+            }
+            else
+            {
+                /* Chunk e = (K row kr, tap column s, half): W[kb + kr, r,
+                 * KW - 1 - s, c_loc0 + 8 half .. + 7]. */
+                V* c_cpg_u = rocke_b_const_i32(b, CPG);
+                V* dv = rocke_b_div(b, c_wave, c_cpg_u);
+                V* kb_w = rocke_b_mul(b, dv, c_cpg_u);
+                V* c_loc0 = rocke_b_mod(b, c_wave, c_cpg_u);
+                V* k2kw = rocke_b_const_i32(b, 2 * KW);
+                V* kr = rocke_b_div(b, e, k2kw);
+                V* k2kw2 = rocke_b_const_i32(b, 2 * KW);
+                V* em = rocke_b_mod(b, e, k2kw2);
+                V* k2 = rocke_b_const_i32(b, 2);
+                V* s_e = rocke_b_div(b, em, k2);
+                V* k2b = rocke_b_const_i32(b, 2);
+                V* half = rocke_b_mod(b, e, k2b);
+                V* a0 = rocke_b_add(b, kb_w, kr);
+                V* kc = rocke_b_const_i32(b, kk_bytes);
+                V* m1 = rocke_b_mul(b, a0, kc);
+                V* kkw = rocke_b_const_i32(b, KW - 1);
+                V* sb = rocke_b_sub(b, kkw, s_e);
+                V* ktb = rocke_b_const_i32(b, tap_bytes);
+                V* m2 = rocke_b_mul(b, sb, ktb);
+                V* hm = rocke_b_mul(b, half, c8);
+                V* a1 = rocke_b_add(b, c_loc0, hm);
+                V* k2c = rocke_b_const_i32(b, 2);
+                V* m3 = rocke_b_mul(b, a1, k2c);
+                V* a2 = rocke_b_add(b, m2, m3);
+                off = rocke_b_add(b, m1, a2);
+            }
+            w_src.push_back(rocke_b_select(b, ch_ok, off, oob_lane));
+        }
+        if(!FWD)
+        {
+            V* k4 = rocke_b_const_i32(b, 4);
+            tr_j = rocke_b_div(b, col16, k4);
+            V* k4b = rocke_b_const_i32(b, 4);
+            V* tr_a = rocke_b_mod(b, col16, k4b);
+            V* k2 = rocke_b_const_i32(b, 2);
+            V* am = rocke_b_mod(b, tr_a, k2);
+            V* k4c = rocke_b_const_i32(b, 4);
+            tr_el = rocke_b_mul(b, am, k4c);
+            V* k2b = rocke_b_const_i32(b, 2);
+            tr_half = rocke_b_div(b, tr_a, k2b);
+        }
+    }
+
+    /* Copy the filter row needed first by window row y (r = KH-1-y) into the
+     * wave's slot y % NWS. */
+    auto dma_w = [&](int y) {
+        const int r = KH - 1 - y;
+        const int tap_row = FWD ? (KH - 1 - r) : r;
+        V* soff = rocke_b_const_i32(b, (int64_t)tap_row * KW * tap_bytes);
+        for(size_t i = 0; i < w_src.size(); ++i)
+        {
+            dma_lds_at(b_rsrc,
+                       w_dma_base,
+                       ((long long)(y % NWS) * WAVES * WSC + (long long)i * atom.wave) * 16,
+                       w_src[i],
+                       soff);
+            vm_log.push_back("w" + std::to_string(y));
+        }
+    };
+    /* Weights row r = KH-1-y (gweights[r][s][h]) from slot y % NWS. */
+    auto read_w = [&](int y) {
+        V* kw = rocke_b_const_i32(b, WSC);
+        V* m = rocke_b_mul(b, wave, kw);
+        V* ko = rocke_b_const_i32(b, (int64_t)(y % NWS) * WAVES * WSC);
+        V* sb = rocke_b_add(b, m, ko);
+        std::vector<std::vector<V*>> row;
+        for(int s_ = 0; s_ < KW; ++s_)
+        {
+            std::vector<V*> hs;
+            for(int h = 0; h < H32; ++h)
+            {
+                if(FWD)
+                {
+                    V* k1 = rocke_b_const_i32(b, KW * CPG / 8);
+                    V* m1 = rocke_b_mul(b, col16, k1);
+                    V* k2 = rocke_b_const_i32(b, s_ * CPG / 8 + 4 * h);
+                    V* a1 = rocke_b_add(b, t, k2);
+                    V* a2 = rocke_b_add(b, m1, a1);
+                    V* ch = rocke_b_add(b, sb, a2);
+                    V* ix[2] = {ch, c0};
+                    hs.push_back(rocke_b_smem_load_vN(b, w_smem, ix, 2, io_type, 8));
+                    continue;
+                }
+                V* parts[2];
+                for(int pp = 0; pp < 2; ++pp)
+                {
+                    V* m8 = rocke_b_mul(b, t, c8);
+                    V* kp = rocke_b_const_i32(b, ROCKE_DW_WIN_DENSE_K * h + 4 * pp);
+                    V* aj = rocke_b_add(b, tr_j, kp);
+                    V* kr = rocke_b_add(b, m8, aj);
+                    V* kkw = rocke_b_const_i32(b, KW);
+                    V* mk = rocke_b_mul(b, kr, kkw);
+                    V* ks = rocke_b_const_i32(b, s_);
+                    V* as = rocke_b_add(b, mk, ks);
+                    V* k2 = rocke_b_const_i32(b, 2);
+                    V* m2 = rocke_b_mul(b, as, k2);
+                    V* ah = rocke_b_add(b, m2, tr_half);
+                    V* ch = rocke_b_add(b, sb, ah);
+                    V* ix[2] = {ch, tr_el};
+                    parts[pp] = rocke_b_ds_read_tr16_b64(b, w_smem, ix, 2, io_type);
+                }
+                hs.push_back(rocke_b_vec_concat(b, parts[0], parts[1]));
+            }
+            row.push_back(hs);
+        }
+        return row;
+    };
+
+    /* Copy the dY window row y into ring buffer y % NBUF. */
+    auto dma_row = [&](int y) -> std::vector<V*> {
+        if(WD && y < KH)
+            dma_w(y);
+        V* kr = rocke_b_const_i32(b, y + PAD - (KH - 1));
+        V* ho = rocke_b_add(b, h0, kr);
+        V* ge = rocke_b_cmp_ge(b, ho, c0);
+        V* lt = rocke_b_cmp_lt(b, ho, p_Ho);
+        V* ok = rocke_b_land(b, ge, lt);
+        row_ok[y] = ok;
+        V* m = rocke_b_mul(b, ho, dy_row_bytes);
+        V* dy_row = rocke_b_select(b, ok, m, oob_uniform);
+        for(size_t i = 0; i < in_plan.size(); ++i)
+        {
+            V* voff = rocke_b_add(b, in_plan[i].g_off, dy_row);
+            dma_lds_at(a_rsrc,
+                       dma_base,
+                       ((long long)(y % NBUF) * NSD + (long long)i * THREADS) * 16,
+                       voff,
+                       c0);
+            vm_log.push_back("d" + std::to_string(y));
+        }
+        return std::vector<V*>();
+    };
 
     auto load_row = [&](int y) -> std::vector<V*> {
+        if(DMA)
+            return dma_row(y);
         const int rel_ho = y + PAD - (KH - 1);
         V* ok;
         V* ho;
@@ -1850,6 +2180,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             V* v = rocke_b_smem_load_vN(b, o_smem, idx, 3, io_type, 8);
             V* off = rocke_b_add(b, e.g_off, dx_row);
             rocke_dconv_buf_store_vN(b, bf16, d_rsrc, off, c0, v, 4);
+            vm_log.push_back("s");
         }
     };
 
@@ -1933,6 +2264,8 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
         }
         std::vector<V*> raw = pending[y];
         V* buf = rocke_b_const_i32(b, y % 2);
+        /* dma: the ring buffer the multiply reads (the staging buffer otherwise). */
+        V* ibuf = DMA ? rocke_b_const_i32(b, y % NBUF) : buf;
         const int rel_ho = y + PAD - (KH - 1);
         const bool halo = rel_ho < 0 || rel_ho >= ROWS;
 
@@ -1957,7 +2290,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
                         V* at[2] = {b_px_dn[s_], ch_dn};
                         if(SW)
                             sw_at(0, b_px_dn[s_], ch_dn, at);
-                        V* idx[3] = {buf, at[0], at[1]};
+                        V* idx[3] = {ibuf, at[0], at[1]};
                         V* x = rocke_b_smem_load_vN(b, i_smem, idx, 3, io_type, 8);
                         for(size_t i = 0; i < rs.size(); ++i)
                             out[i] = dw_toeplitz_mma(
@@ -1978,7 +2311,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
                             V* c8h = rocke_b_const_i32(b, 8 * h);
                             chh = rocke_b_add(b, grp_ch, c8h);
                         }
-                        gx[ph][h] = b_frag(buf, ph, chh, h);
+                        gx[ph][h] = b_frag(ibuf, ph, chh, h);
                     }
                 for(int ph = 0; ph < KWP; ++ph)
                     for(int h = 0; h < H8; ++h)
@@ -1989,14 +2322,34 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             }
             std::vector<V*> xs(KWP);
             for(int ph = 0; ph < KWP; ++ph)
-                xs[ph] = b_frag(buf, ph, wave_ch, 0);
+                xs[ph] = b_frag(ibuf, ph, wave_ch, 0);
             for(int ph = 0; ph < KWP; ++ph)
                 for(size_t i = 0; i < rs.size(); ++i)
                     out[i] = dw_toeplitz_mma(b, &atom, bf16, weights[rs[i]][ph], xs[ph], out[i]);
             return out;
         };
 
-        if(zero_row[y])
+        if(DMA)
+        {
+            /* Row y's copies done (the younger copies and stores may fly). */
+            const std::string tag = "d" + std::to_string(y);
+            int last = -1;
+            for(int i = 0; i < (int)vm_log.size(); ++i)
+                if(vm_log[i] == tag)
+                    last = i;
+            rocke_b_s_waitcnt(b, (int)vm_log.size() - 1 - last, -1, -1);
+            if(WD && y < KH)
+            {
+                /* The slot's filter row landed with (before) row y's copies;
+                 * the empty asm keeps its LDS reads below the wait. */
+                rocke_b_inline_asm(b, ";", "~{memory}", NULL, 0, NULL, 0, NULL);
+                gweights[KH - 1 - y] = read_w(y);
+                if(y + NWS < KH)
+                    /* Slot y % NWS is refilled right after this row's barrier. */
+                    rocke_b_s_waitcnt(b, -1, 0, -1);
+            }
+        }
+        else if(zero_row[y])
         {
             /* A zero row of dY_up (IS > 1): no staging, no MFMAs. */
             rs.clear();

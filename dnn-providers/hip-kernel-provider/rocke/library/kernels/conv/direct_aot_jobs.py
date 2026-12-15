@@ -686,6 +686,9 @@ DGRAD_WMMA_DILATED_KNOBS = (
 # 7x7 fits LDS only below the 128-channel block its transposing weight reads
 # need.
 DGRAD_PP_MFMA_FILTERS = (3, 5)
+# Grouped cells (one group per block, per-group channels baked): the
+# reference workloads' 56-channel 3x3 groups.
+DGRAD_PP_MFMA_GROUPED_CHANNELS = (56,)
 WGRAD_MFMA_K = (32,)
 # Wave32 WMMA direct forward (direct_fwd_wmma): (waves_k, waves_p, tiles_k,
 # tiles_p, tile_w, tile_n, ck, stages, prefetch, split_barrier,
@@ -1686,6 +1689,488 @@ FWD_FLEX_GRP_KNOBS = (
 FWD_FLEX_KNOBS = tuple(
     (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: split-K pieces sized to fill the CUs
+# WIP: the flex grids trimmed to the measured winners. Knob sets of the flex
+# grids as label knob strings (name=value-...), and per
+# layer cell "<dtype>-f<KH>x<KW>-p<PAD>x<PAD_W>-s<stride>-d<dil_h>x<dil_w>" the
+# indices of the ones it is offered. The knobs: tile K (bk) and pixels (bx),
+# split_c, the in-block split (cs 2 / 4), the XCD walk (xcd, kmaj, sw: taps
+# swept at compile time), a channel tail (c_tail) or flattened reduction
+# (flat), k_tail, grouped (grp), the dgrad's own filter (wt, else the
+# transposed one), the zero-phase and one-row dgrad forms (zf, zl, h1).
+FWD_FLEX_KEPT = (
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=1-xcd=true",
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=3-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=1",
+    "bk=128-bx=128-cs=4-split_c=1-wt=true",
+    "bk=128-bx=128-cs=4-split_c=1-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=1-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=2",
+    "bk=128-bx=128-cs=4-split_c=2-wt=true",
+    "bk=128-bx=128-cs=4-split_c=2-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=2-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=3",
+    "bk=128-bx=128-cs=4-split_c=3-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=4",
+    "bk=128-bx=128-cs=4-split_c=4-wt=true",
+    "bk=128-bx=128-cs=4-split_c=4-wt=true-xcd=true",
+    "bk=128-bx=128-split_c=1",
+    "bk=128-bx=128-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=12-wt=true",
+    "bk=128-bx=128-split_c=8-wt=true",
+    "bk=128-c_tail=true-split_c=1-sw=true-xcd=2",
+    "bk=128-c_tail=true-split_c=1-sw=true-xcd=true",
+    "bk=128-flat=true-split_c=4",
+    "bk=128-kmaj=true-split_c=1-sw=true-xcd=2",
+    "bk=128-kmaj=true-split_c=1-sw=true-xcd=true",
+    "bk=128-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=128-kmaj=true-split_c=6-sw=true-xcd=true",
+    "bk=128-split_c=1",
+    "bk=128-split_c=1-sw=true",
+    "bk=128-split_c=1-sw=true-xcd=true",
+    "bk=128-split_c=1-wt=true",
+    "bk=128-split_c=1-wt=true-xcd=true",
+    "bk=128-split_c=1-xcd=true",
+    "bk=128-split_c=12-sw=true",
+    "bk=128-split_c=12-wt=true-xcd=true",
+    "bk=128-split_c=2",
+    "bk=128-split_c=4",
+    "bk=128-split_c=6",
+    "bk=128-split_c=6-xcd=true",
+    "bk=192-c_tail=true-split_c=1-sw=true-xcd=true",
+    "bk=192-flat=true-split_c=1",
+    "bk=192-split_c=1",
+    "bk=192-split_c=1-sw=true",
+    "bk=192-split_c=1-wt=true",
+    "bk=192-split_c=4-sw=true",
+    "bk=256-bx=128-c_tail=true-split_c=16-sw=true-wt=true",
+    "bk=256-bx=128-cs=2-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=256-bx=128-cs=2-kmaj=true-split_c=1-xcd=true",
+    "bk=256-bx=128-cs=2-split_c=1",
+    "bk=256-bx=128-cs=2-split_c=1-xcd=true",
+    "bk=256-bx=128-cs=2-split_c=3",
+    "bk=256-bx=128-cs=2-split_c=3-xcd=true",
+    "bk=256-bx=128-grp=true-split_c=1-sw=true",
+    "bk=256-bx=128-grp=true-split_c=1-sw=true-wt=true",
+    "bk=256-bx=128-grp=true-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=1",
+    "bk=256-bx=128-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=8-wt=true",
+    "bk=256-c_tail=true-kmaj=true-split_c=1-xcd=true",
+    "bk=256-c_tail=true-split_c=1",
+    "bk=256-c_tail=true-split_c=1-sw=true-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=1-xcd=true",
+    "bk=256-c_tail=true-split_c=3-sw=true-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=3-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=8-wt=true-xt8=true",
+    "bk=256-flat=true-split_c=1",
+    "bk=256-kmaj=true-split_c=1-sw=true-xcd=2",
+    "bk=256-kmaj=true-split_c=1-sw=true-xcd=true",
+    "bk=256-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=256-kmaj=true-split_c=1-xcd=true",
+    "bk=256-split_c=1",
+    "bk=256-split_c=1-sw=true",
+    "bk=256-split_c=1-sw=true-wt=true-xcd=true-xt8=true",
+    "bk=256-split_c=1-sw=true-wt=true-xt8=true",
+    "bk=256-split_c=1-sw=true-xcd=2",
+    "bk=256-split_c=1-sw=true-xcd=true",
+    "bk=256-split_c=1-wt=true",
+    "bk=256-split_c=1-wt=true-xt8=true",
+    "bk=256-split_c=1-xcd=true",
+    "bk=256-split_c=2",
+    "bk=256-split_c=3",
+    "bk=256-split_c=3-xcd=true",
+    "bk=256-split_c=4",
+    "bk=256-split_c=4-xcd=true",
+    "bk=64-c_tail=true-grp=true-split_c=1",
+    "bk=64-c_tail=true-grp=true-split_c=1-sw=true",
+    "bk=64-grp=true-split_c=1",
+    "bk=64-k_tail=true-split_c=1",
+    "bk=64-k_tail=true-split_c=2",
+    "bk=64-k_tail=true-split_c=4",
+    "bk=64-split_c=1",
+    "bk=64-split_c=1-sw=true",
+    "bk=64-split_c=1-sw=true-xcd=true",
+    "bk=64-split_c=1-xcd=true",
+)
+FWD_FLEX_CELL_KEPT = {
+    "bf16-f1x1-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 32 35 36 37 38 40 41 55 59 65 70 78 "
+        "79 80 81 82 83 90 93"
+    ),
+    "bf16-f1x11-p0x15-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x11-p0x25-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x11-p0x5-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x16-p0x4-s8-d1x1": "6 10 32 70",
+    "bf16-f1x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x1-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 "
+        "64 65 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x3-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x5-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x15-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x3-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x9-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f2x2-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 55 59 "
+        "65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p1x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p2x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 67 "
+        "70 71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 28 29 32 33 37 38 40 41 48 49 50 51 55 "
+        "59 65 70 71 75 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p12x12-s1-d12x12": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p1x1-s1-d1x1": (
+        "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 26 28 29 30 "
+        "31 32 33 34 37 38 40 41 42 43 44 45 47 48 49 50 51 55 56 57 59 "
+        "60 62 63 64 65 66 67 70 71 72 73 75 76 77 78 80 81 83 87 88 89 "
+        "90 91 92 93"
+    ),
+    "bf16-f3x3-p1x1-s2-d1x1": (
+        "1 3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 48 49 "
+        "50 51 55 59 65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p24x24-s1-d24x24": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p2x2-s1-d2x2": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p36x36-s1-d36x36": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p4x4-s1-d4x4": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p4x4-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f7x1-p3x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x1-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 32 35 36 37 38 40 41 55 58 59 61 65 "
+        "70 78 79 80 81 82 83 90 93"
+    ),
+    "fp16-f1x11-p0x15-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x11-p0x25-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x11-p0x5-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x16-p0x4-s8-d1x1": "6 10 32 70",
+    "fp16-f1x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x1-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 "
+        "64 65 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x3-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x5-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x15-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 25 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x3-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 24 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x9-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 25 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f2x2-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 55 59 "
+        "65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 74 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p1x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p2x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 67 "
+        "70 71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 20 21 22 28 29 32 33 37 38 39 40 41 47 48 "
+        "49 50 51 55 59 65 70 71 75 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p12x12-s1-d12x12": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 69 70 "
+        "71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p1x1-s1-d1x1": (
+        "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 "
+        "32 33 34 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 55 56 "
+        "57 59 60 62 63 64 65 66 67 70 71 72 73 75 76 77 78 80 81 83 84 "
+        "85 86 87 88 89 90 91 92 93"
+    ),
+    "fp16-f3x3-p1x1-s2-d1x1": (
+        "1 3 6 7 10 11 12 13 16 22 23 24 27 28 29 32 33 35 36 37 38 40 41 "
+        "47 48 49 50 51 55 59 65 67 70 71 75 78 79 80 81 82 83 90 91 92 "
+        "93"
+    ),
+    "fp16-f3x3-p24x24-s1-d24x24": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 69 70 "
+        "71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p2x2-s1-d2x2": (
+        "1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 47 48 49 50 51 55 56 57 59 65 "
+        "67 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p36x36-s1-d36x36": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p4x4-s1-d4x4": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 68 70 71 72 73 "
+        "75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p4x4-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f7x1-p3x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+}
+DGRAD_FLEX_KEPT = (
+    "bk=128-bx=128-h1=true-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=1-wt=true-zf=true-zl=8",
+    "bk=128-bx=128-split_c=4-wt=true",
+    "bk=128-h1=true-split_c=1-wt=true",
+    "bk=128-split_c=1",
+    "bk=128-split_c=1-wt=true",
+    "bk=192-split_c=1-wt=true-zf=true",
+    "bk=256-bx=128-c_tail=true-split_c=1-wt=true-zf=true-zl=8",
+    "bk=256-bx=128-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=1-wt=true-zf=true",
+    "bk=256-bx=128-split_c=1-wt=true-zf=true-zl=8",
+    "bk=256-h1=true-split_c=1-wt=true",
+    "bk=256-split_c=1",
+    "bk=256-split_c=1-wt=true",
+)
+DGRAD_FLEX_CELL_KEPT = {
+    "bf16-f1x1-p0x0-s2-d1x1": "7 10 11",
+    "bf16-f1x16-p0x4-s8-d1x1": "0 4 12",
+    "bf16-f2x2-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "bf16-f3x3-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "bf16-f3x3-p1x1-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f1x1-p0x0-s2-d1x1": "2 7 8 10 11",
+    "fp16-f1x16-p0x4-s8-d1x1": "0 4 12",
+    "fp16-f2x2-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f3x3-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f3x3-p1x1-s2-d1x1": "1 3 5 6 9 13 14",
+}
+
+
+def _flex_knobs(spec: str) -> dict:
+    """The knob dict of a ``name=value-name=value`` knob string."""
+    return {
+        k: True if v == "true" else int(v)
+        for k, v in (part.split("=") for part in spec.split("-"))
+    }
+
+
+def _flex_cell(dtype: str, caps: DirectCaps) -> str:
+    """The ``*_FLEX_CELL_KEPT`` key of a layer cell."""
+    return (
+        f"{dtype}-f{caps.KH}x{caps.KW}-p{caps.PAD}x{caps.PAD_W}"
+        f"-s{caps.stride}-d{caps.dil_h}x{caps.dil_w}"
+    )
+
+
+def _flex_trimmed(variant: str, dtype: str, caps: Optional[DirectCaps]) -> bool:
+    """Whether the kept tables cover this flex cell (``caps`` None: every
+    cell): its knob sets are then the kept ones alone, and the generic flex
+    grid and the extra cells do not add to them."""
+    cell_kept = {
+        _FWD_FLEX_MFMA: FWD_FLEX_CELL_KEPT,
+        _DGRAD_FLEX_MFMA: DGRAD_FLEX_CELL_KEPT,
+    }.get(variant)
+    if cell_kept is None:
+        return False
+    return caps is None or _flex_cell(dtype, caps) in cell_kept
+
+
+def _flex_kept(
+    kept: Tuple[str, ...],
+    cell_kept: Dict[str, str],
+    dtype: str,
+    caps: Optional[DirectCaps],
+) -> Iterator[dict]:
+    """The flex knob sets ``kept`` offers this layer cell (every one for
+    ``caps`` None)."""
+    if caps is None:
+        ids = sorted(
+            {i for k, v in cell_kept.items() if k.startswith(dtype) for i in v.split()},
+            key=int,
+        )
+    else:
+        ids = cell_kept.get(_flex_cell(dtype, caps), "").split()
+    for i in ids:
+        yield _flex_knobs(kept[int(i)])
+
+
 # 1-D tap-reuse forward (direct_fwd_tap1d_mfma, gfx950): 1 x S filters, stride
 # 1, any width dilation and padding; (KW, pad_w, dil_w) rows.  The kernel bakes
 # filter width, padding, dilation, bk, nwv, seg, ck and the single-chunk flag;
@@ -2289,12 +2774,17 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         ),
     ),
     # LDS-DMA ping-pong dgrad on wave64 MFMA (gfx950): dense, stride 1, odd
-    # square filters with "same" padding; C and K runtime.
+    # square filters with "same" padding; C and K runtime. Grouped 3x3 cells
+    # bake the per-group channel counts (one group per block).
     _DGRAD_PP_MFMA: (
         "dgrad",
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=0, kpg=0)
             for k in DGRAD_PP_MFMA_FILTERS
+        )
+        + tuple(
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=c, kpg=c)
+            for c in DGRAD_PP_MFMA_GROUPED_CHANNELS
         ),
     ),
     # Stem dgrad on wave32 WMMA: patch embeddings (stride == filter, no
@@ -4488,9 +4978,505 @@ GFX950_EXTRA_CELLS = (
 )
 
 
+# The gfx950 grid of the windowed depthwise (dgrad, forward), the depthwise
+# wgrad (LDS and MFMA) and the spatial depthwise forward: the knob sets measured
+# to win a layer cell, not the whole knob product of _knob_grid_base. A cell
+# keeps the base rows _dw_trim_base lists (the cache-scope subset the wider
+# search started from) plus the per-cell winners below; cells the measured grid
+# does not cover (other arches, grouped dgrad cells of other group sizes) keep
+# _knob_grid_base. The winners are label knob strings (name=value-...), and
+# per layer cell "<dtype>-f<KH>x<KW>-p<PAD>x<PAD_W>-s<stride>-c<cpg>" the
+# indices of the ones it is offered: the Toeplitz MFMA forms (row tiles, wave
+# counts, folded images, dense weights by LDS-DMA, XCD tile order, swizzled
+# staging) and the wgrad lane / row-chunk tilings. Cells a family gained
+# (grouped and stride-2 dgrad, 4-channel groups, stride-2 and 5x5 / 7x7
+# depthwise wgrad) carry their winners only.
+_DW_TRIM_ARCH = "gfx950"
+# Base-row knobs of the trimmed cells where they differ from the full grid's.
+_DW_TRIM_SPATIAL_BLOCK_H = (64,)
+_DW_TRIM_WGRAD_DW_RPS = (16, 32, 64)
+_DW_TRIM_WGRAD_DW_BLOCKS = (1024, 2048)
+_DW_TRIM_WGRAD_DW_MFMA_RPC = (7, 14, 28)
+_DW_TRIM_WGRAD_DW_MFMA_BLOCKS = (1024, 2048)
+# The grouped windowed dgrad cells the measured grid covers.
+_DW_TRIM_DGRAD_GROUP_CH = (8, 16, 32, 64)
+DW_DGRAD_WIN_KEPT = (
+    "block_h=10-block_waves=16-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=12-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=12-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=12-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=12-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=14-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=12-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=16-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=2-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=16-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=25-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=25-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=32-block_waves=8-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=2-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=7-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=7-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=7-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=7-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=9-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+)
+DW_DGRAD_WIN_CELL_KEPT = {
+    "bf16-f3x3-p1x1-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 11 12 13 16 17 18 19 20 25 26 27 28 "
+        "29 30 31 33 35 36 37 38 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 21 22 28 29 30 31 "
+        "32 34 35 36 37 38 39 40 41 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c64": "3 4 8 9 10 18 19 20 31 37 38 45 46 47",
+    "bf16-f3x3-p1x1-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 23 24 25 26 27 28 "
+        "29 30 31 39 40 41 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c64": "3 4 8 9 10 18 19 20 31 45 46",
+    "bf16-f5x5-p2x2-s1x1-c1": "11 12 13 25 26 27 33",
+    "bf16-f5x5-p2x2-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "bf16-f7x7-p0x0-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 35 36 37 " "38 42 43 44 45 46"
+    ),
+    "bf16-f7x7-p3x3-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 11 12 13 16 17 18 19 20 25 26 27 28 "
+        "29 30 31 33 35 36 37 38 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c8": (
+        "0 1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c32": (
+        "1 2 3 4 5 6 7 8 9 10 14 15 16 17 18 19 20 21 22 28 29 30 "
+        "31 32 34 35 36 37 38 39 40 41 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c64": "3 4 8 9 10 18 19 20 31 37 38 45 46 47",
+    "fp16-f3x3-p1x1-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 23 24 25 26 27 28 "
+        "29 30 31 39 40 41 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c64": "3 4 8 9 10 18 19 20 31 45 46",
+    "fp16-f5x5-p2x2-s1x1-c1": "11 12 13 25 26 27 33",
+    "fp16-f5x5-p2x2-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f7x7-p0x0-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 35 36 37 " "38 42 43 44 45 46"
+    ),
+    "fp16-f7x7-p3x3-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+}
+DW_WIN_FWD_KEPT = (
+    "block_h=12-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=12-block_waves=8-prefetch_rows=2-w_fold=2",
+    "block_h=13-block_waves=3-prefetch_rows=2-w_fold=2",
+    "block_h=13-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=12-prefetch_rows=2-w_fold=4",
+    "block_h=14-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=14-block_waves=4-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=8-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=3-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=12-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=16-block_waves=4-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=16-block_waves=4-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=8-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=16-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=16-block_waves=8-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=24-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=24-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=25-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=25-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=28-block_waves=12-prefetch_rows=2-w_fold=1",
+    "block_h=28-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=28-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=28-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=28-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=30-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=30-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=2-prefetch_rows=2-w_fold=1",
+    "block_h=56-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=7-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=2-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-lds_swz=true-prefetch_rows=3-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-prefetch_rows=3-w_fold=1",
+    "block_h=9-block_waves=3-prefetch_rows=2-w_fold=4",
+)
+DW_WIN_FWD_CELL_KEPT = {
+    "bf16-f3x3-p1x1-s1x1-c1": "4 13 14 20 24 27 29 31 32 33 34 38 47",
+    "bf16-f3x3-p1x1-s1x1-c4": "1 3 12 18 26 38",
+    "bf16-f3x3-p1x1-s1x1-c8": "3 26",
+    "bf16-f3x3-p1x1-s1x1-c16": "3 26",
+    "bf16-f3x3-p1x1-s1x1-c24": "2 48",
+    "bf16-f3x3-p1x1-s1x1-c32": "3 7 8 16 19 25 26 35 36 37 40 41 42 43",
+    "bf16-f3x3-p1x1-s1x1-c64": "3",
+    "bf16-f3x3-p1x1-s2x2-c1": "4 5 13 14 24 27 28 31 32 33 34 38 47",
+    "bf16-f3x3-p1x1-s2x2-c32": "7 8 16 19 35 36 37 41 42 43",
+    "bf16-f5x5-p2x2-s1x1-c1": "4 13 14 24 27 28 30 31 32 33 34 38 47",
+    "bf16-f5x5-p2x2-s2x2-c1": "4 11 13 14 24 27 31 32 33 34 38 47",
+    "fp16-f3x3-p1x1-s1x1-c1": ("0 4 9 10 13 14 17 20 21 23 24 27 31 32 33 34 38 39 47"),
+    "fp16-f3x3-p1x1-s1x1-c4": "1 3 12 18 26 38",
+    "fp16-f3x3-p1x1-s1x1-c8": "3 26 46",
+    "fp16-f3x3-p1x1-s1x1-c16": "3 26",
+    "fp16-f3x3-p1x1-s1x1-c24": "2 48",
+    "fp16-f3x3-p1x1-s1x1-c32": "3 6 7 8 15 16 19 25 26 35 36 37 40 41 42 43",
+    "fp16-f3x3-p1x1-s1x1-c64": "3",
+    "fp16-f3x3-p1x1-s2x2-c1": "4 5 13 14 20 24 27 28 31 32 33 34 38 45 47",
+    "fp16-f3x3-p1x1-s2x2-c8": "44",
+    "fp16-f3x3-p1x1-s2x2-c16": "22",
+    "fp16-f3x3-p1x1-s2x2-c32": "7 8 16 19 35 36 37 41 42 43",
+    "fp16-f5x5-p2x2-s1x1-c1": "4 10 13 14 24 27 28 30 31 32 33 34 38 47",
+    "fp16-f5x5-p2x2-s2x2-c1": "4 13 14 24 27 31 32 33 34 38 47",
+}
+WGRAD_DW_MFMA_KEPT = (
+    "adir=true-prefetch=2-q_tiles=8-rows_per_chunk=32-swz=true-target_blocks=4096-unfold_n=1-xcd_pair=true",
+    "prefetch=1-q_tiles=4-rows_per_chunk=8-swz=true-target_blocks=1024-unfold_n=1",
+    "prefetch=1-q_tiles=8-rows_per_chunk=32-swz=true-target_blocks=2048-unfold_n=1-xcd_pair=true",
+    "prefetch=1-q_tiles=8-rows_per_chunk=32-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=16-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=28-swz=true-target_blocks=1024-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=28-swz=true-target_blocks=2048-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=32-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=4-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=4-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=56-target_blocks=4096-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=6-target_blocks=1024-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=6-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=1024-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=512-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=16-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=16-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=64-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=512-unfold_n=1",
+)
+WGRAD_DW_MFMA_CELL_KEPT = {
+    "bf16-f11x11-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f11x11-p5x5-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p1x1-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p1x1-s2x2-c1": "7 13 14 16 21 22",
+    "bf16-f5x5-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f5x5-p2x2-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f5x5-p2x2-s2x2-c1": "7 13 14 16 21 22",
+    "bf16-f7x7-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f7x7-p3x3-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f9x9-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f9x9-p4x4-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f11x11-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f11x11-p5x5-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f3x3-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f3x3-p1x1-s1x1-c1": "0 2 3 4 5 6 8 9 11 12 13 15 16 17 18 19 20 22",
+    "fp16-f3x3-p1x1-s2x2-c1": "7 13 14 16 21 22",
+    "fp16-f5x5-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f5x5-p2x2-s1x1-c1": "3 4 10 13 15 16 17 18 20 22",
+    "fp16-f5x5-p2x2-s2x2-c1": "1 7 13 14 16 21 22",
+    "fp16-f7x7-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f7x7-p3x3-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f9x9-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f9x9-p4x4-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+}
+WGRAD_DW_KEPT = (
+    "lane_ch=2-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=16-target_blocks=1024",
+    "lane_ch=2-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=32-target_blocks=1024",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=16-target_blocks=1024",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=16-target_blocks=2048",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=64-target_blocks=1024",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=1-rows_per_seg=64-target_blocks=512-xcd_pair=true",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=16-target_blocks=2048",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=8-target_blocks=2048",
+    "lane_ch=4-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=32-target_blocks=512-xcd_pair=true",
+    "lane_ch=4-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=64-target_blocks=1024",
+)
+WGRAD_DW_CELL_KEPT = {
+    "bf16-f3x3-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p1x1-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p1x1-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p2x2-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p2x2-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f7x7-p0x0-s1x1-c1": "0 1 2 3 4",
+    "bf16-f7x7-p0x0-s2x2-c1": "0 1 2 3 4",
+    "bf16-f7x7-p3x3-s1x1-c1": "0 1 2 3 4",
+    "bf16-f7x7-p3x3-s2x2-c1": "0 1 2 3 4",
+    "fp16-f3x3-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p1x1-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p1x1-s2x2-c1": "0 1 2 3 4 5 6 7 8 9",
+    "fp16-f5x5-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p2x2-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p2x2-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f7x7-p0x0-s1x1-c1": "0 1 2 3 4",
+    "fp16-f7x7-p0x0-s2x2-c1": "0 1 2 3 4",
+    "fp16-f7x7-p3x3-s1x1-c1": "0 1 2 3 4",
+    "fp16-f7x7-p3x3-s2x2-c1": "0 1 2 3 4",
+}
+_DW_KEPT = {
+    "direct_depthwise_dgrad_win": (DW_DGRAD_WIN_KEPT, DW_DGRAD_WIN_CELL_KEPT),
+    _DW_WIN_FWD: (DW_WIN_FWD_KEPT, DW_WIN_FWD_CELL_KEPT),
+    "direct_wgrad_dw_mfma": (WGRAD_DW_MFMA_KEPT, WGRAD_DW_MFMA_CELL_KEPT),
+    "direct_wgrad_dw": (WGRAD_DW_KEPT, WGRAD_DW_CELL_KEPT),
+}
+
+
+_DW_TRIMMED = (*_DW_KEPT, "direct_depthwise_spatial")
+
+
+def _dw_trimmed(variant: str, arch: str, caps: Optional[DirectCaps]) -> bool:
+    """Whether the (variant, capability) cell takes the measured gfx950 grid."""
+    if arch != _DW_TRIM_ARCH or variant not in _DW_TRIMMED or caps is None:
+        return False
+    if variant == "direct_depthwise_dgrad_win" and caps.cpg > 1:
+        return caps.cpg in _DW_TRIM_DGRAD_GROUP_CH
+    return True
+
+
+def _dw_cell_added(variant: str, caps: DirectCaps) -> bool:
+    """Whether ``caps`` is a cell the measured grid holds winners only for."""
+    if variant == "direct_depthwise_dgrad_win":
+        return caps.cpg > 1 or caps.stride == 2
+    if variant == _DW_WIN_FWD:
+        return caps.cpg == DW_WIN_FWD_SUB_GROUP_CH[0]
+    if variant == "direct_wgrad_dw_mfma":
+        return caps.stride == 2
+    return variant == "direct_wgrad_dw" and caps.KH != 3
+
+
+def _dw_kept_knobs(
+    variant: str, dtype: str, caps: Optional[DirectCaps]
+) -> Iterator[dict]:
+    """The winners ``_DW_KEPT`` offers this layer cell (every cell: ``None``)."""
+    knob_strs, cells = _DW_KEPT[variant]
+    if caps is None:
+        ids = " ".join(v for k, v in cells.items() if k.startswith(dtype))
+        ids = sorted(set(ids.split()), key=int)
+    else:
+        key = f"{dtype}-f{caps.KH}x{caps.KW}-p{caps.PAD}x{caps.PAD_W}"
+        ids = cells.get(f"{key}-s{caps.stride}x{caps.stride}-c{caps.cpg}", "").split()
+    for i in ids:
+        yield {
+            k: {"true": True, "false": False}.get(v, v) if not v.isdigit() else int(v)
+            for k, v in (part.split("=") for part in knob_strs[int(i)].split("-"))
+        }
+
+
+def _dw_trim_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[str]:
+    """_dw_win_policy_reason of a trimmed windowed dgrad cell's base rows: the
+    MFMA base rows stay on the 'same'-padded 5x5..9x9 cells (the 3x3 ones
+    are winners)."""
+    if knobs.get("mfma"):
+        if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
+            return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
+        return None
+    return _dw_win_policy_reason(caps, knobs, arch)
+
+
+def _dw_trim_base(variant: str, arch: str, caps: DirectCaps) -> Iterator[dict]:
+    """The base rows of a trimmed cell (see :data:`_DW_TRIM_ARCH`)."""
+    if variant == "direct_depthwise_spatial":
+        for waves in DW_BLOCK_WAVES:
+            yield dict(block_waves=waves)
+        for bh in _DW_TRIM_SPATIAL_BLOCK_H:
+            yield dict(block_waves=1, block_h=bh)
+    elif variant == "direct_depthwise_dgrad_win":
+        rows = itertools.chain(
+            (
+                dict(block_w=bw, block_h=bh, block_waves=w, ch_per_lane=1, dot2=d2)
+                for (bw, bh), d2, w in itertools.product(
+                    DW_WIN_TILES, (False, True), DW_WIN_WAVES
+                )
+            ),
+            (
+                dict(block_w=bw, block_h=bh, block_waves=w, ch_per_lane=2, dot2=False)
+                for (bw, bh), w in itertools.product(DW_WIN_TILES, DW_WIN_PAIR_WAVES)
+            ),
+            (
+                dict(
+                    mfma=True,
+                    w_fold=fold,
+                    block_waves=w,
+                    block_h=bh,
+                    prefetch_rows=DW_WIN_MFMA_PREFETCH,
+                )
+                for fold, w, bh in itertools.product(
+                    DW_WIN_MFMA_FOLDS, DW_WIN_MFMA_WAVES, DW_WIN_MFMA_BLOCK_H
+                )
+            ),
+        )
+        for knobs in rows:
+            if _dw_trim_policy_reason(caps, knobs, arch) is None:
+                yield knobs
+    elif variant == _DW_WIN_FWD:
+        waves_grid = DW_WIN_MFMA_WAVES
+        if caps.cpg > 1:
+            per_group = max(1, caps.cpg // 8)
+            waves_grid = tuple(
+                w
+                for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
+                if w <= 8 and w % per_group == 0
+            )
+        for fold, waves, bh in itertools.product(
+            DW_WIN_MFMA_FOLDS, waves_grid, DW_WIN_MFMA_BLOCK_H
+        ):
+            yield dict(
+                w_fold=fold,
+                block_waves=waves,
+                block_h=bh,
+                prefetch_rows=DW_WIN_MFMA_PREFETCH,
+            )
+    elif variant == "direct_wgrad_dw":
+        for lw, pf, rps, tb in itertools.product(
+            WGRAD_DW_LANES_W,
+            WGRAD_DW_PREFETCH,
+            _DW_TRIM_WGRAD_DW_RPS,
+            _DW_TRIM_WGRAD_DW_BLOCKS,
+        ):
+            yield dict(
+                lanes_c=8, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb
+            )
+    elif variant == "direct_wgrad_dw_mfma":
+        for (qt, un), rpc, pf, tb in itertools.product(
+            WGRAD_DW_MFMA_TILES,
+            _DW_TRIM_WGRAD_DW_MFMA_RPC,
+            WGRAD_DW_MFMA_PREFETCH,
+            _DW_TRIM_WGRAD_DW_MFMA_BLOCKS,
+        ):
+            yield dict(
+                q_tiles=qt,
+                rows_per_chunk=rpc,
+                prefetch=pf,
+                target_blocks=tb,
+                unfold_n=un,
+            )
+
+
+def _dw_trim_grid(
+    variant: str, arch: str, dtype: str, caps: DirectCaps
+) -> Iterator[dict]:
+    """The measured grid of a trimmed cell: its base rows (none on a cell the
+    family gained) and its winners, each once."""
+    seen = set()
+    base = (
+        ()
+        if variant in _DW_KEPT and _dw_cell_added(variant, caps)
+        else _dw_trim_base(variant, arch, caps)
+    )
+    kept = _dw_kept_knobs(variant, dtype, caps) if variant in _DW_KEPT else ()
+    for knobs in itertools.chain(base, kept):
+        key = frozenset(knobs.items())
+        if key not in seen:
+            seen.add(key)
+            yield knobs
+
+
 def _knob_grid(
     variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
 ) -> Iterator[dict]:
+    if _dw_trimmed(variant, arch, caps):
+        yield from _dw_trim_grid(variant, arch, dtype, caps)
+        return
+    if caps is None and arch == _DW_TRIM_ARCH and variant in _DW_TRIMMED:
+        # Every cell: the full grid, then the winners it lacks.
+        seen = set()
+        for knobs in _knob_grid_base(variant, arch, dtype, caps):
+            seen.add(frozenset(knobs.items()))
+            yield knobs
+        for knobs in (
+            _dw_kept_knobs(variant, dtype, None) if variant in _DW_KEPT else ()
+        ):
+            if frozenset(knobs.items()) not in seen:
+                seen.add(frozenset(knobs.items()))
+                yield knobs
+        return
     for knobs in _knob_grid_base(variant, arch, dtype, caps):
         yield knobs
         if (
@@ -4561,6 +5547,7 @@ def _knob_grid(
             arch == "gfx950"
             and (dil is None or caps is None or (caps.dil_h, caps.dil_w) == dil)
             and v == variant
+            and not _flex_trimmed(variant, dtype, caps)
             and dt == dtype
             and (
                 caps is None
@@ -4865,9 +5852,12 @@ def _knob_grid_base(
     elif variant == _DGRAD_PP_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and transposing LDS reads: gfx950 only
-        from kernels.common.conv_direct_dgrad_pp_mfma import BLOCK_K
+        from kernels.common.conv_direct_dgrad_pp_mfma import (
+            BLOCK_K,
+            GROUPED_BLOCK_K,
+        )
 
-        for bk in BLOCK_K:
+        for bk in GROUPED_BLOCK_K if caps is not None and caps.cpg > 0 else BLOCK_K:
             yield dict(block_k=bk)
     elif variant == _DGRAD_WMMA:
         from rocke.core.arch import ArchTarget
@@ -5316,6 +6306,10 @@ def _knob_grid_base(
     elif variant == _FWD_FLEX_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        if _flex_trimmed(variant, dtype, caps):
+            # WIP: a cell of the trimmed grid: its kept knob sets only
+            yield from _flex_kept(FWD_FLEX_KEPT, FWD_FLEX_CELL_KEPT, dtype, caps)
+            return
         if caps is not None and caps.KH == 1 and caps.stride == 8:
             yield from (dict(k) for k in FWD_FLEX_1D_S8_KNOBS)
             return
@@ -5409,6 +6403,10 @@ def _knob_grid_base(
                     yield dict(kn, sw=True)  # WIP: positions-inner sweep
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
+            return
+        if _flex_trimmed(variant, dtype, caps):
+            # WIP: a cell of the trimmed grid: its kept knob sets only
+            yield from _flex_kept(DGRAD_FLEX_KEPT, DGRAD_FLEX_CELL_KEPT, dtype, caps)
             return
         if caps is not None and caps.KH == caps.KW == 1:
             for bk, bx, ct in DGRAD_FLEX_ZF_KNOBS:
@@ -6557,9 +7555,12 @@ def _caps_jobs(
             continue
         if variant in _MFMA_DGRAD and _mfma_knobs_reason(probe, knobs, arch):
             continue
-        if variant == "direct_depthwise_dgrad_win" and _dw_win_policy_reason(
-            caps, knobs, arch, wave_size
+        if (
+            variant == "direct_depthwise_dgrad_win"
+            and not _dw_trimmed(variant, arch, caps)
+            and _dw_win_policy_reason(caps, knobs, arch, wave_size)
         ):
+            # (a trimmed cell's rows passed _dw_trim_policy_reason already)
             continue
         if variant == "direct_grouped_dgrad_fused" and _dgrad_fused_policy_reason(
             caps, knobs, arch, dtype

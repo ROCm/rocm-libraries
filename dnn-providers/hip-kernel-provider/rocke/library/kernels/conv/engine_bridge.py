@@ -118,6 +118,10 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         # The register-prefetch K loop; dropped, the engine would build the
         # plain loop under the spec's name.
         prefetch_global_regs=spec.prefetch_global_regs,
+        # The width-folded patch GEMM's addressing and its DMA-staged K loop;
+        # dropped, the engine would build the generic kernel under their name.
+        patch=spec.patch,
+        dtl=spec.dtl,
         chiplet_swizzle=spec.chiplet_swizzle,
         chiplet_wgm=spec.chiplet_wgm,
         chiplet_num_xcds=spec.chiplet_num_xcds,
@@ -332,13 +336,21 @@ def conv_direct_fwd_pp_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     )
 
 
+def _xcd_int(xcd: Any) -> int:
+    """``xcd`` as the int the C struct holds: bool (True is 1) or int only, so a
+    value such as 1.5 is refused instead of truncated into a valid knob."""
+    if isinstance(xcd, (bool, int)):
+        return int(xcd)
+    raise ValueError(f"fwd_flex_mfma xcd must be a bool or an int, got {xcd!r}")
+
+
 def conv_direct_fwd_flex_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """:class:`FwdFlexMfmaSpec` -> flat dict (problem nested, dtype included)."""
     return dict(
         problem=_fwd_small_problem_dict(spec.problem),
         bk=spec.bk,
         split_c=spec.split_c,
-        xcd=spec.xcd,
+        xcd=_xcd_int(spec.xcd),
         kmaj=spec.kmaj,
         c_tail=spec.c_tail,
         bx=spec.bx,
@@ -347,6 +359,7 @@ def conv_direct_fwd_flex_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         ds=spec.ds,
         h1=spec.h1,
         zf=spec.zf,
+        zl=spec.zl,
         k_tail=spec.k_tail,
         flat=spec.flat,
         xt8=spec.xt8,

@@ -32,7 +32,9 @@
 # DwWgradLdsSpec lane_ch / xcd_pair, the 16-bit DwWgradFoldSpec, DwWgradMfmaSpec
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
-# DirectTransposeWeightsDgradSpec), builds the kernel via the matching
+# DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
+# knobs, indices 427..460 are reserved for sibling changes, and from index 461
+# the DwWgradMfmaSpec adir form), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2708,8 +2710,336 @@ def _wgrad_wip_spec(idx: int):
     return (sel[0], sel[1], "gfx950")
 
 
+# ---------------------------------------------------------------------------
+# Register-reduction knobs on DirectDepthwiseSpatialSpec (dot2) and
+# DirectDepthwiseDgradStreamSpec (prune_zero_slots, waves_per_eu),
+# indices 410..426.
+# ---------------------------------------------------------------------------
+_REG_KNOB_CFG_BASE = 410
+
+
+def _reg_knob_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_REG_KNOB_CFG_BASE + idx``, or None."""
+    sp = DirectDepthwiseSpatialSpec
+    ds = DirectDepthwiseDgradStreamSpec
+    table = {
+        # 0: spatial dot2 odd KW=11 bf16 (gfx950)
+        0: (
+            "spatial",
+            sp(
+                problem=_dwp(
+                    3, H=16, W=16, KH=11, KW=11, PAD=5, stride=1, dtype="bf16"
+                ),
+                block_waves=1,
+                dot2=True,
+            ),
+            "gfx950",
+        ),
+        # 1: spatial dot2 KW=5 fp16 block_waves=2 (gfx950)
+        1: (
+            "spatial",
+            sp(
+                problem=_dwp(8, H=12, W=12, KH=5, KW=5, PAD=2, stride=1, dtype="fp16"),
+                block_waves=2,
+                dot2=True,
+            ),
+            "gfx950",
+        ),
+        # 2: spatial dot2 1x1 tail-only bf16 (gfx950)
+        2: (
+            "spatial",
+            sp(
+                problem=_dwp(4, H=10, W=10, KH=1, KW=1, PAD=0, stride=1, dtype="bf16"),
+                block_waves=1,
+                dot2=True,
+            ),
+            "gfx950",
+        ),
+        # 3: spatial dot2 stride=2 bf16 (gfx950)
+        3: (
+            "spatial",
+            sp(
+                problem=_dwp(3, H=14, W=14, KH=3, KW=3, PAD=1, stride=2, dtype="bf16"),
+                block_waves=1,
+                dot2=True,
+            ),
+            "gfx950",
+        ),
+        # 4: must reject: spatial dot2 on gfx942
+        4: (
+            "spatial",
+            sp(
+                problem=_dwp(3, H=12, W=12, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"),
+                block_waves=1,
+                dot2=True,
+            ),
+            "gfx942",
+        ),
+        # 5: must reject: spatial dot2 on fp32
+        5: (
+            "spatial",
+            sp(
+                problem=_dwp(3, H=12, W=12, KH=3, KW=3, PAD=1, stride=1, dtype="fp32"),
+                block_waves=1,
+                dot2=True,
+            ),
+            "gfx950",
+        ),
+        # 6: dgrad stream prune_zero_slots + waves_per_eu=3, stride=2 5x5 bf16
+        6: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    192, H=16, W=16, KH=5, KW=5, PAD=2, stride=2, dtype="bf16"
+                ),
+                block_w=16,
+                block_waves=1,
+                prune_zero_slots=True,
+                waves_per_eu=3,
+            ),
+            "gfx950",
+        ),
+        # 7: dgrad stream prune_zero_slots only, stride=1 3x3 fp16
+        7: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="fp16"),
+                block_w=8,
+                block_waves=1,
+                prune_zero_slots=True,
+            ),
+            "gfx950",
+        ),
+        # 8: dgrad stream prune_zero_slots with 0 carried slots (KH=1, PAD=0)
+        8: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=12, W=12, KH=1, KW=1, PAD=0, stride=1, dtype="bf16"),
+                block_w=8,
+                block_waves=1,
+                prune_zero_slots=True,
+            ),
+            "gfx950",
+        ),
+        # 9: dgrad stream cpl=2 + waves_per_eu=4
+        9: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    128, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"
+                ),
+                block_w=8,
+                block_waves=1,
+                cpl=2,
+                waves_per_eu=4,
+            ),
+            "gfx950",
+        ),
+        # 10: must reject: prune_zero_slots with cpl=2
+        10: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    128, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"
+                ),
+                block_w=8,
+                block_waves=1,
+                cpl=2,
+                prune_zero_slots=True,
+            ),
+            "gfx950",
+        ),
+        # 11: must reject: waves_per_eu=0
+        11: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"),
+                block_w=8,
+                block_waves=1,
+                waves_per_eu=0,
+            ),
+            "gfx950",
+        ),
+        # 12: dgrad stream prune_zero_slots + waves_per_eu=3 on gfx942
+        12: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    192, H=16, W=16, KH=5, KW=5, PAD=2, stride=2, dtype="bf16"
+                ),
+                block_w=16,
+                block_waves=1,
+                prune_zero_slots=True,
+                waves_per_eu=3,
+            ),
+            "gfx942",
+        ),
+        # 13: dgrad stream prune_zero_slots + waves_per_eu=3 on gfx1250 wave32
+        13: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=2, dtype="bf16"),
+                block_w=8,
+                block_waves=1,
+                wave_size=32,
+                prune_zero_slots=True,
+                waves_per_eu=3,
+            ),
+            "gfx1250",
+        ),
+        # 14: dgrad stream prune_zero_slots on fp32 (gfx950)
+        14: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="fp32"),
+                block_w=8,
+                block_waves=1,
+                prune_zero_slots=True,
+            ),
+            "gfx950",
+        ),
+        # 15: dgrad stream cpl=2 + waves_per_eu=3 (stride=2 5x5 bf16, gfx950)
+        15: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    192, H=16, W=16, KH=5, KW=5, PAD=2, stride=2, dtype="bf16"
+                ),
+                block_w=8,
+                block_waves=1,
+                cpl=2,
+                waves_per_eu=3,
+            ),
+            "gfx950",
+        ),
+        # 16: must reject: waves_per_eu=9 (> 8)
+        16: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"),
+                block_w=8,
+                block_waves=1,
+                waves_per_eu=9,
+            ),
+            "gfx950",
+        ),
+    }
+    return table.get(idx)
+
+
+# ---------------------------------------------------------------------------
+# Indices 427..460 and 464..526 belong to sibling changes to this emitter. Until
+# both engines refuse them (with a refusal, not the "unknown config" that ends
+# the family), so the configs past them stay reachable.
+# ---------------------------------------------------------------------------
+_RESERVED_CFG_BASE = 427
+#: First index past the DwWgradMfmaSpec adir block (461..463).
+_RESERVED_END_CFG_BASE = 464
+
+
+# ---------------------------------------------------------------------------
+# DwWgradMfmaSpec adir (direct A-window reads, per-unit DMA lane bases),
+# indices 461..463: with swz and xcd_pair, at stride 2 (7x7, the four
+# phases), and with two packed images (a 5x5 valid filter on a narrow image).
+# ---------------------------------------------------------------------------
+_DW_ADIR_CFG_BASE = 461
+
+
+def _dw_adir_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_DW_ADIR_CFG_BASE + idx``, or None."""
+    dm = DwWgradMfmaSpec
+    table = {
+        0: dm(
+            problem=_dwp(96),
+            rows_per_chunk=32,
+            target_blocks=4096,
+            adir=True,
+            swz=True,
+            xcd_pair=True,
+        ),
+        1: dm(
+            problem=_dwp(64, KH=7, KW=7, PAD=3, stride=2, H=28, W=28),
+            q_tiles=4,
+            adir=True,
+        ),
+        2: dm(
+            problem=_dwp(64, KH=5, KW=5, PAD=0, H=10, W=6),
+            q_tiles=5,
+            unfold_n=2,
+            adir=True,
+        ),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("dw_wgrad_mfma", sel, "gfx950")
+
+
+# ---------------------------------------------------------------------------
+# The helpers of the gfx950 flex kernels (conv_direct_fwd_flex_mfma), indices
+# 527..534: the tiled runtime-channel weight transpose of the dgrad flex tiles
+# (fp16 3x3 with partial k / c tiles, bf16 2x2 over two groups), the split-C
+# folds of the flex split degrees 3, 6, 12 and 16, and two tiled transposes
+# both engines must reject (cpg not a multiple of 8, compile-time channels).
+# ---------------------------------------------------------------------------
+_FLEX_HELPER_CFG_BASE = 527
+
+
+def _flex_helper_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_FLEX_HELPER_CFG_BASE + idx``, or None."""
+    tp = DirectTransposeWeightsDgradSpec
+    table = {
+        0: (
+            "transpose",
+            tp(problem=_gp(1, 72, 136), runtime_channels=True, tiled=True),
+        ),
+        1: (
+            "transpose",
+            tp(
+                problem=_gp(2, 64, 40, KH=2, PAD=0, dtype="bf16"),
+                runtime_channels=True,
+                tiled=True,
+            ),
+        ),
+        2: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=3)),
+        3: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=6)),
+        4: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=12)),
+        5: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=16)),
+        # Must reject: cpg 12 (16-byte granules would cross a row).
+        6: (
+            "transpose",
+            tp(problem=_gp(1, 12, 64), runtime_channels=True, tiled=True),
+        ),
+        # Must reject: tiled needs runtime channels.
+        7: ("transpose", tp(problem=_gp(1, 64, 64), tiled=True)),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return (*sel, "gfx950")
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _FLEX_HELPER_CFG_BASE:
+        sel = _flex_helper_spec(idx - _FLEX_HELPER_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _RESERVED_END_CFG_BASE:
+        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _DW_ADIR_CFG_BASE:
+        sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _RESERVED_CFG_BASE:
+        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _REG_KNOB_CFG_BASE:
+        sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_WIP_CFG_BASE:
         sel = _wgrad_wip_spec(idx - _WGRAD_WIP_CFG_BASE)
         if sel is not None:

@@ -151,6 +151,7 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.prefetch_global_regs
         = dict_spec_flag(d, "ImplicitGemmConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
     s.patch = dict_spec_flag(d, "ImplicitGemmConvSpec", "patch", s.patch);
+    s.dtl = dict_spec_flag(d, "ImplicitGemmConvSpec", "dtl", s.dtl);
     if(d.contains("lds_k_pad") && !d["lds_k_pad"].is_none())
     {
         s.has_lds_k_pad = true;
@@ -868,7 +869,7 @@ rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::str
     direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdFlexMfmaSpec");
     s.bk = dict_int(d, "bk", s.bk);
     s.split_c = dict_int(d, "split_c", s.split_c);
-    s.xcd = dict_bool(d, "xcd", s.xcd);
+    s.xcd = dict_int(d, "xcd", s.xcd);
     s.kmaj = dict_bool(d, "kmaj", s.kmaj);
     s.c_tail = dict_bool(d, "c_tail", s.c_tail);
     s.bx = dict_int(d, "bx", s.bx);
@@ -877,6 +878,7 @@ rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::str
     s.ds = dict_bool(d, "ds", s.ds);
     s.h1 = dict_bool(d, "h1", s.h1);
     s.zf = dict_bool(d, "zf", s.zf);
+    s.zl = dict_int(d, "zl", s.zl);
     s.k_tail = dict_bool(d, "k_tail", s.k_tail);
     s.flat = dict_bool(d, "flat", s.flat);
     s.xt8 = dict_bool(d, "xt8", s.xt8);

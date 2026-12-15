@@ -62,7 +62,8 @@ typedef struct rocke_fwd_flex_mfma_spec
     rocke_direct_conv_problem_t problem;
     int bk; /* default 256 */
     int split_c; /* default 1 */
-    bool xcd; /* WIP: XCD-major block renumbering */
+    int xcd; /* WIP: XCD-major block renumbering (0 off, 1 on, 2 contiguous
+              * XCD runs, 3 no per-round rotation) */
     bool kmaj; /* WIP: K-major tile order (needs xcd) */
     bool c_tail; /* WIP: C % 64 != 0 (C % 8 == 0) */
     int bx; /* default 256; 128 for small outputs */
@@ -71,6 +72,7 @@ typedef struct rocke_fwd_flex_mfma_spec
     bool ds; /* WIP: a strided dgrad in one launch (needs wt) */
     bool h1; /* WIP: ds on a one-row dX */
     bool zf; /* WIP: ds storing the tapless phases' zeros */
+    int zl; /* WIP: zf with light zero units (0: off) */
     bool k_tail; /* WIP: K % 8 != 0 (16-bit masked stores) */
     bool flat; /* WIP: flattened (tap, channel) reduction */
     bool xt8; /* WIP: a wave owns 128 pixels x bk / 4 channels */

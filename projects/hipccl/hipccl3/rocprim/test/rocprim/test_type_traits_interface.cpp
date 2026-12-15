@@ -251,3 +251,38 @@ TEST(TraitsInterface, AllTypes)
     ROCPRIM_STATIC_ASSERT_FALSE(input_traits.is_floating_point());
     ROCPRIM_STATIC_ASSERT_FALSE(input_traits.is_integral());
 }
+
+template<class T>
+constexpr bool value_aliases_match()
+{
+    return rocprim::is_floating_point_v<T> == rocprim::is_floating_point<T>::value
+           && rocprim::is_integral_v<T> == rocprim::is_integral<T>::value
+           && rocprim::is_arithmetic_v<T> == rocprim::is_arithmetic<T>::value
+           && rocprim::is_fundamental_v<T> == rocprim::is_fundamental<T>::value
+           && rocprim::is_unsigned_v<T> == rocprim::is_unsigned<T>::value
+           && rocprim::is_signed_v<T> == rocprim::is_signed<T>::value
+           && rocprim::is_scalar_v<T> == rocprim::is_scalar<T>::value
+           && rocprim::is_compound_v<T> == rocprim::is_compound<T>::value;
+}
+
+TEST(TraitsInterface, ValueAliases)
+{
+    struct TestT
+    {};
+    // int, unsigned int and float separate the four numeric traits; int* (scalar and
+    // compound), void (fundamental only) and TestT (compound only) separate arithmetic,
+    // fundamental, scalar and compound.
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<int>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<unsigned int>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<float>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<int*>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<void>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<TestT>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<rocprim::half>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<rocprim::int128_t>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<rocprim::uint128_t>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<type_traits_test::custom_int_type>());
+    ROCPRIM_STATIC_ASSERT_TRUE(value_aliases_match<type_traits_test::custom_float_type>());
+    ROCPRIM_STATIC_ASSERT_TRUE(rocprim::is_signed_v<int>);
+    ROCPRIM_STATIC_ASSERT_FALSE(rocprim::is_signed_v<unsigned int>);
+}

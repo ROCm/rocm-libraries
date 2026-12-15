@@ -164,10 +164,33 @@ extern "C" {
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
  *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
- * 22: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs in its old
+ * 22: rocke_gfx950_attention_dense_spec_t gained scalar_dma_offset and
+ *     scalar_mask_key at its end, which changes its size;
+ *     rocke_unified_attention_reduce_tiled_spec_t gained use_scalar_reduce in
+ *     its old tail padding: size unchanged, but an old caller leaves that byte
+ *     unset.
+ * 23: rocke_unified_attention_problem_t (renamed from rocke_unified_attn_problem_t)
+ *     gained use_additive_bias, fp8_fnuz, target_ctas, causal_top_left,
+ *     right_bound and emit_lse, which changes its size and field offsets;
+ *     rocke_attention_tiled_2d_spec_t gained the kq_lds_pad, mask phase split,
+ *     causal mask phase split, mask-band and use_additive_bias fields at its
+ *     end, and the gfx942 / gfx950 rocke_unified_attention_3d_tiled_spec_t
+ *     gained kv_layout, the mask-band fields and use_additive_bias, which
+ *     changes their sizes; kv_layout selects the strided K/V layout, so
+ *     rocke_build_unified_attention_3d_tiled_strided_gfx942 and
+ *     rocke_build_unified_attention_3d_tiled_strided_gfx950 are gone;
+ *     rocke_gfx942_attention_tiled_2d_supports_args_t
+ *     gained use_d256_fast; the unified-attention selectors take an explicit
+ *     arch argument, and rocke_unified_attn_set_resolved_arch is gone;
+ *     rocke_gfx950_attention_dense_spec_t gained use_additive_bias and
+ *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
+ *     follow the shape kernargs), which changes their sizes, and
+ *     rocke_attention_dense_check_kv_segments takes the additive bias.
+ * 24: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs in its old
  *     tail padding: size unchanged, but an old caller leaves that byte unset.
- * 23: rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
- *     padding (size unchanged). The direct wgrad specs gained their WIP knobs
+ *     rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
+ *     padding, then lds_frag_window and stage_ab_sequential at its end, which
+ *     changes its size. The direct wgrad specs gained their WIP knobs
  *     at their end: rocke_dw_wgrad_fold_spec_t out, rocke_dw_wgrad_lds_spec_t
  *     lane_ch and xcd_pair, rocke_dw_wgrad_mfma_spec_t xcd_pair and swz,
  *     rocke_direct_wgrad_tiled_spec_t pp_tight through l64,
@@ -175,11 +198,24 @@ extern "C" {
  *     rocke_direct_transpose_weights_dgrad_spec_t tiled, and
  *     rocke_direct_depthwise_dgrad_win_spec_t dense, lds_swz and xcd_tiles,
  *     which changes their size or fills their old tail padding. An old caller
- *     leaves the new fields unset.
- * 24: rocke_layernorm2d_spec_t gained wave_size and dynamic at its end (after
- *     save_mean_invstd, before name), which changes its size and the offset
- *     of name. */
-#define ROCKE_ABI_VERSION 24
+ *     leaves the new fields unset. rocke_layernorm2d_spec_t gained wave_size
+ *     and dynamic at its end (after save_mean_invstd, before name), which
+ *     changes its size and the offset of name.
+ *     rocke_direct_depthwise_spatial_spec_t gained dot2 and
+ *     rocke_direct_depthwise_dgrad_stream_spec_t gained prune_zero_slots,
+ *     has_waves_per_eu and waves_per_eu at their ends, which changes their
+ *     sizes.
+ * 25: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained dtl
+ *     at their end: the offsets of the earlier fields are unchanged, but an
+ *     old caller leaves the new one unset.
+ * 26: rocke_direct_depthwise_dgrad_win_spec_t gained dma and wdma, and
+ *     rocke_dw_wgrad_mfma_spec_t gained adir, at their ends (after xcd_tiles
+ *     and swz), which changes their size or fills their old tail padding; an
+ *     old caller leaves the new fields unset.
+ * 27: rocke_fwd_flex_mfma_spec_t holds xcd as an int (0 off, 1 on, 2 or 3; it
+ *     was a bool) and gained zl (int) after zf, which changes its size and the
+ *     offsets of every later field. */
+#define ROCKE_ABI_VERSION 27
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

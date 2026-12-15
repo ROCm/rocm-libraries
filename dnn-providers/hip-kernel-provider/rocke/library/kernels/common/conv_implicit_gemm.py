@@ -106,6 +106,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _build_wavelet_loaders,
     compute_wavelet_epi_barriers,
     PGR_MAX_STAGED_CHUNKS,
+    dtl_arch_reason,
     emit_param_block,
     emit_direct_epilogue_wmma,
     emit_prefetch_global_regs_kloop,
@@ -201,6 +202,35 @@ def _fwd_patch_conflict(spec: "ImplicitGemmConvSpec") -> str:
             "X == 1, no padding or dilation, sH >= Y)"
         )
     return ""
+
+
+def _fwd_dtl_conflict(spec: "ImplicitGemmConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.dtl`` cannot be honoured (on ``arch``, if given), or ``""``."""
+    if not spec.dtl:
+        return ""
+    if not spec.patch:
+        return "dtl is built on the patch GEMM only"
+    if spec.async_dma or spec.unroll_k or spec.prefetch_global_regs:
+        return "dtl has its own K loop (no async_dma / unroll_k / pgr)"
+    if spec.split_k > 1 or spec.pipeline == "wavelet" or spec.wave_size != 64:
+        return "dtl: no split-K, no wavelet, wave64 only"
+    if spec.data.dtype_a not in ("fp16", "bf16") or spec.lds_k_pad not in (None, 0):
+        return "dtl: 16-bit operands, packed LDS tiles"
+    if spec.lds_layout is not None:
+        return "dtl: the DMA writes packed rows, so an explicit lds_layout is refused"
+    if spec.problem.C % 8:
+        return (
+            "dtl: C must be divisible by 8 (a 16-byte chunk may not cross a filter row)"
+        )
+    # Any power-of-two chunks per row works: the swizzle XORs the chunk with
+    # r & (min(cpr, 8) - 1), so with cpr < 8 a slot still stays in its row.
+    cpr = spec.tile_k // 8
+    if spec.tile_k % 8 or cpr & (cpr - 1):
+        return "dtl: tile_k / 8 must be a power of two"
+    for rows in (spec.tile_m, spec.tile_n):
+        if (rows * cpr) % spec.block_size:
+            return "dtl: a tile must be whole passes of 16-byte chunks"
+    return dtl_arch_reason(arch)
 
 
 def _fwd_prefetch_global_regs_conflict(spec: "ImplicitGemmConvSpec") -> str:
@@ -469,12 +499,20 @@ class ImplicitGemmConvSpec:
     # plain kernel; tagged ``patch``. Default False: every existing config
     # keeps its IR and name.
     patch: bool = False
+    # gfx950, patch only: the patch GEMM's K loop as two LDS stages filled
+    # by 16-byte DRAM->LDS DMAs (inline asm, so the explicit waits are the only
+    # ones), one barrier per K tile (wait for the tile, barrier, refill the
+    # other stage, MFMAs) and an XOR-swizzled packed tile (16-byte chunk c of
+    # row r at slot c ^ (r & (min(cpr, 8) - 1)), cpr = tile_k / 8 chunks per
+    # row, so a slot never leaves its row): the swizzle moves to the global
+    # address on the load side, the fragment reads apply it. Tagged ``dtl``.
+    dtl: bool = False
 
     def __post_init__(self) -> None:
-        # Both flags change the emitted kernel, so a non-bool ("false", 1,
+        # These flags change the emitted kernel, so a non-bool ("false", 1,
         # numpy.bool_) is refused rather than read by truthiness. The C++
         # binding refuses the same values with the same text (dict_spec_flag).
-        require_bool_fields(self, "prefetch_global_regs", "patch")
+        require_bool_fields(self, "prefetch_global_regs", "patch", "dtl")
 
     @property
     def block_size(self) -> int:
@@ -573,6 +611,7 @@ class ImplicitGemmConvSpec:
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
                 "patch": self.patch,
+                "dtl": self.dtl,
                 # Gm changes the emitted body, so it must reach the symbol:
                 # without it two degrees collide on one name and the compile
                 # cache hands the second the first's binary.
@@ -624,6 +663,9 @@ class ImplicitGemmConvSpec:
         _patch_why = _fwd_patch_conflict(self)
         if _patch_why:
             raise ValueError(_patch_why)
+        _dtl_why = _fwd_dtl_conflict(self)
+        if _dtl_why:
+            raise ValueError(_dtl_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -650,7 +692,7 @@ class ImplicitGemmConvSpec:
             layout = self.lds_layout
         elif self.lds_k_pad is not None:
             layout = LdsLayout.padded_k(self.tile_k, self.lds_k_pad)
-        elif self.async_dma:
+        elif self.async_dma or self.dtl:
             layout = LdsLayout.packed_async(self.tile_k)
         else:
             layout = LdsLayout.padded_k(self.tile_k, 8 if self.tile_k >= 16 else 0)
@@ -991,7 +1033,7 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
     # single-buffer scf.for_iter body with "mem"/"compv3" -- it differs only in
     # scheduling hints -- so charging it for a second A/B tile rejected specs for
     # LDS the kernel never allocates.
-    _double = spec.async_dma or spec.unroll_k
+    _double = spec.async_dma or spec.unroll_k or spec.dtl
     _ab_lds = _ab_bytes * (2 if _double else 1)
     # cshuffle stages tile_m×tile_n elements at dtype_d (fp16/bf16 = 2B, fp32 = 4B).
     # The split-K binary stages its fp32 partial tile, whatever dtype_d is.
@@ -1173,6 +1215,9 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _patch_why = _fwd_patch_conflict(spec)
     if _patch_why:
         return False, _patch_why
+    _dtl_why = _fwd_dtl_conflict(spec, arch)
+    if _dtl_why:
+        return False, _dtl_why
 
     # WMMA (wave32) coverage: the 16x16x4 / 16x16x16 (gfx11/gfx12) or 16x16x32
     # (gfx1250) atom with the simple ``mem`` pipeline + ``default``/``cshuffle``
@@ -1781,7 +1826,7 @@ def _build_implicit_gemm_conv_impl(
     # See the LDS budget note in is_valid_*_spec: "compv4" alone does not reach a
     # buffer-alternating K-loop, so allocating a second tile for it produced a
     # dead allocation that the LDS pool then stripped anyway.
-    double_buffer = spec.async_dma or spec.unroll_k
+    double_buffer = spec.async_dma or spec.unroll_k or spec.dtl
     if double_buffer:
         A_smem2 = b.smem_alloc(
             ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem2"
@@ -2112,8 +2157,8 @@ def _build_implicit_gemm_conv_impl(
         hi = b_.add(hi0, b_.mul(y, p_dH))
         wi = b_.add(wi0, b_.mul(x, p_dW))
         ok = b_.land(
-            b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
-            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
+            b_.cmp_ult(hi, p_Hi),
+            b_.cmp_ult(wi, p_Wi),
         )
         ok = b_.land(ok, b_.cmp_lt(y, p_Y))
         off = b_.add(b_.add(b_.add(base, b_.mul(y, a_ystep)), b_.mul(x, a_xstep)), c)
@@ -2306,6 +2351,56 @@ def _build_implicit_gemm_conv_impl(
                     flat += 1
         return new_accs
 
+    if spec.dtl:
+        if op.family == "wmma" or a_per_lane != 8 or b_per_lane != 8:
+            raise ValueError("dtl needs MFMA fragments of one 16-byte chunk")
+        if a_operand_override is not None or a_load_override is not None:
+            raise ValueError("dtl does not take A load / operand overrides")
+        _dtl_cpr = block_k // 8
+        _dtl_mask = b.const_i32((min(_dtl_cpr, 8) - 1) << 3)
+
+    def dtl_col(row: Value, col: Value) -> Value:
+        # dtl: chunk c of row r sits at slot c ^ (r & (min(cpr, 8) - 1)) (col is
+        # chunk-aligned; _dtl_mask holds that mask shifted to elements)
+        if not spec.dtl:
+            return col
+        return b.xor(col, b.land(b.shl(row, b.const_i32(3)), _dtl_mask))
+
+    def emit_dtl_load(k_off: Value, A_dst: Value, B_dst: Value) -> None:
+        """dtl: one K tile of A and B as 16-byte DRAM->LDS DMAs; lane l of
+        wave w in pass p fills packed slot (p * threads + w * 64 + l), whose
+        row r and slot s take the global chunk s ^ (r & (min(cpr, 8) - 1)) of
+        that row."""
+        from kernels.common._conv_implicit_gemm_common import dma_lds_at
+        from rocke.core.ir import I32 as _I32, I64 as _I64
+
+        k_off_capture[0] = k_off
+        c_oob = b.const_i32((1 << 31) - 1)
+        c_eb = b.const_i32(2)
+        c_cpr = b.const_i32(_dtl_cpr)
+        for dst, rows, desc, rsrc in (
+            (A_dst, block_m, a_descriptor, a_rsrc),
+            (B_dst, block_n, b_descriptor, b_rsrc),
+        ):
+            wave_base = b.smem_ptr_add(
+                b.smem_addr_of(dst),
+                b.zext(b.mul(warp_id, b.const_i32(64 * 16)), _I64),
+            )
+            sbase = b.readfirstlane(b.trunc(wave_base, _I32))
+            for p_ in range(rows * _dtl_cpr // threads):
+                chunk = b.add(tid, b.const_i32(p_ * threads))
+                row = b.div(chunk, c_cpr)
+                slot = b.mod(chunk, c_cpr)
+                col = b.shl(
+                    b.xor(slot, b.land(row, b.const_i32(min(_dtl_cpr, 8) - 1))),
+                    b.const_i32(3),
+                )
+                off, valid = desc(b, row, col)
+                voff = b.mul(off, c_eb)
+                if valid is not None:
+                    voff = b.select(valid, voff, c_oob)
+                dma_lds_at(b, rsrc, sbase, p_ * threads * 16, voff, c0)
+
     def emit_mfma_phase(
         A_src: Value, B_src: Value, iter_vars: Sequence[Value]
     ) -> List[Value]:
@@ -2363,7 +2458,7 @@ def _build_implicit_gemm_conv_impl(
                             b,
                             A_src,
                             a_row,
-                            col_base,
+                            dtl_col(a_row, col_base),
                             a_per_lane,
                             smem_dtype=_smem_dtype,
                             data=spec.data,
@@ -2380,7 +2475,7 @@ def _build_implicit_gemm_conv_impl(
                         b,
                         B_src,
                         b_row,
-                        col_base,
+                        dtl_col(b_row, col_base),
                         b_per_lane,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
@@ -2750,6 +2845,32 @@ def _build_implicit_gemm_conv_impl(
             accs=accs,
             emit_mfma_phase=emit_mfma_phase,
         )
+    elif spec.dtl:
+        # Two LDS stages, unrolled 2x so each phase names its stage: wait for
+        # the tile, one barrier (it also retires the other stage's reads of
+        # the phase before), refill the other stage, MFMAs on this one. An
+        # odd tile count's extra tile reads past K: zeros (descriptor bound).
+        emit_dtl_load(c0, A_smem, B_smem)
+        c_2bk = b.const_i32(2 * block_k)
+        for_op = b.scf_for_iter(c0, c_K_gemm, c_2bk, accs, iv_name="k_dtl")
+        with for_op as (k0, iter_vars):
+            state = list(iter_vars)
+            for ph, (cur, nxt) in enumerate(
+                (
+                    ((A_smem, B_smem), (A_smem2, B_smem2)),
+                    ((A_smem2, B_smem2), (A_smem, B_smem)),
+                )
+            ):
+                k_cur = k0 if ph == 0 else b.add(k0, c_block_k)
+                b.s_waitcnt(vmcnt=0)
+                b.sync()
+                emit_dtl_load(b.add(k_cur, c_block_k), nxt[0], nxt[1])
+                k_off_capture[0] = k_cur
+                state = emit_mfma_phase(cur[0], cur[1], state)
+            b.scf_yield(*state)
+        b.s_waitcnt(vmcnt=0)
+        b.sync()
+        final_accs = for_op.results
     elif not spec.async_dma:
         # mem / compv3 / compv4 / basic: all use scf_for_iter — only bound changes to runtime.
         for_op = (
