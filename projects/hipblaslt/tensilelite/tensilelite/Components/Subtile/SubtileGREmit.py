@@ -353,7 +353,6 @@ def _emitGR_TLU0(tag, tile, ti, writer, kernel):
       module.addComment0(f"GR load {tc} subtile [{i},{j}]")
 
       subtileOffset = int(math.ceil(legacyLoadRatio * legacySubtileSize)) if legacyLoadRatio else legacySubtileSize
-      WriteBaseAddr = f"LocalWriteBaseAddr{tc}"
 
       use_sgpr = rl.is_sgpr if len(rl) > 0 else True
       rowSoffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
@@ -361,12 +360,9 @@ def _emitGR_TLU0(tag, tile, ti, writer, kernel):
 
       for gr_idx in range(legacyTi.numGRPerSubtile):
         m0Offset = gr_idx * subtileOffset + (i + j * int(legacyTi.globalSubtileGrid[0])) * legacySubtileSize
-        module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offset12)))
-        mubuf = MUBUFModifiers(offen=True, offset12=offset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-
         voff = tile.sharedVgprGROffset[gr_idx] if use_sgpr or len(rl) == 0 else rl.indices[gr_idx]
-        module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
-                   soffset=soffset, mubuf=mubuf, comment=f"GR{gr_idx} [{i},{j}]"))
+        _emitDtlKStepLoad(module, tc, m0Offset, offset12, soffset, voff, isGlc, isSlc, isNT,
+                          f"GR{gr_idx} [{i},{j}]")
 
       _checkInKStepSoffset(writer, kStepSgpr)
 
@@ -704,7 +700,14 @@ def _dtlKStepOperands(module, writer, tc, stepBytes, baseSoffset):
   """
   if stepBytes <= MUBUF_OFFSET12_MAX:
     return stepBytes, baseSoffset, None
-  tempSgpr = writer.sgprPool.checkOut(1, tag="grKStepSoffset%s" % tc, preventOverflow=False)
+  tag = "grKStepSoffset%s" % tc
+  tempSgpr = writer.sgprPool.checkOut(1, tag=tag, preventOverflow=False)
+  if tempSgpr + 1 > writer.states.regCaps["MaxSgpr"]:
+    writer._reportTmpSgprOverflow(1, tag)
+    if writer.db["AssertOnSgprOverflow"]:
+      writer.sgprPool.checkIn(tempSgpr)
+      raise RuntimeError("k step soffset SGPR overflow")
+    writer.stopOnOverflowedResources(writer.states.kernel)
   module.add(SMovB32(dst=sgpr(tempSgpr), src=hex(stepBytes),
                      comment="%s: K step %u bytes exceeds offset12" % (tc, stepBytes)))
   if baseSoffset != 0:
@@ -729,6 +732,17 @@ def _sharedGROffsetRows(tileInfo, i):
   """Rows sharedVgprGROffset[i] is below sharedVgprGROffset[0]."""
   subtileSize = tileInfo.subtileShape[0] * tileInfo.mmaTileShape[0]
   return i * math.ceil(subtileSize * tileInfo.loadRatioGR)
+
+
+def _emitDtlKStepLoad(module, tc, m0Offset, offset12, soffset, voff, isGlc, isSlc, isNT, comment):
+  """Emit one DTL load whose global K step rides on offset12 and soffset.
+
+  offset12 also shifts the LDS write, so it is subtracted from the m0 target.
+  """
+  module.add(SAddU32(dst=mgpr(0), src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=(m0Offset - offset12)))
+  mubuf = MUBUFModifiers(offen=True, offset12=offset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+  module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
+                            soffset=soffset, mubuf=mubuf, comment=comment))
 
 
 def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
@@ -1803,22 +1817,20 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
-    if isTLU1:
-      # LDS m0 already carries the window placement; the K-window global step
-      # rides on soffset, so no offset12 immediate is needed here.
-      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
-      mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
-    else:
-      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - kOffset12)))
-      mubuf = MUBUFModifiers(offen=True, offset12=kOffset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = kSoffset
     voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
     if mt is None:
       loadComment = "grBaseId = %u, i= %u" % (grBaseId, i)
     else:
       mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
       loadComment = "%s%s tile=%u K=%u i=%u" % (tc, mt_s, sId0, sId1, i)
+    if not isTLU1:
+      _emitDtlKStepLoad(module, tc, m0Offset, kOffset12, kSoffset, voff, isGlc, isSlc, isNT, loadComment)
+      continue
+    # LDS m0 already carries the window placement; the K-window global step
+    # rides on soffset, so no offset12 immediate is needed here.
+    module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
+    mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+    soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
     module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
 
   if kWindowSoffset is not None:
