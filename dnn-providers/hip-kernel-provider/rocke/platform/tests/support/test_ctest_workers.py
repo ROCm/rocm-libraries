@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from rocke.tests import ci_shard
 from rocke.tests.ctest_workers import (
+    UNCOSTED_TEST_SECONDS,
     WORKERS_OPTION,
     combined_exit_status,
     worker_count,
@@ -742,6 +743,45 @@ def test_costed_keys_go_heaviest_first_to_the_least_loaded_worker():
     placement = worker_keys(list(costs), costs, 2)
     assert placement["heavy[a]"] != placement["heavy[b]"]
     assert placement["heavy[c]"] == placement["heavy[b]"]
+
+
+def test_a_worker_that_runs_a_heavy_key_runs_fewer_of_the_others():
+    """Each test of a key without a cost counts as UNCOSTED_TEST_SECONDS: the
+    worker of a key that costs as much as fifty such tests gets almost none of
+    fifty others, and a key of fifty tests weighs as much as fifty keys of one."""
+    light = [f"test_cases.py[{index}]" for index in range(50)]
+    costs = {"test_cases.py[heavy]": 50 * UNCOSTED_TEST_SECONDS}
+    placement = worker_keys([*light, *costs], costs, 2)
+    heavy_worker = placement["test_cases.py[heavy]"]
+    assert sum(placement[key] == heavy_worker for key in light) <= 1
+    # A key of fifty tests, as worker_keys gets it: once per test.
+    placement = worker_keys([*light, *["test_cases.py[big]"] * 50], {}, 2)
+    big_worker = placement["test_cases.py[big]"]
+    assert sum(placement[key] == big_worker for key in light) <= 1
+
+
+@starts_two_workers
+def test_workers_that_select_different_tests_fail_the_run(tmp_path):
+    """A worker's share depends on the whole selection: when the workers
+    collect different tests, the run fails and says so."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+        from rocke.tests.ci_shard import current_worker
+
+        @pytest.mark.parametrize("index", range(6 + current_worker()[0]))
+        def test_case(index):
+            pass
+        """,
+    )
+    result = _run(tree, None, WORKERS_OPTION, str(_WORKERS))
+    assert result.returncode == pytest.ExitCode.INTERNAL_ERROR, result.stdout[-3000:]
+    assert (
+        "rocke-ctest-workers: the workers selected different tests (workers 0; "
+        "workers 1 agree); each test may have run in no worker or in two, so the "
+        "run fails"
+    ) in result.stdout
 
 
 def test_the_worker_count_is_capped_by_the_usable_cpus():

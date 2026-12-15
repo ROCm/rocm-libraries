@@ -278,6 +278,37 @@ def test_every_shard_of_a_run_keeps_its_share_of_costed_keys_once():
     )
 
 
+def test_keys_with_a_fill_cost_fill_around_the_heavy_ones():
+    heavy = _keys_hashed_to(0, 4, 1)
+    light = [f"light{index}" for index in range(46)]
+    costs = {heavy[0]: 10.0}
+    fill = {key: 1.0 for key in light}
+    placement = ci_shard.place_keys(light + heavy, 4, costs, fill_costs=fill)
+    assert set(placement) == set(light + heavy)
+    load = [0.0] * 4
+    for key, shard in placement.items():
+        load[shard] += costs.get(key, 1.0)
+    # 56 units over four shards: the heavy key's shard takes four light keys,
+    # the others fourteen each, where the hash rule gave about twelve each.
+    assert sorted(load) == [14.0, 14.0, 14.0, 14.0]
+    assert sum(placement[key] == placement[heavy[0]] for key in light) == 4
+    # The same keys in another order place the same way.
+    assert ci_shard.place_keys(heavy + light[::-1], 4, costs, fill_costs=fill) == (
+        placement
+    )
+    # A key with neither cost keeps its hash shard.
+    placement = ci_shard.place_keys(["alone", *light], 4, fill_costs=fill)
+    assert placement["alone"] == ci_shard.shard_of("alone", 4)
+
+
+@pytest.mark.parametrize("cost", [0, -1.0, float("nan"), float("inf"), True, "3"])
+def test_a_fill_cost_that_is_not_a_positive_number_is_an_error(cost):
+    with pytest.raises(
+        ValueError, match=rf"shard cost {cost!r} of 'key' is not a positive finite"
+    ):
+        ci_shard.place_keys(["key"], 4, fill_costs={"key": cost})
+
+
 @pytest.mark.parametrize("cost", [0, -1.0, float("nan"), float("inf"), True, "3"])
 def test_a_cost_that_is_not_a_positive_number_is_an_error(cost):
     with pytest.raises(ValueError, match="is not a positive finite number"):

@@ -899,7 +899,10 @@ in seconds with `@pytest.mark.rocke_shard_cost(seconds)`; the keys that carry
 a cost are then spread over the CI shards heaviest first, each onto the CI
 shard with the least declared cost so far (`rocke.tests.ci_shard.place_keys`).
 Keys without a cost keep the hash. Mark only the few groups that unbalance an
-entry, measured with `--durations`. Tests that share costly work by some of
+entry, with the seconds that `--durations` measures for them on a CI shard:
+the worker split below weighs a mark against `UNCOSTED_TEST_SECONDS` for each
+test of a key without one, so the size of a mark matters there, not only its
+rank. Tests that share costly work by some of
 their parameters, such as GPU tests that compile one kernel per value of the
 parameters that select it, or rows that check the same inputs against one
 memoized reference, say which with
@@ -1008,8 +1011,14 @@ entry's process then starts up to that many pytest workers on its own command li
 each with an equal share of the CPUs the process may use (its own block of them
 on Linux, and `OMP_NUM_THREADS` and the like lowered to the share), and exits
 with their combined status. Each worker keeps the same items the CI shard keeps,
-then its own part of them: the costed keys heaviest first, the others by a hash
-salted apart from the shard's. Each item runs in exactly one worker. The entry's
+then its own part of them: the costed keys heaviest first, then the others,
+each counted as `UNCOSTED_TEST_SECONDS` (0.2 s) per test, largest first and
+then in the order of a hash salted apart from the shard's, each to the worker
+with the least cost so far,
+so the worker of a heavy key runs fewer of the others. Each item runs in
+exactly one worker; since a key's worker depends on the whole selection, each
+worker reports a digest of what it selected, and the run fails when two
+workers selected different tests. The entry's
 log shows each worker's output as it comes, every line prefixed with
 `[w<index>]`. The GPU tests of such an entry share the shard's GPU among the
 workers. A GPU entry whose tests share a compiled kernel across parameter sets

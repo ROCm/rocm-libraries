@@ -18,8 +18,12 @@ Each worker collects every test and keeps the same tests the run would keep
 without workers (``-k``, ``-m``, the CI shard), then only its own share of them:
 the shard keys of ``rocke.tests.ctest_shard`` (:func:`~rocke.tests.ctest_shard.shard_key`),
 the keys with a ``rocke_shard_cost`` mark spread over the workers heaviest
-first, the others by a hash that does not repeat the CI shard's
-(:func:`worker_keys`). Every test of the selection runs in exactly one worker,
+first, then the others, each counted as :data:`UNCOSTED_TEST_SECONDS` per test,
+largest first and then in the order of a hash that does not repeat the CI
+shard's, each to the least loaded worker (:func:`worker_keys`). Since a key's worker depends on the whole
+selection, each worker reports what it selected, and the run fails when two
+workers selected different tests, which could run a test in no worker or in
+two. Every test of the selection runs in exactly one worker,
 the tests of one parameter set in the same worker, in the order they would run
 without workers. A worker whose share is empty passes when the selection is not.
 
@@ -62,7 +66,9 @@ workers too.
 
 from __future__ import annotations
 
+import collections
 import dataclasses
+import hashlib
 import os
 import subprocess
 import sys
@@ -92,6 +98,7 @@ from .host_cpus import available_cpus
 __all__ = [
     "PLUGIN_NAME",
     "RUN_ALONE_MARKER",
+    "UNCOSTED_TEST_SECONDS",
     "WORKERS_OPTION",
     "combined_exit_status",
     "register_run_alone_marker",
@@ -104,6 +111,15 @@ PLUGIN_NAME = "rocke.tests.ctest_workers"
 WORKERS_OPTION = "--rocke-workers"
 #: The mark of a test that needs the device to itself (the module docstring).
 RUN_ALONE_MARKER = "rocke_run_alone"
+#: What the worker split counts for each test of a shard key without a
+#: ``rocke_shard_cost`` mark, in the marks' unit (seconds): about the median,
+#: over the worker entries of a gfx942 CI-test-container run of the four
+#: standard shards, of an entry's worker seconds per test (0.17 s; from 0.01 s
+#: to 2.5 s by entry). The worker of a key marked N seconds takes about N
+#: seconds' worth of these tests fewer in an entry of short tests, and more
+#: than that in one of long tests, which leaves it short of work rather than
+#: the last to finish.
+UNCOSTED_TEST_SECONDS = 0.2
 #: The pid of the process that started a worker.
 _PARENT_ENV = "ROCKE_TEST_WORKER_PARENT"
 #: The directory of one run's bookkeeping: worker 0 writes the node ids of the
@@ -113,6 +129,9 @@ _PARENT_ENV = "ROCKE_TEST_WORKER_PARENT"
 _RUN_DIR_ENV = "ROCKE_TEST_WORKER_RUN_DIR"
 _RUN_ALONE_REPORT = "run_alone_tests"
 _FINISHED_PREFIX = "finished-"
+#: Each worker writes ``<_SELECTION_PREFIX><index>``: a digest of the tests it
+#: selected before taking its share (:func:`_selection_digest`).
+_SELECTION_PREFIX = "selection-"
 _RUN_ALONE_PREFIX = b"[alone] "
 _SHARD_PLUGIN = "rocke.tests.ctest_shard"
 #: How long the run waits for a worker's output to end once the worker has
@@ -225,14 +244,23 @@ def worker_cpus(
 def worker_keys(
     keys: Sequence[str], costs: dict[str, float], count: int
 ) -> dict[str, int]:
-    """The worker of ``count`` that runs each shard key of ``keys``:
+    """The worker of ``count`` that runs each shard key of ``keys``, the shard
+    key of each test the workers split (a key once per test it holds):
     :func:`~rocke.tests.ci_shard.place_keys` over salted keys, so the keys of
-    one CI shard spread over the workers."""
-    salted = {f"{_WORKER_SALT}{key}": key for key in keys}
+    one CI shard spread over the workers. A key with a cost in ``costs`` goes
+    first; each other key fills in with :data:`UNCOSTED_TEST_SECONDS` per test,
+    so a worker that runs a heavy key runs fewer of the others."""
+    tests_of_key = collections.Counter(keys)
+    salted = {f"{_WORKER_SALT}{key}": key for key in tests_of_key}
     placement = place_keys(
         salted,
         count,
         {salt: costs[key] for salt, key in salted.items() if key in costs},
+        fill_costs={
+            salt: tests_of_key[key] * UNCOSTED_TEST_SECONDS
+            for salt, key in salted.items()
+            if key not in costs
+        },
     )
     return {key: placement[salt] for salt, key in salted.items()}
 
@@ -335,6 +363,7 @@ def _run_workers(config, count: int, usable: int) -> int:
                     )
                 )
             statuses = _wait_for(workers)
+            disagreement = _selection_disagreement(run_dir, count)
             alone_status = _run_alone_after_workers(
                 config, count, usable, statuses, run_dir, workers, lock
             )
@@ -355,12 +384,16 @@ def _run_workers(config, count: int, usable: int) -> int:
             f"rocke-ctest-workers: {who} ended before its session finished; its "
             "remaining tests did not run\n"
         )
-    # A process that ended early fails the run even if it exited 0.
+    if disagreement:
+        out.write(f"rocke-ctest-workers: {disagreement}\n")
+    # A process that ended early fails the run even if it exited 0, and so does
+    # a run whose workers selected different tests.
     status = combined_exit_status(
         [
             _status_of(code, index in unfinished)
             for index, code in enumerate(statuses + alone_statuses)
         ]
+        + ([int(pytest.ExitCode.INTERNAL_ERROR)] if disagreement else [])
     )
     alone_text = (
         "" if alone_status is None else f", the run-alone process {alone_status}"
@@ -471,6 +504,41 @@ def _run_alone_node_ids(run_dir: Path) -> list[str] | None:
     except OSError:
         return None
     return text.splitlines()
+
+
+def _selection_digest(keys: Sequence[str], costs: dict[str, float]) -> str:
+    """A digest of a worker's selection before it takes its share: the shard
+    key of each selected test and each key's cost, which decide every
+    worker's share."""
+    text = repr((sorted(keys), sorted(costs.items())))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _selection_disagreement(run_dir: Path, count: int) -> str | None:
+    """Why the ``count`` workers' shares do not divide one selection, or None:
+    each worker's share depends on the whole selection, so two workers that
+    selected different tests could run a test in no worker or in two. A worker
+    that wrote no digest (it ended first) is left out; its end fails the run."""
+    digests = {}
+    for index in range(count):
+        try:
+            digests[index] = (run_dir / f"{_SELECTION_PREFIX}{index}").read_text(
+                encoding="ascii"
+            )
+        except OSError:
+            continue
+    if len(set(digests.values())) <= 1:
+        return None
+    groups: dict[str, list[int]] = {}
+    for index, digest in digests.items():
+        groups.setdefault(digest, []).append(index)
+    workers = "; ".join(
+        "workers " + ", ".join(map(str, indices)) for indices in groups.values()
+    )
+    return (
+        f"the workers selected different tests ({workers} agree); each test "
+        "may have run in no worker or in two, so the run fails"
+    )
 
 
 def _session_finished(run_dir: Path, index: int) -> bool:
@@ -632,13 +700,17 @@ def pytest_collection_modifyitems(config, items):
             _require_every_reported_test(reported, items)
     else:
         items[:] = [item for item in items if not _runs_alone(item)]
-        if index == 0 and _run_dir is not None:
-            (_run_dir / _RUN_ALONE_REPORT).write_text(
-                "".join(f"{item.nodeid}\n" for item in alone), encoding="utf-8"
+        keys = [shard_key(item) for item in items]
+        costs = shard_costs(items)
+        if _run_dir is not None:
+            if index == 0:
+                (_run_dir / _RUN_ALONE_REPORT).write_text(
+                    "".join(f"{item.nodeid}\n" for item in alone), encoding="utf-8"
+                )
+            (_run_dir / f"{_SELECTION_PREFIX}{index}").write_text(
+                _selection_digest(keys, costs), encoding="ascii"
             )
-        placement = worker_keys(
-            [shard_key(item) for item in items], shard_costs(items), count
-        )
+        placement = worker_keys(keys, costs, count)
         items[:] = [item for item in items if placement[shard_key(item)] == index]
     state.kept = len(items)
 
