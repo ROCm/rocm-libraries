@@ -1103,7 +1103,8 @@ _FLAG_ENTRY_TABLE = (
         "gfx950_attention_tiled_2d",
         ("gfx950",),
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(),
+        # use_exp2_fast is Python-only until the native port.
+        frozenset(("use_exp2_fast",)),
     ),
     (
         Gfx950Spec2D(**_FASTKV_GKV2),
@@ -1111,7 +1112,7 @@ _FLAG_ENTRY_TABLE = (
         ("gfx950",),
         # The fastKV register-P entry reads the tiled 2D spec with the same reader.
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(),
+        frozenset(("use_exp2_fast",)),
     ),
     (
         Gfx942Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
