@@ -219,6 +219,29 @@ TEST(MxScaleStorageCopyTest, Gfx950MatchesAiterShuffleWithZeroPadding) {
     }
 }
 
+TEST(MxScaleStorageCopyTest, Tile128x4MatchesEveryScaleOffset) {
+    // Three row tiles and six K tiles cross the parallel copy threshold.
+    constexpr size_t rows = 384, blocks = 24;
+    const auto plan = MxScaleStoragePlan::tile128x4({rows, blocks});
+    const auto transposed = plan.withTransposedInput();
+    const auto input = numberedScales(rows * blocks);
+    const auto output = integers(copyScales(input, plan));
+    ASSERT_EQ(output.size(), input.size());
+
+    for (size_t row = 0; row < rows; ++row)
+        for (size_t block = 0; block < blocks; ++block) {
+            const size_t tile = (block / 4) * (rows / 128) + row / 128;
+            const size_t withinTile = (block % 4) * 128 + (row % 16) * 8 + (row % 128) / 16;
+            const size_t offset = tile * 512 + withinTile;
+            const size_t index = row * blocks + block;
+            ASSERT_EQ(plan.transform().physicalIndex(index), offset)
+                << "row " << row << " block " << block;
+            ASSERT_EQ(transposed.transform().physicalIndex(block * rows + row), offset)
+                << "row " << row << " block " << block;
+            ASSERT_EQ(output[offset], input[index]) << "row " << row << " block " << block;
+        }
+}
+
 TEST(MxScaleStorageCopyTest, FastDimensionTilesKeepScaleGroupsContiguous) {
     // With 32-element blocks, tiles hold 128 / 32 = 4 consecutive fast scales.
     // The physical order is [fast tile, slow, within tile], with zero padding.
