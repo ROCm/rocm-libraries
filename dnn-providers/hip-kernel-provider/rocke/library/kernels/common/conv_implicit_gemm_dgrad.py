@@ -4536,6 +4536,9 @@ def _tilde_dx_addr_fn(
     Returns (offset, hw_valid) — bounds_m / bounds_n (m < gemm_m, n < C) are
     handled by the epilogue caller via its `bounds` argument.
     """
+    # Unused since the bounds checks became cmp_ult, but kept: it still
+    # emits the const, and removing it would change the IR (byte identity
+    # with the C++ engine, which mirrors it as `(void)c0`).
     c0 = b.const_i32(0)
 
     n_val, m_rem = _magic_divmod(b, m_global, hw_tilde)
