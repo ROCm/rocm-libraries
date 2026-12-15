@@ -38,7 +38,12 @@ from rocke.helpers.compile import compile_kernel  # noqa: E402
 from rocke.numeric import storage  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 
-from builders.common.kda_host import dense_inputs, initial_state, score  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    check_i32_index_span,
+    dense_inputs,
+    initial_state,
+    score,
+)
 from kernels.gfx942.kda_chunkwise import (  # noqa: E402
     KdaChunkPrepSpec,
     KdaChunkScanSpec,
@@ -91,6 +96,13 @@ def prep_spec_of(spec: KdaChunkScanSpec) -> KdaChunkPrepSpec:
 def run_scan(spec, ws, v, o, ht, bh, nc, h0=None, stream=0):
     """Launch the scan over tiles already materialized by the prep kernel, on
     ``stream`` (0: the default stream)."""
+    check_i32_index_span(
+        bh=bh,
+        nc=nc,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_scan_grid(spec, bh),

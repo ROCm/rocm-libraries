@@ -853,6 +853,7 @@ set(_ROCKE_LIBRARY_GDN_TESTS
     "test_gdn_decode_prepare.py"
     "test_gdn_prefill_decay_guard.py"
     "test_family_lowering.py"
+    "test_kda_i32_span_gfx942.py"
     "test_kda_chunkwise_spec.py"
     "test_kda_chunkwise_gfx942_spec.py"
     "test_kda_decode_reference.py"

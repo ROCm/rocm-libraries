@@ -1,0 +1,172 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The gfx942 chunkwise KDA kernels index global tensors with i32 element offsets,
+so their host launches and the dispatcher refuse a shape whose span wraps, as the
+gfx950 ones do (``kernels.common.kda_i32_span``). Pure Python: nothing compiles."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+# The gfx942 split builder imports its siblings as top-level modules (it is run as
+# a script), so its directory has to be on sys.path.
+_BUILDERS = Path(__file__).resolve().parents[1] / "builders" / "gfx942" / "kda"
+if str(_BUILDERS) not in sys.path:
+    sys.path.insert(0, str(_BUILDERS))
+
+from builders.gfx942.kda import (
+    kda_chunk_fused,
+    kda_chunk_prep,
+    kda_chunk_split,
+)  # noqa: E402
+from dispatch.kda import KdaRequest
+from dispatch.kda import gfx942 as kda_gfx942
+from kernels.common.kda_i32_span import I32_MAX, check_i32_index_span
+from kernels.gfx942.kda_chunkwise import (
+    KdaChunkFusedSpec,
+    KdaChunkPrepSpec,
+    KdaChunkScanSpec,
+)
+
+
+def test_gfx942_kernels_index_global_tensors_with_i32():
+    """The reason for the guard: every global GEP of the gfx942 kernels takes an
+    i32 element index."""
+    import re
+
+    from kernels.gfx942.kda_chunkwise import (
+        build_kda_chunk_fused,
+        build_kda_chunk_prep,
+        build_kda_chunk_scan,
+    )
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    for build, spec in (
+        (build_kda_chunk_prep, KdaChunkPrepSpec()),
+        (build_kda_chunk_fused, KdaChunkFusedSpec()),
+        (build_kda_chunk_scan, KdaChunkScanSpec()),
+    ):
+        ll = lower_kernel_to_llvm(
+            build(spec, arch="gfx942"), arch="gfx942", backend="python"
+        )
+        types = {
+            m.group(1)
+            for line in ll.splitlines()
+            if "getelementptr" in line and "addrspace(1)" in line
+            for m in [re.search(r"ptr addrspace\(1\) [^,]+, (i\d+) ", line)]
+            if m
+        }
+        assert types == {"i32"}, (build.__name__, types)
+
+
+def test_prep_launch_refuses_i32_overflow_before_compiling():
+    # Packed tiles [NT, C*DK]: 524288 * 16 * 256 == 2**31 (default prep: C=16, DK=128 -> use 1048576).
+    spec = KdaChunkPrepSpec()
+    c, dk = spec.tile.chunk, spec.head_k
+    over = I32_MAX // (c * dk) + 1
+    fake_q = SimpleNamespace(shape=(over, c * dk))
+    with pytest.raises(ValueError, match="i32"):
+        kda_chunk_prep.run_prep(spec, fake_q, None, None, None, None, 1.0)
+    # Exactly at the limit the span check passes (the same call the launch makes).
+    at = I32_MAX // (c * dk)
+    assert (
+        check_i32_index_span(num_tiles=at, chunk=c, head_k=dk, head_v=0)
+        == at * c * dk
+        <= I32_MAX
+    )
+
+
+def test_fused_launch_refuses_i32_overflow_before_compiling():
+    spec = KdaChunkFusedSpec()
+    c, dk, dv = spec.tile.chunk, spec.head_k, spec.head_v
+    width = max(dk, dv, c)
+    # bh * nc * c * width == 2**31 exactly (a power of two), one past I32_MAX.
+    nc = 64
+    bh = (1 << 31) // (nc * c * width)
+    with pytest.raises(ValueError, match="i32"):
+        kda_chunk_fused.run_fused(
+            spec, None, None, None, None, None, None, None, 1.0, bh=bh, nc=nc
+        )
+    assert (
+        check_i32_index_span(bh=bh - 1, nc=nc, chunk=c, head_k=dk, head_v=dv) <= I32_MAX
+    )
+
+
+def test_scan_launch_refuses_i32_overflow_before_compiling():
+    spec = KdaChunkScanSpec()
+    c, dk, dv = spec.tile.chunk, spec.head_k, spec.head_v
+    width = max(dk, dv, c)
+    nc = 64
+    bh = (1 << 31) // (nc * c * width)
+    with pytest.raises(ValueError, match="i32"):
+        kda_chunk_split.run_scan(spec, None, None, None, None, bh=bh, nc=nc)
+    assert (
+        check_i32_index_span(bh=bh - 1, nc=nc, chunk=c, head_k=dk, head_v=dv) <= I32_MAX
+    )
+
+
+def test_state_span_is_refused_on_its_own():
+    """State [BH, DV, DK] can wrap with tiny T (nc=1): the launch refuses it by name."""
+    spec = KdaChunkScanSpec()
+    dv, dk = spec.head_v, spec.head_k
+    bh = I32_MAX // (dv * dk) + 1
+    with pytest.raises(ValueError, match=r"state \(DV\*DK\)"):
+        kda_chunk_split.run_scan(spec, None, None, None, None, bh=bh, nc=1)
+
+
+def test_partitioned_launch_refuses_before_packing():
+    """The dense launch packs [B, H, T, D] into V partitions (BH * parts streams);
+    the check runs on the dense shape, before anything is allocated."""
+    spec = KdaChunkFusedSpec()
+    parts = 2
+    dv = spec.head_v * parts
+    b, h, t, dk = 1025, 32, 1024, spec.head_k
+    stub = lambda shape: SimpleNamespace(
+        shape=shape, dtype=np.dtype(np.uint16)
+    )  # noqa: E731
+    with pytest.raises(ValueError, match="i32"):
+        kda_chunk_fused.PartitionedLaunch(
+            spec,
+            stub((b, h, t, dk)),
+            stub((b, h, t, dk)),
+            stub((b, h, t, dv)),
+            None,
+            None,
+        )
+
+
+def _request(batch, algorithm=""):
+    # head_v 128 is two 64-channel partitions: 64 streams per batch item.
+    return KdaRequest(
+        batch=batch,
+        num_heads=32,
+        seqlen=1024,
+        arch="gfx942",
+        head_k=128,
+        head_v=128,
+        chunk_size=16,
+        algorithm=algorithm,
+    )
+
+
+@pytest.mark.parametrize(
+    "candidate, algorithm",
+    [
+        (kda_gfx942._fused_candidate, "chunk_fused"),
+        (kda_gfx942._prep_candidate, "chunk_prep"),
+        (kda_gfx942._scan_candidate, "chunk_scan"),
+    ],
+)
+def test_dispatcher_admits_below_and_refuses_at_the_i32_boundary(candidate, algorithm):
+    """255 * 64 streams * 1024 * 128 = 2**31 - 2**23 fits; 256 is exactly 2**31."""
+    cand = candidate()
+    ok, why = cand.admits(_request(255, algorithm))
+    assert ok, why
+    for bad in (256, 1025):
+        ok, why = cand.admits(_request(bad, algorithm))
+        assert not ok and "i32" in why, why
