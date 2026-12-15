@@ -98,8 +98,13 @@ _CITED = ConvProblem(N=128, Hi=192, Wi=192, C=24, K=24, Y=3, X=3, pH=1, pW=1)
 
 
 def test_resolved_degrees_of_representative_shapes():
-    """The cap property, not the cost model's exact picks (the golden vectors
-    pin those): the single-stage packed atomic is held to at most gfx950's
+    """The cap property, not the cost model's exact picks: the golden vectors
+    pin those, in the provider's C++
+    ``TestGfx950ConvWgradGeometry.FullPlansMatchTheAdapter`` (every shipped
+    instance's degree on each golden problem, from
+    ``make_conv_wgrad_aot_test_vectors.py``) -- loosen a degree assertion here
+    only while that test keeps the exact pick. The single-stage packed atomic
+    is held to at most gfx950's
     WGRAD_ATOMIC_16BIT_MAX_SPLIT_K and reaches it on the cited shape; the
     two-stage workspace splits (degree >= 2) and may go past the cap."""
     from kernels.common.conv_split_k import WGRAD_ATOMIC_16BIT_MAX_SPLIT_K

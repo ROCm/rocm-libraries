@@ -873,8 +873,13 @@ def test_rdna_parts_size_the_wgrad_split_by_their_own_cus(arch, cus):
 def test_the_wgrad_16bit_atomic_cap_is_lowered_on_gfx950_only(arch):
     from kernels.common.conv_split_k import wgrad_atomic_16bit_max_split_k
 
-    assert wgrad_atomic_16bit_max_split_k("gfx950") == WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
-    assert wgrad_atomic_16bit_max_split_k(arch) == ATOMIC_16BIT_MAX_SPLIT_K
+    # Literal values, not the module's own symbols: reverting the gfx950
+    # lowering (or changing either cap) fails here, not just a renaming. The
+    # C++ mirror (packs/ConvWgradAotGeometry.hpp) is pinned to the same 64.
+    assert WGRAD_ATOMIC_16BIT_MAX_SPLIT_K == 64
+    assert ATOMIC_16BIT_MAX_SPLIT_K == 128
+    assert wgrad_atomic_16bit_max_split_k("gfx950") == 64
+    assert wgrad_atomic_16bit_max_split_k(arch) == 128
 
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])

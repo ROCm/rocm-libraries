@@ -2748,25 +2748,79 @@ def test_sweep_helper_identities_carry_the_launching_flavor():
     """Every helper identity the direct sweep builds outside the default-grid
     enumerators names the LLVM flavor of the pipeline that launches it: a
     helper is built alongside that pipeline, so one looked up at the default
-    flavor misses the cache of any other."""
+    flavor misses the cache of any other. Each constructor call passes
+    ``llvm_flavor`` as an expression read from the launching identity or a
+    caller's argument -- a literal (``None``, ``"llvm22"``) pins a flavor and
+    fails here."""
     import ast
     from pathlib import Path
 
+    constructors = (
+        "_helper_identity",
+        "wgrad_reduce_identity",
+        "_split_reduce_identity",
+        "wgrad_slab_fold_identity",
+    )
     source = Path(dks.__file__).read_text()
     calls = [
         node
         for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-        and getattr(node.func, "id", None)
-        in ("_helper_identity", "wgrad_reduce_identity")
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in constructors
     ]
-    assert calls
-    missing = [
-        node.lineno
-        for node in calls
-        if "llvm_flavor" not in {k.arg for k in node.keywords}
-    ]
-    assert not missing, f"helper identities at the default flavor: lines {missing}"
+    assert {node.func.id for node in calls} == set(constructors)
+    bad = []
+    for node in calls:
+        flavor = next((k.value for k in node.keywords if k.arg == "llvm_flavor"), None)
+        if flavor is None or isinstance(flavor, ast.Constant):
+            bad.append((node.func.id, node.lineno))
+    assert not bad, f"helper identities not at the launching flavor: {bad}"
+
+
+@pytest.mark.parametrize("cached", ("llvm22", "llvm24"))
+def test_dgrad_via_fwd_looks_up_the_transpose_at_the_forward_flavor(
+    monkeypatch, cached
+):
+    """dgrad_via_fwd_plans looks the filter transpose up at the LLVM flavor of
+    the forward plan it feeds: with the forward kernel at llvm24, a transpose
+    cached only at llvm22 is a rejection with the flavor reason, and one
+    cached at llvm24 is the plan's first step."""
+    from types import SimpleNamespace
+
+    fwd_identity = SimpleNamespace(
+        llvm_flavor="llvm24", algorithm="direct_fwd_stub", label="stub"
+    )
+    fwd_plan = dks.DirectPlan(fwd_identity, (), {}, ())
+
+    def fake_direct_plans(cache, problem, direction, arch, dgrad_filter=False):
+        return ([], []) if dgrad_filter else ([fwd_plan], [])
+
+    class _Cache:
+        def entry_meta(self, identity):
+            if identity.llvm_flavor == cached:
+                return {"kernel_name": f"transpose_{cached}"}
+            return None
+
+        def hsaco_path(self, identity):
+            return f"transpose_{identity.llvm_flavor}.hsaco"
+
+    monkeypatch.setattr(dks, "direct_plans", fake_direct_plans)
+    plans, rejected = dks.dgrad_via_fwd_plans(
+        _Cache(), _problem(groups=1, cpg=64, kpg=64), _ARCH
+    )
+    if cached == "llvm24":
+        assert rejected == []
+        (plan,) = plans
+        assert plan.steps[0].kernel_name == "transpose_llvm24"
+        assert plan.steps[0].hsaco_path == "transpose_llvm24.hsaco"
+    else:
+        assert plans == []
+        assert rejected == [
+            (
+                fwd_identity,
+                "dgrad via forward: no cached filter transpose at the forward "
+                "kernel's LLVM flavor (llvm24)",
+            )
+        ]
 
 
 def test_wgrad_wmma_validators_take_a_column_padding_iff_per_axis():
