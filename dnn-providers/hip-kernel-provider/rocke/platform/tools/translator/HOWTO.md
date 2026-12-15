@@ -31,7 +31,7 @@ listed in the RFC
 | Path | What it is |
 |---|---|
 | `tr/` | The translator. `tr/regen.py` is the one command. |
-| `tr/prelude/rocke_py.hpp` | The prelude: C++ helpers (Python semantics) every translated source includes as `"rocke_py.hpp"`. Master copy. `tr.regen` copies it into `platform/cpp/instances/common/` when a written source needs it and never over an existing copy; that copy is private (not installed, not API) and is maintained there by hand. |
+| `tr/prelude/rocke_py.hpp` | The prelude: C++ helpers (Python semantics) every translated source includes as `"rocke_py.hpp"`. The single home is `library/cpp/instances/common/rocke_py.hpp`, which the library twins compile; this is a byte-identical copy that `tr.regen` copies into `platform/cpp/instances/common/` when a written source needs it (never over an existing copy; that copy is private, not installed, not API, and is maintained there by hand). `tests/test_prelude_matches_library.py` fails if this copy drifts from the library header; change both together. |
 | `tr/prelude/rocke_py_adapters.hpp` | Adapters between Python helper shapes and their C twins (listed in `tr/adapters.py`), for any package. A generated source includes it only when it uses one; `tr.regen` copies it like the prelude. |
 | `tr/packages/<package>/` | A package's own support headers: `rocke_py_adapters_<package>.hpp` holds the adapters that need that package's headers (for attention backward, `eval_layout` of `_attention_bwd_frag`). A generated source includes it only when it uses one of them, and it includes the generic adapters itself; `tr.regen` copies both. |
 | `tools/` | `cscan.py` (C/C++ declaration scanner), `rsrc.py` and `mine_maps.py` (mine the code maps from the tree). |

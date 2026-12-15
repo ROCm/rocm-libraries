@@ -322,8 +322,10 @@ PKG = select(os.environ.get("TR_PACKAGE"))
 
 
 def support_file(name: str, pkg: Package | None = None) -> str | None:
-    """The master copy of support header `name` (tr/prelude/, then the
-    package's data directory), or None if neither has it."""
+    """Support header `name` as the translator copies it (tr/prelude/, then the
+    package's data directory), or None if neither has it. The prelude files
+    are byte-identical copies of the library's single home
+    (`library/cpp/instances/common/`), kept equal by a test."""
     for d in (os.path.join(HERE, "prelude"), (pkg or PKG).data_dir):
         path = os.path.join(d, name)
         if os.path.isfile(path):

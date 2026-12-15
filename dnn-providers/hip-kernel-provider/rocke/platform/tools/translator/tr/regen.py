@@ -29,7 +29,7 @@ Steps:
    platform/cpp/include/rocke/ of --into (default: the --rocke tree itself).
 4. Support headers: every quoted same-directory include of a written source
    (#include "rocke_py.hpp", "rocke_py_adapters.hpp", and the support
-   headers those include in turn) is copied from its master copy (tr/prelude/, else tr/packages/<package>/) into the same
+   headers those include in turn) is copied from the translator's copy (tr/prelude/, else tr/packages/<package>/) into the same
    C++ directory. It is not installed.
 
 Every target that already exists in --into (source, header or support
