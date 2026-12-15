@@ -209,6 +209,42 @@ def test_no_scale_fix_closer_than_two_instructions_to_its_mfma(odd_kernel):
                 since[line.split()[1].rstrip(",")] = 0
 
 
+def test_c0_edits_made_while_c1_is_emitted_reach_the_kernel(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+    """MAINLOOP_C0 is final only once C1 is emitted: the passes that run then
+    edit the C0 body the scheduler kept.  That body has to be the one the
+    kernel contains, also when C0 was padded for a scale fix-up as it was
+    emitted (the pad used to rebuild the region).  Today those passes move
+    nothing in an odd kernel, so the edit is made here."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls, SchedulePasses
+    from tensilelite.Components.Subtile.WaitAluInsertion import SCALE_FIX_MFMA_WAIT_COMMENT
+    marker = "C0 edited while C1 is emitted"
+    emitting, edited = [], []
+    emitLoop = ls.LogicalScheduler._emitLoop
+    keepValu = SchedulePasses.keepValuBehindLeader
+
+    def recordEmitLoop(self, writer, kernel, label, *args, **kwargs):
+        emitting.append(label)
+        try:
+            return emitLoop(self, writer, kernel, label, *args, **kwargs)
+        finally:
+            emitting.pop()
+
+    def keepValuAndMark(module, *args, **kwargs):
+        result = keepValu(module, *args, **kwargs)
+        if emitting[-1:] == ["MAINLOOP_C1"] and module.name == "MAINLOOP_C0":
+            module.addComment0(marker)
+            edited.append(module)
+        return result
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", recordEmitLoop)
+    monkeypatch.setattr(SchedulePasses, "keepValuBehindLeader", keepValuAndMark)
+    src = _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 1, 3, 1, 1], **_DU128)
+    assert len(edited) == 1, "C0 is revisited once, while C1 is emitted"
+    assert SCALE_FIX_MFMA_WAIT_COMMENT in _loop_region(src, "MAINLOOP_C0"), "C0 was padded as it was emitted"
+    assert src.count(marker) == 1
+    assert src.index("/* MAINLOOP_C0 end */") < src.index(marker) < src.index("/* MAINLOOP_C1 start */")
+
+
 def test_even_kernel_is_scheduled_half_disjoint(gp_gfx950, gfx950_iim, assembler):
     """The even control: half-disjoint bodies, the half scheduler runs, the
     barrier rule is checked, and there is no scale order to check."""
@@ -237,6 +273,10 @@ def _instructions():
         "wait": lambda: SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment=""),
         "wait1": lambda: SWaitCnt(dscnt=1, vlcnt=-1, vscnt=-1, comment=""),
         "fix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(9), comment=""),
+        # "perm", the last pair of a dimension, and the mod tile of "modtile": the register from itself
+        "fix3self": lambda: VPermB32(dst=vgpr(3), src0=vgpr(3), src1=vgpr(3), src2=vgpr(9), comment=""),
+        "fix5": lambda: VPermB32(dst=vgpr(5), src0=vgpr(11), src1=vgpr(5), src2=vgpr(9), comment=""),
+        "fix11self": lambda: VPermB32(dst=vgpr(11), src0=vgpr(11), src1=vgpr(11), src2=vgpr(9), comment=""),
         "mfma3": lambda: MXMFMAInstruction(
             instType=InstType.INST_F8, accType=InstType.INST_F32, variant=[16, 16, 128, 1],
             acc=vgpr(40, 8), a=vgpr(50, 8), b=vgpr(60, 8), acc2=vgpr(40, 8), mxsa=vgpr(3), mxsb=vgpr(7),
@@ -244,15 +284,16 @@ def _instructions():
     }
 
 
-def _cell(withFix):
+def _cell(withFix, fixes=("fix3",)):
     """One cell's pre-MFMA chain: the reads, the cell's local-read wait and,
-    with withFix, the fix-up of v3."""
+    with withFix, one fix-up op holding fixes (the fix-up of v3)."""
     build = _instructions()
-    insts = {name: build[name]() for name in ("read3", "read5", "read11", "data", "wait", "fix3")}
-    chain = [("lr", "read3"), ("lr", "read5"), ("lr", "read11"), ("lr", "data"), ("wait_lr", "wait")]
+    insts = {name: build[name]() for name in ("read3", "read5", "read11", "data", "wait") + tuple(fixes)}
+    chain = [("lr", ["read3"]), ("lr", ["read5"]), ("lr", ["read11"]), ("lr", ["data"]), ("wait_lr", ["wait"])]
     if withFix:
-        chain.append(("scale_fix", "fix3"))
-    emitted = [types.SimpleNamespace(opType=op, instructions=[insts[name]], source=None) for op, name in chain]
+        chain.append(("scale_fix", list(fixes)))
+    emitted = [types.SimpleNamespace(opType=op, instructions=[insts[name] for name in names], source=None)
+               for op, names in chain]
     return emitted, insts, build["mfma3"]()
 
 
@@ -271,6 +312,32 @@ def test_half_disjoint_cell_keeps_a_scale_fix_and_its_reads_ahead_of_the_first_m
     assert _names(prefix, insts) == ["read3", "read5", "wait", "fix3"]
     assert _names(reads, insts) == ["read11", "data"]
     assert not sync and not requests and not others
+
+
+def test_half_disjoint_cell_keeps_a_self_permute_without_another_read():
+    """ "modtile" fixes the mod tile's register from itself (and "perm" the
+    last pair of a dimension): the fix-up stays ahead of MFMA 0 and brings no
+    second register's read with it."""
+    from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    emitted, insts, mfma = _cell(withFix=True, fixes=("fix3self",))
+    _sync, prefix, reads, _requests, _others = _splitHalfDisjointCell(
+        emitted, [], [list(range(len(emitted)))], [mfma])
+    assert _names(prefix, insts) == ["read3", "wait", "fix3self"]
+    assert _names(reads, insts) == ["read5", "read11", "data"]
+
+
+def test_half_disjoint_cell_keeps_every_fix_of_its_op_and_their_reads():
+    """One fix-up op holds the fix-ups of every register its MFMA's read
+    event fixes ("perm": v3 from v5, v5 from v11, v11 from itself).  All stay
+    ahead of MFMA 0 in the order they were emitted, with the read of every
+    register one of them rewrites or takes its bytes from, also the
+    registers no MFMA of this cell names."""
+    from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    emitted, insts, mfma = _cell(withFix=True, fixes=("fix3", "fix5", "fix11self"))
+    _sync, prefix, reads, _requests, _others = _splitHalfDisjointCell(
+        emitted, [], [list(range(len(emitted)))], [mfma])
+    assert _names(prefix, insts) == ["read3", "read5", "read11", "wait", "fix3", "fix5", "fix11self"]
+    assert _names(reads, insts) == ["data"]
 
 
 def test_half_disjoint_cell_without_a_fix_keeps_only_what_its_mfmas_read():

@@ -102,7 +102,7 @@ def test_unsupported_odd_rejected(gp_gfx950, gfx950_iim, assembler, mi):
     assert sol.get("Valid") is False, f"unsupported config must be rejected: mi={mi}"
 
 
-@pytest.mark.parametrize("mi", [_EVEN_SMALL, _SKINNY_SQ, [16, 16, 128, 1, 1, 1, 2, 1, 1]])
+@pytest.mark.parametrize("mi", [_EVEN_SMALL, _SKINNY_SQ, [16, 16, 128, 1, 1, 1, 2, 1, 1], [16, 16, 128, 1, 1, 2, 1, 1, 1]])
 def test_tile_that_cannot_partition_names_the_reason_at_depthu_128(gp_gfx950, gfx950_iim, assembler, capsys, mi):
     """Not "DepthU has to be a multiple of 256": the tile has no dimension to split, which the dual-period path needs."""
     from tensilelite.SolutionStructs.Solution import Solution
@@ -114,6 +114,19 @@ def test_tile_that_cannot_partition_names_the_reason_at_depthu_128(gp_gfx950, gf
     # a DepthU that no path takes keeps the plain reason
     sol = Solution(_make_params(gfx950_iim, mi, 192, PrefetchGlobalRead=2), True, True, False, assembler, gfx950_iim)
     assert sol.get("Valid") is False
+    out = capsys.readouterr().out
+    assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
+
+
+@pytest.mark.parametrize("pgr", [0, 1])
+@pytest.mark.parametrize("mi", [_ODD_M5_1W, _BOTH_ODD, _BOTH_ODD_2W, _EVEN])
+def test_depthu_128_is_the_dual_period_path_only(gp_gfx950, gfx950_iim, assembler, capsys, mi, pgr):
+    """The dual-period path is PrefetchGlobalRead 2.  With another prefetch depth a DepthU of 128 is half the unit the
+    single-period scale read needs, for an odd tile as for an even one: rejected with that reason, not as a tile that cannot partition."""
+    from tensilelite.SolutionStructs.Solution import Solution
+    params = _make_params(gfx950_iim, mi, 128, PrefetchGlobalRead=pgr, PrefetchLocalRead=1)
+    sol = Solution(params, True, True, False, assembler, gfx950_iim)
+    assert sol.get("Valid") is False and sol.get("_DualPeriodMXFP8") is False
     out = capsys.readouterr().out
     assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
 
