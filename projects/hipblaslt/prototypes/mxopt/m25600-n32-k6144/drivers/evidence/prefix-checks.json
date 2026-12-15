@@ -1,0 +1,294 @@
+{
+  "code_candidate": "ac7625164ced8ea56839ad20a742314c04d36c7c",
+  "all_identical": true,
+  "rows": [
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_tuned",
+      "mode": 1,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_tuned",
+      "mode": 0,
+      "prefix": "4d789885b441f8090c003a723c212c57e3eeaae5",
+      "sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_ring3",
+      "mode": 1,
+      "prefix": "fb77ae4a98a2f4d783c3b7f04abd5c8bce467eeb",
+      "sha256": "6922ba7ae4826495c725555f66e9dcffdc0a36c78986448bc9c93bdaa04299ed",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_ring3",
+      "mode": 0,
+      "prefix": "fb77ae4a98a2f4d783c3b7f04abd5c8bce467eeb",
+      "sha256": "b76536d7c4501b3c0e02791eafaf69ea9465d41cba71adf3b75327a82f5eed15",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_dtv3",
+      "mode": 1,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "6b61af1d80166ec371b86c89045b4c2311375056ad5cec61d5c32a6a057ba571",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_dtv3",
+      "mode": 0,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "fbca7fa15fef3437e61037e0e3d14485787c89741f4a40797ad5fadfbcae7480",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_cs",
+      "mode": 1,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "a46c3978c2f93cfa0f6f3d830e6d239f6c73217b914bab5f14dc26aade81a533",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_cs",
+      "mode": 0,
+      "prefix": "1f925805197ce9da03a5c020f820b577c0c552d8",
+      "sha256": "dba171d65f27456be65438a72ef966516e2bd002dbb54638829dc1d71a173033",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_pre",
+      "mode": 1,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "64ef104953d1b88d555509b330d8b05bef097fdf28ea307b56b42cea3e7b1815",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_pre",
+      "mode": 0,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "e04109a70285a95dec90058b63933f1cc5482e710d904289bb09fde2dc42ddf8",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "lds_k_loop_unroll4",
+      "mode": 1,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "e83c5e769272e8e5f065df076c3d27690dcd6b94b55f0a27562b77a82ca3d968",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "lds_k_loop_unroll4",
+      "mode": 0,
+      "prefix": "7be46787368ecf2ddd45421475af1fe7f3a09761",
+      "sha256": "612cab7073755b0224d9f585b8bbca39b6aef525d76008c2b05a50b9f5d9e9a4",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "dtv_only",
+      "mode": 1,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "1242d0cc8e0fe98d88d48a1c4509cedf19ee9fc54f8ec4c745aead0899497c6f",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "dtv_only",
+      "mode": 0,
+      "prefix": "392d440e9570d4c4de05fb6ca27c0393593c6291",
+      "sha256": "112d7d4b7b3abb0a8f806fef6e8a9785f0512d5d3722f9b81a5094ed014130e5",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_dec",
+      "mode": 1,
+      "prefix": "3c3f447bb890104890f31d0a6e75d89504bc99b5",
+      "sha256": "d674b7576b9720f878d082e9d5f84950b909eb87ac906e6673117bc360c552b5",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_dec",
+      "mode": 0,
+      "prefix": "3c3f447bb890104890f31d0a6e75d89504bc99b5",
+      "sha256": "f2ef26a0b6b1a96a2bad8063c0dd2c187923148e193bba2ddceeae95ac611c53",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_early",
+      "mode": 1,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "76c80757a32bd44aeacc0eabb8bd52acb890a7cc76d8a618b776c97410cfcbbd",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_early",
+      "mode": 0,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "c4985da1e37b2a1bc791559bb9b0110a89c646a3a9c934a8e3a152a9a29db903",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_spre",
+      "mode": 1,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "5f6279ea966bc60573aba4beef8ee48395ee2367fc4b5e7f241add2d22e0c57a",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_spre",
+      "mode": 0,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "d14f3252adb2c09cddd837b751c48e6a11300a3be01483f6d1d23bf50b55f380",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_look",
+      "mode": 1,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "6cb0bdba2606103bfce006afe5dc886c73a47fdb7ee8d703c06cef3379742652",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_look",
+      "mode": 0,
+      "prefix": "f21eddd496aafa27c8881c2a088fa522ee436943",
+      "sha256": "bdc4b7d08d9acedaa20dcbb6587e81cf8b51dc71b4ef4e21703a476064aeb23a",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_wide",
+      "mode": 1,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "7d61fab861d6843323dbb0c075bab89792bddd66b98b2fa646c9edc150eae454",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "n25600_wide",
+      "mode": 0,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "5efa1655f9317211bae1e76b9b829e4bc6bca5909544d108152b7359df476d7a",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "specialized_guarded_epilogue",
+      "mode": 1,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "54d7e774d098d8c4f20b8a29eeca655b9d34e7b7a9e8e5357589ae6d25de65be",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "specialized_guarded_epilogue",
+      "mode": 0,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "68af52220b2d84e9388db74adb5c49059420ca04f83c8715a48b8cda5c8f7a54",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "native_xcc8",
+      "mode": 1,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "1e176b5dae91441e24d4137c3a0a4993c9385b38a62f112553c3d5b564cb915f",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "native_xcc8",
+      "mode": 0,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "1125e843e5fc1226a9b092aa560c8f3cc6162a165e8e11299e56901c0fe47c41",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "plain_output_store",
+      "mode": 1,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "c42a1fba39d4191dc2b9507364d3c267fa1f447120ba60c3421dd40dc465c133",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "plain_output_store",
+      "mode": 0,
+      "prefix": "3ed3159a3b597d370caabda13123bd4d9cee9947",
+      "sha256": "037a8763b4105719ae5d751840bb35ae19ea8f9fbc90ee82389c2d2de764bcc4",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "add_copy",
+      "mode": 1,
+      "prefix": "0b3e675a4a13682d008e09490586f5ccc2fad11e",
+      "sha256": "3a877a5bdcfc608684fcc6a8202af5f58708997cdd81caf8d4dd2a4820bfa131",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "add_copy",
+      "mode": 0,
+      "prefix": "0b3e675a4a13682d008e09490586f5ccc2fad11e",
+      "sha256": "dc3b1f5cbfd12f1bf2025d72aff5481689097c70f7777ada329cdebec6252fae",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "add_loadspread",
+      "mode": 1,
+      "prefix": "28d8c5702fe564516b065e6392507c289f2696d7",
+      "sha256": "676244729011e513138d60cf7334ddebd88dc2d940b6fe39d87eb10d33e3c28d",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "add_loadspread",
+      "mode": 0,
+      "prefix": "28d8c5702fe564516b065e6392507c289f2696d7",
+      "sha256": "730108d29ed2b1a4220ad9985422462331f3b43d1f7f03265e1aa11959b66bd9",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "term_trim",
+      "mode": 1,
+      "prefix": "28d8c5702fe564516b065e6392507c289f2696d7",
+      "sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976",
+      "identical": true
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "term_trim",
+      "mode": 0,
+      "prefix": "28d8c5702fe564516b065e6392507c289f2696d7",
+      "sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362",
+      "identical": true
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m25600-n32-k6144",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624",
+    "kernel": "generation/new-tuned-accepted/m25600-n32-k6144--new_tuned--plsin1.s",
+    "config_sha256": "5e3f0a42471bfa0f7dcc75f1a0423bd664e02eadd43727e15e49225b52e89e99",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 1,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 128,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 128,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 2,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624.s",
+    "original_sha256": "aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624"
+  },
+  {
+    "case": "m25600-n32-k6144",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7",
+    "kernel": "generation/new-tuned-accepted/m25600-n32-k6144--new_tuned--plsin0.s",
+    "config_sha256": "2df3fb232054bcdf21b65da47fcc3442a5bf388945bd89b66051407fb12ecbc0",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 128,
+      "MacroTile1": 32,
+      "DepthU": 256,
+      "NumThreads": 128,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 2,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7.s",
+    "original_sha256": "abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7"
+  }
+]

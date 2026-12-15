@@ -1,0 +1,586 @@
+{
+  "shape": [
+    25600,
+    32,
+    6144
+  ],
+  "gpu": 4,
+  "slots": 4,
+  "mode": "sustained",
+  "orders": 3,
+  "max_power_w": 1215.0,
+  "duplicate_noise_us": 0.05498826503753662,
+  "variants": {
+    "prod": {
+      "median_us": 38.24923783540726,
+      "per_order_us": [
+        38.26320543885231,
+        38.24923783540726,
+        38.20326179265976
+      ],
+      "paired_delta_tuned_us": 8.198048919439316,
+      "paired_delta_tuned_pct": 27.27333426992926,
+      "paired_delta_spread_us": 0.04448816180229187,
+      "spec": "prod=plain:prod:0:0",
+      "sha256": null,
+      "config": null
+    },
+    "current_tuned": {
+      "median_us": 30.018193274736404,
+      "per_order_us": [
+        30.065156519412994,
+        30.018193274736404,
+        30.0167053937912
+      ],
+      "paired_delta_tuned_us": 0.0,
+      "paired_delta_tuned_pct": 0.0,
+      "paired_delta_spread_us": 0.0,
+      "spec": "current_tuned=plain:/sweep/comparators/25600_32_6144/current_tuned.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          2,
+          4,
+          1
+        ],
+        "DepthU": 256,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": false,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 4,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 4,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": 2,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c016bb9bd3ca16ba8g200": {
+      "median_us": 29.89518791437149,
+      "per_order_us": [
+        29.948174953460693,
+        29.89518791437149,
+        29.89019900560379
+      ],
+      "paired_delta_tuned_us": -0.12300536036491394,
+      "paired_delta_tuned_pct": -0.40976936632770766,
+      "paired_delta_spread_us": 0.009524822235107422,
+      "spec": "c016bb9bd3ca16ba8g200=plain:/sweep/kernels/1a65a0da35429a2dc839fb33210e37307b7bac9102342cd2607dffe7dedf2be9.s:200:1073872897:block=256,info0=0,sk=25600/32/6144/128/32/256/0/200",
+      "sha256": "1a65a0da35429a2dc839fb33210e37307b7bac9102342cd2607dffe7dedf2be9",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          4,
+          1,
+          2,
+          2
+        ],
+        "DepthU": 256,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": false,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 4,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 4,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": 2,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c5e3f0a42471bfa0fg200": {
+      "median_us": 29.6206995844841,
+      "per_order_us": [
+        29.663175344467163,
+        29.607432335615158,
+        29.6206995844841
+      ],
+      "paired_delta_tuned_us": -0.4019811749458313,
+      "paired_delta_tuned_pct": -1.3370333684651636,
+      "paired_delta_spread_us": 0.01475512981414795,
+      "spec": "c5e3f0a42471bfa0fg200=plain:/sweep/kernels/aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624.s:200:1073872897:block=128,info0=0,sk=25600/32/6144/128/32/256/0/200",
+      "sha256": "aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          4,
+          2,
+          2,
+          1
+        ],
+        "DepthU": 256,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": false,
+        "GlobalSplitU": 0,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 4,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 4,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": 2,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "c38ad93bc8af24811g200": {
+      "median_us": 30.188675224781036,
+      "per_order_us": [
+        30.240650475025177,
+        30.188675224781036,
+        30.15020042657852
+      ],
+      "paired_delta_tuned_us": 0.17048195004463196,
+      "paired_delta_tuned_pct": 0.5679287506890403,
+      "paired_delta_spread_us": 0.04199892282485962,
+      "spec": "c38ad93bc8af24811g200=plain:/sweep/kernels/6923ddc6f0bb2d855c9abab5237c5f2b4d6cf3314386980cac6de9a8f1d69693.s:200:131073:block=256,info0=1,nosk=1",
+      "sha256": "6923ddc6f0bb2d855c9abab5237c5f2b4d6cf3314386980cac6de9a8f1d69693",
+      "config": {
+        "ISA": [
+          9,
+          5,
+          0
+        ],
+        "KernelLanguage": "Assembly",
+        "CodeObjectVersion": "4",
+        "ProblemType": {
+          "OperationType": "GEMM",
+          "DataType": "F8",
+          "DestDataType": "B",
+          "ComputeDataType": "S",
+          "TransposeA": true,
+          "TransposeB": false,
+          "HighPrecisionAccumulate": true,
+          "UseBeta": true,
+          "Batched": true,
+          "StridedBatched": true,
+          "UseBias": 1,
+          "UseScaleAB": "Scalar",
+          "UseScaleAlphaVec": 1,
+          "ActivationType": "hipblaslt_all",
+          "ActivationComputeDataType": "S",
+          "SupportUserArgs": true,
+          "MXBlockA": 32,
+          "MXBlockB": 32,
+          "MXBlockFreeA": 1,
+          "MXBlockFreeB": 1,
+          "DataTypeMXSA": "E8",
+          "DataTypeMXSB": "E8"
+        },
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          4,
+          1,
+          2,
+          2
+        ],
+        "DepthU": 256,
+        "UseSubtileImpl": true,
+        "SourceSwap": false,
+        "TileProcessingStrategy": "None",
+        "WorkAssignment": "StaticGrid",
+        "UniformSummationOrder": false,
+        "GlobalSplitU": 1,
+        "DirectToLdsA": true,
+        "DirectToLdsB": true,
+        "DirectToVgprA": false,
+        "DirectToVgprB": false,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+        "UnrollMajorLDSA": true,
+        "UnrollMajorLDSB": true,
+        "GlobalReadVectorWidthA": 16,
+        "GlobalReadVectorWidthB": 16,
+        "StoreVectorWidth": 4,
+        "StoreRemapVectorWidth": 0,
+        "ScheduleIterAlg": 3,
+        "WorkGroupMapping": 1,
+        "NonTemporalA": 4,
+        "NonTemporalB": 0,
+        "NonTemporalC": 0,
+        "NonTemporalD": 4,
+        "AssertSummationElementMultiple": 32,
+        "WavefrontSize": 64,
+        "LocalSplitU": 1,
+        "DirectToLds": 1,
+        "MaxOccupancy": 40,
+        "StaggerU": 0,
+        "InnerUnroll": 1,
+        "ActivationFuncCall": false,
+        "WorkGroupMappingXCC": 2,
+        "PostLoopStoreInNll": 1
+      }
+    },
+    "flydsl": {
+      "median_us": 26.044675707817078,
+      "per_order_us": [
+        26.118382066488266,
+        25.9191632270813,
+        26.044675707817078
+      ],
+      "paired_delta_tuned_us": -3.972029685974121,
+      "paired_delta_tuned_pct": -13.232730354197084,
+      "paired_delta_spread_us": 0.1522555947303772
+    }
+  },
+  "validation": {
+    "prod": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-prod-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-prod-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-prod-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-prod-negative.json",
+        "rc": 0
+      }
+    },
+    "current_tuned": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-current_tuned-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-current_tuned-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-current_tuned-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-current_tuned-negative.json",
+        "rc": 0
+      }
+    },
+    "c016bb9bd3ca16ba8g200": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200-negative.json",
+        "rc": 0
+      }
+    },
+    "c5e3f0a42471bfa0fg200": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200-negative.json",
+        "rc": 0
+      }
+    },
+    "c38ad93bc8af24811g200": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200-negative.json",
+        "rc": 0
+      }
+    },
+    "c016bb9bd3ca16ba8g200p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c016bb9bd3ca16ba8g200p0-negative.json",
+        "rc": 0
+      }
+    },
+    "c5e3f0a42471bfa0fg200p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c5e3f0a42471bfa0fg200p0-negative.json",
+        "rc": 0
+      }
+    },
+    "c38ad93bc8af24811g200p0": {
+      "full": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200p0-full.json",
+        "rc": 0
+      },
+      "tail": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200p0-tail.json",
+        "rc": 0
+      },
+      "head": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200p0-head.json",
+        "rc": 0
+      },
+      "negative": {
+        "pass_": true,
+        "file": "results/validation/25600_32_6144-c38ad93bc8af24811g200p0-negative.json",
+        "rc": 0
+      }
+    }
+  }
+}

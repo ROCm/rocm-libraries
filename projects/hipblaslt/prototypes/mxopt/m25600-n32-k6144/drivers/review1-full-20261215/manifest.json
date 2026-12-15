@@ -1,0 +1,1939 @@
+{
+  "id": "m25600-n32-k6144-review1-full",
+  "case": "m25600-n32-k6144",
+  "shape": "32_6144_25600",
+  "M": 25600,
+  "N": 32,
+  "K": 6144,
+  "slots": 4,
+  "gpu": 2,
+  "sustained_required": true,
+  "mapping": [
+    {
+      "label": "d00_p1",
+      "chain_label": "n25600_tuned",
+      "index": 0,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
+      "v8_archival_us": 30.483336746692657,
+      "v8_archival_delta_prev_us": -7.931605726480484,
+      "params": {
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          2,
+          4,
+          1
+        ],
+        "DepthU": 256,
+        "PrefetchGlobalRead": 2
+      },
+      "mxopts": [],
+      "opt": null
+    },
+    {
+      "label": "v00_p1",
+      "chain_label": "n25600_tuned",
+      "index": 0,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "57eea17bd5df9b67f75b11425f9f537d1417750d12514e1bef924e70bad94ca3",
+      "v8_archival_us": 30.483336746692657,
+      "v8_archival_delta_prev_us": -7.931605726480484,
+      "params": {
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          2,
+          4,
+          1
+        ],
+        "DepthU": 256,
+        "PrefetchGlobalRead": 2
+      },
+      "mxopts": [],
+      "opt": null
+    },
+    {
+      "label": "d00_p0",
+      "chain_label": "n25600_tuned",
+      "index": 0,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0",
+      "v8_archival_us": 30.483336746692657,
+      "v8_archival_delta_prev_us": -7.931605726480484,
+      "params": {
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          2,
+          4,
+          1
+        ],
+        "DepthU": 256,
+        "PrefetchGlobalRead": 2
+      },
+      "mxopts": [],
+      "opt": null
+    },
+    {
+      "label": "v00_p0",
+      "chain_label": "n25600_tuned",
+      "index": 0,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "5e99b04ba1a4dda44a7dc0839c0cc6d39e62ddc6db138d5f2674ebb11df97cda",
+      "v8_archival_us": 30.483336746692657,
+      "v8_archival_delta_prev_us": -7.931605726480484,
+      "params": {
+        "MatrixInstruction": [
+          16,
+          16,
+          128,
+          1,
+          1,
+          2,
+          2,
+          4,
+          1
+        ],
+        "DepthU": 256,
+        "PrefetchGlobalRead": 2
+      },
+      "mxopts": [],
+      "opt": null
+    },
+    {
+      "label": "d01_p1",
+      "chain_label": "n25600_ring3",
+      "index": 1,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "6922ba7ae4826495c725555f66e9dcffdc0a36c78986448bc9c93bdaa04299ed",
+      "v8_archival_us": 30.182825028896332,
+      "v8_archival_delta_prev_us": -0.3079809248447418,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128"
+      ],
+      "opt": "lds-ring"
+    },
+    {
+      "label": "v01_p1",
+      "chain_label": "n25600_ring3",
+      "index": 1,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "2d4726d0418d8d47b70cbf58e3c72407085938c48c4b1167eaaef7190890ab08",
+      "v8_archival_us": 30.182825028896332,
+      "v8_archival_delta_prev_us": -0.3079809248447418,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128"
+      ],
+      "opt": "lds-ring"
+    },
+    {
+      "label": "d01_p0",
+      "chain_label": "n25600_ring3",
+      "index": 1,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "b76536d7c4501b3c0e02791eafaf69ea9465d41cba71adf3b75327a82f5eed15",
+      "v8_archival_us": 30.182825028896332,
+      "v8_archival_delta_prev_us": -0.3079809248447418,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128"
+      ],
+      "opt": "lds-ring"
+    },
+    {
+      "label": "v01_p0",
+      "chain_label": "n25600_ring3",
+      "index": 1,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "57e33a00d3d6ce4077086c766c174bdf0a49240a0f9793c6c93a1c44dd8c5600",
+      "v8_archival_us": 30.182825028896332,
+      "v8_archival_delta_prev_us": -0.3079809248447418,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128"
+      ],
+      "opt": "lds-ring"
+    },
+    {
+      "label": "d02_p1",
+      "chain_label": "n25600_pre",
+      "index": 2,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "64ef104953d1b88d555509b330d8b05bef097fdf28ea307b56b42cea3e7b1815",
+      "v8_archival_us": 29.540374875068665,
+      "v8_archival_delta_prev_us": -0.6480060517787933,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128"
+      ],
+      "opt": "AIHPBLAS-5998-preshuffle"
+    },
+    {
+      "label": "v02_p1",
+      "chain_label": "n25600_pre",
+      "index": 2,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "9a1ae9fd62ee5af2c50d420937a2d206f66c3e220387d76117fbe3a25664769a",
+      "v8_archival_us": 29.540374875068665,
+      "v8_archival_delta_prev_us": -0.6480060517787933,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128"
+      ],
+      "opt": "AIHPBLAS-5998-preshuffle"
+    },
+    {
+      "label": "d02_p0",
+      "chain_label": "n25600_pre",
+      "index": 2,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "e04109a70285a95dec90058b63933f1cc5482e710d904289bb09fde2dc42ddf8",
+      "v8_archival_us": 29.540374875068665,
+      "v8_archival_delta_prev_us": -0.6480060517787933,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128"
+      ],
+      "opt": "AIHPBLAS-5998-preshuffle"
+    },
+    {
+      "label": "v02_p0",
+      "chain_label": "n25600_pre",
+      "index": 2,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "e39425fb0d336c5373482dd6f1b2201991ba43e6cfd47db3bfeda6a292d3d551",
+      "v8_archival_us": 29.540374875068665,
+      "v8_archival_delta_prev_us": -0.6480060517787933,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128"
+      ],
+      "opt": "AIHPBLAS-5998-preshuffle"
+    },
+    {
+      "label": "d03_p1",
+      "chain_label": "lds_k_loop_unroll4",
+      "index": 3,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "e83c5e769272e8e5f065df076c3d27690dcd6b94b55f0a27562b77a82ca3d968",
+      "v8_archival_us": 29.528874158859253,
+      "v8_archival_delta_prev_us": -0.011500716209411621,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128"
+      ],
+      "opt": "k-loop-unroll4"
+    },
+    {
+      "label": "v03_p1",
+      "chain_label": "lds_k_loop_unroll4",
+      "index": 3,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "a93c30d5943545b49a72410a66282e73a8caca622bdd3d4b6b2a53ad2f22304f",
+      "v8_archival_us": 29.528874158859253,
+      "v8_archival_delta_prev_us": -0.011500716209411621,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128"
+      ],
+      "opt": "k-loop-unroll4"
+    },
+    {
+      "label": "d03_p0",
+      "chain_label": "lds_k_loop_unroll4",
+      "index": 3,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "612cab7073755b0224d9f585b8bbca39b6aef525d76008c2b05a50b9f5d9e9a4",
+      "v8_archival_us": 29.528874158859253,
+      "v8_archival_delta_prev_us": -0.011500716209411621,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128"
+      ],
+      "opt": "k-loop-unroll4"
+    },
+    {
+      "label": "v03_p0",
+      "chain_label": "lds_k_loop_unroll4",
+      "index": 3,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "1e15ae30bf98922ed3482db89bb7674c055d470f18579e1e7abe541b5faab21e",
+      "v8_archival_us": 29.528874158859253,
+      "v8_archival_delta_prev_us": -0.011500716209411621,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128"
+      ],
+      "opt": "k-loop-unroll4"
+    },
+    {
+      "label": "d04_p1",
+      "chain_label": "dtv_only",
+      "index": 4,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "1242d0cc8e0fe98d88d48a1c4509cedf19ee9fc54f8ec4c745aead0899497c6f",
+      "v8_archival_us": 29.23385053873062,
+      "v8_archival_delta_prev_us": -0.2950236201286316,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128"
+      ],
+      "opt": "preshuffle-to-registers"
+    },
+    {
+      "label": "v04_p1",
+      "chain_label": "dtv_only",
+      "index": 4,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "cac15250ab99cd2df5885b5add7f032ed32c361d9d73a016a9699fe676665c61",
+      "v8_archival_us": 29.23385053873062,
+      "v8_archival_delta_prev_us": -0.2950236201286316,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128"
+      ],
+      "opt": "preshuffle-to-registers"
+    },
+    {
+      "label": "d04_p0",
+      "chain_label": "dtv_only",
+      "index": 4,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "112d7d4b7b3abb0a8f806fef6e8a9785f0512d5d3722f9b81a5094ed014130e5",
+      "v8_archival_us": 29.23385053873062,
+      "v8_archival_delta_prev_us": -0.2950236201286316,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128"
+      ],
+      "opt": "preshuffle-to-registers"
+    },
+    {
+      "label": "v04_p0",
+      "chain_label": "dtv_only",
+      "index": 4,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "9ac814c331194d3cedaf3f5a32913f0ee47780a4cd3c7e52bb5b9001ce3f5859",
+      "v8_archival_us": 29.23385053873062,
+      "v8_archival_delta_prev_us": -0.2950236201286316,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128"
+      ],
+      "opt": "preshuffle-to-registers"
+    },
+    {
+      "label": "d05_p1",
+      "chain_label": "n25600_dtv3",
+      "index": 5,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "6b61af1d80166ec371b86c89045b4c2311375056ad5cec61d5c32a6a057ba571",
+      "v8_archival_us": 29.300856590270996,
+      "v8_archival_delta_prev_us": 0.09652525186538696,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128"
+      ],
+      "opt": "prefetch-lookahead"
+    },
+    {
+      "label": "v05_p1",
+      "chain_label": "n25600_dtv3",
+      "index": 5,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "63dde1e1e5dafddd340c58fb226818a6f18c5812cfaeaaf3ab26ad3c0976c7fb",
+      "v8_archival_us": 29.300856590270996,
+      "v8_archival_delta_prev_us": 0.09652525186538696,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128"
+      ],
+      "opt": "prefetch-lookahead"
+    },
+    {
+      "label": "d05_p0",
+      "chain_label": "n25600_dtv3",
+      "index": 5,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "fbca7fa15fef3437e61037e0e3d14485787c89741f4a40797ad5fadfbcae7480",
+      "v8_archival_us": 29.300856590270996,
+      "v8_archival_delta_prev_us": 0.09652525186538696,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128"
+      ],
+      "opt": "prefetch-lookahead"
+    },
+    {
+      "label": "v05_p0",
+      "chain_label": "n25600_dtv3",
+      "index": 5,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "40f9de82510d4bd4e72151810c677406e6f02473f0c562787eea1e01832e43d4",
+      "v8_archival_us": 29.300856590270996,
+      "v8_archival_delta_prev_us": 0.09652525186538696,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128"
+      ],
+      "opt": "prefetch-lookahead"
+    },
+    {
+      "label": "d06_p1",
+      "chain_label": "n25600_cs",
+      "index": 6,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "a46c3978c2f93cfa0f6f3d830e6d239f6c73217b914bab5f14dc26aade81a533",
+      "v8_archival_us": 28.505311906337738,
+      "v8_archival_delta_prev_us": -0.8095115423202515,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128"
+      ],
+      "opt": "AIHPBLAS-5999-compact-scales"
+    },
+    {
+      "label": "v06_p1",
+      "chain_label": "n25600_cs",
+      "index": 6,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "9e54b106840dcd29af58c75bf4ea05c8f71918201add9c7ca7faf9897f8ef41d",
+      "v8_archival_us": 28.505311906337738,
+      "v8_archival_delta_prev_us": -0.8095115423202515,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128"
+      ],
+      "opt": "AIHPBLAS-5999-compact-scales"
+    },
+    {
+      "label": "d06_p0",
+      "chain_label": "n25600_cs",
+      "index": 6,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "dba171d65f27456be65438a72ef966516e2bd002dbb54638829dc1d71a173033",
+      "v8_archival_us": 28.505311906337738,
+      "v8_archival_delta_prev_us": -0.8095115423202515,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128"
+      ],
+      "opt": "AIHPBLAS-5999-compact-scales"
+    },
+    {
+      "label": "v06_p0",
+      "chain_label": "n25600_cs",
+      "index": 6,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "bc4fc478295fe0d1b8c1961d3e9a39c2af9dc2e3817ccadffcd4c3917d69216c",
+      "v8_archival_us": 28.505311906337738,
+      "v8_archival_delta_prev_us": -0.8095115423202515,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128"
+      ],
+      "opt": "AIHPBLAS-5999-compact-scales"
+    },
+    {
+      "label": "d07_p1",
+      "chain_label": "n25600_dec",
+      "index": 7,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "d674b7576b9720f878d082e9d5f84950b909eb87ac906e6673117bc360c552b5",
+      "v8_archival_us": 28.52329909801483,
+      "v8_archival_delta_prev_us": 0.017987191677093506,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128"
+      ],
+      "opt": "decoupled-weight-waits"
+    },
+    {
+      "label": "v07_p1",
+      "chain_label": "n25600_dec",
+      "index": 7,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "fcf60bbeceffe716ee78bedcaac015e76a2a39cef75b113564e456875e381bf7",
+      "v8_archival_us": 28.52329909801483,
+      "v8_archival_delta_prev_us": 0.017987191677093506,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128"
+      ],
+      "opt": "decoupled-weight-waits"
+    },
+    {
+      "label": "d07_p0",
+      "chain_label": "n25600_dec",
+      "index": 7,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "f2ef26a0b6b1a96a2bad8063c0dd2c187923148e193bba2ddceeae95ac611c53",
+      "v8_archival_us": 28.52329909801483,
+      "v8_archival_delta_prev_us": 0.017987191677093506,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128"
+      ],
+      "opt": "decoupled-weight-waits"
+    },
+    {
+      "label": "v07_p0",
+      "chain_label": "n25600_dec",
+      "index": 7,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "7499db70e2d44f27e1e3d06314ad67a8bda263fe1cdf75a7b8eef880a2673c1e",
+      "v8_archival_us": 28.52329909801483,
+      "v8_archival_delta_prev_us": 0.017987191677093506,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128"
+      ],
+      "opt": "decoupled-weight-waits"
+    },
+    {
+      "label": "d08_p1",
+      "chain_label": "n25600_early",
+      "index": 8,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "76c80757a32bd44aeacc0eabb8bd52acb890a7cc76d8a618b776c97410cfcbbd",
+      "v8_archival_us": 27.87332534790039,
+      "v8_archival_delta_prev_us": -0.7039859890937805,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128"
+      ],
+      "opt": "prologue-trim"
+    },
+    {
+      "label": "v08_p1",
+      "chain_label": "n25600_early",
+      "index": 8,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "67e3cf105e8abb386765d276c7ebfd787f12ea599232136e4b3f153e83a3ca3b",
+      "v8_archival_us": 27.87332534790039,
+      "v8_archival_delta_prev_us": -0.7039859890937805,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128"
+      ],
+      "opt": "prologue-trim"
+    },
+    {
+      "label": "d08_p0",
+      "chain_label": "n25600_early",
+      "index": 8,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "c4985da1e37b2a1bc791559bb9b0110a89c646a3a9c934a8e3a152a9a29db903",
+      "v8_archival_us": 27.87332534790039,
+      "v8_archival_delta_prev_us": -0.7039859890937805,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128"
+      ],
+      "opt": "prologue-trim"
+    },
+    {
+      "label": "v08_p0",
+      "chain_label": "n25600_early",
+      "index": 8,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "4f22b11f1f36895ec2af0ed2b739d15ead1877c07415505f4e6339429010c2b9",
+      "v8_archival_us": 27.87332534790039,
+      "v8_archival_delta_prev_us": -0.7039859890937805,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128"
+      ],
+      "opt": "prologue-trim"
+    },
+    {
+      "label": "d09_p1",
+      "chain_label": "n25600_spre",
+      "index": 9,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "5f6279ea966bc60573aba4beef8ee48395ee2367fc4b5e7f241add2d22e0c57a",
+      "v8_archival_us": 27.90009379386902,
+      "v8_archival_delta_prev_us": 0.03549903631210327,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128"
+      ],
+      "opt": "scale-preload"
+    },
+    {
+      "label": "v09_p1",
+      "chain_label": "n25600_spre",
+      "index": 9,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "fbee2c814e3f2af81eea3597c080bc726bb1131a4a1790b221fcba765878e3a6",
+      "v8_archival_us": 27.90009379386902,
+      "v8_archival_delta_prev_us": 0.03549903631210327,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128"
+      ],
+      "opt": "scale-preload"
+    },
+    {
+      "label": "d09_p0",
+      "chain_label": "n25600_spre",
+      "index": 9,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "d14f3252adb2c09cddd837b751c48e6a11300a3be01483f6d1d23bf50b55f380",
+      "v8_archival_us": 27.90009379386902,
+      "v8_archival_delta_prev_us": 0.03549903631210327,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128"
+      ],
+      "opt": "scale-preload"
+    },
+    {
+      "label": "v09_p0",
+      "chain_label": "n25600_spre",
+      "index": 9,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "481b0eb00c3540c30481142cfa30787d0f1160c80072cb71a6d25cdc7066417d",
+      "v8_archival_us": 27.90009379386902,
+      "v8_archival_delta_prev_us": 0.03549903631210327,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128"
+      ],
+      "opt": "scale-preload"
+    },
+    {
+      "label": "d10_p1",
+      "chain_label": "n25600_look",
+      "index": 10,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "6cb0bdba2606103bfce006afe5dc886c73a47fdb7ee8d703c06cef3379742652",
+      "v8_archival_us": 27.835094183683395,
+      "v8_archival_delta_prev_us": -0.04350095987319946,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128"
+      ],
+      "opt": "activation-lookahead"
+    },
+    {
+      "label": "v10_p1",
+      "chain_label": "n25600_look",
+      "index": 10,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "8da87ea9d2d3007280cb46876715561940ff504113f168b21d8f1c7f011a7daf",
+      "v8_archival_us": 27.835094183683395,
+      "v8_archival_delta_prev_us": -0.04350095987319946,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128"
+      ],
+      "opt": "activation-lookahead"
+    },
+    {
+      "label": "d10_p0",
+      "chain_label": "n25600_look",
+      "index": 10,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "bdc4b7d08d9acedaa20dcbb6587e81cf8b51dc71b4ef4e21703a476064aeb23a",
+      "v8_archival_us": 27.835094183683395,
+      "v8_archival_delta_prev_us": -0.04350095987319946,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128"
+      ],
+      "opt": "activation-lookahead"
+    },
+    {
+      "label": "v10_p0",
+      "chain_label": "n25600_look",
+      "index": 10,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "4ec3efaf87cbcf9abfd88bfa464365b1b5e87d8fe297538cfb41955b58f26429",
+      "v8_archival_us": 27.835094183683395,
+      "v8_archival_delta_prev_us": -0.04350095987319946,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128"
+      ],
+      "opt": "activation-lookahead"
+    },
+    {
+      "label": "d11_p1",
+      "chain_label": "n25600_wide",
+      "index": 11,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "7d61fab861d6843323dbb0c075bab89792bddd66b98b2fa646c9edc150eae454",
+      "v8_archival_us": 27.64481157064438,
+      "v8_archival_delta_prev_us": -0.19951239228248596,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128"
+      ],
+      "opt": "whole-line-output-store"
+    },
+    {
+      "label": "v11_p1",
+      "chain_label": "n25600_wide",
+      "index": 11,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "211f4883ddd5592bc05afc04d2ac7e6eba3b052402fe686b1a15d9cd409c2236",
+      "v8_archival_us": 27.64481157064438,
+      "v8_archival_delta_prev_us": -0.19951239228248596,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128"
+      ],
+      "opt": "whole-line-output-store"
+    },
+    {
+      "label": "d11_p0",
+      "chain_label": "n25600_wide",
+      "index": 11,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "5efa1655f9317211bae1e76b9b829e4bc6bca5909544d108152b7359df476d7a",
+      "v8_archival_us": 27.64481157064438,
+      "v8_archival_delta_prev_us": -0.19951239228248596,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128"
+      ],
+      "opt": "whole-line-output-store"
+    },
+    {
+      "label": "v11_p0",
+      "chain_label": "n25600_wide",
+      "index": 11,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "fe760979ce083ae3d1fc0496541fdd5d05caad52f967a5917a4ed2b2dba0affc",
+      "v8_archival_us": 27.64481157064438,
+      "v8_archival_delta_prev_us": -0.19951239228248596,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128"
+      ],
+      "opt": "whole-line-output-store"
+    },
+    {
+      "label": "d12_p1",
+      "chain_label": "specialized_guarded_epilogue",
+      "index": 12,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "54d7e774d098d8c4f20b8a29eeca655b9d34e7b7a9e8e5357589ae6d25de65be",
+      "v8_archival_us": 26.220813393592834,
+      "v8_archival_delta_prev_us": -1.432507485151291,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": "specialized-prologue"
+    },
+    {
+      "label": "v12_p1",
+      "chain_label": "specialized_guarded_epilogue",
+      "index": 12,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "9bd973742243a635f5f1471825cf01ad0775068431600780fef172b2d9818d11",
+      "v8_archival_us": 26.220813393592834,
+      "v8_archival_delta_prev_us": -1.432507485151291,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": "specialized-prologue"
+    },
+    {
+      "label": "d12_p0",
+      "chain_label": "specialized_guarded_epilogue",
+      "index": 12,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "68af52220b2d84e9388db74adb5c49059420ca04f83c8715a48b8cda5c8f7a54",
+      "v8_archival_us": 26.220813393592834,
+      "v8_archival_delta_prev_us": -1.432507485151291,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": "specialized-prologue"
+    },
+    {
+      "label": "v12_p0",
+      "chain_label": "specialized_guarded_epilogue",
+      "index": 12,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "afad0666de72e10889b7d343b9073701cfa63d7d2a6cbc2aa85a6d21ea035c93",
+      "v8_archival_us": 26.220813393592834,
+      "v8_archival_delta_prev_us": -1.432507485151291,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": "specialized-prologue"
+    },
+    {
+      "label": "d13_p1",
+      "chain_label": "native_xcc8",
+      "index": 13,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "1e176b5dae91441e24d4137c3a0a4993c9385b38a62f112553c3d5b564cb915f",
+      "v8_archival_us": 26.13929957151413,
+      "v8_archival_delta_prev_us": -0.06298869848251343,
+      "params": {
+        "WorkGroupMappingXCC": 8
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "v13_p1",
+      "chain_label": "native_xcc8",
+      "index": 13,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "c102e3ff82b423f4fb413c6fc0f5c97793da0c7631be8365e6243ad78b3c3e0d",
+      "v8_archival_us": 26.13929957151413,
+      "v8_archival_delta_prev_us": -0.06298869848251343,
+      "params": {
+        "WorkGroupMappingXCC": 8
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "d13_p0",
+      "chain_label": "native_xcc8",
+      "index": 13,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "1125e843e5fc1226a9b092aa560c8f3cc6162a165e8e11299e56901c0fe47c41",
+      "v8_archival_us": 26.13929957151413,
+      "v8_archival_delta_prev_us": -0.06298869848251343,
+      "params": {
+        "WorkGroupMappingXCC": 8
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "v13_p0",
+      "chain_label": "native_xcc8",
+      "index": 13,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "8280aa3a5607f13b6d893ba128e9d5c3a9e8016b4e6a16de00bc2785f0308577",
+      "v8_archival_us": 26.13929957151413,
+      "v8_archival_delta_prev_us": -0.06298869848251343,
+      "params": {
+        "WorkGroupMappingXCC": 8
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "d14_p1",
+      "chain_label": "plain_output_store",
+      "index": 14,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "c42a1fba39d4191dc2b9507364d3c267fa1f447120ba60c3421dd40dc465c133",
+      "v8_archival_us": 26.026812195777893,
+      "v8_archival_delta_prev_us": -0.12899935245513916,
+      "params": {
+        "NonTemporalD": 0
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "v14_p1",
+      "chain_label": "plain_output_store",
+      "index": 14,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "e121ead82f1414ab16ced231559ef5afdfc9ef9062d4c13409cfcf7a6cab5173",
+      "v8_archival_us": 26.026812195777893,
+      "v8_archival_delta_prev_us": -0.12899935245513916,
+      "params": {
+        "NonTemporalD": 0
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "d14_p0",
+      "chain_label": "plain_output_store",
+      "index": 14,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "037a8763b4105719ae5d751840bb35ae19ea8f9fbc90ee82389c2d2de764bcc4",
+      "v8_archival_us": 26.026812195777893,
+      "v8_archival_delta_prev_us": -0.12899935245513916,
+      "params": {
+        "NonTemporalD": 0
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "v14_p0",
+      "chain_label": "plain_output_store",
+      "index": 14,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "4f7a548cc13f136c4fe052ca7d1e2eaa3b0c04beb5c3ba279eba94ce30522afc",
+      "v8_archival_us": 26.026812195777893,
+      "v8_archival_delta_prev_us": -0.12899935245513916,
+      "params": {
+        "NonTemporalD": 0
+      },
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128"
+      ],
+      "opt": null
+    },
+    {
+      "label": "d15_p1",
+      "chain_label": "add_copy",
+      "index": 15,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "3a877a5bdcfc608684fcc6a8202af5f58708997cdd81caf8d4dd2a4820bfa131",
+      "v8_archival_us": 25.818325579166412,
+      "v8_archival_delta_prev_us": -0.19876882433891296,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128"
+      ],
+      "opt": "copy-issue-order"
+    },
+    {
+      "label": "v15_p1",
+      "chain_label": "add_copy",
+      "index": 15,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "35d6e4450329f9ab42db044a1bee31edb7cd9b9c78c575f0c7d7bd7b58ef7b09",
+      "v8_archival_us": 25.818325579166412,
+      "v8_archival_delta_prev_us": -0.19876882433891296,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128"
+      ],
+      "opt": "copy-issue-order"
+    },
+    {
+      "label": "d15_p0",
+      "chain_label": "add_copy",
+      "index": 15,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "dc3b1f5cbfd12f1bf2025d72aff5481689097c70f7777ada329cdebec6252fae",
+      "v8_archival_us": 25.818325579166412,
+      "v8_archival_delta_prev_us": -0.19876882433891296,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128"
+      ],
+      "opt": "copy-issue-order"
+    },
+    {
+      "label": "v15_p0",
+      "chain_label": "add_copy",
+      "index": 15,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "e6fe50c4b5d6abc0ec5d0d709ffa01e1e8cf0ae3cc8e3e9be533774ae5d8bbb4",
+      "v8_archival_us": 25.818325579166412,
+      "v8_archival_delta_prev_us": -0.19876882433891296,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128"
+      ],
+      "opt": "copy-issue-order"
+    },
+    {
+      "label": "d16_p1",
+      "chain_label": "add_loadspread",
+      "index": 16,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "676244729011e513138d60cf7334ddebd88dc2d940b6fe39d87eb10d33e3c28d",
+      "v8_archival_us": 25.36878138780594,
+      "v8_archival_delta_prev_us": -0.4425063729286194,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128"
+      ],
+      "opt": "load-spread"
+    },
+    {
+      "label": "v16_p1",
+      "chain_label": "add_loadspread",
+      "index": 16,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "3698ab377e0d69d98ec522abd97195e8abc6bc38848a83fab3f05400af7e4d86",
+      "v8_archival_us": 25.36878138780594,
+      "v8_archival_delta_prev_us": -0.4425063729286194,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128"
+      ],
+      "opt": "load-spread"
+    },
+    {
+      "label": "d16_p0",
+      "chain_label": "add_loadspread",
+      "index": 16,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "730108d29ed2b1a4220ad9985422462331f3b43d1f7f03265e1aa11959b66bd9",
+      "v8_archival_us": 25.36878138780594,
+      "v8_archival_delta_prev_us": -0.4425063729286194,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128"
+      ],
+      "opt": "load-spread"
+    },
+    {
+      "label": "v16_p0",
+      "chain_label": "add_loadspread",
+      "index": 16,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "9e876bfe39e8a06555dacc18dc1eb45c17b3ea8b553b5000cf5e4602c1d86408",
+      "v8_archival_us": 25.36878138780594,
+      "v8_archival_delta_prev_us": -0.4425063729286194,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128"
+      ],
+      "opt": "load-spread"
+    },
+    {
+      "label": "d17_p1",
+      "chain_label": "term_trim",
+      "index": 17,
+      "mode": 1,
+      "source": "develop",
+      "sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976",
+      "v8_archival_us": 25.349299609661102,
+      "v8_archival_delta_prev_us": -0.027993321418762207,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128",
+        "epilogue-trim.mt128"
+      ],
+      "opt": "epilogue-trim"
+    },
+    {
+      "label": "v17_p1",
+      "chain_label": "term_trim",
+      "index": 17,
+      "mode": 1,
+      "source": "v9",
+      "sha256": "4eae87f345d3a006875412db4caabc5585a9acd5f83276e092841dba4156d3e2",
+      "v8_archival_us": 25.349299609661102,
+      "v8_archival_delta_prev_us": -0.027993321418762207,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128",
+        "epilogue-trim.mt128"
+      ],
+      "opt": "epilogue-trim"
+    },
+    {
+      "label": "d17_p0",
+      "chain_label": "term_trim",
+      "index": 17,
+      "mode": 0,
+      "source": "develop",
+      "sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362",
+      "v8_archival_us": 25.349299609661102,
+      "v8_archival_delta_prev_us": -0.027993321418762207,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128",
+        "epilogue-trim.mt128"
+      ],
+      "opt": "epilogue-trim"
+    },
+    {
+      "label": "v17_p0",
+      "chain_label": "term_trim",
+      "index": 17,
+      "mode": 0,
+      "source": "v9",
+      "sha256": "dd7f23e656c91243d57f9cc65bd9b957ff6442640618bb4ddba5a79a9ea1ec13",
+      "v8_archival_us": 25.349299609661102,
+      "v8_archival_delta_prev_us": -0.027993321418762207,
+      "params": {},
+      "mxopts": [
+        "lds-ring.mt128",
+        "AIHPBLAS-5998-preshuffle.mt128",
+        "k-loop-unroll4.mt128",
+        "preshuffle-to-registers.mt128",
+        "prefetch-lookahead.mt128",
+        "AIHPBLAS-5999-compact-scales.mt128",
+        "decoupled-weight-waits.mt128",
+        "prologue-trim.mt128",
+        "scale-preload.mt128",
+        "activation-lookahead.mt128",
+        "whole-line-output-store.mt128",
+        "specialized-prologue.mt128",
+        "copy-issue-order.mt128",
+        "load-spread.mt128",
+        "epilogue-trim.mt128"
+      ],
+      "opt": "epilogue-trim"
+    }
+  ],
+  "variants": [
+    {
+      "label": "prod",
+      "spec": "prod=plain:prod:0:0"
+    },
+    {
+      "label": "n25600_tuned_p1",
+      "spec": "n25600_tuned_p1=plain:/workspace/review1-kernels/m25600-n32-k6144--n25600_tuned_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
+      "row_label": "n25600_tuned",
+      "mode": 1
+    },
+    {
+      "label": "n25600_ring3_p1",
+      "spec": "n25600_ring3_p1=plain:/workspace/review1-kernels/m25600-n32-k6144--n25600_ring3_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "6922ba7ae4826495c725555f66e9dcffdc0a36c78986448bc9c93bdaa04299ed",
+      "row_label": "n25600_ring3",
+      "mode": 1
+    },
+    {
+      "label": "n25600_pre_p1",
+      "spec": "n25600_pre_p1=p:/workspace/review1-kernels/m25600-n32-k6144--n25600_pre_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "64ef104953d1b88d555509b330d8b05bef097fdf28ea307b56b42cea3e7b1815",
+      "row_label": "n25600_pre",
+      "mode": 1
+    },
+    {
+      "label": "lds_k_loop_unroll4_p1",
+      "spec": "lds_k_loop_unroll4_p1=p:/workspace/review1-kernels/m25600-n32-k6144--lds_k_loop_unroll4_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "e83c5e769272e8e5f065df076c3d27690dcd6b94b55f0a27562b77a82ca3d968",
+      "row_label": "lds_k_loop_unroll4",
+      "mode": 1
+    },
+    {
+      "label": "dtv_only_p1",
+      "spec": "dtv_only_p1=p:/workspace/review1-kernels/m25600-n32-k6144--dtv_only_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "1242d0cc8e0fe98d88d48a1c4509cedf19ee9fc54f8ec4c745aead0899497c6f",
+      "row_label": "dtv_only",
+      "mode": 1
+    },
+    {
+      "label": "n25600_dtv3_p1",
+      "spec": "n25600_dtv3_p1=p:/workspace/review1-kernels/m25600-n32-k6144--n25600_dtv3_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "6b61af1d80166ec371b86c89045b4c2311375056ad5cec61d5c32a6a057ba571",
+      "row_label": "n25600_dtv3",
+      "mode": 1
+    },
+    {
+      "label": "n25600_cs_p1",
+      "spec": "n25600_cs_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_cs_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "a46c3978c2f93cfa0f6f3d830e6d239f6c73217b914bab5f14dc26aade81a533",
+      "row_label": "n25600_cs",
+      "mode": 1
+    },
+    {
+      "label": "n25600_dec_p1",
+      "spec": "n25600_dec_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_dec_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "d674b7576b9720f878d082e9d5f84950b909eb87ac906e6673117bc360c552b5",
+      "row_label": "n25600_dec",
+      "mode": 1
+    },
+    {
+      "label": "n25600_early_p1",
+      "spec": "n25600_early_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_early_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "76c80757a32bd44aeacc0eabb8bd52acb890a7cc76d8a618b776c97410cfcbbd",
+      "row_label": "n25600_early",
+      "mode": 1
+    },
+    {
+      "label": "n25600_spre_p1",
+      "spec": "n25600_spre_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_spre_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "5f6279ea966bc60573aba4beef8ee48395ee2367fc4b5e7f241add2d22e0c57a",
+      "row_label": "n25600_spre",
+      "mode": 1
+    },
+    {
+      "label": "n25600_look_p1",
+      "spec": "n25600_look_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_look_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "6cb0bdba2606103bfce006afe5dc886c73a47fdb7ee8d703c06cef3379742652",
+      "row_label": "n25600_look",
+      "mode": 1
+    },
+    {
+      "label": "n25600_wide_p1",
+      "spec": "n25600_wide_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_wide_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "7d61fab861d6843323dbb0c075bab89792bddd66b98b2fa646c9edc150eae454",
+      "row_label": "n25600_wide",
+      "mode": 1
+    },
+    {
+      "label": "specialized_guarded_epilogue_p1",
+      "spec": "specialized_guarded_epilogue_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--specialized_guarded_epilogue_p1.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "54d7e774d098d8c4f20b8a29eeca655b9d34e7b7a9e8e5357589ae6d25de65be",
+      "row_label": "specialized_guarded_epilogue",
+      "mode": 1
+    },
+    {
+      "label": "native_xcc8_p1",
+      "spec": "native_xcc8_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--native_xcc8_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "1e176b5dae91441e24d4137c3a0a4993c9385b38a62f112553c3d5b564cb915f",
+      "row_label": "native_xcc8",
+      "mode": 1
+    },
+    {
+      "label": "plain_output_store_p1",
+      "spec": "plain_output_store_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--plain_output_store_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "c42a1fba39d4191dc2b9507364d3c267fa1f447120ba60c3421dd40dc465c133",
+      "row_label": "plain_output_store",
+      "mode": 1
+    },
+    {
+      "label": "add_copy_p1",
+      "spec": "add_copy_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--add_copy_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "3a877a5bdcfc608684fcc6a8202af5f58708997cdd81caf8d4dd2a4820bfa131",
+      "row_label": "add_copy",
+      "mode": 1
+    },
+    {
+      "label": "add_loadspread_p1",
+      "spec": "add_loadspread_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--add_loadspread_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "676244729011e513138d60cf7334ddebd88dc2d940b6fe39d87eb10d33e3c28d",
+      "row_label": "add_loadspread",
+      "mode": 1
+    },
+    {
+      "label": "term_trim_p1",
+      "spec": "term_trim_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--term_trim_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "92633f95413cb68afb5f166710c427f180b938ca4ce7af74166c1cf2ec4b27af",
+      "row_label": "term_trim",
+      "mode": 1
+    },
+    {
+      "label": "accumulator_zero_init_p1",
+      "spec": "accumulator_zero_init_p1=pc:/workspace/review1-kernels/m25600-n32-k6144--accumulator_zero_init_p1.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976",
+      "row_label": "accumulator_zero_init",
+      "mode": 1
+    },
+    {
+      "label": "n25600_tuned_p0",
+      "spec": "n25600_tuned_p0=plain:/workspace/review1-kernels/m25600-n32-k6144--n25600_tuned_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0",
+      "row_label": "n25600_tuned",
+      "mode": 0
+    },
+    {
+      "label": "n25600_ring3_p0",
+      "spec": "n25600_ring3_p0=plain:/workspace/review1-kernels/m25600-n32-k6144--n25600_ring3_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "b76536d7c4501b3c0e02791eafaf69ea9465d41cba71adf3b75327a82f5eed15",
+      "row_label": "n25600_ring3",
+      "mode": 0
+    },
+    {
+      "label": "n25600_pre_p0",
+      "spec": "n25600_pre_p0=p:/workspace/review1-kernels/m25600-n32-k6144--n25600_pre_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "e04109a70285a95dec90058b63933f1cc5482e710d904289bb09fde2dc42ddf8",
+      "row_label": "n25600_pre",
+      "mode": 0
+    },
+    {
+      "label": "lds_k_loop_unroll4_p0",
+      "spec": "lds_k_loop_unroll4_p0=p:/workspace/review1-kernels/m25600-n32-k6144--lds_k_loop_unroll4_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "612cab7073755b0224d9f585b8bbca39b6aef525d76008c2b05a50b9f5d9e9a4",
+      "row_label": "lds_k_loop_unroll4",
+      "mode": 0
+    },
+    {
+      "label": "dtv_only_p0",
+      "spec": "dtv_only_p0=p:/workspace/review1-kernels/m25600-n32-k6144--dtv_only_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "112d7d4b7b3abb0a8f806fef6e8a9785f0512d5d3722f9b81a5094ed014130e5",
+      "row_label": "dtv_only",
+      "mode": 0
+    },
+    {
+      "label": "n25600_dtv3_p0",
+      "spec": "n25600_dtv3_p0=p:/workspace/review1-kernels/m25600-n32-k6144--n25600_dtv3_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "fbca7fa15fef3437e61037e0e3d14485787c89741f4a40797ad5fadfbcae7480",
+      "row_label": "n25600_dtv3",
+      "mode": 0
+    },
+    {
+      "label": "n25600_cs_p0",
+      "spec": "n25600_cs_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_cs_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "dba171d65f27456be65438a72ef966516e2bd002dbb54638829dc1d71a173033",
+      "row_label": "n25600_cs",
+      "mode": 0
+    },
+    {
+      "label": "n25600_dec_p0",
+      "spec": "n25600_dec_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_dec_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "f2ef26a0b6b1a96a2bad8063c0dd2c187923148e193bba2ddceeae95ac611c53",
+      "row_label": "n25600_dec",
+      "mode": 0
+    },
+    {
+      "label": "n25600_early_p0",
+      "spec": "n25600_early_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_early_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "c4985da1e37b2a1bc791559bb9b0110a89c646a3a9c934a8e3a152a9a29db903",
+      "row_label": "n25600_early",
+      "mode": 0
+    },
+    {
+      "label": "n25600_spre_p0",
+      "spec": "n25600_spre_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_spre_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "d14f3252adb2c09cddd837b751c48e6a11300a3be01483f6d1d23bf50b55f380",
+      "row_label": "n25600_spre",
+      "mode": 0
+    },
+    {
+      "label": "n25600_look_p0",
+      "spec": "n25600_look_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_look_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "bdc4b7d08d9acedaa20dcbb6587e81cf8b51dc71b4ef4e21703a476064aeb23a",
+      "row_label": "n25600_look",
+      "mode": 0
+    },
+    {
+      "label": "n25600_wide_p0",
+      "spec": "n25600_wide_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--n25600_wide_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "5efa1655f9317211bae1e76b9b829e4bc6bca5909544d108152b7359df476d7a",
+      "row_label": "n25600_wide",
+      "mode": 0
+    },
+    {
+      "label": "specialized_guarded_epilogue_p0",
+      "spec": "specialized_guarded_epilogue_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--specialized_guarded_epilogue_p0.s:200:0x40020010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "68af52220b2d84e9388db74adb5c49059420ca04f83c8715a48b8cda5c8f7a54",
+      "row_label": "specialized_guarded_epilogue",
+      "mode": 0
+    },
+    {
+      "label": "native_xcc8_p0",
+      "spec": "native_xcc8_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--native_xcc8_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "1125e843e5fc1226a9b092aa560c8f3cc6162a165e8e11299e56901c0fe47c41",
+      "row_label": "native_xcc8",
+      "mode": 0
+    },
+    {
+      "label": "plain_output_store_p0",
+      "spec": "plain_output_store_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--plain_output_store_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "037a8763b4105719ae5d751840bb35ae19ea8f9fbc90ee82389c2d2de764bcc4",
+      "row_label": "plain_output_store",
+      "mode": 0
+    },
+    {
+      "label": "add_copy_p0",
+      "spec": "add_copy_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--add_copy_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "dc3b1f5cbfd12f1bf2025d72aff5481689097c70f7777ada329cdebec6252fae",
+      "row_label": "add_copy",
+      "mode": 0
+    },
+    {
+      "label": "add_loadspread_p0",
+      "spec": "add_loadspread_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--add_loadspread_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "730108d29ed2b1a4220ad9985422462331f3b43d1f7f03265e1aa11959b66bd9",
+      "row_label": "add_loadspread",
+      "mode": 0
+    },
+    {
+      "label": "term_trim_p0",
+      "spec": "term_trim_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--term_trim_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "d6310bb1dbeaa9e0213548fc87a629bfdeb99be27e5554aa375be5df072206bf",
+      "row_label": "term_trim",
+      "mode": 0
+    },
+    {
+      "label": "accumulator_zero_init_p0",
+      "spec": "accumulator_zero_init_p0=pc:/workspace/review1-kernels/m25600-n32-k6144--accumulator_zero_init_p0.s:200:0x40080010:block=256,info0=0,sk=25600/32/6144/128/32/256/0",
+      "sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362",
+      "row_label": "accumulator_zero_init",
+      "mode": 0
+    }
+  ],
+  "all_rows": true,
+  "physical_gpu": 2
+}
