@@ -93,6 +93,17 @@ typedef struct rocke_unified_attention_3d_tiled_spec
     /* gfx950 emit_lse (False, kw_only): the packaged module's reduce writes LSE.
      * The segment IR is unchanged; its kernel name gains a trailing "lse". */
     bool emit_lse;
+    /* K/V addressing: "paged" (block table) or "strided" (direct [B,H,S,D]
+     * with runtime byte strides; fp16/bf16 async loads only). NULL == "paged". */
+    const char* kv_layout; /* "paged" */
+    /* gfx950-only mask band (gfx942 rejects a non-default band). causal_top_left
+     * pins context_len = 0; right_bound is the lookahead past the diagonal
+     * (0 = causal, R > 0 = R keys ahead, -1 = unbounded). */
+    bool causal_top_left; /* False */
+    int right_bound; /* 0 */
+    /* gfx950 only (the gfx942 spec validator rejects it). Appends four kernel
+     * params. Kept last: inserting a field moves every later one (abi.h). */
+    bool use_additive_bias; /* False */
 } rocke_unified_attention_3d_tiled_spec_t;
 
 /* Materialise every defaulted field. Required fields are zero/NULL-init; the
@@ -113,6 +124,11 @@ typedef struct rocke_unified_attention_reduce_tiled_spec
     /* emit_lse (False): add a trailing lse_ptr param and write the FP32 natural-log
      * LSE [total_q, num_query_heads, 1]; kernel name gains a trailing "lse". */
     bool emit_lse;
+    /* use_scalar_reduce (False, gfx950 only): keep per-segment factors in wave
+     * registers (v_readlane_b32 when num_segments <= 64, eliminating factor_lds
+     * and its barrier) and hoist wave-uniform segm_output / output bases to
+     * SGPRs; kernel name gains a trailing "sred". */
+    bool use_scalar_reduce;
 } rocke_unified_attention_reduce_tiled_spec_t;
 
 /* Materialise every defaulted field (required fields zero/NULL-init). */

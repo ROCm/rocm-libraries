@@ -32,6 +32,9 @@ _WIDE = dict(persistent=True, num_persistent=256, wide_lds_dma=True)
 _IGLP_OFF_MANUAL = dict(pv_sched_fence=False, pv_sched_group_template=False)
 # A query block whose window ends before the keys start: rows with no key.
 _EMPTY_WINDOW = dict(seqlen_q=256, seqlen_kv=64, sliding_window=64)
+# Additive attention bias, an fp32 [B|1, Hq|1, Sq|1, Skv] tensor added to the
+# scaled scores (grid body only).
+_BIAS = dict(use_additive_bias=True)
 _PAGED = dict(
     paged=True,
     block_size=16,
@@ -136,27 +139,85 @@ _CONFIGS = (
     # BN256 fills all eight score subtiles and all sixteen P packs in each body.
     dict(head_size=64, block_m=256, block_n=256),  # 81: ordinary
     dict(head_size=64, block_m=256, block_n=256, **_PERSIST),  # 82: persistent
+    # ---- grid body: additive bias (packed addressing, the bias's own strides) ----
+    dict(**_BIAS),  # 83: 16-byte bias loads
+    dict(emit_lse=True, **_BIAS),  # 84: D128 with LSE keeps the scalar loads
+    dict(emit_lse=True, head_size=64, dtype="fp16", causal=False, **_BIAS),  # 85
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_BIAS),  # 86: masked loads
+    dict(seqlen_q=300, seqlen_kv=500, ragged=True, causal=False, **_BIAS),  # 87
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, emit_lse=True, **_BIAS),  # 88
+    dict(sliding_window=256, **_BIAS),  # 89
+    dict(**_EMPTY_WINDOW, **_BIAS),  # 90: keyless rows
+    dict(emit_lse=True, **_EMPTY_WINDOW, **_BIAS),  # 91
+    dict(varlen=True, batch=2, **_BIAS),  # 92
+    dict(varlen=True, batch=2, emit_lse=True, **_BIAS),  # 93
+    dict(varlen=True, batch=2, sliding_window=256, **_BIAS),  # 94: start-tile clamp
+    dict(use_sinks=True, emit_lse=True, **_BIAS),  # 95
+    dict(right_bound=64, **_BIAS),  # 96
+    dict(head_size=64, block_m=128, **_BIAS),  # 97: packed K row groups
+    dict(causal_diag_split=False, **_BIAS),  # 98
+    # Opt-in scalar offset/mask knobs: grid & persistent, D128 & D64, window & ragged.
+    dict(scalar_dma_offset=True),  # 99: grid D128 scalar DMA soffset
+    dict(head_size=64, scalar_dma_offset=True),  # 100: grid D64 scalar DMA soffset
+    dict(scalar_dma_offset=True, **_PERSIST),  # 101: persistent D128 scalar DMA soffset
+    dict(
+        head_size=64, scalar_dma_offset=True, **_PERSIST
+    ),  # 102: persistent D64 scalar DMA soffset
+    dict(scalar_mask_key=True),  # 103: grid causal scalar mask key
+    dict(
+        sliding_window=256, right_bound=64, scalar_mask_key=True
+    ),  # 104: grid window+right
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+    ),  # 105: grid ragged kbound scalar mask key
+    dict(
+        sliding_window=256, scalar_mask_key=True, **_PERSIST
+    ),  # 106: persistent window mask
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+        **_PERSIST,
+    ),  # 107: persistent ragged kbound scalar mask key
+    dict(scalar_dma_offset=True, scalar_mask_key=True),  # 108: both knobs combined
+    dict(
+        varlen=True, batch=2, scalar_dma_offset=True
+    ),  # 109: varlen + scalar DMA rebase
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_dma_offset=True,
+        **_PERSIST,
+    ),  # 110: persistent ragged baked-shape scalar DMA rebase
     # ---- dropout on P: Philox (dropout) and the explicit mask (dropout_mask) ----
-    dict(dropout=True),  # 83: runtime-shape cohort
-    dict(dropout_mask=True),  # 84
-    dict(dropout=True, emit_lse=True),  # 85
-    # 86
+    dict(dropout=True),  # 111: runtime-shape cohort
+    dict(dropout_mask=True),  # 112
+    dict(dropout=True, emit_lse=True),  # 113
+    # 114
     dict(dropout_mask=True, emit_lse=True, seqlen_q=500, seqlen_kv=500, ragged=True),
-    dict(dropout=True, **_PAGED),  # 87
-    # 88: varlen dropout needs tile-multiple lengths (here 512).
+    dict(dropout=True, **_PAGED),  # 115
+    # 116: varlen dropout needs tile-multiple lengths (here 512).
     dict(dropout=True, varlen=True, batch=2),
-    dict(dropout=True, head_size=64, dtype="fp16", causal=False),  # 89
-    dict(dropout=True, head_size=64, block_m=256, block_n=256),  # 90: all subtiles
-    dict(dropout=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 91
-    dict(dropout=True, **_PERSIST),  # 92
-    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 93
-    dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 94
-    dict(dropout=True, **_WIDE),  # 95
-    # The mask hook in the forms rows 84, 86 and 93 leave out.
-    dict(dropout_mask=True, varlen=True, batch=2),  # 96
-    dict(dropout_mask=True, **_PAGED),  # 97
-    dict(dropout_mask=True, **_WIDE),  # 98
-    dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 99
+    dict(dropout=True, head_size=64, dtype="fp16", causal=False),  # 117
+    dict(dropout=True, head_size=64, block_m=256, block_n=256),  # 118: all subtiles
+    dict(dropout=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 119
+    dict(dropout=True, **_PERSIST),  # 120
+    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 121
+    dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 122
+    dict(dropout=True, **_WIDE),  # 123
+    # The mask hook in the forms rows 112, 114 and 121 leave out.
+    dict(dropout_mask=True, varlen=True, batch=2),  # 124
+    dict(dropout_mask=True, **_PAGED),  # 125
+    dict(dropout_mask=True, **_WIDE),  # 126
+    dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 127
 )
 
 

@@ -20,10 +20,11 @@ signature and dispatch tests check each pack's C++ list against it.
 * unified 3D segment and reduce: ``tiled_3d_signatures``, strided K/V on
   gfx942 (the only layout that pack launches), paged on gfx950;
 * dense: each arch's ``attention_dense_signature`` for the runtime-shape grid
-  form, without and with LSE, and on gfx942 for each persistent work decode;
-  each again with dropout (``.dropout``: Philox, ``.dropout_mask``: explicit
-  mask), with LSE only on gfx942, the one arch whose dense pack serves stats,
-  and on the persistent grid in the Philox form only;
+  form, without and with LSE, each without and with the additive bias, and on
+  gfx942 for each persistent work decode; each again with dropout
+  (``.dropout``: Philox, ``.dropout_mask``: explicit mask), with LSE only on
+  gfx942, the one arch whose dense pack serves stats, and on the persistent
+  grid in the Philox form only;
 * the dropout dump (``common.attention_dropout_dump``), one list for both
   arches: ``attention_dropout_dump_signature``.
 
@@ -117,8 +118,12 @@ def dense_signatures():
         assert (
             grid.runtime_shape
         ), f"the {arch} dense grid form is no longer runtime-shape"
-        yield f"{arch}.dense", signature(grid)
-        yield f"{arch}.dense.lse", signature(dataclasses.replace(grid, emit_lse=True))
+        for lse_suffix, emit_lse in (("", False), (".lse", True)):
+            for bias_suffix, use_additive_bias in (("", False), (".bias", True)):
+                spec = dataclasses.replace(
+                    grid, emit_lse=emit_lse, use_additive_bias=use_additive_bias
+                )
+                yield f"{arch}.dense{lse_suffix}{bias_suffix}", signature(spec)
         for form in DROPOUT_FORMS:
             drop = dataclasses.replace(grid, **{form: True})
             yield f"{arch}.dense.{form}", signature(drop)

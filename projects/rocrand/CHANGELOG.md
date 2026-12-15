@@ -8,6 +8,27 @@ Documentation for rocRAND is available at
 ### Added
 
 * gfx1251 support.
+* Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+
+### Changed
+* Renamed the CMake option `CODE_COVERAGE` to `ROCRAND_ENABLE_COVERAGE`.
+
+### Changed
+
+* Documented that `rocrand_set_stream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+
+### Resolved Issues
+
+* Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
+
+### Optimized
+
+* Improved MTGP32 host API performance by using one block-wide barrier per generation step instead of two, and by loading block-uniform generator parameters into registers once per kernel instead of reloading them from shared memory every step. The generated values are unchanged.
+* Improved the performance of the MTGP32 device API functions `rocrand_normal` and `rocrand_log_normal` (`float`) by using hardware `log`, `sqrt` and `exp` instructions in the inverse-CDF transform. The values returned by these functions differ slightly from previous versions; their statistical distribution is unchanged. The host API is not affected.
+
+### Resolved Issues
+
+* Fixed the MTGP32 `rocrand_normal` unit test in `test_rocrand_kernel_mtgp32.cpp`, which tested the `double` functions instead of the `float` ones, and tightened its tolerances.
 
 ## rocRAND 5.3.0 for ROCm 10.3.0
 

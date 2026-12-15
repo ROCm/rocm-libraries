@@ -64,6 +64,17 @@ void expect_count(const std::string& ir, const char* needle, size_t want, int li
     }
 }
 
+/* The IR text without its target datalayout line, for comparing two lanes
+ * whose declarations agree but whose datalayouts do not. */
+std::string without_datalayout(const std::string& ir)
+{
+    const size_t start = ir.find("target datalayout = ");
+    if(start == std::string::npos)
+        return ir;
+    const size_t end = ir.find('\n', start);
+    return ir.substr(0, start) + (end == std::string::npos ? "" : ir.substr(end + 1));
+}
+
 #define EXPECT_IR(ir, needle) expect_contains((ir), (needle), __LINE__)
 #define EXPECT_IR_COUNT(ir, needle, n) expect_count((ir), (needle), (n), __LINE__)
 #define EXPECT_NO_IR(ir, needle)                   \
@@ -239,8 +250,11 @@ void case_scaled_mfma_shared_profile()
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM23);
     const std::string ir24
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM24);
-    if(ir24 != ir23)
-        fail("LLVM24 scaled-MFMA output differs from its shared LLVM23 profile", __LINE__);
+    /* The two lanes share the target-op declarations; only their datalayout
+     * lines differ (LLVM 24 no longer sizes address space 12). */
+    if(without_datalayout(ir24) != without_datalayout(ir23))
+        fail("LLVM24 scaled-MFMA output differs from LLVM23's outside the datalayout line",
+             __LINE__);
     EXPECT_IR(ir24,
               "declare <4 x float> "
               "@llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4.v8i32.v8i32("

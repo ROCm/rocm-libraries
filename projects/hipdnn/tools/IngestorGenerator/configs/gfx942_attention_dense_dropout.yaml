@@ -30,9 +30,9 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx942:
-      - 18bb432e-d871-4290-9ae8-f5111aaf2ffe
+      - 948543e3-03a7-4ff1-b8bc-50424275b002
   trained_catalog_sha256:
-    gfx942: 380a508ad8566e3be17143aae7cec238e5f796bce2538a11c409a1075b5539e4
+    gfx942: 60c6e2fac82bc93cc3979d2d5de44a48ffca3d6febf604fbc1f46cf81cde3ea9
 kmd_fields:
 - name: dtype
   type: string
@@ -123,6 +123,9 @@ kmd_fields:
   type: int
   default_value: 0
   builder_default: true
+- name: use_additive_bias
+  type: int
+  default_value: 0
 specialization:
   metadata_fields:
   - dtype
@@ -155,6 +158,7 @@ specialization:
   - use_exp2_fast
   - dropout
   - dropout_mask
+  - use_additive_bias
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -221,6 +225,8 @@ specialization:
       field: dropout
     dropout_mask:
       field: dropout_mask
+    use_additive_bias:
+      field: use_additive_bias
 kernel_source_kind: rocke
 workspace_policy: none
 reduction:
@@ -282,7 +288,7 @@ packs:
     builder: build_attention_dense
   variants:
   - name: attention_dense.bf16_d128_c{causal}_swa0_lse{emit_lse}_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_{tag}_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu1_use_exp2_fastu1_lds_k_group_pad8_dropout.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask, use_additive_bias]
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
     vocabulary:
       dtype:
@@ -295,12 +301,12 @@ packs:
       knobs1:
       - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: qb_major, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: 'decode{md_persist_decode}', default: true}
     shapes:
-    - {causal: true, emit_lse: false, knobs: knobs0}
-    - {causal: true, emit_lse: true, knobs: knobs0}
-    - {causal: false, emit_lse: false, knobs: knobs1}
-    - {causal: false, emit_lse: true, knobs: knobs1}
+    - {causal: true, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {causal: true, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {causal: false, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {causal: false, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
   - name: attention_{tag}_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split{causal_diag_split}_o_store_width4_pv_loop_orderd_major_use_cfvstu{persistent}_use_exp2_fastu1_lds_k_group_pad8_dropout.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask, use_additive_bias]
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
     vocabulary:
       dtype:
@@ -337,22 +343,22 @@ packs:
       knobs13:
       - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: true, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor}
     shapes:
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs0}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs1}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs2}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs3}
-    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: false, knobs: knobs4}
-    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: true, knobs: knobs5}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs6}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs7}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs8}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs9}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs10}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs11}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs12}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs13}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: false, knobs: knobs4, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: true, knobs: knobs5, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs6, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs7, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs8, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs9, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs10, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs11, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs12, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs13, resolved: {use_additive_bias: 0}}
   - name: attention_dense.bf16_d128_c{causal}_swa0_lse{emit_lse}_bm128_bn64_lds_row_pad8_pv_priority0_persistent1_persist_{tag}_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split0_o_store_width4_pv_loop_orderd_major_use_cfvstu1_use_exp2_fastu1_lds_k_group_pad8_dropout_mask.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask, use_additive_bias]
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
     vocabulary:
       dtype:
@@ -365,12 +371,12 @@ packs:
       knobs1:
       - {block_m: 128, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: qb_major, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: false, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: 'decode{md_persist_decode}', default: true}
     shapes:
-    - {causal: true, emit_lse: false, knobs: knobs0}
-    - {causal: true, emit_lse: true, knobs: knobs0}
-    - {causal: false, emit_lse: false, knobs: knobs1}
-    - {causal: false, emit_lse: true, knobs: knobs1}
+    - {causal: true, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {causal: true, emit_lse: true, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {causal: false, emit_lse: false, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {causal: false, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
   - name: attention_{tag}_nonpersist_decodeqb_minor_lds_num_buffers1_v_reg_prefetch0_causal_diag_split{causal_diag_split}_o_store_width4_pv_loop_orderd_major_use_cfvstu{persistent}_use_exp2_fastu1_lds_k_group_pad8_dropout_mask.gfx942
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, causal, ragged, sliding_window, emit_lse, batch, seqlen_q, seqlen_kv, block_m, block_n, lds_row_pad, pv_priority, persistent, num_persistent, persist_decode, nonpersist_decode, kv_segments, lds_num_buffers, v_reg_prefetch, causal_diag_split, o_store_width, pv_loop_order, lds_k_group_pad, use_cfvst, use_exp2_fast, dropout, dropout_mask, use_additive_bias]
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
     vocabulary:
       dtype:
@@ -407,17 +413,17 @@ packs:
       knobs13:
       - {block_m: 256, block_n: 64, lds_row_pad: 8, pv_priority: 0, persistent: true, persist_decode: bt_hkv_minor, nonpersist_decode: qb_minor, lds_num_buffers: 1, v_reg_prefetch: false, causal_diag_split: true, o_store_width: 4, pv_loop_order: d_major, use_cfvst: true, use_exp2_fast: true, lds_k_group_pad: 8, tag: dense.bf16_d128_c1_swa0_lse1_bm256_bn64_lds_row_pad8_pv_priority0_persistent1_persist_decodebt_hkv_minor}
     shapes:
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs0}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs1}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs2}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs3}
-    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: false, knobs: knobs4}
-    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: true, knobs: knobs5}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs6}
-    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs7}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs8}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs9}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs10}
-    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs11}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs12}
-    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs13}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs2, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs3, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: false, knobs: knobs4, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: false, waves_per_eu: 4, emit_lse: true, knobs: knobs5, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: false, knobs: knobs6, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 64, causal: true, waves_per_eu: 4, emit_lse: true, knobs: knobs7, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs8, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs9, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs10, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs11, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: false, knobs: knobs12, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, causal: true, waves_per_eu: 2, emit_lse: true, knobs: knobs13, resolved: {use_additive_bias: 0}}

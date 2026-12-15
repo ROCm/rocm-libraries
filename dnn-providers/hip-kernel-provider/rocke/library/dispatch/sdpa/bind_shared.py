@@ -34,7 +34,7 @@ from rocke.runtime.device_array import (
 from rocke.runtime.torch_interop import resolve_stream
 
 from dispatch.attention import AttentionMaskType, AttentionRequest
-from dispatch.attention.common import Alignment, AttentionBand
+from dispatch.attention.common import Alignment, AttentionBand, band_right_bound
 
 if TYPE_CHECKING:
     from .common import SdpaRequest, SdpaTensor
@@ -120,6 +120,7 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
         ),
         use_sinks=req.sink_token is not None,
         use_alibi=req.alibi,
+        use_attn_bias=req.bias is not None,
         emit_lse=req.stats is not None,
         dropout_p=dropout_p,
         dropout_mask=drop is not None and drop.mask is not None,
@@ -149,7 +150,7 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
     keeps L keys there, as in hipDNN)."""
     return AttentionBand(
         left_bound=None if req.left_bound < 0 else req.left_bound,
-        right_bound=None if req.right_bound < 0 else req.right_bound,
+        right_bound=band_right_bound(req.right_bound),
         alignment=(
             Alignment.TOP_LEFT if req.diagonal == "top_left" else Alignment.BOTTOM_RIGHT
         ),
@@ -581,7 +582,7 @@ def dropout_dump_input(req: SdpaRequest, tensors: Mapping[str, Any]):
 # The caller's arrays the attention launch touches on the device. The lengths
 # and ragged offsets are read on the host at bind, so they may live anywhere.
 _DROPOUT_DUMP_DISJOINT = (
-    *("q", "k", "v", "o", "stats"),
+    *("q", "k", "v", "o", "stats", "bias"),
     *("dropout_seed", "dropout_offset", "dropout_mask", "dropout_scale"),
 )
 

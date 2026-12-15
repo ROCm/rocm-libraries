@@ -26,7 +26,7 @@
 #ifndef MIOPEN_HIP_RUNTIME_COMPILE
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
-#include <hip/hip_bfloat16.h>
+#include <hip/hip_bf16.h>
 #endif
 
 #define MIOPEN_ENABLE_F8_DEVICE_CODE 1
@@ -63,6 +63,15 @@ __device__ void thread_redux(Numerics* stats, size_t wid)
     }
 }
 
+template <typename T>
+__device__ float to_float(T value)
+{
+    return static_cast<float>(value);
+}
+
+// HIP 6.1 exposes the raw BF16 struct without C++ conversion operators.
+__device__ float to_float(__hip_bfloat16 value) { return __bfloat162float(value); }
+
 template <typename T, typename U>
 __device__ void
 check_numerics(const T* C_d, size_t sz, CheckNumericsResult* abnormal, bool computeStats)
@@ -78,7 +87,7 @@ check_numerics(const T* C_d, size_t sz, CheckNumericsResult* abnormal, bool comp
 
     for(size_t i = offset; i < sz; i += stride)
     {
-        const U val = static_cast<U>(C_d[i]);
+        const U val = static_cast<U>(to_float(C_d[i]));
         sum += val;
         const auto abs_val = fabs(val);
         absSum += abs_val;
@@ -135,8 +144,8 @@ extern "C" __global__ void check_numerics_bf16(const void* __restrict__ C_d,
                                                CheckNumericsResult* __restrict__ abnormal,
                                                bool computeStats)
 {
-    check_numerics<hip_bfloat16, float>(
-        reinterpret_cast<const hip_bfloat16*>(C_d), sz, abnormal, computeStats);
+    check_numerics<__hip_bfloat16, float>(
+        reinterpret_cast<const __hip_bfloat16*>(C_d), sz, abnormal, computeStats);
 }
 
 extern "C" __global__ void check_numerics_fp8(const void* __restrict__ C_d,

@@ -155,6 +155,10 @@ _FLAGS = {
 }
 
 
+# Q/K/V/O element strides, four each, after every other dense param.
+_DENSE_STRIDE_PARAMS = 12
+
+
 class DropoutSpecTest(unittest.TestCase):
     def test_refusals(self):
         for flag in _FLAGS:
@@ -216,10 +220,16 @@ class DropoutSpecTest(unittest.TestCase):
         )
         sig = mod.attention_dense_signature(on)
         n = len(param_names)
-        self.assertEqual([a["name"] for a in sig[-n:]], param_names)
-        self.assertEqual(sig[:-n], mod.attention_dense_signature(off))
+        # The dropout params sit right before the Q/K/V/O strides, the constant tail.
+        tail = _DENSE_STRIDE_PARAMS
+        self.assertEqual([a["name"] for a in sig[-n - tail : -tail]], param_names)
+        self.assertEqual(
+            sig[: -n - tail] + sig[-tail:], mod.attention_dense_signature(off)
+        )
         kernel = mod.build_attention_dense(on)
-        self.assertEqual([p.name for p in kernel.params][-n:], param_names)
+        self.assertEqual(
+            [p.name for p in kernel.params][-n - tail : -tail], param_names
+        )
         ir_on = lower_kernel_to_llvm(kernel, arch=arch)
         ir_off = lower_kernel_to_llvm(mod.build_attention_dense(off), arch=arch)
         self.assertNotIn("dropout", ir_off)
