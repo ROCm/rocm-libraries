@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
 
 from rocke.core.ir_golden import (
@@ -16,6 +17,11 @@ from rocke.core.ir_golden import (
     write_golden_shards,
 )
 from rocke.core.ir_golden import check_golden as _check_golden
+from rocke.core.llvm_profile import LlvmProfileRefusal
+
+#: This corpus's name in the golden index (``python tools/golden.py list``), which
+#: a failing check prints in its re-record command.
+GOLDEN_NAME = "representative"
 
 
 def safe(name: str) -> str:
@@ -257,14 +263,16 @@ def build_attention_reduce_own_module(
     dtype,
     num_segments,
     emit_lse=False,
+    use_scalar_reduce=False,
 ):
     """Split-KV reduce built from ``arch``'s own module (``build_attention_reduce``
-    above always builds the gfx950 module), with or without the LSE output."""
+    above always builds the gfx950 module), with or without LSE / scalar reduce."""
 
     def _build():
         import importlib
 
         mod = importlib.import_module(f"kernels.{arch}.attention_tiled_3d")
+        extra = {"use_scalar_reduce": True} if use_scalar_reduce else {}
         spec = mod.UnifiedAttentionReduceTiledSpec(
             head_size=head_size,
             num_query_heads=num_query_heads,
@@ -272,6 +280,7 @@ def build_attention_reduce_own_module(
             dtype=dtype,
             num_segments=num_segments,
             emit_lse=emit_lse,
+            **extra,
         )
         return mod.build_unified_attention_reduce_tiled(spec, arch=arch)
 
@@ -1403,6 +1412,65 @@ def cases():
             num_segments=4,
         ),
     )
+    # Additive bias: the 16x16 path, the transposed 32x32 combo the selector
+    # builds for a biased d64/b32/GQA-8 problem (mask-once / mask-limit off),
+    # and the 3D split-KV segment kernel.
+    add(
+        "attention",
+        "attention/gfx950/2d_bf16_d128_b64_addb",
+        "gfx950",
+        build_attention_2d(
+            "irhash_attn_950_2d_bf16_addb",
+            "gfx950",
+            head_size=128,
+            block_size=64,
+            num_query_heads=4,
+            num_kv_heads=2,
+            dtype="bf16",
+            use_additive_bias=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/2d_bf16_d64_b32_gqa8_addb_combo",
+        "gfx950",
+        build_attention_2d(
+            "irhash_attn_950_2d_bf16_d64_addb_combo",
+            "gfx950",
+            head_size=64,
+            block_size=32,
+            num_query_heads=64,
+            num_kv_heads=8,
+            dtype="bf16",
+            use_additive_bias=True,
+            num_seqs=2,
+            num_warps=4,
+            block_m_per_warp=32,
+            tile_size=64,
+            use_mfma_32x32=True,
+            use_transposed_qk_32x32=True,
+            use_transposed_scalar_state=True,
+            use_transposed_half_local_pv=True,
+            use_mfma32_skip_legacy_qreg=True,
+            use_fast_paged_kv_desc=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/3d_bf16_d128_b64_addb",
+        "gfx950",
+        build_attention_3d(
+            "irhash_attn_950_3d_bf16_addb",
+            "gfx950",
+            head_size=128,
+            block_size=64,
+            num_query_heads=4,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=4,
+            use_additive_bias=True,
+        ),
+    )
     add(
         "attention",
         "attention/gfx950/reduce_fp16_d128",
@@ -1444,6 +1512,36 @@ def cases():
             dtype="bf16",
             num_segments=4,
             emit_lse=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d128",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16",
+            "gfx950",
+            head_size=128,
+            num_query_heads=4,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=16,
+            use_scalar_reduce=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16_d256_seg64",
+            "gfx950",
+            head_size=256,
+            num_query_heads=16,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=64,
+            use_scalar_reduce=True,
         ),
     )
     # Tiled 2D with LSE output, one case per epilogue branch (each branch has
@@ -1773,6 +1871,21 @@ def cases():
                 "wide_lds_dma": True,
             },
         ),
+        # The wide-DMA body on a work order that decodes through the shape params,
+        # so it reads its 12 stride params and takes the strided wide-DMA loader
+        # (gqa_pair above bakes the shape and keeps packed addressing).
+        (
+            "persist_wdma_qbmaj_fp16_sq512",
+            {
+                "dtype": "fp16",
+                "num_query_heads": 32,
+                "num_kv_heads": 8,
+                "persistent": True,
+                "num_persistent": 16,
+                "persist_decode": "qb_major",
+                "wide_lds_dma": True,
+            },
+        ),
         # D=64 packed-row DMA loader (2 rows/instr, unpadded LDS) on the persistent
         # builder -- locks the head_size=64 fix (fp16_h64 above only exercises the
         # default builder).
@@ -1950,6 +2063,48 @@ def cases():
                 "use_sinks": True,
             },
         ),
+        # --- additive bias (grid body only): the aligned runtime-shape body with
+        # plain 16-byte loads (four keys each, element-aligned), the ragged body
+        # whose scalar loads are masked at the tails, and the
+        # windowed bodies that clamp the start tile because the bias load is plain
+        # (LSE on: baked tile count; varlen: per-sequence tile count). Numerics
+        # cannot observe that clamp (the window mask overwrites the read), so these
+        # hashes are its only CI pin. bias_catalog_tile is the configuration the
+        # hipDNN catalog ships (block_m 128 / block_n 64 at the qb_minor block
+        # order); the others run the spec's default 256/64 tile.
+        ("bias_sq512", {"use_additive_bias": True}),
+        (
+            "bias_catalog_tile_sq512",
+            {
+                "use_additive_bias": True,
+                "block_m": 128,
+                "block_n": 64,
+                "nonpersist_decode": "qb_minor",
+            },
+        ),
+        (
+            "bias_ragged_bottom_right_sq500",
+            {
+                "seqlen_q": 500,
+                "seqlen_kv": 1234,
+                "ragged": True,
+                "causal_bottom_right": True,
+                "use_additive_bias": True,
+            },
+        ),
+        (
+            "bias_lse_window_past_keys_sq512",
+            {
+                "use_additive_bias": True,
+                "emit_lse": True,
+                "seqlen_kv": 128,
+                "sliding_window": 64,
+            },
+        ),
+        (
+            "bias_varlen_window_sq512",
+            {"use_additive_bias": True, "varlen": True, "sliding_window": 64},
+        ),
     ):
         add(
             "attention_dense",
@@ -1964,6 +2119,10 @@ def cases():
     for _variant, _over in (
         ("causal_sq512", {}),
         ("hqswz_sq512", {"nonpersist_decode": "hq_minor_swz"}),
+        # BF16 D128 without a mask: the strided grid body that keeps a per-row LDS
+        # destination for its K/V DMA (LDS_ROW_VGPR); causal_sq512 above takes the
+        # scalar per-kernel base instead.
+        ("noncausal_sq512", {"causal": False}),
         ("persist_causal_sq512", _persist942),
         ("persist_hqswz_sq512", {**_persist942, "persist_decode": "hq_minor_swz"}),
         ("persist_hkvmaj_sq512", {**_persist942, "persist_decode": "hkv_major"}),
@@ -1982,6 +2141,130 @@ def cases():
                 "causal_diag_split": True,
                 "kv_segments": 4,
                 "block_m": 128,
+            },
+        ),
+        # --- additive bias: one bias add per tile ahead of the mask, on the default
+        # and the persistent grid (the policy picks the 4-wide loads for every bias
+        # body, so a row names use_bias_x4 only to force the scalar loads or to pin
+        # the policy's pick); the epilogue's live-row test with and without LSE (sinks
+        # with LSE keep m = sink for a row whose keys are all -inf); a sliding window on
+        # the persistent grid and under wave skip; the diagonal split, whose unmasked
+        # tiles still take the bias; D64 fp16 without a mask; bf16 D64 with the policy's
+        # loads and with scalar ones forced; the 4-wide loads and the scalar ones at
+        # D128 on both grids; and the geometry the dispatch factory builds for a bias
+        # (128-row blocks, a 32-key tile at D128 and 64-key at D64, the decode order
+        # following the mask). The rows above pin that none of this emits IR when the
+        # bias is off.
+        ("bias_causal_sq512", {"use_additive_bias": True}),
+        ("bias_persist_causal_sq512", {**_persist942, "use_additive_bias": True}),
+        (
+            "bias_lse_window_sq512",
+            {"use_additive_bias": True, "emit_lse": True, "sliding_window": 128},
+        ),
+        (
+            "bias_persist_window_lse_sq512",
+            {
+                **_persist942,
+                "use_additive_bias": True,
+                "emit_lse": True,
+                "sliding_window": 128,
+            },
+        ),
+        (
+            "bias_window_wave_skip_sq512",
+            {
+                "use_additive_bias": True,
+                "sliding_window": 128,
+                "block_m": 128,
+                "block_n": 32,
+                "window_wave_skip": True,
+            },
+        ),
+        (
+            "bias_bottom_right_dsplit_sq512",
+            {
+                "use_additive_bias": True,
+                "seqlen_kv": 1024,
+                "causal_bottom_right": True,
+                "causal_diag_split": True,
+            },
+        ),
+        (
+            "bias_d64_fp16_no_mask_sq512",
+            {
+                "use_additive_bias": True,
+                "head_size": 64,
+                "dtype": "fp16",
+                "causal": False,
+            },
+        ),
+        ("bias_d64_bf16_sq512", {"use_additive_bias": True, "head_size": 64}),
+        (
+            "bias_d64_bf16_scalar_sq512",
+            {"use_additive_bias": True, "head_size": 64, "use_bias_x4": False},
+        ),
+        (
+            "bias_sinks_lse_sq512",
+            {"use_additive_bias": True, "use_sinks": True, "emit_lse": True},
+        ),
+        ("bias_x4_sq512", {"use_additive_bias": True, "use_bias_x4": True}),
+        ("bias_scalar_sq512", {"use_additive_bias": True, "use_bias_x4": False}),
+        (
+            "bias_persist_scalar_sq512",
+            {**_persist942, "use_additive_bias": True, "use_bias_x4": False},
+        ),
+        (
+            "bias_d128_fp16_no_mask_sq512",
+            {"use_additive_bias": True, "dtype": "fp16", "causal": False},
+        ),
+        (
+            "bias_geom_d128_causal_sq512",
+            {
+                "use_additive_bias": True,
+                "block_m": 128,
+                "block_n": 32,
+                "nonpersist_decode": "bt_hkv_minor",
+            },
+        ),
+        (
+            "bias_geom_lse_d128_causal_sq512",
+            {
+                "use_additive_bias": True,
+                "emit_lse": True,
+                "block_m": 128,
+                "block_n": 32,
+                "nonpersist_decode": "bt_hkv_minor",
+            },
+        ),
+        (
+            "bias_geom_d128_fp16_no_mask_sq512",
+            {
+                "use_additive_bias": True,
+                "dtype": "fp16",
+                "causal": False,
+                "block_m": 128,
+                "block_n": 32,
+                "nonpersist_decode": "qb_minor",
+            },
+        ),
+        (
+            "bias_geom_d64_bf16_no_mask_sq512",
+            {
+                "use_additive_bias": True,
+                "head_size": 64,
+                "causal": False,
+                "block_m": 128,
+                "nonpersist_decode": "qb_minor",
+            },
+        ),
+        (
+            "bias_geom_lse_d64_bf16_causal_sq512",
+            {
+                "use_additive_bias": True,
+                "head_size": 64,
+                "emit_lse": True,
+                "block_m": 128,
+                "nonpersist_decode": "bt_hkv_minor",
             },
         ),
         # Paged K/V, the same cohort as the gfx950 case of this name.
@@ -2056,8 +2339,8 @@ def cases():
         )
 
     # Attention band on the unified kernels: top-left alignment, full attention
-    # (right_bound=-1), lookahead and non-causal / two-sided windows. These bodies have
-    # no C++ mirror yet, so this golden is the only pin of their lowered IR.
+    # (right_bound=-1), lookahead and non-causal / two-sided windows. These pin the
+    # Python-lowered IR hash; gfx950_attention_tiled_2d_emit covers the C++ mirror.
     for _case, _kw in (
         ("top_left", dict(causal_top_left=True)),
         ("no_mask", dict(right_bound=-1)),
@@ -2432,21 +2715,30 @@ def cases():
 # writer and command line are rocke.core.ir_golden's, shared with the library
 # corpora; the functions below bind them to cases().
 
+# The refusal this corpus pins: an op the LLVM flavor's emission profile does
+# not carry (the lowerer's LlvmProfileRefusal). Any other exception fails the
+# check and the bless.
+EXPECTED_FAILURES = (LlvmProfileRefusal,)
+
 
 def run(
     ir_dir: Path | None = None,
     *,
     flavor: str,
     shards: set[str] | None = None,
+    owns_case: Callable[[str], bool] | None = None,
 ):
-    """Lower every case (or only those in ``shards``) at ``flavor``."""
+    """Lower every case (or only those in ``shards``, and only those whose id
+    ``owns_case`` accepts) at ``flavor``."""
     return run_golden_cases(
         cases(),
         flavor,
+        expected_failures=EXPECTED_FAILURES,
         lower=lower_case,
         shards=shards,
         ir_dir=ir_dir,
         ir_name=safe,
+        owns_case=owns_case,
     )
 
 
@@ -2469,17 +2761,29 @@ def write_golden(golden_dir: Path, shards: set[str] | None = None) -> dict:
     return doc
 
 
-def check_golden(golden_path: Path, flavor: str | None = None) -> list[str]:
+def check_golden(
+    golden_path: Path,
+    flavor: str | None = None,
+    owns_case: Callable[[str], bool] | None = None,
+) -> list[str]:
     """Compare a fresh run against the golden sub-doc(s). Empty list == OK.
 
     With no ``flavor``, every flavor in :data:`GOLDEN_FLAVORS` is checked, not
-    just the one this host autodetects; see :func:`rocke.core.ir_golden.check_golden`.
+    just the one this host autodetects. With ``owns_case``, only the cases
+    whose id it accepts are lowered and compared; see
+    :func:`rocke.core.ir_golden.check_golden`.
     """
-    return _check_golden(golden_path, lambda fl: run(flavor=fl), flavor)
+    return _check_golden(
+        golden_path,
+        lambda fl: run(flavor=fl, owns_case=owns_case),
+        flavor,
+        owns_case,
+    )
 
 
 def main():
     golden_main(
+        golden_name=GOLDEN_NAME,
         cases=cases,
         write_golden=write_golden,
         check_golden=check_golden,

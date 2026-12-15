@@ -37,33 +37,39 @@ import re
 
 import pytest
 
+from kernels.common._attention_dense_strides import (
+    DENSE_STRIDE_NAMES,
+    packed_launch_strides,
+)
 from kernels.common.attention_dense_decode import FASTDIV_DIVIDEND_LIMIT
 from kernels.common.attention_dense_spec import attention_dense_cache_key
 from kernels.gfx942.attention_dense import (
+    _BLOCK_M,
+    _DEFAULT_LDS_ROW_PAD,
     AttentionDenseSpec,
     Gfx942AttentionDenseSpec,
+    _as_gfx942_spec,
+    _k_group_pad_active,
+    _k_group_stride,
+    _lds_bytes,
+    _tuned_waves_per_eu,
+    _use_kdb,
+    _use_vpf,
+    _v_row_pad,
+    _v_swizzle_width,
     attention_dense_block,
     attention_dense_grid,
     attention_dense_runtime_args,
     attention_dense_signature,
     bf16_cfvst_supported,
+    body_serves_strides,
     build_attention_dense,
     default_use_exp2_fast,
     gfx942_kernel_name,
     run_attention_dense_torch,
     supports_attention_dense,
-    _BLOCK_M,
-    _as_gfx942_spec,
-    _DEFAULT_LDS_ROW_PAD,
-    _k_group_pad_active,
-    _k_group_stride,
-    _lds_bytes,
-    _use_kdb,
-    _use_vpf,
-    _v_row_pad,
-    _v_swizzle_width,
-    _tuned_waves_per_eu,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
 
 # Query rows per CTA baked into the P0 body; block_n must divide it. IMPORTED, not
 # restated: a local literal here would silently stop testing the shipped geometry the
@@ -341,6 +347,12 @@ _PRIVATE_PERTURBATIONS = {
     "window_wave_skip": (True,),  # legal only with a causal window -> the *_swa base
     "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
+    "use_additive_bias": (True,),
+    # Legal only with use_additive_bias=True -> the *_bias bases. A value equal to the
+    # policy's verdict is the same body and name, so on the bases where the policy picks
+    # the 4-wide loads only False moves the IR (and the name), and on the scalar-policy
+    # base only True does.
+    "use_bias_x4": (True, False),
 }
 
 _PERTURBATIONS = {**_SPEC_PERTURBATIONS, **_PRIVATE_PERTURBATIONS}
@@ -406,6 +418,24 @@ _INJECTIVITY_BASES = {
     "persistent_d128_fp16": dict(
         head_size=128,
         dtype="fp16",
+        persistent=True,
+        num_persistent=228,
+        seqlen_q=4096,
+        seqlen_kv=4096,
+        num_query_heads=32,
+    ),
+    # The bias bases are what make use_bias_x4 reachable, and put every other knob
+    # through the bias-on body (a refused combination is skipped, not asserted on).
+    "d128_fp16_bias": dict(head_size=128, dtype="fp16", use_additive_bias=True),
+    "d64_bf16_bias": dict(head_size=64, dtype="bf16", use_additive_bias=True),
+    # fp16 D128, 256-row tile, no mask (the policy's former scalar group).
+    "d128_fp16_full_bias": dict(
+        head_size=128, dtype="fp16", causal=False, use_additive_bias=True
+    ),
+    "persistent_d128_bf16_bias": dict(
+        head_size=128,
+        dtype="bf16",
+        use_additive_bias=True,
         persistent=True,
         num_persistent=228,
         seqlen_q=4096,
@@ -804,6 +834,8 @@ def test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control():
     """
     from kernels.gfx950.attention_dense import (
         Gfx950AttentionDenseSpec,
+    )
+    from kernels.gfx950.attention_dense import (
         build_attention_dense as build_gfx950,
     )
 
@@ -881,15 +913,18 @@ _PAGED = dict(sliding_window=256, paged=True, block_size=16, num_kv_blocks=256)
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 def test_paged_is_supported_and_takes_the_dma_v_path(dtype):
     """Paged builds at both dtypes and resolves cfvst off by policy, so its name
-    carries no ``cfvst0`` override tag."""
+    carries no ``cfvst0`` override tag. Its block-table arguments come right before
+    the 12 stride arguments every body takes last; paged is a packed-only body."""
     spec = _spec(dtype=dtype, **_PAGED)
     ok, why = supports_attention_dense(spec, arch="gfx942")
     assert ok, why
     assert not spec.resolved_use_cfvst()
     assert not spec.resolved_use_v_swizzle()
     assert "cfvst" not in gfx942_kernel_name(spec)
+    assert not body_serves_strides(spec)
     params = [p.name for p in build_attention_dense(spec, arch="gfx942").params]
-    assert params[-3:] == ["block_tables", "kv_lens", "block_table_stride"]
+    assert params[-12:] == list(DENSE_STRIDE_NAMES)
+    assert params[-15:-12] == ["block_tables", "kv_lens", "block_table_stride"]
 
 
 def test_paged_rejects_forced_cfvst():
@@ -1111,7 +1146,6 @@ def test_lds_budget_boundary_is_accepted_at_exactly_capacity():
     accident, and so the over-budget test above keeps a real margin.
     """
     from kernels.common.attention_arch import attention_lds_capacity_bytes
-
     from kernels.gfx942.attention_dense import _lds_bytes
 
     spec = _spec(
@@ -1247,11 +1281,15 @@ def test_cfvst_kdb_vpf_lds_budgets(overrides, expected_bytes):
     [
         (
             {"use_cfvst": "false"},
-            "use_cfvst must be None or a bool, got str",
+            bool_flag_refusal(
+                "use_cfvst", "false", what="Gfx942AttentionDenseSpec", allow_none=True
+            ),
         ),
         (
             {"use_cfvst": 1},
-            "use_cfvst must be None or a bool, got int",
+            bool_flag_refusal(
+                "use_cfvst", 1, what="Gfx942AttentionDenseSpec", allow_none=True
+            ),
         ),
         (
             {"lds_num_buffers": 2.0},
@@ -1263,15 +1301,17 @@ def test_cfvst_kdb_vpf_lds_budgets(overrides, expected_bytes):
         ),
         (
             {"v_reg_prefetch": "false"},
-            "v_reg_prefetch must be a bool, got str",
+            bool_flag_refusal(
+                "v_reg_prefetch", "false", what="Gfx942AttentionDenseSpec"
+            ),
         ),
         (
             {"v_reg_prefetch": 1},
-            "v_reg_prefetch must be a bool, got int",
+            bool_flag_refusal("v_reg_prefetch", 1, what="Gfx942AttentionDenseSpec"),
         ),
         (
             {"v_reg_prefetch": None},
-            "v_reg_prefetch must be a bool, got NoneType",
+            bool_flag_refusal("v_reg_prefetch", None, what="Gfx942AttentionDenseSpec"),
         ),
     ],
     ids=[
@@ -1691,6 +1731,36 @@ def test_gfx942_auto_decode_cannot_leak_to_gqa_pair():
     assert "gqapair" not in spec.kernel_name()
 
 
+def test_bias_x4_policy_ignores_runtime_shape_fields():
+    """_use_bias_x4 takes the whole spec, but the kernel name and the cache key drop
+    runtime_param_fields; a verdict that read one would put two bias bodies under
+    one symbol and one launcher slot."""
+    from kernels.gfx942.attention_dense import _use_bias_x4
+
+    for grid in ({}, {"persistent": True, "num_persistent": 304}):
+        for lse in (False, True):
+            base = Gfx942AttentionDenseSpec(
+                batch=1,
+                seqlen_q=512,
+                seqlen_kv=512,
+                num_query_heads=32,
+                num_kv_heads=8,
+                head_size=128,
+                causal=True,
+                dtype="bf16",
+                emit_lse=lse,
+                use_additive_bias=True,
+                **grid,
+            )
+            assert base.runtime_param_fields  # the runtime-shape path
+            for k in (2, 8, 64):
+                moved = dataclasses.replace(
+                    base,
+                    **{f: k * getattr(base, f) for f in base.runtime_param_fields},
+                )
+                assert _use_bias_x4(moved) == _use_bias_x4(base), (grid, lse, k)
+
+
 # --------------------------------------------------------------------------- #
 # the contract: supports is the single gate
 # --------------------------------------------------------------------------- #
@@ -1701,7 +1771,11 @@ def test_gfx942_auto_decode_cannot_leak_to_gqa_pair():
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
 #   emit_lse: an optional extra output, legal on every config the body accepts.
-_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset({"use_exp2_fast", "emit_lse"})
+#   use_bias_x4: its one illegal value, a non-None choice with the bias off, fails in
+#     __post_init__ before supports() runs; both forms are legal on every bias body.
+_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
+    {"use_exp2_fast", "emit_lse", "use_bias_x4"}
+)
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
 # and one builder signature, so the shared and gfx942-private knobs go in the same
@@ -1710,7 +1784,7 @@ _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset({"use_exp2_fast", "emit_lse
 # on the knobs a sweep harness will actually turn. Every private field gets at least
 # two rows -- its default (or a second accepted value) and one that must land in the
 # REJECTED region -- so a new gate, or a gate that silently stops firing, shows up
-# here. The two fields with no rejected region by design, and why, are recorded once
+# here. The fields with no rejected region by design, and why, are recorded once
 # at _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION above.
 #
 # Rows must be CONSTRUCTIBLE: a value the dataclass validator rejects in
@@ -1805,6 +1879,26 @@ _CONTRACT_GRID = [
     # --- private: emit_lse (no rejected region -- see the comment above) ---
     dict(emit_lse=False),
     dict(emit_lse=True, persistent=True, num_persistent=304),
+    # --- private: use_additive_bias (both grids; refused where the body cannot honour
+    #     it: KV segments, the KDB/VPF pipeline) and use_bias_x4 (bias only) ---
+    dict(use_additive_bias=False),
+    dict(use_additive_bias=True),  # accepted: default grid
+    dict(use_additive_bias=True, persistent=True, num_persistent=304),  # accepted
+    dict(use_additive_bias=True, kv_segments=2),  # REJECTED: segment store
+    dict(
+        use_additive_bias=True,
+        lds_num_buffers=2,
+        persistent=True,
+        num_persistent=304,
+    ),  # REJECTED: KDB pipeline
+    dict(
+        use_additive_bias=True,
+        v_reg_prefetch=True,
+        persistent=True,
+        num_persistent=304,
+    ),  # REJECTED: VPF pipeline
+    dict(use_additive_bias=True, use_bias_x4=True),  # accepted
+    dict(use_additive_bias=True, use_bias_x4=False),  # accepted
 ]
 
 
@@ -2337,8 +2431,11 @@ def test_dispatch_applies_gfx942_waves_per_eu_and_leaves_gfx950_alone():
     assertion. Both are exercised here precisely because they are now two functions:
     the guard is that they stayed different in the intended direction only.
     """
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:
@@ -2455,8 +2552,11 @@ def test_dispatch_ships_the_padded_d64_path_without_restating_the_pad():
     duplicate that collapsing ``d64_kpad`` into ``lds_k_group_pad`` removed, and would
     let the two drift. gfx950's own factory is exercised alongside to pin that this
     branch changed nothing for it."""
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:
@@ -2804,9 +2904,9 @@ def _fastdiv(n: int, magic_i32: int, shift: int) -> int:
 def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     """The persistent kernarg ABI is the five shape params, then one
     ``<divisor>_magic`` / ``<divisor>_shift`` i32 pair per divisor of the RESOLVED
-    decode order -- in the signature, in the built kernel's params and in the
-    runtime args, all in one order. A skew mis-binds kernargs and corrupts results on
-    GPU only.
+    decode order, then the 12 stride i32s -- in the signature, in the built
+    kernel's params and in the runtime args, all in one order. A skew mis-binds
+    kernargs and corrupts results on GPU only.
 
     The values are checked two ways: equal to
     :func:`rocke.helpers.magic_division.calculate_magic_numbers` for the divisor (magic
@@ -2833,15 +2933,18 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     pairs = tuple(f"{d}_{p}" for d in divisors for p in ("magic", "shift"))
     assert spec.runtime_kernarg_fields == spec.runtime_param_fields + pairs
 
+    # The strides are not shape kernargs of the spec: they follow them.
+    abi = spec.runtime_kernarg_fields + DENSE_STRIDE_NAMES
     head = ("q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale")
     sig = attention_dense_signature(spec)
-    assert tuple(p["name"] for p in sig) == head + spec.runtime_kernarg_fields
+    assert tuple(p["name"] for p in sig) == head + abi
     assert all(p["type"] == "i32" for p in sig[len(head) :])
     kd = build_attention_dense(spec, arch="gfx942")
-    assert tuple(p.name for p in kd.params) == head + spec.runtime_kernarg_fields
+    assert tuple(p.name for p in kd.params) == head + abi
 
     args = attention_dense_runtime_args(spec)
-    assert tuple(args) == spec.runtime_kernarg_fields
+    assert tuple(args) == abi
+    assert {n: args[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
     value = {"batch": 3, "num_query_heads": 40, "gqa": 5, "nqb": nqb}
     for d in divisors:
         magic, shift = calculate_magic_numbers(value[d])
@@ -2855,12 +2958,16 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
 
 def test_non_persistent_kernarg_abi_has_no_fastdiv_pairs():
     """The default grid divides once per CTA, so its ABI is exactly the shape
-    params -- a stray fast-division pair there would shift nothing in the body but
-    would be a kernarg the launcher fills and the kernel never declared."""
+    params followed by the 12 stride i32s -- a stray fast-division pair there would
+    shift nothing in the body but would be a kernarg the launcher fills and the
+    kernel never declared."""
     spec = _spec(head_size=128, dtype="fp16")
     assert spec.fastdiv_divisors == ()
     assert spec.runtime_kernarg_fields == spec.runtime_param_fields
-    assert tuple(attention_dense_runtime_args(spec)) == spec.runtime_param_fields
+    assert (
+        tuple(attention_dense_runtime_args(spec))
+        == spec.runtime_param_fields + DENSE_STRIDE_NAMES
+    )
 
 
 def test_auto_persist_decode_keys_on_the_resolved_order():
@@ -2933,8 +3040,11 @@ def test_dispatch_persistent_auto_turns_on_for_d128_only():
     batch (num_persistent defaulted to 304), and stays off at D64. The
     ``persistent`` knob is honored; gfx950 keeps its 256 default and is otherwise
     untouched."""
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:

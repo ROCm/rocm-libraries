@@ -358,6 +358,14 @@ namespace
         {
             return Tensile::LazyLoadingInit::gfx1201;
         }
+        else if(deviceString.find("gfx1250") != std::string::npos)
+        {
+            return Tensile::LazyLoadingInit::gfx1250;
+        }
+        else if(deviceString.find("gfx1251") != std::string::npos)
+        {
+            return Tensile::LazyLoadingInit::gfx1251;
+        }
         return Tensile::LazyLoadingInit::None;
     }
 

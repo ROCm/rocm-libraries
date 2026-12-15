@@ -14,6 +14,9 @@ these differences:
 - k and v take q's dtype; a graph where they do not raises.
 - There is no ``seq:decode``: a backward pass trains, and a single query
   position is an ordinary ``q_eq_kv`` / ``q_ne_kv`` shape.
+- ``layout`` has the two plain names only (``bhsd``, ``bshd``), by q's stride
+  order: the forward catalog's ``sbhd``, ``bsdh`` and ``_padded`` names are not
+  read here, so a padded q counts as its plain order.
 
 ``layout:ragged`` is read as the forward reads it: q packed by per-batch
 offsets, whatever its strides.
@@ -78,6 +81,10 @@ FEATURES = (
         ),
     ),
     Feature("out:dbias", ("dbias_tensor_uid",), "gradient of the additive bias"),
+    Feature("input:sink_token", ("sink_token_tensor_uid",)),
+    Feature("out:dsink", ("dsink_token_tensor_uid",), "gradient of the sink token"),
+    Feature("out:rng_dump", ("rng_dump_tensor_uid",), "the dropout keep-mask dump"),
+    Feature("deterministic:on", ("is_deterministic_algorithm",)),
 )
 
 NOT_FEATURES = {
@@ -87,6 +94,8 @@ NOT_FEATURES = {
     "dq_tensor_uid": "required; its shape follows q's, so it varies nothing q does not",
     "dk_tensor_uid": "required; its shape follows k's, so it varies nothing k does not",
     "dv_tensor_uid": "required; its shape follows v's, so it varies nothing v does not",
+    "max_total_seq_len_q": "the packed buffer's token span, a property of the ragged layout, not a variant of the op",
+    "max_total_seq_len_kv": "the packed buffer's token span, a property of the ragged layout, not a variant of the op",
 }
 
 
@@ -125,4 +134,12 @@ def extract(node: dict, tensors_by_uid: dict) -> set[str]:
         features.add("dropout:on")
     if has("dbias_tensor_uid"):
         features.add("out:dbias")
+    if has("sink_token_tensor_uid"):
+        features.add("input:sink_token")
+    if has("dsink_token_tensor_uid"):
+        features.add("out:dsink")
+    if has("rng_dump_tensor_uid"):
+        features.add("out:rng_dump")
+    if attrs.get("is_deterministic_algorithm"):
+        features.add("deterministic:on")
     return features
