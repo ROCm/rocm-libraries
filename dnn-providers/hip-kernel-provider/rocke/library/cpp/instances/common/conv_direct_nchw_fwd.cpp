@@ -60,11 +60,14 @@ struct Derived
     int m_tiles_per_wave;
     int rows_per_wave;
     int k_atoms;
-    int threads_per_block;
     int halo_l, halo_r;
-    int body_w;
-    int lds_h, lds_w;
-    int plane_w;
+    /* Products of unvalidated knobs: kept in long long (saturating) so an
+     * absurd tile or wave count cannot wrap past a check; the validators
+     * refuse what Python's exact integers refuse. */
+    long long threads_per_block;
+    long long body_w;
+    long long lds_h, lds_w;
+    long long plane_w;
     int wh_lead, wh_slack;
     long long lds_row; /* pads are unbounded until validated */
     long long c_stride;
@@ -90,15 +93,15 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
     d.m_tiles_per_wave = d.m_tiles_total / s->waves_m;
     d.rows_per_wave = s->tile_i / s->waves_n;
     d.k_atoms = s->ck / a.k;
-    d.threads_per_block = s->waves_m * s->waves_n * s->wave_size;
+    d.threads_per_block = rocke_dnchw::geom_mul(s->waves_m, s->waves_n, s->wave_size);
     int pad_w = rocke_direct_conv_problem_pad_w(p);
     d.halo_l = pad_w;
     int halo_r = p->KW - pad_w - S;
     d.halo_r = halo_r > 0 ? halo_r : 0;
-    d.body_w = s->tile_j * S;
-    d.lds_h = (s->tile_i - 1) * S + p->KH;
+    d.body_w = rocke_dnchw::geom_mul(s->tile_j, S);
+    d.lds_h = rocke_dnchw::geom_mul((long long)s->tile_i - 1, S) + p->KH;
     d.lds_w = d.halo_l + d.body_w + d.halo_r;
-    d.plane_w = cdiv(d.lds_w, 2);
+    d.plane_w = (d.lds_w + 1) / 2;
     /* whole_halo: slack before row 0 (left-run garbage) and per row (the
      * next row's left-run garbage and this row's right-run garbage). */
     d.wh_lead = (s->whole_halo && d.halo_l) ? kAlign - d.halo_l : 0;
@@ -108,7 +111,7 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
         int r_slack = d.halo_r ? kAlign - d.halo_r : 0;
         d.wh_slack = d.wh_lead > r_slack ? d.wh_lead : r_slack;
     }
-    int w = s->col_split ? 2 * d.plane_w : d.lds_w;
+    long long w = s->col_split ? 2 * d.plane_w : d.lds_w;
     d.lds_row = (long long)w + s->lds_wpad + d.wh_slack;
     d.c_stride = (long long)s->ck + s->lds_pad;
     long long y = (long long)d.wh_lead + d.lds_row;
@@ -142,7 +145,7 @@ int lds_col(const rocke_direct_nchw_fwd_spec_t* s, const Derived& d, int x)
 {
     if(s->col_split)
     {
-        return (x % 2) * d.plane_w + x / 2;
+        return (x % 2) * (int)d.plane_w + x / 2;
     }
     return x;
 }
@@ -521,7 +524,8 @@ rocke_kernel_def_t*
     const int EB = 2;
     const int KH = p->KH, KW = p->KW, S = p->stride;
     const int TI = spec->tile_i, TJ = spec->tile_j, TK = spec->tile_k, CK = spec->ck;
-    const int THREADS = d.threads_per_block;
+    /* Validated below the arch limits, so these fit an int. */
+    const int THREADS = static_cast<int>(d.threads_per_block);
     const int WAVE = spec->wave_size;
     const int AT = d.atom_tile, AK = d.atom_k, FRAG = d.frag;
     const int ACC = d.acc_per_lane;
@@ -532,12 +536,12 @@ rocke_kernel_def_t*
     const int KATOMS = d.k_atoms;
     /* Validated: both fit the LDS, so they fit an int. */
     const int CSTRIDE = static_cast<int>(d.c_stride);
-    const int LDS_H = d.lds_h, LDS_ROW = static_cast<int>(d.lds_row);
+    const int LDS_H = static_cast<int>(d.lds_h), LDS_ROW = static_cast<int>(d.lds_row);
     const int G = spec->stage_group;
     const int HALO_L = d.halo_l, HALO_R = d.halo_r;
     const int HV_L = HALO_L ? halo_vec(HALO_L) : 0;
     const int HV_R = HALO_R ? halo_vec(HALO_R) : 0;
-    const int BODY = d.body_w;
+    const int BODY = static_cast<int>(d.body_w);
     const int N_TAPS = KH * KW;
     const bool SPLIT = spec->col_split;
     const int SC = spec->split_c;
@@ -795,7 +799,7 @@ rocke_kernel_def_t*
                 if(SPLIT)
                 {
                     V cv1 = e.muli(v, kAlign / 2);
-                    colv = e.addi(cv1, (x % 2) * d.plane_w + x / 2);
+                    colv = e.addi(cv1, (x % 2) * (int)d.plane_w + x / 2);
                 }
                 else
                 {
@@ -978,7 +982,7 @@ rocke_kernel_def_t*
     auto col_off = [&](int cb, int s) -> int {
         if(SPLIT)
         {
-            return (s % 2) * d.plane_w + cb * AT + s / 2;
+            return (s % 2) * (int)d.plane_w + cb * AT + s / 2;
         }
         return cb * AT * S + s;
     };

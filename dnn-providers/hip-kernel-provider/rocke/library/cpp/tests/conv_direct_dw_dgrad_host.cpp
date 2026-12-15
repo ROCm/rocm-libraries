@@ -75,6 +75,7 @@
 #include "rocke/instance_conv_direct_grouped.h"
 #include "rocke/instance_conv_direct_grouped_dw_dgrad.h"
 #include "rocke/instance_conv_direct_grouped_wgrad_mfma.h"
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp"
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_wgrad_gather.h"
 #include "rocke/instance_conv_direct_wgrad_tiled.h"
@@ -1608,6 +1609,13 @@ static void test_nchw_fwd_refusals(void)
              s->problem.W = 512;
          },
          "masked-access offset"},
+        {"main threads overflow",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->waves_n = 1 << 26;
+             s->tile_i = 1 << 30;
+         },
+         "too many threads"},
         {"main col_split s1",
          false,
          [](rocke_direct_nchw_fwd_spec_t* s) { s->col_split = true; },
@@ -1775,6 +1783,25 @@ static void test_nchw_fwd_refusals(void)
 
 /* num_xcds / num_cus change the emitted code only where they are read, so only
  * then do they join the kernel name (mirrors test_label_pieces). */
+/* The LDS fit is compared in 64 bits: rocke_arch_fits_lds takes a long, which
+ * is 32 bits on LLP64 hosts, so a size whose low 32 bits are small would
+ * pass there. */
+static void test_nchw_lds_fits_is_64_bit(void)
+{
+    const rocke_arch_target_t* t = rocke_arch_target_from_gfx("gfx950");
+    CHECK(t != NULL, "gfx950 target");
+    if(t == NULL)
+    {
+        return;
+    }
+    CHECK(rocke_dnchw::lds_fits(t, 1024), "small size fits");
+    CHECK(rocke_dnchw::lds_fits(t, t->lds_capacity_bytes), "capacity fits");
+    CHECK(!rocke_dnchw::lds_fits(t, (long long)t->lds_capacity_bytes + 1), "capacity + 1");
+    CHECK(!rocke_dnchw::lds_fits(t, 1460288933856LL), "low 32 bits 53216 must not fit");
+    CHECK(!rocke_dnchw::lds_fits(t, (1LL << 32) + 1024), "2^32 + 1024 must not fit");
+    CHECK(!rocke_dnchw::lds_fits(t, -1), "negative size");
+}
+
 static void test_nchw_fwd_name_pieces(void)
 {
     char name[NAME_CAP];
@@ -1942,6 +1969,7 @@ int main(void)
     test_fwd_tapouter_tdm_split_stages();
     test_nchw_fwd_refusals();
     test_nchw_fwd_name_pieces();
+    test_nchw_lds_fits_is_64_bit();
     test_reg_knobs_spatial_and_stream();
     if(g_failures != 0)
     {

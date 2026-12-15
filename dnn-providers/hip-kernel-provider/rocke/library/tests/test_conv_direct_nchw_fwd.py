@@ -412,6 +412,14 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             ("main num_cus 0", main_p, dict(persist=1, num_cus=0), "num_cus"),
             ("main num_cus % xcds", main_p, dict(persist=1, num_cus=100), "num_cus"),
             ("main oversize", replace(main_p, **big), {}, "masked-access offset"),
+            # waves_m * waves_n * wave_size is 2**33: an int product wraps to 0
+            # and would pass the thread checks; the LDS height wraps too.
+            (
+                "main threads overflow",
+                main_p,
+                dict(waves_n=2**26, tile_i=2**30),
+                "too many threads",
+            ),
             # Main-path only.
             ("main col_split s1", main_p, dict(col_split=True), "col_split needs"),
             ("main C % ck", _problem(1, 32, 32, 48, 64), {}, "not divisible by ck"),
