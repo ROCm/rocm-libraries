@@ -63,7 +63,8 @@ class RouteTr8Spec:
     # unal: any channel count / map size. True: element-wise predicated 2-byte moves
     # (small tensors); "usv": channels % 8 == 0, any map size: whole 8 x 8 blocks with
     # 16-byte loads at 2-byte alignment, the row-end block element-wise ("us" = always
-    # element-wise loads)
+    # element-wise loads; "ucv": map size % 8 == 0, any channel count: 16-byte loads,
+    # whole blocks store 16 bytes at 2-byte alignment, the last channel block element-wise)
     unal: object = False
     name: str = "conv_nchw_route_tr8"
 
@@ -224,7 +225,31 @@ def _emit_tr8_tile(b, et, x, y, tile, C, S, lane, edge: bool = False, unal: bool
         with b.scf_if(b.land(b.cmp_lt(c0, C), b.cmp_gt(b.add(s0, ci(8)), S))):
             body_us()
 
-    if unal == "usv":
+    def body_ucv():
+        # C unaligned, S % 8 == 0 (an NHWC output with an odd map back to NCHW): 16-byte loads
+        # along s; whole channel blocks store 16 bytes at 2-byte alignment, the last block element-wise
+        base = b.mul(bb, b.mul(C, S))
+        okb = b.cmp_lt(s0, S)
+        with b.scf_if(b.land(okb, b.cmp_le(b.add(c0, ci(8)), C))):
+            src = b.add(b.add(base, b.mul(c0, S)), s0)
+            rows = [b.global_load_vN(x, b.add(src, b.mul(ci(i), S)) if i else src, et, 8, align=16)
+                    for i in range(8)]
+            dst = b.add(b.add(base, b.mul(s0, C)), c0)
+            for j in range(8):
+                col = b.vec_pack([b.vec_extract(rows[i], j) for i in range(8)], et)
+                b.global_store_vN(y, b.add(dst, b.mul(ci(j), C)) if j else dst, col, 8, align=2)
+        with b.scf_if(b.land(okb, b.land(b.cmp_lt(c0, C), b.cmp_gt(b.add(c0, ci(8)), C)))):
+            for i in range(8):
+                c = b.add(c0, ci(i)) if i else c0
+                with b.scf_if(b.cmp_lt(c, C)):
+                    v = b.global_load_vN(x, b.add(base, b.add(b.mul(c, S), s0)), et, 8, align=16)
+                    for j in range(8):
+                        b.global_store(y, b.add(base, b.add(b.mul(b.add(s0, ci(j)) if j else s0, C), c)),
+                                       b.vec_extract(v, j), align=2)
+
+    if unal == "ucv":
+        body_ucv()
+    elif unal == "usv":
         body_usv()
     elif unal == "us":
         body_us()
@@ -248,7 +273,8 @@ class RouteTr8x2Spec:
     # unal: any channel count / map size. True: element-wise predicated 2-byte moves
     # (small tensors); "usv": channels % 8 == 0, any map size: whole 8 x 8 blocks with
     # 16-byte loads at 2-byte alignment, the row-end block element-wise ("us" = always
-    # element-wise loads)
+    # element-wise loads; "ucv": map size % 8 == 0, any channel count: 16-byte loads,
+    # whole blocks store 16 bytes at 2-byte alignment, the last channel block element-wise)
     unal: object = False
     name: str = "conv_nchw_route_tr8x2"
 
