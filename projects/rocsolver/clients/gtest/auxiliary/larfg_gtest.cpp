@@ -33,6 +33,52 @@ using ::testing::Values;
 using ::testing::ValuesIn;
 using namespace std;
 
+template <typename T>
+void check_larfg_scale()
+{
+    using S = decltype(std::real(T{}));
+    constexpr int exponent = sizeof(S) == sizeof(float) ? 100 : 900;
+    const S tol = 10 * std::numeric_limits<S>::epsilon();
+    rocblas_local_handle handle;
+    host_strided_batch_vector<T> h(3, 1, 3, 1);
+    device_strided_batch_vector<T> d(3, 1, 3, 1);
+    CHECK_HIP_ERROR(d.memcheck());
+
+    // Also cover a nonzero subnormal square, as seen in FP64 GESVD.
+    const S tiny = sizeof(S) == sizeof(float) ? 1e-21 : 1e-160;
+    for(S scale : {std::ldexp(S(1), -exponent), tiny, S(1), std::ldexp(S(1), exponent)})
+    {
+        SCOPED_TRACE(scale);
+        T alpha = 2 * scale;
+        if constexpr(rocblas_is_complex<T>)
+            alpha = T(2 * scale, 2 * scale);
+        if(scale == tiny)
+            alpha = 0;
+        T x = scale;
+        T tau;
+        h[0][0] = alpha;
+        h[0][1] = x;
+        h[0][2] = 0;
+        CHECK_HIP_ERROR(d.transfer_from(h));
+        CHECK_ROCBLAS_ERROR(rocsolver_larfg(handle, 2, d.data(), d.data() + 1, 1, d.data() + 2));
+        CHECK_HIP_ERROR(h.transfer_from(d));
+
+        cpu_larfg(2, &alpha, &x, 1, &tau);
+        // Compare beta in units of the input scale so a tiny wrong result cannot pass.
+        EXPECT_LE(std::abs((h[0][0] - alpha) / scale), tol);
+        EXPECT_LE(std::abs(h[0][1] - x), tol);
+        EXPECT_LE(std::abs(h[0][2] - tau), tol);
+    }
+}
+
+TEST(checkin_lapack, larfg_extreme_scales)
+{
+    check_larfg_scale<float>();
+    check_larfg_scale<double>();
+    check_larfg_scale<rocblas_float_complex>();
+    check_larfg_scale<rocblas_double_complex>();
+}
+
 template <typename I>
 using larfg_tuple = std::tuple<I, I, int>;
 
