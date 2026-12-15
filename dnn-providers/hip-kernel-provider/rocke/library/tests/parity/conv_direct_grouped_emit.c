@@ -29,11 +29,12 @@
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
  * index 356 the small-C wgrad stems of the AOT grid, from index 371 the
  * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t,
- * from index 410 the register-reduction knobs, indices 427..460 reserved for
- * sibling changes, from index 461 the rocke_dw_wgrad_mfma_spec_t adir form,
- * indices 464..496 reserved for sibling changes, and from index 497 the
- * tiled wgrad pp_sched and pk16 split cap configs) identically to the
- * Python emitter
+ * from index 410 the register-reduction knobs, from index 427 the gfx1250
+ * small-K wgrad spec, indices 433..449 reserved for sibling changes, from
+ * index 450 the rocke_dw_wgrad_fold_spec_t block shapes, and from index 461
+ * the rocke_dw_wgrad_mfma_spec_t adir form, indices 464..496 reserved for
+ * sibling changes, and from index 497 the tiled wgrad pp_sched and pk16 split
+ * cap configs) identically to the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
  * rocke_lower_kernel_to_llvm (per-config arch, flavor AUTO) and prints the .ll
@@ -184,11 +185,17 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_WIP_CFG_BASE 371
 /* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
 #define REG_KNOB_CFG_BASE 410
-/* Indices 427..460, 464..496 and 506..526 belong to sibling changes to this
- * emitter; until they land both engines refuse them (not "unknown config",
+/* gfx1250 small-K wgrad (small_c on the swapped problem) follows the 17
+ * register-reduction ones. */
+#define WGRAD_SK_CFG_BASE 427
+/* Indices 433..449, 464..496 and 506..526 belong to sibling changes to this emitter; until
+ * they land both engines refuse them (a builder refusal, not "unknown config",
  * which ends the family). */
-#define RESERVED_CFG_BASE 427
-/* rocke_dw_wgrad_mfma_spec_t adir takes 461..463. */
+#define RESERVED_CFG_BASE 433
+/* DwWgradFoldSpec block shapes (cols / slices / unroll) follow the reserved
+ * indices. */
+#define FOLD_KNOB_CFG_BASE 450
+/* rocke_dw_wgrad_mfma_spec_t adir follows the fold block shapes (461..463). */
 #define DW_ADIR_CFG_BASE 461
 /* The second reserved block starts past the adir configs. */
 #define RESERVED_END_CFG_BASE 464
@@ -4090,6 +4097,87 @@ static int make_f32_cfg(int idx, int* kind, const f32_specs_t* sp, const char** 
     return -1;
 }
 
+/* gfx1250 small-K wgrad, emitted as WGRAD_SK_CFG_BASE + idx (see
+ * _wgrad_sk_spec in the Python emitter): the 3- and 4-channel output layers,
+ * a 5x5 filter at padding 1, then small_k at stride 2 and small_k without
+ * small_c, which both engines must reject. Returns 0 on success, -1 if
+ * unknown. */
+static int make_wgrad_sk_cfg(int idx, rocke_direct_conv_wgrad_spec_t* swg, const char** arch)
+{
+    /* cpg, kpg, F, stride, PAD, bf16, waves_k, waves_c, wave_tiles_k,
+     * wave_tiles_c, vec_x, sub_steps, ws_replicas, row_blocks, uniform_wave */
+    static const int knobs[5][15] = {
+        {64, 3, 3, 1, 1, 0, 1, 1, 2, 2, 0, 2, 8, 512, 0},
+        {320, 4, 3, 1, 1, 1, 8, 1, 1, 3, 4, 2, 32, 512, 0},
+        {128, 3, 3, 1, 1, 1, 8, 1, 1, 3, 4, 4, 32, 512, 1},
+        {16, 3, 5, 1, 1, 0, 2, 2, 1, 2, 8, 1, 4, 3, 0},
+        {64, 3, 3, 2, 1, 0, 1, 1, 2, 2, 0, 2, 8, 512, 0},
+    };
+    const int* k;
+    *swg = rocke_direct_conv_wgrad_spec_default();
+    *arch = "gfx1250";
+    if(idx == 5)
+    {
+        /* must reject: small_k needs small_c (a dense problem, so the refusal
+         * is that one) */
+        swg->problem = mk_w32_sc_problem(64, 64, 3, 1, 1, "fp16");
+        swg->wave_size = 32;
+        swg->small_k = 1;
+        return 0;
+    }
+    if(idx < 0 || idx > 4)
+        return -1;
+    k = knobs[idx];
+    swg->problem = mk_w32_sc_problem(k[0], k[1], k[2], k[3], k[4], k[5] ? "bf16" : "fp16");
+    swg->name = "rocke_direct_conv_wgrad_sk";
+    swg->wave_size = 32;
+    swg->small_c = 1;
+    swg->small_k = 1;
+    swg->waves_k = k[6];
+    swg->waves_c = k[7];
+    swg->wave_tiles_k = k[8];
+    swg->wave_tiles_c = k[9];
+    swg->vec_x = k[10];
+    swg->sub_steps = k[11];
+    swg->ws_replicas = k[12];
+    swg->row_blocks = k[13];
+    swg->uniform_wave = k[14];
+    return 0;
+}
+
+/* DwWgradFoldSpec block shapes, emitted as FOLD_KNOB_CFG_BASE + idx (see
+ * _fold_knob_spec in the Python emitter). Returns 0 on success, -1 if unknown. */
+static int make_fold_knob_cfg(int idx, rocke_dw_wgrad_fold_spec_t* f, const char** arch)
+{
+    /* (taps, cols, slices, unroll, gfx1250) per index; name set below. */
+    static const int table[11][5] = {
+        {36, 32, 32, 8, 1},
+        {72, 32, 32, 8, 0},
+        {9, 64, 8, 2, 0},
+        {27, 16, 16, 4, 1},
+        {9, 64, 16, 4, 0},
+        {9, 128, 4, 1, 0},
+        {9, 64, 16, 0, 0},
+        {9, 64, 0, 4, 0},
+        {9, 0, 16, 4, 0},
+        {9, -32, 16, 4, 0},
+        {9, 64, 32, 4, 0},
+    };
+    if(idx < 0 || idx >= 11)
+        return -1;
+    *f = rocke_dw_wgrad_fold_spec_default();
+    f->taps = table[idx][0];
+    f->cols = table[idx][1];
+    f->slices = table[idx][2];
+    f->unroll = table[idx][3];
+    *arch = table[idx][4] ? "gfx1250" : "gfx950";
+    if(idx == 0)
+        f->name = "rocke_direct_wgrad_fold";
+    else if(idx == 3)
+        f->name = "fold27";
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -4158,10 +4246,28 @@ int main(int argc, char** argv)
         }
         kind = KIND_DW_WGRAD_MFMA;
     }
+    else if(idx >= FOLD_KNOB_CFG_BASE)
+    {
+        if(make_fold_knob_cfg(idx - FOLD_KNOB_CFG_BASE, &swd.fold, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_FOLD;
+    }
     else if(idx >= RESERVED_CFG_BASE)
     {
-        fprintf(stderr, "config index %d is reserved\n", idx);
+        fprintf(stderr, "build failed: config index %d is reserved\n", idx);
         return 1;
+    }
+    else if(idx >= WGRAD_SK_CFG_BASE)
+    {
+        if(make_wgrad_sk_cfg(idx - WGRAD_SK_CFG_BASE, &swg, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_WGRAD;
     }
     else if(idx >= REG_KNOB_CFG_BASE)
     {

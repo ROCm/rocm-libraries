@@ -91,6 +91,8 @@ def _problem(**kw) -> DirectConvProblem:
 # 1x7 with column padding).
 # The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
 # and takes any padding, stride and dilation.
+# The tap-reuse forward (gfx950) takes its 1 x S rows' own column padding and
+# dilation.
 _PADDING_GENERIC_FWD = {
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
@@ -98,6 +100,7 @@ _PADDING_GENERIC_FWD = {
     "direct_fwd_smallk_mfma",
     # rows padding 0..2 baked (pad 2: the forward over dY of a pad-0 dgrad)
     DIRECT_FWD_RR_MFMA,
+    DIRECT_FWD_TAP1D_MFMA,
 }
 
 
@@ -135,24 +138,23 @@ def test_only_the_nongrouped_kernel_is_dilated(jobs):
     assert {i.algorithm for i in dilated} == {
         "direct_nongrouped",
         DIRECT_FWD_FLEX_MFMA,
+        "direct_fwd_tap1d_mfma",
     }
 
 
 def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
-    """The forward families with no C++ mirror (rr, rowstream, tap1d) and the
-    rr filter format are not in the grid ``enumerate_direct_jobs`` walks by
-    default (the one the hipDNN packaging enumerates); the benchmark's
-    ``compile_all_direct`` still builds them."""
+    """The forward family with no C++ mirror (rowstream) is not in the grid
+    ``enumerate_direct_jobs`` walks by default (the one the hipDNN packaging
+    enumerates); the benchmark's ``compile_all_direct`` still builds it. The
+    rr forward, its filter format and the tap-reuse forward ship (C++ mirror,
+    parity and golden in place)."""
     from kernels.conv.direct_aot_jobs import direct_grid_variants
     from kernels.conv.direct_variants import DIRECT_FWD_RR_WFMT
 
-    assert PYTHON_ONLY_DIRECT_VARIANTS == {
-        DIRECT_FWD_RR_MFMA,
-        DIRECT_FWD_ROWSTREAM_MFMA,
-        DIRECT_FWD_TAP1D_MFMA,
-    }
+    assert PYTHON_ONLY_DIRECT_VARIANTS == {DIRECT_FWD_ROWSTREAM_MFMA}
     shipped = {j.identity.algorithm for j in jobs}
-    assert not shipped & (PYTHON_ONLY_DIRECT_VARIANTS | {DIRECT_FWD_RR_WFMT})
+    assert not shipped & PYTHON_ONLY_DIRECT_VARIANTS
+    assert {DIRECT_FWD_RR_MFMA, DIRECT_FWD_RR_WFMT, DIRECT_FWD_TAP1D_MFMA} <= shipped
     assert set(direct_grid_variants(True)) - set(direct_grid_variants()) == (
         PYTHON_ONLY_DIRECT_VARIANTS
     )
@@ -379,7 +381,8 @@ def test_group_count_is_runtime(cache, groups):
     """Any group count is served; only tiles that do not divide it drop out.
 
     The LDS-halo kernels (dense, and grouped through merging) and the dense
-    LDS-DMA forwards and the dense MFMA register forwards (rr, rowstream) have
+    LDS-DMA forwards and the dense MFMA register forwards (rr, rowstream,
+    tap1d) have
     shape rules of their own -- merge degree, chunk and tile fits, channel
     blocks, groups == 1 -- so they are left out.
     """
@@ -395,6 +398,7 @@ def test_group_count_is_runtime(cache, groups):
             DIRECT_FWD_FLEX_MFMA,
             DIRECT_FWD_RR_MFMA,
             DIRECT_FWD_ROWSTREAM_MFMA,
+            DIRECT_FWD_TAP1D_MFMA,
         )
     )
 
@@ -1971,11 +1975,12 @@ def test_run_from_cache_batch_chunks_are_balanced():
         n0 += n
     # One launch over the whole batch (a plan that rebases its activations
     # per image / segment): the i32 size kernargs take a clamped value.
-    assert _chunk_buffers(ptrs, sizes, inputs, "y", [31], 0, True) == (
+    assert _chunk_buffers(ptrs, sizes, inputs, "y", [31], 0, clamp=True) == (
         ptrs,
         {k: min(v, _TENSOR_LIMIT - 1) for k, v in sizes.items()},
     )
-    # any other plan keeps the true size, which the packer rejects
+    # Any other plan keeps its true sizes, so the kernarg packer still refuses
+    # an oversized buffer instead of launching on truncated bounds.
     assert _chunk_buffers(ptrs, sizes, inputs, "y", [31], 0) == (ptrs, sizes)
     small = {k: min(v, 4096) for k, v in sizes.items()}
     assert _chunk_buffers(ptrs, small, inputs, "y", [31], 0) == (ptrs, small)
@@ -2076,7 +2081,12 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
             hsaco_path=None, kernel_name=kernel_name, signature=None, grid=(1, 1, 1)
         )
         step.block = (64, 1, 1)
-        return SimpleNamespace(label=label, steps=(step,), zeroed=())
+        return SimpleNamespace(
+            label=label,
+            steps=(step,),
+            zeroed=(),
+            identity=SimpleNamespace(algorithm="direct_nongrouped", knobs=None),
+        )
 
     plans = [plan("big", "too_big"), plan("fits", "fits")]
     results, rc = bdc._measure_plans(
@@ -2101,6 +2111,86 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
     assert (results, rc) == ([], 0)
     assert len(measured) == 1
     assert "[skip] big: kernarg does not fit" in capsys.readouterr().out
+
+
+def test_measure_plans_clamps_sizes_for_one_launch_plans_only(monkeypatch, capsys):
+    """Past the i32 byte range, a one-launch plan (rr with ROCKE_ONE_LAUNCH=1,
+    tiled wgrad l64: per-image / per-segment rebased) launches with clamped
+    sizes; any other plan keeps its true sizes, so the kernarg packer refuses
+    it and the sweep skips it."""
+    import struct
+    from types import SimpleNamespace
+
+    from benchmarks.common import benchmark_direct_conv as bdc
+
+    seen = {}
+    current = []
+
+    def launch_values(st, ptrs, sizes):
+        seen[st.kernel_name] = dict(sizes)
+        return sizes
+
+    monkeypatch.setattr(dks, "launch_values", launch_values)
+    monkeypatch.setattr(bdc, "ONE_LAUNCH", True)
+
+    class Launcher:
+        def bind(self, values, config):
+            if any(v > 2**31 - 1 for v in values.values()):
+                raise struct.error("'i' format requires -2147483648 <= number")
+            return lambda: None
+
+    class Modules:
+        def launcher(self, *, hsaco_path, kernel_name, signature):
+            return Launcher()
+
+    class Stop:
+        def measure(self, run, **kw):
+            current.append(run)
+            return None
+
+        def report(self, label):
+            pass
+
+    def plan(label, algorithm, knobs=None):
+        step = SimpleNamespace(
+            hsaco_path=None, kernel_name=label, signature=None, grid=(1, 1, 1)
+        )
+        step.block = (64, 1, 1)
+        return SimpleNamespace(
+            label=label,
+            steps=(step,),
+            zeroed=(),
+            identity=SimpleNamespace(algorithm=algorithm, knobs=knobs),
+        )
+
+    plans = [
+        plan("other", "direct_nongrouped"),
+        plan("rr", "direct_fwd_rr_mfma"),
+        plan("l64", "direct_wgrad_tiled", '{"l64": true}'),
+    ]
+    bdc._measure_plans(
+        args=SimpleNamespace(fast_rank=False, warmup=1, iters=1),
+        plans=plans,
+        modules=Modules(),
+        rt=None,
+        ptrs={},
+        sizes={"x": 2**31 + 4096},
+        inputs={},
+        out_name="y",
+        out_like=None,
+        out_dtype="fp32",
+        ref_out=None,
+        flop=1.0,
+        bytes_xfer=1.0,
+        stop=Stop(),
+        chunks=[1],
+        per_chunk={pl.label: [pl] for pl in plans},
+        tol=dks.direct_verify_tol("fp16", "gfx942"),
+    )
+    assert seen["other"] == {"x": 2**31 + 4096}
+    assert seen["rr"] == seen["l64"] == {"x": 2**31 - 1}
+    assert len(current) == 2
+    assert "[skip] other: kernarg does not fit" in capsys.readouterr().out
 
 
 def test_run_from_cache_plans_each_chunk_size(monkeypatch):
@@ -2262,6 +2352,7 @@ _W32_WGRAD = (
     "direct_wgrad",
     "direct_wgrad_small_c",
     "direct_depthwise_wgrad",
+    "direct_depthwise_wgrad_wmma",
 )
 
 
@@ -2399,6 +2490,12 @@ def test_w32_wgrad_grid_skips_the_spilling_16_wave_register_staged_tiles(w32_job
             ),
             "direct_depthwise_wgrad",
         ),
+        (
+            DirectConvProblem(
+                N=2, H=64, W=64, groups=1, cpg=64, kpg=3, KH=3, KW=3, PAD=1, stride=1
+            ),
+            "direct_wgrad_small_k",
+        ),
     ],
 )
 def test_w32_two_stage_wgrad_plans(w32_cache, problem, variant):
@@ -2466,6 +2563,82 @@ def test_w32_small_c_serves_the_3x3_stems(w32_cache, cpg, kpg, PAD, stride):
     )
     plans, _ = dks.direct_plans(w32_cache, problem, "wgrad", _W32)
     assert any(p.identity.algorithm == "direct_wgrad_small_c" for p in plans)
+
+
+def test_w32_small_k_and_narrow_small_c_rows_are_their_tables(w32_jobs):
+    """The small-K output layers and the narrow stride-2 small_c layers cache
+    exactly the (dtype, cpg, kpg) rows of their config tables, and every
+    capability of either has a row in some dtype."""
+    from kernels.conv import direct_aot_jobs as A
+
+    for variant, table in (
+        ("direct_wgrad_small_k", A.WGRAD_SMALL_K_CONFIGS),
+        ("direct_wgrad_small_c", A.WGRAD_SMALL_C_NARROW_CONFIGS),
+    ):
+        caps = [
+            c
+            for c in dks.DIRECT_CAPABILITIES[variant][1]
+            if variant == "direct_wgrad_small_k" or c in A._SMALL_C_NARROW_CAPS
+        ]
+        assert caps, variant
+        for c in caps:
+            per_dtype = {
+                dtype: list(A._knob_grid(variant, _W32, dtype, c))
+                for dtype in ("fp16", "bf16")
+            }
+            assert any(per_dtype.values()), (variant, c)
+            for dtype, knobs in per_dtype.items():
+                want = {
+                    (cfg, rb)
+                    for cfg, rbs in table.get((dtype, c.cpg, c.kpg), ())
+                    for rb in rbs
+                }
+                got = {
+                    (
+                        (
+                            k["waves_k"],
+                            k["waves_c"],
+                            k["wave_tiles_k"],
+                            k["wave_tiles_c"],
+                            k["vec_x"],
+                            k["sub_steps"],
+                            k["ws_replicas"],
+                            k["uniform_wave"],
+                        ),
+                        k["row_blocks"],
+                    )
+                    for k in knobs
+                }
+                assert got == want, (variant, dtype, c)
+    # The fp16 enumeration builds the fp16 rows and only those.
+    built = {
+        (j.identity.algorithm, j.identity.cpg, j.identity.kpg)
+        for j in w32_jobs
+        if j.identity.algorithm == "direct_wgrad_small_k"
+    }
+    assert built == {
+        ("direct_wgrad_small_k", cpg, kpg)
+        for dtype, cpg, kpg in A.WGRAD_SMALL_K_CONFIGS
+        if dtype == "fp16"
+    }
+
+
+def test_w32_small_k_serves_only_its_output_layers(w32_cache):
+    """The fp16 3-channel output layer has a small-K binary; a K the cache
+    has no row for (channels are baked) and stride 2 do not."""
+    out = dict(N=2, H=64, W=64, groups=1, cpg=64, KH=3, KW=3, PAD=1)
+    plans, _ = dks.direct_plans(
+        w32_cache, DirectConvProblem(kpg=3, stride=1, **out), "wgrad", _W32
+    )
+    assert any(p.identity.algorithm == "direct_wgrad_small_k" for p in plans)
+    for kpg, stride in ((5, 1), (3, 2)):
+        plans, _ = dks.direct_plans(
+            w32_cache, DirectConvProblem(kpg=kpg, stride=stride, **out), "wgrad", _W32
+        )
+        assert not any(p.identity.algorithm == "direct_wgrad_small_k" for p in plans), (
+            kpg,
+            stride,
+        )
 
 
 def test_w32_small_c_16_wave_tile_has_no_uniform_wave(w32_jobs):
@@ -2561,3 +2734,178 @@ def test_per_axis_pad_variants_drive_both_gates():
         assert one_padding == (variant not in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
         checked += 1
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
+
+
+def test_wgrad_wmma_validators_take_a_column_padding_iff_per_axis():
+    """Each WMMA wgrad kernel's own validator, not just the cache's outer
+    gate, accepts a column padding of its own exactly when its variant is in
+    PER_AXIS_PAD_VARIANTS: a variant added to the tuple whose validator still
+    calls one_padding_reason (or the reverse) fails here."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv import direct_variants as dv
+
+    shapes = (  # dense, grouped (4 and 8 channels per group), depthwise
+        dict(groups=1, cpg=64, kpg=64),
+        dict(groups=16, cpg=8, kpg=8),
+        dict(groups=16, cpg=4, kpg=4),
+        dict(groups=64, cpg=1, kpg=1),
+    )
+    variants = [
+        v
+        for v, (d, _) in daj.DIRECT_CAPABILITIES.items()
+        if d == "wgrad" and "wmma" in v
+    ]
+    assert len(variants) >= 3, variants
+    for variant in variants:
+        rows = daj.DIRECT_CAPABILITIES[variant][1]
+        knobs = next(iter(_knob_grid(variant, "gfx1250", "fp16", rows[0])))
+        checked = False
+        for shape in shapes:
+            same = _problem(**shape, dtype="fp16")
+            spec = dv.make_direct_spec(variant, same, knobs, 32)
+            if not dv.validate_direct_spec(variant, spec, "gfx1250")[0]:
+                continue  # not this variant's shape
+            own = replace(same, pad_w=0)
+            spec = dv.make_direct_spec(variant, own, knobs, 32)
+            ok, why = dv.validate_direct_spec(variant, spec, "gfx1250")
+            assert ok == (variant in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
+            checked = True
+        assert checked, variant
+
+
+def _rr_plans(plans):
+    return [p for p in plans if p.identity.algorithm == "direct_fwd_rr_mfma"]
+
+
+def test_rr_forward_plan_formats_the_weights_then_convolves(cache):
+    """The shipped rr route: step one writes the MFMA weight format into
+    ``ws_wf``, step two reads it as the conv's weights; the plan's workspace is
+    the spec's own ``workspace_bytes``."""
+    problem = _problem(N=8, H=56, W=56, groups=1, cpg=64, kpg=64)
+    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    rr = _rr_plans(plans)
+    assert rr
+    for plan in rr:
+        fmt, conv = plan.steps
+        assert fmt.buffers == ("w", None, "ws_wf")
+        assert conv.buffers == ("x", "ws_wf", "y")
+        assert list(plan.workspaces) == ["ws_wf"]
+        assert plan.workspaces["ws_wf"] > 0
+        assert plan.identity.algorithm == "direct_fwd_rr_mfma"
+
+
+def test_one_by_s_forward_folds_to_an_unfolded_rr_plan(cache, monkeypatch):
+    """A 1x3 pad-0 problem is served by the rr kernel on its Sx1 fold
+    ([N*H, W, 1, C]); ROCKE_FOLD_1D=0 turns the route off."""
+    problem = _problem(
+        N=4, H=64, W=128, groups=1, cpg=128, kpg=256, KH=1, KW=3, PAD=0, pad_w=0
+    )
+    fold = dks.folded_1d_problem(problem)
+    assert (fold.N, fold.H, fold.W, fold.KH, fold.KW) == (256, 128, 1, 3, 1)
+    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    folded = _rr_plans(plans)
+    assert folded
+    for plan in folded:
+        geom = plan.steps[-1].conv_args.geom
+        assert (geom.Ho, geom.Wo) == (fold.Ho, 1)
+    monkeypatch.setattr(dks, "FOLD_1D", False)
+    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    assert _rr_plans(plans) == []
+
+
+# ---------------------------------------------------------------------------
+# The native-NCHW table: its own capability table, walked only on request.
+# ---------------------------------------------------------------------------
+
+
+def test_native_nchw_rows_stay_out_of_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import (
+        DIRECT_CAPABILITIES,
+        DIRECT_NCHW_CAPABILITIES,
+        direct_capabilities,
+    )
+    from kernels.conv.direct_variants import (
+        DIRECT_NCHW_VARIANTS,
+        DIRECT_NCHW_WGRAD,
+        variant_layout,
+    )
+
+    assert not set(DIRECT_CAPABILITIES) & set(DIRECT_NCHW_VARIANTS)
+    assert set(DIRECT_NCHW_CAPABILITIES) <= set(DIRECT_NCHW_VARIANTS)
+    # The wgrad binary bakes N/H/W/C/K, which no capability key carries.
+    assert DIRECT_NCHW_WGRAD not in DIRECT_NCHW_CAPABILITIES
+    assert direct_capabilities() is DIRECT_CAPABILITIES
+    assert direct_capabilities("NHWC") is DIRECT_CAPABILITIES
+    assert direct_capabilities("NCHW") is DIRECT_NCHW_CAPABILITIES
+    assert {variant_layout(v) for v in DIRECT_CAPABILITIES} == {"NHWC"}
+    assert {variant_layout(v) for v in DIRECT_NCHW_VARIANTS} == {"NCHW"}
+
+
+@pytest.mark.parametrize("bad", ["nchw", "NHCW", "", None, 1])
+def test_a_bad_layout_is_refused_not_counted_as_nothing(bad):
+    from kernels.conv.direct_aot_jobs import count_direct_jobs, direct_capabilities
+    from kernels.conv.direct_variants import check_direct_layout
+
+    with pytest.raises(ValueError, match="layout"):
+        check_direct_layout(bad)
+    with pytest.raises(ValueError, match="layout"):
+        direct_capabilities(bad)
+    with pytest.raises(ValueError, match="layout"):
+        count_direct_jobs(("fwd", "dgrad", "wgrad"), _ARCH, layout=bad)
+    with pytest.raises(ValueError, match="layout"):
+        dks.enumerate_direct_jobs(
+            arch=_ARCH,
+            target=ArchTarget.from_gfx(_ARCH),
+            directions=("fwd",),
+            layout=bad,
+        )
+
+
+def test_the_default_layout_is_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import count_direct_jobs
+
+    dirs = ("fwd", "dgrad", "wgrad")
+    assert count_direct_jobs(dirs, _ARCH) == count_direct_jobs(
+        dirs, _ARCH, layout="NHWC"
+    )
+    assert count_direct_jobs(dirs, _ARCH, layout="NCHW") > 0
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_every_native_nchw_row_is_built_on_gfx950(dtype):
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    jobs = dks.enumerate_direct_jobs(
+        arch=_ARCH,
+        target=ArchTarget.from_gfx(_ARCH),
+        directions=("fwd", "dgrad", "wgrad"),
+        dtype=dtype,
+        layout="NCHW",
+    )
+    built = {
+        (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h) for j in jobs
+    }
+    assert {j.identity.algorithm for j in jobs} == set(DIRECT_NCHW_CAPABILITIES)
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for c in caps_list:
+            assert (variant, c.KH, c.stride) in built, (variant, c)
+
+
+def test_the_nhwc_planner_skips_native_nchw_binaries(monkeypatch):
+    """A native-NCHW binary in the cache (an explicit layout="NCHW" sweep put
+    it there) has no NHWC launch geometry: direct_plans must not offer it."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    identity = SimpleNamespace(algorithm=DIRECT_NCHW_FWD, dtype_a="fp16")
+    cache = SimpleNamespace(compatible=lambda *a, **k: [(identity, "x.hsaco", {})])
+
+    def no_plan(*a, **k):
+        raise AssertionError("a native-NCHW identity reached plan_for")
+
+    monkeypatch.setattr(dks, "plan_for", no_plan)
+    problem = DirectConvProblem(
+        N=1, H=16, W=16, groups=1, cpg=64, kpg=64, KH=3, KW=3, PAD=1, stride=1
+    )
+    assert dks.direct_plans(cache, problem, "fwd", _ARCH) == ([], [])
