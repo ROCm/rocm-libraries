@@ -2565,3 +2565,28 @@ def test_per_axis_pad_variants_drive_both_gates():
         assert one_padding == (variant not in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
         checked += 1
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
+
+
+def test_sweep_helper_identities_carry_the_launching_flavor():
+    """Every helper identity the direct sweep builds outside the default-grid
+    enumerators names the LLVM flavor of the pipeline that launches it: a
+    helper is built alongside that pipeline, so one looked up at the default
+    flavor misses the cache of any other."""
+    import ast
+    from pathlib import Path
+
+    source = Path(dks.__file__).read_text()
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None)
+        in ("_helper_identity", "wgrad_reduce_identity")
+    ]
+    assert calls
+    missing = [
+        node.lineno
+        for node in calls
+        if "llvm_flavor" not in {k.arg for k in node.keywords}
+    ]
+    assert not missing, f"helper identities at the default flavor: lines {missing}"

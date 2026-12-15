@@ -1210,31 +1210,43 @@ def dgrad_via_fwd_plans(
         and dtype in ("fp16", "bf16")
         else {}
     )
-    hid = _helper_identity(
-        arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
-    )
-    entry = cache.entry_meta(hid)
-    if entry is None and tkn:
-        tkn = {}
+    caps = transpose_rtc_caps(problem)
+    transpose_steps = {}
+
+    def transpose_step(llvm_flavor):
+        """The transpose step at the LLVM flavor of the forward plan it feeds
+        (a helper is built alongside its pipeline), or None when not cached."""
+        if llvm_flavor in transpose_steps:
+            return transpose_steps[llvm_flavor]
+        knobs = tkn
         hid = _helper_identity(
-            arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+            arch, 64, _TRANSPOSE_RTC, caps, knobs, dtype, llvm_flavor=llvm_flavor
         )
         entry = cache.entry_meta(hid)
-    if entry is None:
-        return [], []
-    tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
-    grid, block = dc.direct_launch_geometry(tspec)
-    tstep = DirectStep(
-        kernel_name=entry["kernel_name"],
-        hsaco_path=cache.hsaco_path(hid),
-        signature=conv_direct_transform_signature(dtype, True),
-        grid=grid,
-        block=block,
-        buffers=("w", None, "ws_t"),
-        scalars=tuple(
-            zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
-        ),
-    )
+        if entry is None and knobs:
+            knobs = {}
+            hid = _helper_identity(
+                arch, 64, _TRANSPOSE_RTC, caps, knobs, dtype, llvm_flavor=llvm_flavor
+            )
+            entry = cache.entry_meta(hid)
+        step = None
+        if entry is not None:
+            tspec = make_spec(_TRANSPOSE_RTC, problem, knobs)
+            grid, block = dc.direct_launch_geometry(tspec)
+            step = DirectStep(
+                kernel_name=entry["kernel_name"],
+                hsaco_path=cache.hsaco_path(hid),
+                signature=conv_direct_transform_signature(dtype, True),
+                grid=grid,
+                block=block,
+                buffers=("w", None, "ws_t"),
+                scalars=tuple(
+                    zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+                ),
+            )
+        transpose_steps[llvm_flavor] = step
+        return step
+
     fplans, rejected = direct_plans(cache, tp, "fwd", arch)
     ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     out = []
@@ -1255,6 +1267,16 @@ def dgrad_via_fwd_plans(
         dgp = _rr_dg_plan(cache, fp, tp)
         if dgp is not None:
             out.append(dgp)
+            continue
+        tstep = transpose_step(fp.identity.llvm_flavor)
+        if tstep is None:
+            rejected.append(
+                (
+                    fp.identity,
+                    "dgrad via forward: no cached filter transpose at the forward "
+                    f"kernel's LLVM flavor ({fp.identity.llvm_flavor})",
+                )
+            )
             continue
         steps = (tstep,) + tuple(
             replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
