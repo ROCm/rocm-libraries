@@ -44,6 +44,12 @@ namespace TensileLite::Client::hostnumerics
             return {code, std::move(reason)};
         }
 
+        inline bool computesProduct(const Tensor& alpha, size_t k)
+        {
+            return k != 0
+                   && alpha.item<std::complex<double>>(castConversion) != std::complex<double>{};
+        }
+
         inline std::optional<ptrdiff_t> getMultiply(size_t left, size_t right) noexcept
         {
             if(!std::in_range<ptrdiff_t>(right))
@@ -438,6 +444,20 @@ namespace TensileLite::Client::hostnumerics
         Tensor makeOutputTensor(const Layout& layout) const
         {
             return makeOutputTensorForType(typeD, layout);
+        }
+
+        Tensor makeProductTensor(BatchUse use, const Tensor& convertedAlpha) const
+        {
+            if(use == BatchUse::Freivalds)
+                return Tensor(productType, Shape{0});
+
+            // Only synchronous execution guarantees that GEMM writes every element
+            // the epilogue will read. A skipped reduction must supply zeros.
+            const Shape shape{m, n};
+            if(use == BatchUse::Execute && detail::computesProduct(convertedAlpha, k))
+                return makeOutputTensorForType(productType,
+                                               Layout::contiguousLastDimensionFastest(shape));
+            return Tensor(productType, shape);
         }
 
         template <typename Indices>
@@ -1331,13 +1351,7 @@ namespace TensileLite::Client::hostnumerics
     void TranslatedGemmBatch::runGemm(roc::hostnumerics::GemmBackend backend) const
     {
         using roc::hostnumerics::matmulInto;
-        using roc::hostnumerics::Tensor;
-
-        const auto isZero = [](const Tensor& value) {
-            return value.item<std::complex<double>>(castConversion)
-                   == std::complex<double>(0.0, 0.0);
-        };
-        if(!isZero(alpha) && a.shape()[1] != 0)
+        if(detail::computesProduct(alpha, a.shape()[1]))
         {
             if(selectAllOutputs)
                 matmulInto(a,
@@ -1493,13 +1507,11 @@ namespace TensileLite::Client::hostnumerics
             }
         }
 
-        const auto& plan             = m_state->batchPlans[batch];
-        const auto  source           = m_state->materializeBatch(batch, use);
-        const bool  referenceOutputs = use != BatchUse::Freivalds;
-
-        Tensor productOutput = source.d;
-        Tensor gemmOutput(m_state->productType,
-                          referenceOutputs ? Shape{m_state->m, m_state->n} : Shape{0});
+        const auto& plan          = m_state->batchPlans[batch];
+        const auto  source        = m_state->materializeBatch(batch, use);
+        Tensor      productOutput = source.d;
+        auto        alpha         = Tensor::scalar(accumulatorType, m_state->alpha, castConversion);
+        Tensor      gemmOutput    = m_state->makeProductTensor(use, alpha);
 
         TranslatedGemmBatch translated(
             source.a,
@@ -1507,7 +1519,7 @@ namespace TensileLite::Client::hostnumerics
             source.c,
             gemmOutput,
             m_state->productType,
-            Tensor::scalar(accumulatorType, m_state->alpha, castConversion),
+            std::move(alpha),
             Tensor::scalar(accumulatorType, m_state->beta, castConversion),
             Tensor::scalar(accumulatorType, m_state->scaleC, castConversion));
         translated.copyBacks.push_back(

@@ -136,6 +136,42 @@ TEST(ReferenceInvocationAdapter, ZeroReductionDoesNotRequireProductOrAddendBindi
     EXPECT_EQ(output, (std::array<float, 6>{}));
 }
 
+TEST(ReferenceInvocationAdapter, SampledProductUsesAlphaAfterAccumulatorConversion)
+{
+    constexpr auto type    = rocisa::DataType::BFloat16;
+    auto           problem = makePackedProblem(type, type, type, 1, 2, 1);
+    problem.setAlphaType(rocisa::DataType::Float);
+    problem.setBetaType(rocisa::DataType::Float);
+    problem.setHighPrecisionAccumulate(false);
+
+    // Alpha rounds to zero in bfloat16. Evaluating the product would propagate NaN.
+    BFloat16                a(std::numeric_limits<float>::quiet_NaN());
+    std::array<BFloat16, 2> b{BFloat16(2), BFloat16(3)};
+    std::array<BFloat16, 2> c{BFloat16(5), BFloat16(7)};
+    std::array<BFloat16, 2> d{BFloat16(-99), BFloat16(-99)};
+    ContractionInputs       inputs(
+        &a, b.data(), c.data(), d.data(), std::numeric_limits<float>::denorm_min(), 2.0f);
+
+    executeReferenceGemm(problem, inputs, ReferenceElements::sampled(1), automaticExecution);
+    EXPECT_EQ(float(d[0]), 10.0f);
+    EXPECT_EQ(float(d[1]), -99.0f);
+}
+
+TEST(ReferenceInvocationAdapter, DetachedBatchHasZeroProductBeforeGemm)
+{
+    constexpr auto    type    = rocisa::DataType::Float;
+    auto              problem = makePackedProblem(type, type, type, 1, 1, 1);
+    float             a = 2, b = 3, c = 5, d = -99;
+    ContractionInputs inputs(&a, &b, &c, &d, 1.0f, 2.0f);
+    auto              invocation
+        = hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
+    ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(invocation));
+    auto batch = std::get<hostnumerics::GemmInvocationAdapter>(invocation).translateBatch(0);
+    ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslatedGemmBatch>(batch));
+    std::get<hostnumerics::TranslatedGemmBatch>(batch).runPostGemmOperationsAndCopyOutputs();
+    EXPECT_EQ(d, 10);
+}
+
 TEST(ReferenceInvocationAdapter, InvalidAmaxStorageIsAnInvalidDescriptor)
 {
     auto problem = makePackedProblem(
