@@ -398,7 +398,20 @@ regeneration drops it (and the regeneration gate's byte compare fails):
      heuristics:
        sort_kernel_catalog:
          gfx942: [4b750e22-2656-46ce-89e7-be9ba588d732]
+     trained_catalog_sha256:
+       gfx942: <tools/catalog_fingerprint.py>
+     trained_codegen:
+       gfx942:
+         llvm_flavor: llvm24
+         sha256: <tools/codegen_fingerprint.py>
+         trained_at: <commit the timings were taken at>
+         basis: retrained
    ```
+
+   For a rocke catalog, record beside the binding what the models were trained on:
+   `trained_catalog_sha256` and `trained_codegen` for the same arch keys (see "Trained
+   rankers and catalog changes"). The loader refuses a `sort_kernel_catalog` binding over a
+   rocke catalog without both. Other kernel kinds may omit them.
 
 3. Regenerate. The UED comes out byte-identical to the promoted one; nothing else
    changes, and the reader still resolves the native UHD from `default` only, so the
@@ -410,6 +423,10 @@ regeneration drops it (and the regeneration gate's byte compare fails):
    `heuristics/`; the provider's configure scan and `dvc pull -r ingestor` read it. A build
    that did not pull the model ships without it and warns; one built with
    `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` fails instead.
+5. Add a `TRAINING.md` beside the model (in its `sort_kernel_catalog/<arch>/` or metric folder): the
+   catalog and codegen fingerprints, the commit and toolchain it was trained at, and the
+   shape sets it was trained and validated on. Later re-records and revalidations append
+   to it (see "Trained rankers and catalog changes").
 
 Roles are the three promote accepts. Keys are one concrete arch (`gfx942`, not `gfx9` or
 `gfx950-dcgpu`); `default` is allowed except under `sort_kernel_catalog`, whose `default`
@@ -1115,6 +1132,13 @@ python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch g
 
 Several KDPs (the packs of one catalog) give one fingerprint; `--per-kernel` prints each
 launch's identity, to find which kernels moved.
+
+The per-launch identity is the descriptor packer's digest (`hkp_pack.rocke_compile`), computed
+from rocKE's Python lowering. It stands in for a compile key the rocKE compiler would own and
+report before compiling. When rocKE provides one, the fingerprint is to be computed from it, from
+the kernel metadata rocKE publishes rather than from the KDP. That changes every recorded
+value once; re-record each (`basis: re-recorded`) with evidence that the code objects did not
+change.
 
 Each entry also states where the value comes from. `trained_at` is a commit (12 to 40 hex
 digits) whose kernels compile from the code the models were timed on: the commit they were
