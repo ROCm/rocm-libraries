@@ -49,7 +49,10 @@ Values swept and the stage each knob is searched in are listed below.
 | Attention | Dense, causal prefill (bottom-right diagonal, `mask_type=2`) |
 | LLVM flavor | `llvm23`, Python lowerer |
 
-Nine `(B, S, Hkv)` workloads were swept independently (table below); three were skipped.
+At `Sq = Skv`, the bottom-right (`mask_type=2`) and top-left causal diagonals
+coincide, so the Step-0 sweep and the top-left `qk_lookahead` scope below test
+the same causal mask on all measured shapes. Nine `(B, S, Hkv)` workloads were
+swept independently (table below); three were skipped.
 
 #### Lever inventory and exclusions
 
@@ -268,13 +271,13 @@ equals that budget (`test_qk_lookahead_lds_budget_is_what_comgr_allocates`).
 
 A persistent decode decides which work item (one query block of one Q head in
 one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
-from the spec: X = `chiplet_num_xcds` XCDs, `num_persistent` / X CTAs per XCD and
-Hq / X Q heads per XCD, so it needs Hq and `num_persistent` divisible by X. The
-measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. Like the
-shared decodes, it reads batch, the sequence lengths and both head counts as
-kernel params, and divides by NQB (query blocks per head, S / `block_m` rounded
-up), Hq / X and the GQA ratio through the `nqb`, `num_query_heads` and `gqa`
-fast-division pairs.
+from the spec: X = `chiplet_num_xcds` XCDs, NP = `num_persistent` CTAs
+(NP / X CTAs per XCD) and Hq / X Q heads per XCD, so it needs Hq and NP
+divisible by X. The measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and
+Hkv 8 or 16. Like the shared decodes, it reads batch, the sequence lengths and
+both head counts as kernel params, and divides by NQB (query blocks per head,
+⌈Sq / `block_m`⌉), Hq / X and the GQA ratio through the `nqb`, `num_query_heads`
+and `gqa` fast-division pairs.
 
 **KV heads to XCDs.** The decode relies on the hardware placing CTAs on XCDs
 round-robin. It gives every CTA only work items of its own XCD. Each XCD owns
