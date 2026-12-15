@@ -31,6 +31,7 @@
 #include "hipblaslt_ostream.hpp"
 #include <hipblaslt/hipblaslt.h>
 #include <type_traits>
+#include <vector>
 
 /*!\file
  * \brief provide template functions interfaces to CBLAS C89 interfaces, it is only used for testing
@@ -105,6 +106,37 @@ inline void cblas_gemm(hipblasOperation_t       transA,
     // Runs once, lazily, on the first CPU reference call.
     [[maybe_unused]] static const bool blis_configured = [] { setup_blis(); return true; }();
 #endif
+
+    if(hipblaslt_complex::is_lowp(tiA))
+    {
+        // Complex fp16/bf16: decode to complex-f32, reuse the C32 reference, round once on store.
+        // The C32 reference uses full ld*cols buffers; the source holds only ld*(cols-1)+rows
+        // elements, so decode that extent into zero-padded full-size temporaries.
+        auto decode = [](const void* ptr, hipDataType type, int64_t ld, int64_t rows,
+                         int64_t cols) {
+            std::vector<std::complex<float>> v(size_t(ld) * cols);
+            const size_t count = rows && cols ? size_t(ld) * (cols - 1) + rows : 0;
+            for(size_t i = 0; i < count; ++i)
+                v[i] = hipblaslt_complex::load(
+                    static_cast<const char*>(ptr) + i * realDataTypeSize(type), type);
+            return v;
+        };
+        auto a = decode(A, tiA, lda, transA == HIPBLAS_OP_N ? m : k,
+                        transA == HIPBLAS_OP_N ? k : m);
+        auto b = decode(B, tiB, ldb, transB == HIPBLAS_OP_N ? k : n,
+                        transB == HIPBLAS_OP_N ? n : k);
+        auto c = decode(C, to, ldc, m, n);
+        cblas_gemm(transA, transB, m, n, k, alpha, a.data(), lda, b.data(), ldb, beta, c.data(),
+                   ldc, AlphaVec, scaleA, scaleB, scaleD, isScaleAVec, isScaleBVec, HIP_C_32F,
+                   HIP_C_32F, HIP_C_32F, tc, HIP_C_32F, HIP_C_32F, alt);
+        for(int64_t j = 0; j < n; ++j)
+            for(int64_t i = 0; i < m; ++i)
+                hipblaslt_complex::store(static_cast<char*>(C)
+                                             + (i + j * ldc) * realDataTypeSize(to),
+                                         to,
+                                         c[i + j * ldc]);
+        return;
+    }
 
     if(tiA == HIP_C_32F || tiA == HIP_C_64F)
     {

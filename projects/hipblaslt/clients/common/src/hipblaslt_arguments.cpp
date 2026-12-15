@@ -355,7 +355,8 @@ std::tuple<hipDataType, hipDataType> derive_unset_compute_input_type(const Argum
 hipDataType derive_unset_bias_type(const Arguments& arg)
 {
     static const std::set<hipDataType> supported_bias_types
-        = {HIP_R_32F, HIP_R_16F, HIP_R_16BF, HIP_R_64F, HIP_R_32I, HIP_C_32F, HIP_C_64F};
+        = {HIP_R_32F, HIP_R_16F, HIP_R_16BF, HIP_R_64F, HIP_R_32I, HIP_C_32F, HIP_C_64F,
+           HIP_C_16F, HIP_C_16BF};
 
     hipDataType real_bias_type = arg.bias_type;
 
