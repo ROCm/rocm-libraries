@@ -1,12 +1,11 @@
 {
   "version": "1.0",
-  "id": "3cb6a101-dcd7-4591-a2ae-554cf4f6d3bb",
-  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 32 contribution(s))",
-  "adapter": "mlp_data",
+  "id": "b1a72829-8c1b-4fac-b589-1d22870c1c9a",
+  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 64 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$device.memory_clock_rate",
     "$device.peak_memory_bandwidth",
-    "$kernel.channels",
     "$kernel.direct_variant",
     "$kernel.dw16",
     "$kernel.epilogue",
@@ -33,10 +32,8 @@
     "$kernel.rows_per_chunk",
     "$kernel.rows_per_seg",
     "$kernel.split_k",
-    "$kernel.strip",
     "$kernel.swz",
     "$kernel.target_blocks",
-    "$kernel.threads",
     "$kernel.tile_k",
     "$kernel.tile_m",
     "$kernel.tile_n",
@@ -89,6 +86,7 @@
     "$graph.nodes[0].dy.dims[2]",
     "$graph.nodes[0].dy.dims[3]",
     "$graph.nodes[0].dy.strides[0]",
+    "$graph.nodes[0].dy.strides[1]",
     "$graph.nodes[0].dy.strides[2]",
     "$graph.nodes[0].dy.strides[3]",
     "$graph.nodes[0].flops",
@@ -138,10 +136,10 @@
     "$graph.nodes[0].x.strides[2]",
     "$graph.nodes[0].x.strides[3]"
   ],
-  "features_hash": "sha256:de8589f18ecf97ee",
+  "features_hash": "sha256:23c6c95213cd795b",
   "trained_against": {
     "ued": {
-      "id": "6f7b3866-ee7d-495f-bf2d-da53c68e59ac",
+      "id": "93516445-f059-43b8-8edc-981bea990619",
       "revision": "1.0"
     },
     "kmd": {
@@ -162,19 +160,18 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "228fe288c42df802a6a42bf08467728eef24920f9885b2ebe61565f179ac845f"
+    "hash": "a06c789beef221db108825c3d1e0bd291862a280b07062b575efada223feddfc"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {
       "direct_wgrad_dw": 0,
-      "direct_wgrad_dw_cols": 1,
-      "direct_wgrad_dw_mfma": 2,
-      "direct_wgrad_gather": 3,
-      "direct_wgrad_grouped_mfma": 4,
-      "direct_wgrad_tiled": 5,
-      "none": 6
+      "direct_wgrad_dw_mfma": 1,
+      "direct_wgrad_gather": 2,
+      "direct_wgrad_grouped_mfma": 3,
+      "direct_wgrad_tiled": 4,
+      "none": 5
     },
     "$kernel.epilogue": {
       "cshuffle": 0,
