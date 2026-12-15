@@ -4,7 +4,8 @@
 """Native-NCHW fused Winograd F(2x2, 3x3) forward (gfx950, fp16).
 
 A default-off family (variant ``direct_nchw_wino23``): 3x3, stride 1,
-dilation 1, ``groups == 1``, padding 0 or 1 per axis, ``C % 8 == 0``, X NCHW
+dilation 1, ``groups == 1`` (``grp`` cells: any groups, C / groups % 8 == 0),
+padding 0 or 1 per axis, ``C % 8 == 0``, X NCHW
 in, Y NKHW out, no transposes. Two launches per call:
 
 * **filter transform** (``direct_nchw_wino23_filter``, shape independent):
@@ -113,6 +114,18 @@ class NchwWino23Spec:
     # blk (resident only): 1-D grid, XCD-grouped logical ids, contiguous tile
     # ranges per workgroup
     blk: bool = False
+    # grp: grouped convolution (runtime groups; per group C / groups input and
+    # K / groups output channels; the grid's y axis is (group, K tile); ft only)
+    grp: bool = False
+    # tw2: two horizontally adjacent tiles per lane; their 4x6 window is read
+    # with one dword-aligned 16-byte load per (row, channel) and realigned
+    # with v_alignbyte (the per-lane unaligned 8-byte loads bound the
+    # address path on the large rows)
+    tw2: bool = False
+    # xcd (non-resident): the workgroups of one XCD (linear id % 8) take one
+    # contiguous range of (tile block, K tile) ids, so vertically adjacent
+    # tile blocks (their windows share two input rows) meet in one L2
+    xcd: bool = False
     num_cus: int = 256
 
     # Run-side contract (as the other native-NCHW forward specs).
@@ -133,11 +146,15 @@ class NchwWino23Spec:
 
     def n_tiles(self) -> int:
         p = self.problem
+        if self.tw2:  # lane units of two tiles
+            return p.N * ceil_div(p.Ho, 2) * ceil_div(ceil_div(p.Wo, 2), 2)
         return p.N * ceil_div(p.Ho, 2) * ceil_div(p.Wo, 2)
 
     def grid(self) -> tuple:
         p = self.problem
         n_kt = ceil_div(p.total_k, 16 * self.nb)
+        if self.grp:
+            n_kt = p.groups * ceil_div(p.kpg, 16 * self.nb)
         n_tb = ceil_div(self.n_tiles(), 16 * self.waves)
         if self.resident and self.blk:
             return (self.num_cus * self.occ, 1, 1)
@@ -160,6 +177,12 @@ class NchwWino23Spec:
             fl += "_pf"
         if self.blk:
             fl += "_blk"
+        if self.grp:
+            fl += "_g"
+        if self.tw2:
+            fl += "_tw2"
+        if self.xcd:
+            fl += "_xcd"
         return f"{self.name}_{p.dtype}_p{p.PAD}x{p.PAD_W}_nb{self.nb}_w{self.waves}{wpe}{fl}"
 
     def validate(self) -> None:
@@ -168,8 +191,16 @@ class NchwWino23Spec:
             raise ValueError("wino23: fp16 only")
         if (p.KH, p.KW, p.stride, p.dil_h, p.dil_w) != (3, 3, 1, 1, 1):
             raise ValueError("wino23: 3x3 stride 1 undilated only")
-        if p.groups != 1:
-            raise ValueError("wino23: groups == 1 only")
+        if p.groups != 1 and not self.grp:
+            raise ValueError("wino23: groups == 1 only (grp serves groups)")
+        if self.grp and (not self.ft or self.blk or self.pf):
+            raise ValueError("wino23: grp needs ft (no blk / pf)")
+        if self.xcd and (self.resident or self.grp):
+            raise ValueError("wino23: xcd is for non-resident, ungrouped cells")
+        if self.tw2 and (self.grp or self.pf or self.blk):
+            raise ValueError("wino23: tw2 has no grp / pf / blk form")
+        if self.grp and p.cpg % 8:
+            raise ValueError("wino23: grp needs C / groups % 8 == 0")
         if p.PAD not in (0, 1, 2) or p.PAD_W not in (0, 1, 2):
             raise ValueError("wino23: padding 0, 1 or 2 per axis")
         if p.total_c % 8:
@@ -189,7 +220,7 @@ class NchwWino23Spec:
         if self.pf and not self.resident:
             raise ValueError("wino23: pf needs resident")
         if self.resident:
-            if p.total_c > 32 * self.resident:
+            if (p.cpg if self.grp else p.total_c) > 32 * self.resident:
                 raise ValueError("wino23: C exceeds the resident chunks")
             if self.resident * self.nb * _XI * 1024 > 160 * 1024:
                 raise ValueError("wino23: resident U exceeds LDS")
@@ -226,6 +257,22 @@ _AOT_CELLS = (
 _AOT_CELLS_PRE = ((2, 4, False), (3, 4, False))
 
 
+# Grouped cells (grp, ft, padding 1 forward + its dgrad view): K / groups <=
+# 16 * nb in one K tile per group: (nb, waves, resident, rowwise).
+_AOT_CELLS_GRP = ((4, 8, 2, False),)
+
+# tw2 cells (two tiles per lane, aligned 16-byte window loads), every padding:
+# (nb, waves, resident, ft, rowwise).
+_AOT_CELLS_TW2 = ((2, 4, 0, False, False),)
+
+# xcd cells (XCD-contiguous workgroup ids), forward only:
+# (nb, waves, ft, rowwise, tw2, paddings).
+_AOT_CELLS_XCD = (
+    (2, 4, False, False, False, (0,)),
+    (3, 4, False, False, False, (1,)),
+)
+
+
 _BLK = False  # blocked-walk form of the resident cells (no gain measured; off)
 
 
@@ -254,6 +301,40 @@ def nchw_wino23_knobs(pad: int):
         if pad in (0, 1):
             yield k
         if pad in (1, 2):
+            yield dict(k, flip=True)
+    for nb, w, res, ft, rw in _AOT_CELLS_TW2:
+        k = dict(nb=nb, waves=w, waves_per_eu=0, lds_u=True, st32=True)
+        if ft:
+            k.update(ft=True)
+        if res:
+            k.update(resident=res, occ=1)
+        if rw:
+            k.update(rowwise=True)
+        k.update(tw2=True)
+        if pad in (0, 1):
+            yield k
+        if pad in (1, 2):
+            yield dict(k, flip=True)
+    for nb, w, ft, rw, t2, pads in _AOT_CELLS_XCD:
+        k = dict(nb=nb, waves=w, waves_per_eu=0, lds_u=True, st32=True)
+        if ft:
+            k.update(ft=True)
+        if rw:
+            k.update(rowwise=True)
+        if t2:
+            k.update(tw2=True)
+        k.update(xcd=True)
+        if pad in pads:
+            yield k
+    if pad == 1:
+        for nb, w, res, rw in _AOT_CELLS_GRP:
+            k = dict(nb=nb, waves=w, waves_per_eu=0, lds_u=True, st32=True, ft=True)
+            if res:
+                k.update(resident=res, occ=1)
+            if rw:
+                k.update(rowwise=True)
+            k.update(grp=True)
+            yield k
             yield dict(k, flip=True)
 
 
@@ -365,10 +446,27 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
     N, H, W = params["p_N"], params["p_Hi"], params["p_Wi"]
     Ho, Wo = params["p_Ho"], params["p_Wo"]
     C, K = params["p_total_c"], params["p_total_k"]
+    GRP = spec.grp
+    Ca, Ka = C, K  # whole-tensor channel counts (X / Y planes)
+    if GRP:
+        # C, K below are per group; Ca / Ka address the tensors
+        G_ = params["p_groups"]
+        C, K = b.div(Ca, G_), b.div(Ka, G_)
     c0, c1, c2 = b.const_i32(0), b.const_i32(1), b.const_i32(2)
     oob = b.const_i32(_OOB)
     x_bytes = params["A_bytes"]
     x_rsrc = b.buffer_rsrc(params["A"], x_bytes)
+    TW2 = spec.tw2
+    if TW2:
+        # whole dwords: the aligned dword holding the last element ends 2 bytes
+        # past an X of 2 mod 4 bytes (same 4-byte word, so the same page); that
+        # half is a column past the row end, masked by the selectors
+        x_rsrc4 = b.buffer_rsrc(
+            params["A"],
+            b.mul(
+                b.div(b.add(x_bytes, b.const_i32(3)), b.const_i32(4)), b.const_i32(4)
+            ),
+        )
     u_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     y_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
 
@@ -391,7 +489,12 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
     n_kt = b.div(b.add(K, b.const_i32(16 * NB - 1)), b.const_i32(16 * NB))
     if RES:
         # persistent: GP workgroups per K tile, K tile = block_id_y
-        GP = b.smax(b.div(b.const_i32(spec.num_cus * spec.occ), n_kt), c1)
+        GP = b.smax(
+            b.div(
+                b.const_i32(spec.num_cus * spec.occ), b.mul(n_kt, G_) if GRP else n_kt
+            ),
+            c1,
+        )
     if spec.blk:
         # 1-D persistent grid; workgroups on one XCD (block id % 8) take
         # consecutive logical ids, every K tile of a tile range on one XCD.
@@ -405,11 +508,101 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
         lid = b.div(lg, n_kt)
         n_lid = b.div(b.const_i32(G), n_kt)
         kb0 = b.mul(kt, b.const_i32(NB))
+    elif spec.xcd:
+        # remap the linear workgroup id: XCD x (= id % 8) gets ids
+        # [x * per, (x + 1) * per) in (tile block, K tile) order; the tail
+        # beyond 8 * per keeps its id
+        nt_ = b.mul(N, b.mul(TH, b.div(b.add(TW, c1), c2) if TW2 else TW))
+        gx = b.div(b.add(nt_, b.const_i32(16 * WAVES - 1)), b.const_i32(16 * WAVES))
+        L = b.add(b.block_id_x(), b.mul(b.block_id_y(), gx))
+        per = b.div(b.mul(gx, n_kt), b.const_i32(8))
+        L2 = b.add(b.mul(b.mod(L, b.const_i32(8)), per), b.div(L, b.const_i32(8)))
+        L = b.select(b.cmp_lt(L, b.mul(per, b.const_i32(8))), L2, L)
+        xcd_bx = b.mod(L, gx)
+        kb0 = b.mul(b.div(L, gx), b.const_i32(NB))
+    elif GRP:
+        g_id = b.div(b.block_id_y(), n_kt)
+        kb0 = b.mul(b.mod(b.block_id_y(), n_kt), b.const_i32(NB))
+        gc0 = b.mul(g_id, C)  # the group's first input channel
+        gk0 = b.mul(g_id, K)  # and output channel
     else:
         kb0 = b.mul(b.block_id_y(), b.const_i32(NB))
     u_lane = b.mul(lane, b.const_i32(16))
     frag_bytes = 64 * 16
     kb_stride = b.mul(n_cb, b.const_i32(_XI * frag_bytes))
+
+    def tile_setup_tw2(tb: Value):
+        """Lane unit = tiles (ty, 2u) and (ty, 2u + 1): 4x6 input window."""
+        TWu = b.div(b.add(TW, c1), c2)
+        upi = b.mul(TH, TWu)
+        n_units = b.mul(N, upi)
+        t = b.add(
+            b.mul(tb, b.const_i32(16 * WAVES)),
+            b.add(b.mul(wave, b.const_i32(16)), lane_lo),
+        )
+        t_ok = b.cmp_lt(t, n_units)
+        tt = b.smin(t, b.sub(n_units, c1))
+        n_img = b.div(tt, upi)
+        rem = b.mod(tt, upi)
+        ty = b.div(rem, TWu)
+        ux = b.mod(rem, TWu)
+        tx = b.mul(ux, c2)
+        y0 = b.sub(b.mul(ty, c2), b.const_i32(PH))
+        x0 = b.sub(b.mul(ux, b.const_i32(4)), b.const_i32(PW))
+        e_base = b.add(
+            b.mul(b.add(b.mul(n_img, C), c_lane), HW), b.add(b.mul(y0, W), x0)
+        )
+        T = dict(t_ok=t_ok, n_img=n_img, ty=ty, tx=tx, e_base=e_base)
+        for r in range(4):
+            y = b.add(y0, b.const_i32(r))
+            T[f"row_ok{r}"] = b.land(t_ok, b.land(b.cmp_ge(y, c0), b.cmp_lt(y, H)))
+        sel = []
+        for j in range(6):
+            x = b.add(x0, b.const_i32(j))
+            ok = b.land(b.cmp_ge(x, c0), b.cmp_lt(x, W))
+            sel.append(
+                b.select(
+                    ok,
+                    b.const_i32(_SEL_ODD if j % 2 else _SEL_EVEN),
+                    b.const_i32(_SEL_ZERO),
+                )
+            )
+        TA = dict(T)
+        TB = dict(T, tx=b.add(tx, c1), t_ok=b.land(t_ok, b.cmp_lt(b.add(tx, c1), TW)))
+        for j in range(4):
+            TA[f"sel{j}"] = sel[j]
+            TB[f"sel{j}"] = sel[j + 2]
+        return T, TA, TB
+
+    def tw2_loads(T, cb: Value):
+        """Per (row, channel): one dword-aligned 16-byte load covering the 6
+        window columns, realigned to the 3 window dwords (p0, p1, p2)."""
+        raw = []
+        for r in range(4):
+            row = []
+            for e in range(8):
+                ok, off, _ = _load_off_raw(T, cb, r, e)
+                a = b.land(off, b.const_i32(3))
+                aoff = b.sub(off, a)
+                neg = None
+                if PW >= 1 and r <= PH and (PH - r) % 2 == 0 and e == 0:
+                    # the window starts before the buffer (aoff = -4)
+                    neg = b.cmp_lt(aoff, c0)
+                    aoff = b.smax(aoff, c0)
+                v = b.buffer_load_vN(x_rsrc4, b.select(ok, aoff, oob), c0, I32, 4)
+                row.append((v, a, neg))
+            raw.append(row)
+        dd = []
+        for r in range(4):
+            row = []
+            for e in range(8):
+                v, a, neg = raw[r][e]
+                d = [b.vec_extract(v, i) for i in range(4)]
+                if neg is not None:
+                    d = [b.select(neg, x, y) for x, y in zip([c0] + d[:3], d)]
+                row.append(tuple(b.alignbyte(d[j + 1], d[j], a) for j in range(3)))
+            dd.append(row)
+        return dd
 
     def tile_setup(tb: Value) -> Dict[str, Value]:
         t = b.add(
@@ -424,9 +617,11 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
         tx = b.mod(rem, TW)
         y0 = b.sub(b.mul(ty, c2), b.const_i32(PH))
         x0 = b.sub(b.mul(tx, c2), b.const_i32(PW))
-        e_base = b.add(
-            b.mul(b.add(b.mul(n_img, C), c_lane), HW), b.add(b.mul(y0, W), x0)
-        )
+        if GRP:
+            ch0 = b.add(b.add(b.mul(n_img, Ca), gc0), c_lane)
+        else:
+            ch0 = b.add(b.mul(n_img, C), c_lane)
+        e_base = b.add(b.mul(ch0, HW), b.add(b.mul(y0, W), x0))
         T = dict(t_ok=t_ok, n_img=n_img, ty=ty, tx=tx, e_base=e_base)
         for r in range(4):
             y = b.add(y0, b.const_i32(r))
@@ -440,6 +635,16 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
                 b.const_i32(_SEL_ZERO),
             )
         return T
+
+    def _load_off_raw(T, cb: Value, r: int, e: int):
+        cbase = b.mul(cb, b.const_i32(32))
+        c = b.add(b.add(cbase, c_lane), b.const_i32(e))
+        ok = b.land(T[f"row_ok{r}"], b.cmp_lt(c, C))
+        el = b.add(
+            T["e_base"],
+            b.add(b.mul(b.add(cbase, b.const_i32(e)), HW), b.mul(b.const_i32(r), W)),
+        )
+        return ok, b.mul(el, c2), None
 
     def _load_off(T, cb: Value, r: int, e: int):
         cbase = b.mul(cb, b.const_i32(32))
@@ -620,7 +825,11 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
             k = b.add(b.mul(kb0, b.const_i32(16)), kl)
             c = b.add(b.mul(b.add(cb0, cbl), b.const_i32(32)), ci)
             ok = b.land(valid, b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
-            if spec.flip:
+            if GRP and spec.flip:  # W[group's channel c][its k]
+                base = b.mul(b.add(b.mul(b.add(gc0, c), K), k), b.const_i32(9))
+            elif GRP:  # W[group's output k][c]
+                base = b.mul(b.add(b.mul(b.add(gk0, k), C), c), b.const_i32(9))
+            elif spec.flip:
                 base = b.mul(b.add(b.mul(c, K), k), b.const_i32(9))
             else:
                 base = b.mul(b.add(b.mul(k, C), c), b.const_i32(9))
@@ -695,6 +904,22 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
                 stage_u_fused(cb, c1, 1, True)
             else:
                 stage_u(cb)
+        return compute(T, cb, dd, accs)
+
+    def chunk_tw2(TT, cb: Value, accs: List[Value]) -> List[Value]:
+        T, TA, TB = TT
+        dd = tw2_loads(T, cb)
+        if spec.lds_u and not RES:
+            if spec.ft:
+                stage_u_fused(cb, c1, 1, True)
+            else:
+                stage_u(cb)
+        h = len(accs) // 2
+        dA = [[(x[0], x[1]) for x in row] for row in dd]
+        dB = [[(x[1], x[2]) for x in row] for row in dd]
+        return compute(TA, cb, dA, accs[:h]) + compute(TB, cb, dB, accs[h:])
+
+    def compute(T, cb: Value, dd, accs: List[Value]) -> List[Value]:
         out = list(accs)
         if not spec.rowwise:
             frags = transform(T, dd)
@@ -804,7 +1029,10 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
             for kk in range(4):
                 k = b.add(k_first, b.const_i32(kk))
                 k_ok = b.cmp_lt(k, K)
-                plane = b.mul(b.add(b.mul(n_img, K), k), HoWo)
+                if GRP:
+                    plane = b.mul(b.add(b.add(b.mul(n_img, Ka), gk0), k), HoWo)
+                else:
+                    plane = b.mul(b.add(b.mul(n_img, K), k), HoWo)
                 for a in range(2):
                     vals = [
                         b.trunc_f32_to_f16(
@@ -841,6 +1069,21 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
     n_acc = 4 * NB
 
     def tile_block(tb: Value) -> None:
+        if TW2:
+            TT = tile_setup_tw2(tb)
+            loop = b.scf_for_iter(
+                c0,
+                n_cb,
+                c1,
+                [(f"acc{i}", zero) for i in range(2 * n_acc)],
+                iv_name="cb",
+            )
+            with loop as (cb, carried):
+                b.scf_yield(*chunk_tw2(TT, cb, list(carried)))
+            res = list(loop.results)
+            epilogue(TT[1], res[:n_acc])
+            epilogue(TT[2], res[n_acc:])
+            return
         T = tile_setup(tb)
         loop = b.scf_for_iter(
             c0, n_cb, c1, [(f"acc{i}", zero) for i in range(n_acc)], iv_name="cb"
@@ -851,7 +1094,7 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
         epilogue(T, list(loop.results))
 
     if not RES:
-        tile_block(b.block_id_x())
+        tile_block(xcd_bx if spec.xcd else b.block_id_x())
         return b.kernel
 
     # resident U: stage every chunk of this K tile once, then walk the tile blocks
@@ -862,6 +1105,8 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
         with st as ucb:
             stage_u(ucb, sync=False)
     b.sync_lds_only()
+    if TW2:
+        n_tiles = b.mul(b.mul(N, TH), b.div(b.add(TW, c1), c2))
     n_tb = b.div(b.add(n_tiles, b.const_i32(16 * WAVES - 1)), b.const_i32(16 * WAVES))
     if spec.blk:
         # a contiguous range of tile blocks per workgroup (vertical window
