@@ -210,6 +210,9 @@ enum class DirectVariant : int64_t
     DIRECT_WGRAD_GROUPED_MFMA,
     HELPER_FOLD, ///< direct_wgrad_fold
     HELPER_REDUCE, ///< direct_wgrad_reduce (kernels.conv.direct_variants.DIRECT_WGRAD_REDUCE)
+    /// direct_wgrad_slab_fold: packaged as a fold helper whose instance_id is its rocKE label
+    /// (applyLabel); sums a slab tiled instance's fp32 slabs into dW.
+    HELPER_SLAB_FOLD,
 };
 
 /// Whether @p variant stores one partial slot per partition into a scratch instead of
@@ -320,6 +323,11 @@ struct DirectInstance
     /// directPlan points it at a zeroed fp32 workspace and casts that into dW with
     /// HELPER_REDUCE at TILED_CAST_WS_REPLICAS (castsFp32Dw; the adapter's _direct_plan).
     bool dw16 = false;
+    /// Label-carried (convolution_wgrad_label.py, applyLabel): pk16 adds packed 16-bit pairs
+    /// straight into a zeroed dW; slab stores one fp32 slab per split into the workspace,
+    /// summed into dW by HELPER_SLAB_FOLD.
+    bool pk16 = false;
+    bool slab = false;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
     int64_t lanesC = 8;
@@ -353,6 +361,8 @@ struct DirectInstance
     int64_t taps = 0;
     /// HELPER_REDUCE's only knob: the Stage 1 binary's replica count.
     int64_t reduceWsReplicas = 0;
+    /// HELPER_SLAB_FOLD's only knob: its slices (WgradSlabFoldSpec.slices).
+    int64_t slabSlices = 0;
 };
 
 /// One catalog instance: exactly one of implicit or direct is set (kernel_family).
@@ -386,7 +396,14 @@ struct AotInstance
 /// which directPlan runs into a workspace cast by HELPER_REDUCE (_casts_fp32_dw).
 inline bool castsFp32Dw(const DirectInstance& instance)
 {
-    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16;
+    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16 && !instance.pk16
+           && !instance.slab;
+}
+
+/// _wgrad_slab_plan: the slab fold's slices for @p parts slabs.
+inline int64_t slabFoldSlices(int64_t parts)
+{
+    return parts > 8 ? 8 : 2;
 }
 
 /// direct_wgrad_fold_knobs' taps: KH*KW per output, times cpg for the per-channel families
@@ -413,33 +430,6 @@ inline std::optional<int64_t>
     return bytes;
 }
 
-/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
-/// not folded / not two-stage / not an fp32-dW tiled one -- those steps never occur then). The per-channel families'
-/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
-/// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
-/// matcher and prepare must both read it: a fold helper of the wrong tap count (the pack
-/// also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
-inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const AotInstance& instance)
-{
-    int64_t taps = 0;
-    if(instance.direct && instance.isFolded())
-    {
-        const auto geometry = deriveGeometry(problem);
-        taps = geometry ? foldTaps(*geometry, *instance.direct) : 0;
-    }
-    int64_t reduceWsReplicas = 0;
-    if(instance.implicit)
-    {
-        reduceWsReplicas = instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
-                                                              : DEFAULT_WS_REPLICAS;
-    }
-    else if(instance.direct && castsFp32Dw(*instance.direct))
-    {
-        reduceWsReplicas = TILED_CAST_WS_REPLICAS;
-    }
-    return {taps, reduceWsReplicas};
-}
-
 // ---------------------------------------------------------------------------------------
 // The launch plan (Gfx950ConvWgradPlan / Gfx950ConvWgradStep)
 // ---------------------------------------------------------------------------------------
@@ -450,6 +440,7 @@ enum class PlanKernel : int64_t
     SELF = 0,
     HELPER_FOLD = 1,
     HELPER_REDUCE = 2,
+    HELPER_SLAB_FOLD = 3,
 };
 
 /// The ABI a step launches with (PLAN_ABI_CODES).
@@ -467,6 +458,8 @@ enum class Abi : int64_t
     /// Stage 2: the reduce helper's own 7-argument signature (ws_ptr, dw_ptr, wg_M, wg_N,
     /// ws_bytes, dw_bytes, groups), unrelated to conv_args' A/B/D convention.
     WGRAD_REDUCE = 4,
+    /// The slab fold's (A=ws*, D=dw*, A_bytes, D_bytes, parts, n_elems): FOLD's binding.
+    SLAB_FOLD = 5,
 };
 
 /// The buffers a step binds (PLAN_BUFFER_CODES). Gfx950ConvWgradStep.buffers is (A, B, D,
@@ -1365,7 +1358,8 @@ inline std::optional<DirectGeometry>
         nSplits = std::min(ceilDiv(nSegments, i.qGroups), perTile);
     }
     const auto threadsPerBlock = nWaves * i.qGroups * WAVE_SIZE;
-    return DirectGeometry{{nChannelTiles * nSplits, 1, 1}, threadsPerBlock};
+    // nPartitions: the splits (n_splits()), the slab count of a slab instance.
+    return DirectGeometry{{nChannelTiles * nSplits, 1, 1}, threadsPerBlock, nSplits, 0};
 }
 
 /// DwWgradLdsSpec.launch_geometry (conv_direct_dw_wgrad.py): folded, per-group taps.
@@ -1751,6 +1745,55 @@ inline std::optional<Plan>
     return plan;
 }
 
+/// _wgrad_slab_plan: a slab direct_wgrad_tiled instance stores one fp32 slab per split
+/// (every element, so no zeroing) into a [n_splits][dW] workspace, and HELPER_SLAB_FOLD sums
+/// the slabs into dW (WgradSlabFoldSpec: 256 threads, 4 * 256 / slices elements per block).
+inline std::optional<Plan>
+    tiledSlabPlan(const Problem& p, const Geometry& g, const DirectGeometry& geometry)
+{
+    const auto parts = geometry.nPartitions;
+    if(parts < 2)
+    {
+        return std::nullopt; // "one split: no slabs to fold"
+    }
+    const auto nElems = wideProduct({p.groups, g.kpg, p.y, p.x, g.cpg});
+    const auto wsBytes = nElems ? wideProduct({4, parts, *nElems}) : std::nullopt;
+    if(!wsBytes || *wsBytes > I32_MAX)
+    {
+        return std::nullopt; // "slab scratch past 2 GiB"
+    }
+    auto kernargs = directWgradKernargs(p, g);
+    if(!kernargs)
+    {
+        return std::nullopt;
+    }
+    constexpr int64_t SLAB_FOLD_THREADS = 256;
+    const auto slices = slabFoldSlices(parts);
+    const auto elemsPerBlock = 4 * (SLAB_FOLD_THREADS / slices);
+    Step conv{};
+    conv.kernel = PlanKernel::SELF;
+    conv.abi = Abi::DIRECT_WGRAD;
+    conv.grid = geometry.grid;
+    conv.block = geometry.block;
+    conv.buffers = {Buffer::DY, Buffer::X, Buffer::WS, Buffer::NONE};
+    conv.values = std::move(*kernargs);
+    Step fold{};
+    fold.kernel = PlanKernel::HELPER_SLAB_FOLD;
+    fold.abi = Abi::SLAB_FOLD;
+    fold.grid = {ceilDiv(*nElems, elemsPerBlock), 1, 1};
+    fold.block = SLAB_FOLD_THREADS;
+    fold.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
+    fold.values = {static_cast<int32_t>(parts), static_cast<int32_t>(*nElems)};
+    Plan plan{};
+    plan.launched = p;
+    plan.geometry = g;
+    plan.steps = {conv, fold};
+    plan.workspaces = {Workspace{Buffer::WS, 0, *wsBytes}};
+    plan.zeroDw = false;
+    plan.zeroWs = false;
+    return plan;
+}
+
 /// _direct_plan: the direct kernels compile one stride (every family) and, except
 /// DIRECT_WGRAD_TILED (rocKE's own PER_AXIS_PAD_VARIANTS member on this branch), one
 /// padding. Dispatches on isFoldedVariant for the fold helper's two-step construction
@@ -1783,6 +1826,10 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     {
         return std::nullopt;
     }
+    if(instance.slab)
+    {
+        return tiledSlabPlan(p, *g, *geometry);
+    }
     if(castsFp32Dw(instance))
     {
         return tiledCastPlan(p, *g, *geometry);
@@ -1805,6 +1852,12 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         plan.launched = p;
         plan.geometry = *g;
         plan.steps = {step};
+        if(instance.pk16)
+        {
+            // pk16 adds packed 16-bit pairs into dW atomically: dW starts at zero.
+            plan.zeroDw = true;
+            return plan;
+        }
         // The one unfolded variant served here is dw16 direct_wgrad_tiled, which
         // stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
         // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
@@ -1869,6 +1922,41 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     plan.workspaces = {Workspace{Buffer::WS, 0, workspaceBytes}};
     plan.zeroDw = false;
     return plan;
+}
+
+/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
+/// not folded / not two-stage / not an fp32-dW tiled one -- those steps never occur then). The per-channel families'
+/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
+/// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
+/// matcher and prepare must both read it: a fold helper of the wrong tap count (the pack
+/// also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
+inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const AotInstance& instance)
+{
+    int64_t taps = 0;
+    if(instance.direct && instance.isFolded())
+    {
+        const auto geometry = deriveGeometry(problem);
+        taps = geometry ? foldTaps(*geometry, *instance.direct) : 0;
+    }
+    if(instance.direct && instance.direct->slab)
+    {
+        // The slab fold is keyed by its slices (HELPER_SLAB_FOLD), carried in the taps slot.
+        const auto geometry = deriveGeometry(problem);
+        const auto tiled = geometry ? tiledGeometry(problem, *geometry, *instance.direct)
+                                    : std::nullopt;
+        taps = tiled ? slabFoldSlices(tiled->nPartitions) : 0;
+    }
+    int64_t reduceWsReplicas = 0;
+    if(instance.implicit)
+    {
+        reduceWsReplicas = instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
+                                                              : DEFAULT_WS_REPLICAS;
+    }
+    else if(instance.direct && castsFp32Dw(*instance.direct))
+    {
+        reduceWsReplicas = TILED_CAST_WS_REPLICAS;
+    }
+    return {taps, reduceWsReplicas};
 }
 
 /// @p allowAtomic16BitSplitK: an explicit engine setting -- ConvWgradAotNative.cpp reads it
@@ -2282,6 +2370,75 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     }
     out.direct = instance;
     return out;
+}
+
+/// The instance_id prefixes of label-carried entries (convolution_wgrad_label.py).
+constexpr std::string_view LABEL_PREFIX = "wgrad-direct_wgrad_";
+constexpr std::string_view SLAB_FOLD_PREFIX = "wgrad_helper-direct_wgrad_slab_fold-";
+/// The int field a label-carried main instance holds its catalog ordinal (>= 1) in.
+constexpr std::string_view LABEL_ORDINAL_FIELD = "threads";
+
+/// Whether @p label states the flag knob @p knob as true ("-<knob>=true-").
+inline bool labelFlag(std::string_view label, std::string_view knob)
+{
+    const auto token = "-" + std::string(knob) + "=true-";
+    return label.find(token) != std::string_view::npos;
+}
+
+/// A label-carried entry (convolution_wgrad_label.py): @p instance (parsed from the entry's
+/// fields, which hold the base identity) gains the label's launch-changing knobs; a slab fold
+/// becomes HELPER_SLAB_FOLD keyed by its slices (its taps field). An entry whose instance_id
+/// is no label is returned unchanged; a label-carried main entry without an ordinal >= 1, or
+/// with a knob this engine cannot launch, is refused.
+inline std::optional<AotInstance>
+    applyLabel(AotInstance instance, std::string_view instanceId, std::optional<int64_t> ordinal)
+{
+    if(instanceId.rfind(SLAB_FOLD_PREFIX, 0) == 0)
+    {
+        if(!instance.isHelper() || !instance.direct
+           || instance.direct->variant != DirectVariant::HELPER_FOLD)
+        {
+            return std::nullopt;
+        }
+        const auto slices = instance.direct->taps;
+        if(slices != 2 && slices != 8)
+        {
+            return std::nullopt;
+        }
+        instance.direct->variant = DirectVariant::HELPER_SLAB_FOLD;
+        instance.direct->slabSlices = slices;
+        instance.direct->taps = 0;
+        return instance;
+    }
+    if(instanceId.rfind(LABEL_PREFIX, 0) != 0)
+    {
+        return instance;
+    }
+    if(!instance.direct || instance.isHelper() || !ordinal || *ordinal < 1)
+    {
+        return std::nullopt;
+    }
+    for(const auto knob : {"l64", "sk", "sk_rev", "out_nchw", "nchw_dw"})
+    {
+        if(labelFlag(instanceId, knob) || instanceId.find(std::string("-") + knob + "=")
+                                              != std::string_view::npos)
+        {
+            return std::nullopt; // a launch this engine does not plan
+        }
+    }
+    auto& d = *instance.direct;
+    d.pk16 = labelFlag(instanceId, "pk16");
+    d.slab = labelFlag(instanceId, "slab");
+    if((d.pk16 || d.slab) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
+    {
+        return std::nullopt;
+    }
+    if((d.pk16 && (d.slab || d.oneSplit || d.dw16 || instance.dtype != "fp16"))
+       || (d.slab && (d.oneSplit || d.dw16)))
+    {
+        return std::nullopt; // is_valid_wgrad_tiled_spec
+    }
+    return instance;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot
