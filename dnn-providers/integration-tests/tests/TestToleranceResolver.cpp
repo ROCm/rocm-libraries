@@ -365,4 +365,20 @@ TEST(TestToleranceResolver, NonFp8OutputsUsePerOpValueForAtolAndRtol)
     EXPECT_FLOAT_EQ(rtol, 1e-2f);
 }
 
+TEST(TestToleranceResolver, BatchnormInferenceWithVarianceCoversOneUlpForHalfAndBfloat)
+{
+    EXPECT_GE(hipdnn_test_sdk::utilities::batchnorm::getToleranceInferenceWithVariance<
+                  hipdnn_data_sdk::types::half>(),
+              2e-3f);
+    EXPECT_GE(hipdnn_test_sdk::utilities::batchnorm::getToleranceInferenceWithVariance<
+                  hipdnn_data_sdk::types::bfloat16>(),
+              8e-3f);
+    EXPECT_GE(tol::toleranceForNode(NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+                                    DataType::HALF),
+              2e-3f);
+    EXPECT_GE(tol::toleranceForNode(NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+                                    DataType::BFLOAT16),
+              8e-3f);
+}
+
 // NOLINTEND(readability-identifier-naming)

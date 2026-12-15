@@ -9,6 +9,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
@@ -172,6 +173,12 @@ public:
             return false;
         }
 
+        if(nodeAttributes->peer_stats_tensor_uid() != nullptr
+           && !nodeAttributes->peer_stats_tensor_uid()->empty())
+        {
+            return false;
+        }
+
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dy_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
@@ -187,10 +194,43 @@ public:
             return false;
         }
 
-        if(hasMean)
+        for(const auto uid : {nodeAttributes->dy_tensor_uid(),
+                              nodeAttributes->x_tensor_uid(),
+                              nodeAttributes->scale_tensor_uid(),
+                              nodeAttributes->dx_tensor_uid(),
+                              nodeAttributes->dscale_tensor_uid(),
+                              nodeAttributes->dbias_tensor_uid()})
         {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid());
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensorMap.at(uid)))
+            {
+                return false;
+            }
+        }
+
+        for(const auto& optUid :
+            {nodeAttributes->mean_tensor_uid(), nodeAttributes->inv_variance_tensor_uid()})
+        {
+            if(optUid.has_value())
+            {
+                CHECK_TENSOR_EXISTS(tensorMap, *optUid);
+                if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensorMap.at(*optUid)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        if(xTensor->dims() == nullptr || xTensor->dims()->size() < 2)
+        {
+            return false;
+        }
+        for(const auto dim : *xTensor->dims())
+        {
+            if(dim <= 0)
+            {
+                return false;
+            }
         }
 
         if(!utilities::reference_rules::acceptsBatchnormBackward(

@@ -9,6 +9,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <numeric>
+#include <type_traits>
 #include <vector>
 
 namespace hipdnn_test_sdk::utilities
@@ -145,11 +146,16 @@ public:
                 "Batchnorm training requires at least 2D tensor (batch and channel).");
         }
 
+        using AccumType = std::conditional_t<std::is_same_v<ComputeDataType, float>
+                                                 || std::is_same_v<ComputeDataType, double>,
+                                             double,
+                                             ComputeDataType>;
+
         const int64_t elementsPerChannel = calculateElementsPerChannel(x.dims());
 
-        auto nhw = static_cast<ComputeDataType>(elementsPerChannel);
-        auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
-        auto momentumCompute = static_cast<ComputeDataType>(momentum);
+        const auto nhwAccum = static_cast<AccumType>(elementsPerChannel);
+        const auto epsilonAccum = static_cast<AccumType>(epsilon);
+        const auto momentumAccum = static_cast<AccumType>(momentum);
 
         // Build dimensions for iteration: [batch, spatial...]
         std::vector<int64_t> batchAndSpatial = {x.dims()[0]};
@@ -157,81 +163,80 @@ public:
 
         const auto batchnormFwdTrainingFunc = [&](const std::vector<int64_t>& indices) {
             auto cidx = indices[0];
-            auto meanAccum = static_cast<ComputeDataType>(0.0);
+            auto welfordMean = static_cast<AccumType>(0.0);
+            auto welfordM2 = static_cast<AccumType>(0.0);
+            int64_t count = 0;
 
-            // Calculate the mean for this channel
+            // Welford's online algorithm for mean and variance
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
                         batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                    const auto inVal = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                    meanAccum = meanAccum + inVal;
+                    const auto inVal = static_cast<AccumType>(x.getHostValue(fullIndices));
+                    ++count;
+                    const auto delta = inVal - welfordMean;
+                    welfordMean = welfordMean + (delta / static_cast<AccumType>(count));
+                    const auto delta2 = inVal - welfordMean;
+                    welfordM2 = welfordM2 + (delta * delta2);
                 });
 
-            ComputeDataType channelMean = meanAccum / nhw;
+            const auto zeroAccum = static_cast<AccumType>(0.0);
+            if(welfordM2 < zeroAccum)
+            {
+                welfordM2 = zeroAccum;
+            }
 
-            // Calculate variance in a second pass to avoid catastrophic cancellation
-            auto varianceAccum = static_cast<ComputeDataType>(0.0);
-            hipdnn_data_sdk::utilities::iterateAlongDimensions(
-                batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
-                    const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
-                        batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                    const auto inVal = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                    const auto deviation = inVal - channelMean;
-                    varianceAccum = varianceAccum + (deviation * deviation);
-                });
-
-            ComputeDataType channelVariance = varianceAccum / nhw;
-
-            auto invVar = static_cast<ComputeDataType>(1.0)
-                          / hipdnn_data_sdk::types::sqrt(channelVariance + epsilonCompute);
+            const auto channelVarianceAccum = welfordM2 / nhwAccum;
+            const auto invVarAccum
+                = static_cast<AccumType>(1.0)
+                  / hipdnn_data_sdk::types::sqrt(channelVarianceAccum + epsilonAccum);
 
             // Apply normalization with scale and bias
+            const auto channelScale = static_cast<ComputeDataType>(scale.getHostValue(0, cidx));
+            const auto channelBias = static_cast<ComputeDataType>(bias.getHostValue(0, cidx));
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
                         batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                    const auto xVal = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                    const auto xHat = (xVal - channelMean) * invVar;
+                    const auto xVal = static_cast<AccumType>(x.getHostValue(fullIndices));
+                    const auto xHat
+                        = static_cast<ComputeDataType>((xVal - welfordMean) * invVarAccum);
 
-                    y.setHostValue(
-                        static_cast<YDataType>(
-                            static_cast<ComputeDataType>(scale.getHostValue(0, cidx)) * xHat
-                            + static_cast<ComputeDataType>(bias.getHostValue(0, cidx))),
-                        fullIndices);
+                    y.setHostValue(static_cast<YDataType>(channelScale * xHat + channelBias),
+                                   fullIndices);
                 });
 
             // Save mean and inverse variance for backward pass if provided
             if(mean != nullptr)
             {
-                mean->setHostValue(static_cast<MeanVarianceDataType>(channelMean), 0, cidx);
+                mean->setHostValue(static_cast<MeanVarianceDataType>(welfordMean), 0, cidx);
             }
 
             if(invVariance != nullptr)
             {
-                invVariance->setHostValue(static_cast<MeanVarianceDataType>(invVar), 0, cidx);
+                invVariance->setHostValue(static_cast<MeanVarianceDataType>(invVarAccum), 0, cidx);
             }
 
             // Update running statistics if all required tensors are provided
             if(prevRunningMean != nullptr && prevRunningVariance != nullptr
                && nextRunningMean != nullptr && nextRunningVariance != nullptr)
             {
-                const auto one = static_cast<ComputeDataType>(1.0f);
+                const auto oneAccum = static_cast<AccumType>(1.0);
                 const auto currentMean
-                    = static_cast<ComputeDataType>(prevRunningMean->getHostValue(0, cidx));
+                    = static_cast<AccumType>(prevRunningMean->getHostValue(0, cidx));
                 const auto newMean = static_cast<MeanVarianceDataType>(
-                    (one - momentumCompute) * currentMean + momentumCompute * channelMean);
+                    (oneAccum - momentumAccum) * currentMean + momentumAccum * welfordMean);
                 nextRunningMean->setHostValue(newMean, 0, cidx);
 
                 const auto currentVar
-                    = static_cast<ComputeDataType>(prevRunningVariance->getHostValue(0, cidx));
+                    = static_cast<AccumType>(prevRunningVariance->getHostValue(0, cidx));
                 // Apply Bessel's correction for unbiased variance estimate
-                ComputeDataType adjustedVariance
-                    = (nhw == one)
-                          ? channelVariance
-                          : static_cast<ComputeDataType>((nhw / (nhw - one)) * channelVariance);
+                const AccumType adjustedVariance
+                    = (elementsPerChannel == 1)
+                          ? channelVarianceAccum
+                          : (nhwAccum / (nhwAccum - oneAccum)) * channelVarianceAccum;
                 const auto newVar = static_cast<MeanVarianceDataType>(
-                    (one - momentumCompute) * currentVar + momentumCompute * adjustedVariance);
+                    (oneAccum - momentumAccum) * currentVar + momentumAccum * adjustedVariance);
                 nextRunningVariance->setHostValue(newVar, 0, cidx);
             }
         };
@@ -298,9 +303,14 @@ public:
                                      "provided, or neither.");
         }
 
+        using AccumType = std::conditional_t<std::is_same_v<ComputeDataType, float>
+                                                 || std::is_same_v<ComputeDataType, double>,
+                                             double,
+                                             ComputeDataType>;
+
         const int64_t elementsPerChannel = calculateElementsPerChannel(x.dims());
-        auto nhwF = static_cast<ComputeDataType>(elementsPerChannel);
-        auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
+        const auto nhwAccum = static_cast<AccumType>(elementsPerChannel);
+        const auto epsilonAccum = static_cast<AccumType>(epsilon);
 
         // Include batch dimension with spatial dimensions for iteration
         std::vector<int64_t> batchAndSpatial = {x.dims()[0]}; // batch dimension
@@ -309,65 +319,60 @@ public:
         const auto batchnormBwdFunc = [&](const std::vector<int64_t>& indices) {
             auto cidx = indices[0];
 
-            ComputeDataType channelMean;
-            ComputeDataType channelInvVariance;
+            AccumType channelMeanAccum;
+            AccumType channelInvVarAccum;
 
-            // Compute mean and invVariance if either are not provided
+            // Compute mean and invVariance via Welford if either is not provided
             if(mean == nullptr || invVariance == nullptr)
             {
-                auto meanAccum = static_cast<ComputeDataType>(0.0);
+                auto welfordMean = static_cast<AccumType>(0.0);
+                auto welfordM2 = static_cast<AccumType>(0.0);
+                int64_t count = 0;
 
-                // Calculate the mean for this channel.
                 hipdnn_data_sdk::utilities::iterateAlongDimensions(
                     batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                         const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
                             batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                        const auto inVal
-                            = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                        meanAccum = meanAccum + inVal;
+                        const auto inVal = static_cast<AccumType>(x.getHostValue(fullIndices));
+                        ++count;
+                        const auto delta = inVal - welfordMean;
+                        welfordMean = welfordMean + (delta / static_cast<AccumType>(count));
+                        const auto delta2 = inVal - welfordMean;
+                        welfordM2 = welfordM2 + (delta * delta2);
                     });
 
-                channelMean = meanAccum / nhwF;
+                const auto zeroAccum = static_cast<AccumType>(0.0);
+                if(welfordM2 < zeroAccum)
+                {
+                    welfordM2 = zeroAccum;
+                }
 
-                // Calculate variance in a second pass to avoid catastrophic cancellation.
-                auto varianceAccum = static_cast<ComputeDataType>(0.0);
-                hipdnn_data_sdk::utilities::iterateAlongDimensions(
-                    batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
-                        const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
-                            batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                        const auto inVal
-                            = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                        const auto deviation = inVal - channelMean;
-                        varianceAccum = varianceAccum + (deviation * deviation);
-                    });
-
-                ComputeDataType calculatedVariance = varianceAccum / nhwF;
-
-                ComputeDataType denominator
-                    = hipdnn_data_sdk::types::sqrt(calculatedVariance + epsilonCompute);
-                channelInvVariance = static_cast<ComputeDataType>(1.0) / denominator;
+                channelMeanAccum = welfordMean;
+                const auto calculatedVarianceAccum = welfordM2 / nhwAccum;
+                const auto denominatorAccum
+                    = hipdnn_data_sdk::types::sqrt(calculatedVarianceAccum + epsilonAccum);
+                channelInvVarAccum = static_cast<AccumType>(1.0) / denominatorAccum;
             }
             else
             {
-                channelMean = static_cast<ComputeDataType>(mean->getHostValue(0, cidx));
-                channelInvVariance
-                    = static_cast<ComputeDataType>(invVariance->getHostValue(0, cidx));
+                channelMeanAccum = static_cast<AccumType>(mean->getHostValue(0, cidx));
+                channelInvVarAccum = static_cast<AccumType>(invVariance->getHostValue(0, cidx));
             }
 
-            const auto channelScale = static_cast<ComputeDataType>(scale.getHostValue(0, cidx));
+            const auto channelScale = static_cast<AccumType>(scale.getHostValue(0, cidx));
 
-            // Calculate dot product for (x - mean) * channelInvVariance * dy and ∑ dy for this channel
-            auto dotProduct = static_cast<ComputeDataType>(0.0);
-            auto sumDy = static_cast<ComputeDataType>(0.0);
+            // Calculate dot product for (x - mean) * channelInvVarAccum * dy and ∑ dy for this channel
+            auto dotProduct = static_cast<AccumType>(0.0);
+            auto sumDy = static_cast<AccumType>(0.0);
 
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
                         batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
-                    const auto xVal = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                    const auto dyVal = static_cast<ComputeDataType>(dy.getHostValue(fullIndices));
+                    const auto xVal = static_cast<AccumType>(x.getHostValue(fullIndices));
+                    const auto dyVal = static_cast<AccumType>(dy.getHostValue(fullIndices));
 
-                    ComputeDataType xHat = (xVal - channelMean) * channelInvVariance;
+                    const auto xHat = (xVal - channelMeanAccum) * channelInvVarAccum;
                     // for half no += operator exists
                     dotProduct = dotProduct + (xHat * dyVal);
                     sumDy = sumDy + dyVal;
@@ -381,19 +386,19 @@ public:
             dscale.setHostValue(static_cast<ScaleBiasDataType>(dotProduct), 0, cidx);
             dbias.setHostValue(static_cast<ScaleBiasDataType>(sumDy), 0, cidx);
 
-            auto meanDy = sumDy / nhwF;
-            auto meanDyXhat = dotProduct / nhwF;
-            auto scalarCoef = channelScale * channelInvVariance;
+            const auto meanDy = sumDy / nhwAccum;
+            const auto meanDyXhat = dotProduct / nhwAccum;
+            const auto scalarCoef = channelScale * channelInvVarAccum;
 
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
                         batchSpatialIndices[0], cidx, batchSpatialIndices, 1);
 
-                    const auto xVal = static_cast<ComputeDataType>(x.getHostValue(fullIndices));
-                    const auto dyVal = static_cast<ComputeDataType>(dy.getHostValue(fullIndices));
+                    const auto xVal = static_cast<AccumType>(x.getHostValue(fullIndices));
+                    const auto dyVal = static_cast<AccumType>(dy.getHostValue(fullIndices));
 
-                    const auto xHat = (xVal - channelMean) * channelInvVariance;
+                    const auto xHat = (xVal - channelMeanAccum) * channelInvVarAccum;
                     const auto dxVal = (dyVal - meanDy - xHat * meanDyXhat) * scalarCoef;
 
                     dx.setHostValue(static_cast<DxDataType>(dxVal), fullIndices);
