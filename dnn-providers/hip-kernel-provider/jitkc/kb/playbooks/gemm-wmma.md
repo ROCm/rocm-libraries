@@ -164,6 +164,73 @@ follows `std.target` `sched_hotloop`, which is set from the measurements below o
   LDS bounds the loop. Timed as square GEMMs against `"lds"`: `"xchg"` ran 0.92-0.98x on gfx1151 and gfx1101 (one case
   1.03x) and `"xchg_k"` 0.96-1.06x, so `"lds"` stays the default. VERIFIED(compiler, gfx1151; timing gfx1151, gfx1101).
 
+## VALU (fma) tiles
+
+f32 on gfx11 / gfx12 has no matrix core (no f32 WMMA): an f32 GEMM there runs on the VALU, like the floor-tier fma
+tiles of every target. Facts: `kb/gpu/rdna-common.md` §VOPD; code: `std.fma_tile` (`B/std/fma_tile.lua`); test kernel
+`B/tests/kernels/valu_gemm`.
+
+- **Structure.** 16 x 16 threads, each a tm x tn register tile (8 x 8 at 128 x 128); per reduction step every thread
+  reads its tm A and tn B fragments of 4 elements (one vector LDS read each) and runs `std.fma_tile` `step`.
+- **Order (the levers on RDNA).** Per-output loops in reduction order build 4-long FMA chains: about one
+  `s_delay_alu` per 7 FMAs, and VOPD pairs only where the scheduler happens to interleave chains. `std.fma_tile`
+  keeps each output's reduction order (the same bits) but issues a skewed outer product: no chains, neighbouring FMAs
+  of different reduction elements (the only legal VOPD pairs when fragments are vector loads), held by a scheduling
+  barrier every 8 FMAs. One fence per step alone does not hold it: the scheduler regroups the FMAs by element.
+- **CDNA.** Column pairs issue as `v_pk_fma_f32` (`kb/gpu/cdna-common.md` §Packed f32): half the FMA instructions.
+  With fragments read along the reduction, a B pair (two columns, one element) is built per (pair, element): 2
+  `v_mov` each, 128 a loop beside 512 `v_pk_fma_f32` at 8 x 8 x 16. A layout that reads two columns' elements side by
+  side would drop them (not built).
+- **16-bit operands.** Widen once at first use; without packed f32 through `jitkc.opaque`, or LLVM folds the
+  conversion into every FMA (`v_fma_mix_f32`, never paired). f16 on RDNA is the exception: the per-output order
+  with `v_fma_mix_f32` ran faster (below), so `std.fma_tile` keeps it there.
+- **What still limits gfx1201 is open.** conv_gemm's 128 x 128 x 16 f32 fma tile reads a step's fragments, waits
+  for them and computes; the std.fma_tile order (91% pairs, no `s_delay_alu`) ran 0.99-1.02x there. Reading step
+  s + 1's fragments before step s's FMAs (24 reads in flight, as hipBLASLt's 24-37; +64 VGPRs, occupancy unchanged)
+  ran 0.93-0.96x (gfx1151), 0.96-1.00x (gfx1201), ~1.00x (gfx942) on 128 x 128 and ~0.99x on 64 x 64: plain LDS
+  latency at this occupancy is not the limit. The open difference is hipBLASLt's register layout: its f32 kernel
+  (MT128x128x8, 8 x 8 a thread) reads one k's A rows and B columns with `ds_load_b32` into consecutive registers and
+  pairs FMAs of the same k (`v0 += v136 * v153 :: v9 += v137 * v154`): each FMA's two sources in different banks,
+  every FMA paired with no barriers. A fragment read along k (`ds_load_b128`) puts both sources of every FMA in one
+  bank; whether that costs operand-read cycles is not measured.
+
+Main loop of each code object (compiler, LLVM 24). RDNA columns: FMAs in VOPD pairs / `s_delay_alu` / VGPRs; gfx942:
+FMA instructions / VGPRs. "order" = each output's products in a row with one fence a step; "tile" = `std.fma_tile`.
+
+| Code object | gfx1201 | gfx1151 | gfx942 |
+|---|---|---|---|
+| hipBLASLt's fastest f32 kernel on gfx1201, MT128x128x8, 8 x 8 a thread (library code object; 384 `ds_load_b32` a loop) | 100% / 6 / 256 | | |
+| conv_gemm fma 128 x 128 x 16 f32, order | 80% / 234 / 162 | 55% / 82 / 162 | 1024 / 164 |
+| conv_gemm fma 128 x 128 x 16 f32, tile | 91% / 0 / 162 | 83% / 2 / 162 | 512 packed + 134 `v_mov` / 176 |
+| conv_gemm fma 64 x 64 x 32 f32, order | 76% / 91 / 82 | 55% / 101 / 82 | 512 / 84 |
+| conv_gemm fma 64 x 64 x 32 f32, tile | 75% / 0 / 82 | 75% / 1 / 82 | 256 packed + 134 `v_mov` / 88 |
+| conv_gemm fma 128 x 128 x 16 f16, order | 0 (1024 `v_fma_mix`) / 1 / 164 | 0 / 3 / 166 | 217 packed + 590 `v_fma_mix` / 254 |
+| conv_gemm fma 128 x 128 x 16 f16, tile (RDNA: f16 "tile", not the default) | 95% / 21 / 137 | 61% / 13 / 137 | 512 packed / 150 |
+| conv_gemm fma 128 x 128 x 16 bf16, order | 72% / 135 / 223 | 39% / 141 / 223 | 590 + 217 packed / 256 |
+| conv_gemm fma 128 x 128 x 16 bf16, tile | 83% / 100 / 137 | 66% / 56 / 137 | 512 packed / 148 |
+| valu_gemm 8 x 8 x 16 f32, order | 56% / 152 / 118 | 35% / 80 / 118 | 1024 / 138 |
+| valu_gemm 8 x 8 x 16 f32, tile | 91% / 6 / 138 | 85% / 8 / 138 | 512 packed + 128 `v_mov` / 152 |
+
+A 4 x 4 thread tile (64 x 64) stays at 75% paired: with groups of 8 accumulators its 16 accumulators make 2 groups,
+so the step's first and last rounds (a quarter of its FMAs) have one element only.
+
+Timing (VERIFIED(timing), interleaved, bit-exact; old time / new time; conv_gemm on three f32 1x1 layers, NCHW):
+
+| | gfx1151 | gfx1201 | gfx942 (MI325X) |
+|---|---|---|---|
+| conv_gemm fma 128 x 128 x 16 | 1.06-1.09 | 0.99-1.02 | 1.09-1.15 |
+| conv_gemm fma 64 x 64 x 32 | 0.99-1.01 | 1.00 | 1.03-1.05 |
+| conv_gemm fma 64 x 64 x 16 | 1.00-1.01 | 1.00 | 0.97-1.00 |
+| valu_gemm 4096^3 f32 (per-output / tile) | 1.05 | 1.23 | 1.08 |
+| valu_gemm 4096^3 f16, tile order widened once | 0.88 | 0.89 | 1.25 (packed) |
+| valu_gemm 4096^3 f16, std.fma_tile default (RDNA: the per-output order) | 0.99 | 1.01 | 1.24 |
+| valu_gemm 4096^3 bf16 | 1.03 | 1.07 | 1.53 |
+| conv_gemm fma tiles, `pack` "auto" against "none" (scalar-FMA time / packed time) | | | 128 x 128: 1.09-1.15; 64 x 64: 0.96-1.02 |
+
+On gfx942 the 4 x 4 thread tile builds 2 B pairs (2 `v_mov` each) for every 4 `v_pk_fma_f32` (147 `v_mov`
+beside 256 a loop): the instruction saving is about a fifth, and packed against scalar FMAs ties there (within
+noise at bk 16 and bk 32); 128 x 128 tiles gain 9-15%. `pack` "auto" stays the default with no tile-size rule.
+
 ## Quantized / dequant GEMM
 
 WMMA runs on the vector ALU, so dequantization serializes with it: measure VALU per WMMA in the inner loop

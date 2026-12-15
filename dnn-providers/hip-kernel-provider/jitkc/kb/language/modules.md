@@ -103,6 +103,7 @@ jitkc-std 1.1.0. Generated from the module headers by `kb/tools/std_index.py --w
 | `std.index` | L1 | index arithmetic: flat <-> multi-dimensional coordinates, runtime divisors with magic | `split(x,dims,opts)`<br>`flatten(coords,dims)`<br>`conv_in(o,r,geo,extent)`<br>`conv_origin(o,geo)`<br>`conv_out(extent,k,geo)`<br>`divisor(d)`<br>`:div(x)`<br>`:rem(x)`<br>`:divrem(x)`<br>`divisor_from(mb,l,d)`<br>`divisor64_from(mb,l,d)`<br>`divisor64(d)`<br>`:div(x)`<br>`:rem(x)`<br>`:divrem(x)` | 3 | all (integer ops; llvm.ctlz for divisor setup). |
 | `std.lds` | L1 | shared-memory (LDS) tile layouts and cooperative global -> LDS copies. | `layout(p)`<br>`:alloc(elem,extra,name)`<br>`:offset(buf,r,c)`<br>`:frag_base(W,ln,row0)`<br>`:frag_at(base,buf,drow,k)`<br>`:load_frag(W,ptr,base,buf,drow,k)`<br>`cost(m,addrs,dw,wave)`<br>`layout_align(f,es)`<br>`layout_prices(f,elem,accesses)`<br>`layout_cost(f,elem,accesses)`<br>`frag_access(W,ksteps)`<br>`copy_access(p)`<br>`derive(p)`<br>`read_tr16(ptr,idx)`<br>`read_shifted(ptr,dword_base,nd,shift,align)`<br>`arena(p)`<br>`:region(name,elem,count,phase)`<br>`:reserve(name,need)`<br>`:bytes()`<br>`:alloc()`<br>`:list(phase)`<br>`:names()`<br>`:region_ptr(name)`<br>`:enter(phase,opts)`<br>`copy_plan(p)`<br>`:load_global(ptr,row0,ld,col0,vt,align)`<br>`:buffer_offsets(row0,ld,esize)`<br>`:load_buffer(res,offs,col0,vt,esize)`<br>`:store(ptr,L,buf,regs,align,dummy)` | 8 | all (plain offsets and loads); frag_base / frag_at / load_frag take any std.mma atom; swizzle = "auto" |
 | `std.view` | L1 | tensor views: a base pointer, extents and strides, with bounds and buffer resources (L1). | `new(p)`<br>`:offset(c)`<br>`:at(c)`<br>`:load(c,t,align)`<br>`:store(c,v,align)`<br>`:valid(c)`<br>`:slice(c)`<br>`:tile(origin,sizes)`<br>`:window(origin,sizes)`<br>`:bytes()`<br>`:resource(opts)` | 2 | all. Do not use when: strides are negative (offsets assume a non-negative layout), or the |
+| `std.fma_tile` | L2 | a thread's VALU register-tile GEMM (f32 FMAs) in the issue order RDNA and CDNA want (L2). | `plan(p)`<br>`:slot(i,j)`<br>`:zero()`<br>`:get(acc,i,j)`<br>`:step(acc,a,b)` | 1 | all. COMPILED gfx1151, gfx1201, gfx942 (tests/kernels/valu_gemm, ISA rules in valu_gemm.test.json); |
 | `std.frag` | L2 | register-tile values over an MMA atom, with named layout conversions (L2). | `zero(A,role,p)`<br>`get(F,i,j)`<br>`set(F,i,j,v)`<br>`mma(F,af,bf,opts)`<br>`each(F,fn)`<br>`map(F,fn)`<br>`convert(F,to,opts)`<br>`store(F,p)` | 3 | the std.mma families. Do not use when: the tile is consumed from LDS (store it with |
 | `std.mask` | L2 | attention masks as key spans, and predicated fills (L2). | `span(p)`<br>`visible(rel,span)`<br>`causal(q,kv,off)`<br>`fill(ok,v,fill)` | 1 | all (integer ops). Do not use when: the mask is data (a boolean / additive mask tensor): |
 | `std.quant` | L2 | quantization helpers (symmetric int8 today; fp8 / MX once the type system has them). | `int8_sym(amax)`<br>`to_int8(v,inv,opts)` | 2 | all. |
@@ -130,8 +131,8 @@ jitkc-std 1.1.0. Generated from the module headers by `kb/tools/std_index.py --w
 UNVERIFIED on hardware. `acc_to_b` / `gather8 "perm"` are gfx11-only (`jitkc.require`).
 
 Kernels on std: `ported/hipdnn/conv_fwd_igemm_wmma` (index, wmma, sched), `kernels/attention/fwd_prefill_flydsl`
-(buffer, mfma, lds, shuffle, sched, math, rng, convert), `kernels/norm/rmsnorm` (reduce) and the test kernel
-`tests/kernels/gemm_blocks` (block.gemm, mma, tiles, grid).
+(buffer, mfma, lds, shuffle, sched, math, rng, convert), `kernels/norm/rmsnorm` (reduce) and the test kernels
+`tests/kernels/gemm_blocks` (block.gemm, mma, tiles, grid) and `tests/kernels/valu_gemm` (fma_tile).
 
 ## Module bundles (self-contained output)
 

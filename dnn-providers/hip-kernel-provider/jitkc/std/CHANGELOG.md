@@ -49,6 +49,14 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   fold read the accumulators through it; schedule hints are off with AGPR accumulators. tools/gemm_tile_plan.py:
   macro tiles (non-power-of-two too) that fill a GPU's CUs in the fewest rounds within the LDS and register budgets.
   Code objects of kernels that leave `acc` unset are unchanged.
+- [minor] fma_tile (1): new module. A thread's register-tile GEMM on the VALU: `plan{tm, tn, kv, group, pin, fence,
+  pack}`, `zero()`, `step(acc, a, b)`, `get(acc, i, j)`, `slot(i, j)`. Each output takes its reduction elements in
+  order (the bits of a per-output loop); the issue order is a skewed outer product that alternates reduction elements
+  between neighbouring FMAs (legal VOPD pairs on gfx11 / gfx12 for vector-loaded fragments) and never updates one
+  accumulator twice within a group, held by a scheduling barrier every `group` FMAs on VOPD targets; column pairs as
+  `std.math.fma2` (v_pk_fma_f32) where the target has packed f32; 16-bit operands widened once; f16 without
+  packed f32 keeps the per-output order with v_fma_mix_f32 (`f16` = "auto" | "tile"). Test kernel
+  tests/kernels/valu_gemm. No existing kernel imports it: their code objects are unchanged.
 - [minor] block.gemm (6): K-major operands. `new{a_kmajor = true}` / `new{b_kmajor = true}`: A (B) stored K x M (K x N),
   kept k-major in LDS (`M.kmajor_layout`: [K][rows + pad], the copy plan's 16-byte chunks along the rows, no register
   transpose) and read per `kmajor` = "auto" (default) | "tr16" | "gather": "tr16" (gfx950 16-bit MFMA atoms) one
