@@ -22,6 +22,7 @@
 #include "builder_lifetime.hpp"
 #include "family_glue.hpp"
 #include "llvm_flavor.hpp"
+#include "spec_dict_readers.hpp"
 
 extern "C" {
 #include "rocke/arch_target.h"
@@ -37,17 +38,18 @@ namespace py = pybind11;
 namespace
 {
 
+// The strict readers and the build/lower/serialize/verify driver are shared with
+// the KDA bridges (spec_dict_readers.hpp). What stays here is this family's
+// policy: every field is required, a flag / int / real is refused with the
+// validator's "invalid gdn_decode spec for <arch>: ..." text, and an int beyond
+// int32 is a ValueError (the KDA bridges raise NotImplementedError).
+using rocke_bind::read_str;
+
 // Every GdnDecodeSpec field is required: an absent key would leave the C
 // default and silently build a kernel the Python spec does not describe.
 py::object dict_get(const py::dict& d, const char* key, size_t& recognized)
 {
-    auto* v = PyDict_GetItemWithError(d.ptr(), py::str(key).ptr());
-    if(!v && PyErr_Occurred())
-        throw py::error_already_set();
-    if(!v)
-        throw py::type_error(std::string("missing field '") + key + "' in GdnDecodeSpec");
-    ++recognized;
-    return py::reinterpret_borrow<py::object>(v);
+    return rocke_bind::dict_get_required(d, key, recognized, "GdnDecodeSpec");
 }
 
 std::string py_repr_str(py::handle v)
@@ -104,38 +106,20 @@ int read_strict_int(const std::string& arch, const char* key, py::handle v)
         long_obj = py::reinterpret_steal<py::object>(indexed);
         long_ptr = long_obj.ptr();
     }
-    int overflow = 0;
-    const long long val = PyLong_AsLongLongAndOverflow(long_ptr, &overflow);
-    if(overflow != 0 || (val == -1 && PyErr_Occurred()))
-    {
-        PyErr_Clear();
-        throw py::value_error(invalid_prefix(arch) + key + " out of 32-bit int range, got "
-                              + py_repr_str(v));
-    }
-    if(val < INT_MIN || val > INT_MAX)
+    int out = 0;
+    if(!rocke_bind::as_c_int(long_ptr, out))
     {
         throw py::value_error(invalid_prefix(arch) + key + " out of 32-bit int range, got "
                               + py_repr_str(v));
     }
-    return static_cast<int>(val);
+    return out;
 }
 
 // Strict real number check matching _field_type_error (non-bool numbers.Real).
 // Accepts float, int, numpy.float64, fractions.Fraction, etc.; rejects bool, str, complex, None.
 void check_strict_real(const std::string& arch, const char* key, py::handle v)
 {
-    if(PyBool_Check(v.ptr()))
-    {
-        throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
-                              + py_repr_str(v));
-    }
-    if(PyFloat_CheckExact(v.ptr()) || PyLong_CheckExact(v.ptr()))
-        return;
-    py::object real_abc = py::module_::import("numbers").attr("Real");
-    const int is_inst = PyObject_IsInstance(v.ptr(), real_abc.ptr());
-    if(is_inst < 0)
-        throw py::error_already_set();
-    if(is_inst == 0)
+    if(!rocke_bind::is_real_number(v))
     {
         throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
                               + py_repr_str(v));
@@ -150,20 +134,6 @@ double read_real_double(py::handle v)
     if(val == -1.0 && PyErr_Occurred())
         throw py::error_already_set();
     return val;
-}
-
-py::object read_str(const char* key, py::handle v, const char*& out, bool require_exact = false)
-{
-    const bool ok = require_exact ? PyUnicode_CheckExact(v.ptr()) : PyUnicode_Check(v.ptr());
-    if(!ok)
-        throw py::type_error(std::string(key) + " must be a str");
-    Py_ssize_t n = 0;
-    out = PyUnicode_AsUTF8AndSize(v.ptr(), &n);
-    if(!out)
-        throw py::error_already_set();
-    if(std::memchr(out, '\0', static_cast<size_t>(n)))
-        throw py::value_error(std::string(key) + " contains an embedded NUL");
-    return py::reinterpret_borrow<py::object>(v);
 }
 
 struct GdnDecodeSpecHolder
@@ -281,61 +251,57 @@ struct GdnDecodeSpecHolder
     }
 };
 
-template <typename Consume>
-auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Consume consume)
+// A builder ValueError is the validator's text behind the arch prefix when the
+// C validator names a reason; otherwise the builder's own message.
+std::string refuse_value(GdnDecodeSpecHolder& s,
+                         const char* target,
+                         const char* err,
+                         const std::string& arch)
 {
-    const char* target = require_arch(arch);
-    if(arch.find('\0') != std::string::npos)
-        throw py::value_error("arch contains an embedded NUL");
-    GdnDecodeSpecHolder s(d, arch);
-    rocke_ir_builder_t b;
-    auto* k = rocke_build_gfx950_gdn_decode_new(&b, &s.spec, target);
-    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
-    if(!k || !rocke_ir_builder_ok(&b))
+    char reason[1024] = "";
+    if(err && std::strlen(err) == ROCKE_ERR_MSG_CAP - 1
+       && !rocke_gfx950_gdn_decode_is_valid_spec(&s.spec, target, reason, sizeof(reason))
+       && reason[0] != '\0')
     {
-        const char* err = rocke_ir_builder_error(&b);
-        if(rocke_ir_builder_status(&b) == ROCKE_ERR_VALUE)
-        {
-            char reason[1024] = "";
-            if(err && std::strlen(err) == ROCKE_ERR_MSG_CAP - 1
-               && !rocke_gfx950_gdn_decode_is_valid_spec(&s.spec, target, reason, sizeof(reason))
-               && reason[0] != '\0')
-            {
-                throw py::value_error(invalid_prefix(arch) + reason);
-            }
-            throw py::value_error(err ? err : "invalid spec");
-        }
-        throw std::runtime_error(std::string(fn) + " build failed: " + (err ? err : "unknown"));
+        return invalid_prefix(arch) + reason;
     }
-    return consume(k);
+    return err ? err : "invalid spec";
 }
 
 std::string gdn_decode_lower_llvm(const py::dict& d, const std::string& arch)
 {
-    return with_kernel(
-        d, arch, "rocke_library_engine.gfx950_gdn_decode_lower_llvm", [&](rocke_kernel_def_t* k) {
-            char* ll = nullptr;
-            char err[ROCKE_ERR_MSG_CAP] = {};
-            auto status = rocke_lower_kernel_to_llvm_ex(
-                k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof(err));
-            return rocke_bind::take_lowered(
-                status, ll, err, "rocke_library_engine.gfx950_gdn_decode_lower_llvm");
+    return rocke_bind::lower_llvm_kernel(
+        arch,
+        "rocke_library_engine.gfx950_gdn_decode_lower_llvm",
+        [&] { return GdnDecodeSpecHolder(d, arch); },
+        rocke_build_gfx950_gdn_decode_new,
+        [&](GdnDecodeSpecHolder& s, const char* target, const char* err) {
+            return refuse_value(s, target, err, arch);
         });
 }
 
 std::string gdn_decode_serialize_ir(const py::dict& d, const std::string& arch)
 {
-    return with_kernel(
-        d, arch, "rocke_library_engine.gfx950_gdn_decode_serialize_ir", [&](rocke_kernel_def_t* k) {
-            return rocke_bind::serialize_kernel(
-                k, "rocke_library_engine.gfx950_gdn_decode_serialize_ir");
+    return rocke_bind::serialize_ir_kernel(
+        arch,
+        "rocke_library_engine.gfx950_gdn_decode_serialize_ir",
+        [&] { return GdnDecodeSpecHolder(d, arch); },
+        rocke_build_gfx950_gdn_decode_new,
+        [&](GdnDecodeSpecHolder& s, const char* target, const char* err) {
+            return refuse_value(s, target, err, arch);
         });
 }
 
 std::vector<std::string> gdn_decode_verify(const py::dict& d, const std::string& arch)
 {
-    return with_kernel(
-        d, arch, "rocke_library_engine.gfx950_gdn_decode_verify", rocke_bind::verify_kernel);
+    return rocke_bind::verify_kernel_of(
+        arch,
+        "rocke_library_engine.gfx950_gdn_decode_verify",
+        [&] { return GdnDecodeSpecHolder(d, arch); },
+        rocke_build_gfx950_gdn_decode_new,
+        [&](GdnDecodeSpecHolder& s, const char* target, const char* err) {
+            return refuse_value(s, target, err, arch);
+        });
 }
 
 } // namespace

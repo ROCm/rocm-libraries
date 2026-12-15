@@ -166,6 +166,23 @@ inline int
     return value.cast<bool>() ? 1 : 0;
 }
 
+/* Whether `value` is a numbers.Real that is not a bool (a bool is an int, so
+ * Python's spec checks refuse it by name). The one predicate behind spec_real
+ * and the gdn_decode bridge's strict real check. */
+inline bool is_real_number(const pybind11::handle value)
+{
+    if(PyBool_Check(value.ptr()))
+        return false;
+    if(PyFloat_CheckExact(value.ptr()) || PyLong_CheckExact(value.ptr()))
+        return true;
+    /* Looked up once; the reference is kept for the life of the process (the
+     * class outlives every caller, and no destructor runs after Python is
+     * finalized). */
+    static const pybind11::handle real
+        = pybind11::object(pybind11::module_::import("numbers").attr("Real")).release();
+    return pybind11::isinstance(value, real);
+}
+
 /* A real-number field of the Python spec `owner`: a numbers.Real that is not a
  * bool, as the spec's __post_init__ requires; anything else is refused as Python
  * refuses it ("expected {expected}"). A cast to double would instead read True as
@@ -175,12 +192,7 @@ inline double spec_real(const char* owner,
                         const pybind11::handle value,
                         const char* expected)
 {
-    /* Looked up once; the reference is kept for the life of the process (the
-     * class outlives every caller, and no destructor runs after Python is
-     * finalized). */
-    static const pybind11::handle real
-        = pybind11::object(pybind11::module_::import("numbers").attr("Real")).release();
-    if(PyBool_Check(value.ptr()) || !pybind11::isinstance(value, real))
+    if(!is_real_number(value))
         refuse_spec_value(owner, key, value, expected);
     return value.cast<double>();
 }

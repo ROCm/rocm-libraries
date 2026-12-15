@@ -21,6 +21,7 @@
 #include "builder_lifetime.hpp"
 #include "family_glue.hpp"
 #include "llvm_flavor.hpp"
+#include "spec_dict_readers.hpp"
 
 extern "C" {
 #include "rocke/instance_gfx950_kda_chunkwise.h"
@@ -35,37 +36,15 @@ namespace py = pybind11;
 namespace
 {
 
-py::object dict_get(const py::dict& d, const char* key, size_t& recognized)
-{
-    auto* v = PyDict_GetItemWithError(d.ptr(), py::str(key).ptr());
-    if(!v && PyErr_Occurred())
-        throw py::error_already_set();
-    if(v)
-        ++recognized;
-    return py::reinterpret_borrow<py::object>(v);
-}
-
-int read_int(const char* key, py::handle v)
-{
-    if(!PyLong_CheckExact(v.ptr()))
-        throw py::type_error(std::string(key) + " must be an int");
-    int overflow = 0;
-    const long long value = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
-    if(value == -1 && PyErr_Occurred())
-        throw py::error_already_set();
-    if(overflow != 0 || value < INT_MIN || value > INT_MAX)
-    {
-        // Python's spec refuses these cleanly; the C struct holds an int, so the
-        // engine says so rather than leaking pybind's opaque cast failure.
-        PyErr_SetString(PyExc_NotImplementedError,
-                        (std::string(key)
-                         + " is outside the C int range [-2147483648, 2147483647], which the "
-                           "C++ engine's C struct cannot carry; use the python backend")
-                            .c_str());
-        throw py::error_already_set();
-    }
-    return static_cast<int>(value);
-}
+// The strict readers and the build/lower/serialize/verify driver are shared with
+// the other library bridges (spec_dict_readers.hpp). Local to this bridge: the
+// float reader (an int or float, not numbers.Real) and the flag wrapper.
+using rocke_bind::dict_get;
+using rocke_bind::lower_llvm_impl;
+using rocke_bind::read_int;
+using rocke_bind::read_str;
+using rocke_bind::serialize_ir_impl;
+using rocke_bind::verify_impl;
 
 double read_double(const char* key, py::handle v)
 {
@@ -81,19 +60,6 @@ double read_double(const char* key, py::handle v)
 bool read_bool(const char* owner, const char* key, py::handle v)
 {
     return rocke_bind::spec_flag(owner, key, v);
-}
-
-py::object read_str(const char* key, py::handle v, const char*& out)
-{
-    if(!PyUnicode_Check(v.ptr()))
-        throw py::type_error(std::string(key) + " must be a str");
-    Py_ssize_t n = 0;
-    out = PyUnicode_AsUTF8AndSize(v.ptr(), &n);
-    if(!out)
-        throw py::error_already_set();
-    if(std::memchr(out, '\0', static_cast<size_t>(n)))
-        throw py::value_error(std::string(key) + " contains an embedded NUL");
-    return py::reinterpret_borrow<py::object>(v);
 }
 
 void parse_tile(const py::dict& d, rocke_gfx950_kda_tile_spec_t& t)
@@ -228,56 +194,6 @@ struct ScanSpec
             throw py::type_error("unexpected field in KdaChunkScanSpec");
     }
 };
-
-template <typename SpecHolder, typename BuildFn, typename Consume>
-auto with_kernel(
-    const py::dict& d, const std::string& arch, const char* fn, BuildFn build_fn, Consume consume)
-{
-    const char* target = require_arch(arch);
-    if(arch.find('\0') != std::string::npos)
-        throw py::value_error("arch contains an embedded NUL");
-    SpecHolder s(d);
-    rocke_ir_builder_t b;
-    auto* k = build_fn(&b, &s.spec, target);
-    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
-    if(!k || !rocke_ir_builder_ok(&b))
-    {
-        const char* err = rocke_ir_builder_error(&b);
-        if(rocke_ir_builder_status(&b) == ROCKE_ERR_VALUE)
-            throw py::value_error(err ? err : "invalid spec");
-        throw std::runtime_error(std::string(fn) + " build failed: " + (err ? err : "unknown"));
-    }
-    return consume(k);
-}
-
-template <typename SpecHolder, typename BuildFn>
-std::string
-    lower_llvm_impl(const py::dict& d, const std::string& arch, const char* fn, BuildFn build_fn)
-{
-    return with_kernel<SpecHolder>(d, arch, fn, build_fn, [&](rocke_kernel_def_t* k) {
-        char* ll = nullptr;
-        char err[ROCKE_ERR_MSG_CAP] = {};
-        auto status = rocke_lower_kernel_to_llvm_ex(
-            k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof(err));
-        return rocke_bind::take_lowered(status, ll, err, fn);
-    });
-}
-
-template <typename SpecHolder, typename BuildFn>
-std::string
-    serialize_ir_impl(const py::dict& d, const std::string& arch, const char* fn, BuildFn build_fn)
-{
-    return with_kernel<SpecHolder>(d, arch, fn, build_fn, [&](rocke_kernel_def_t* k) {
-        return rocke_bind::serialize_kernel(k, fn);
-    });
-}
-
-template <typename SpecHolder, typename BuildFn>
-std::vector<std::string>
-    verify_impl(const py::dict& d, const std::string& arch, const char* fn, BuildFn build_fn)
-{
-    return with_kernel<SpecHolder>(d, arch, fn, build_fn, rocke_bind::verify_kernel);
-}
 
 std::string prep_lower_llvm(const py::dict& d, const std::string& arch)
 {
