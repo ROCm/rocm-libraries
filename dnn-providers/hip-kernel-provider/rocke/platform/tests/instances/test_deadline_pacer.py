@@ -187,3 +187,50 @@ def test_deadline_pacer_drain_raises_on_a_dependency_cycle():
     pacer.add(4, 0, [0], lambda: None)
     with pytest.raises(AssertionError, match="unscheduled cycle units"):
         pacer.drain("cycle units")
+
+
+@pytest.mark.parametrize(
+    "allowed,placed",
+    [(lambda k: k != 1, 16), (None, 0)],
+    ids=["chunk1_excluded", "every_chunk_allowed"],
+)
+def test_deadline_pacer_allowed_decides_whether_a_lone_exp_is_due(allowed, placed):
+    """One exp due by chunk 1 of two, with ``only_if_due``: it is due in chunk 0
+    only when ``allowed`` keeps it out of chunk 1. With chunk 1 allowed, one unit
+    due and one chunk left is not due: due means strictly more units than chunks."""
+    pacer, log = _pacer(2, [("exp", 16, 1, [], 0, True)])
+    assert pacer.fill_trans(0, allowed, only_if_due=True) == placed
+    assert log == (["exp"] if placed else [])
+
+
+def test_deadline_pacer_fill_trans_never_places_a_unit_before_its_first_chunk():
+    """A trans unit with ``lo=1`` stays out of chunk 0 even with room for it."""
+    pacer, log = _pacer(2, [("exp", 4, 1, [], 1, True)])
+    assert pacer.fill_trans(0) == 0
+    assert pacer.fill_trans(1) == 4
+    assert log == ["exp"]
+
+
+@pytest.mark.parametrize(
+    "fixed,placed",
+    [([16, 0], 0), ([4, 8], 16)],
+    ids=["chunk_full", "later_chunks_full"],
+)
+def test_deadline_pacer_fill_trans_counts_fixed_cycles(fixed, placed):
+    """fill_trans() sizes the chunk's share like fill(): (unplaced cost + fixed
+    cycles of this and later chunks) / chunks left, less this chunk's fixed cycles.
+    16 fixed cycles in chunk 0 leave no room for a 16-cycle exp (share 32 / 2 -
+    16 = 0); 4 + 8 fixed cycles leave room (28 / 2 - 4 = 10 >= 8)."""
+    pacer, _ = _pacer(2, [("exp", 16, 1, [], 0, True)], fixed=fixed)
+    assert pacer.fill_trans(0) == placed
+
+
+def test_deadline_pacer_drains_a_reverse_order_chain_dependencies_first():
+    """Each unit depends on the one added after it: drain() still emits the chain
+    dependencies first, which takes one pass per link."""
+    log = []
+    pacer = DeadlinePacer(1)
+    for name, deps in (("c", [1]), ("b", [2]), ("a", [])):
+        pacer.add(4, 0, deps, lambda n=name: log.append(n))
+    pacer.drain("chain units")
+    assert log == ["a", "b", "c"]
