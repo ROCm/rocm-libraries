@@ -410,9 +410,12 @@ inline std::string
            "    - Stop hashing the input (engineSelectorDocument() in the plugin SDK's "
            "MakeEngine.hpp), when it never affects which kernel runs, how it is launched or "
            "how fast; every UED engine's revision then moves once.\n"
-           "    - Restamp by hand: set the model's trained_against.selector_revision to the "
-           "value this build computes (above), say in the PR why the measurements still hold, "
-           "and attach this build's selector document and the base's.";
+           "    - Force, when you judge the refused change harmless for the model and will own "
+           "it in review: run the same command with --force --reason \"<why the measurements "
+           "still hold>\" --write. It records proof \"forced\", the reason and what was not "
+           "proven in trained_against.x-restamps, and still refuses a model the loader would "
+           "reject; then only retraining is left. Say in the PR why the measurements still "
+           "hold, and attach this build's selector document and the base's.";
     return message.str();
 }
 

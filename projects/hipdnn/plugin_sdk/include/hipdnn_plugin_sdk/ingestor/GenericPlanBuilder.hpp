@@ -36,6 +36,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/RankingMetric.hpp>
 #include <hipdnn_plugin_sdk/ingestor/BenchmarkPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
@@ -1725,6 +1726,8 @@ private:
         }
         page.problem_features = problem.dump();
         page.device_features = device.dump();
+        // The revision these features were computed at, so catalog rows record it.
+        page.feature_semantics_revision = heuristics::FEATURE_SEMANTICS_REVISION;
     }
 
     /// A slotted engine's enumeration (RFC 0021 §5): every combination of per-slot kernels, in

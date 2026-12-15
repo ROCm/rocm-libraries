@@ -116,3 +116,41 @@ runs the tests in `projects/hipblaslt/clients/scripts/rocjitsu` on pull requests
 that change that directory, and its result gates the required
 `Component CI Summary`. Run them locally with
 `python3 -m unittest discover -s projects/hipblaslt/clients/scripts/rocjitsu -p 'test_*.py'`.
+
+## Run a solution-index sweep
+
+The installed `run_solution_indices.py` runs each selected solution on a small
+GEMM that satisfies the solution's metadata. The test client checks the numerical
+result, the intended kernel dispatch, and the rocjitsu race log.
+
+```sh
+hipblaslt-install/share/hipblaslt/rocjitsu/run_solution_indices.py \
+    --rocjitsu rocjitsu-install/bin/rocjitsu \
+    --client hipblaslt-install/bin/hipblaslt-test \
+    --library hipblaslt-install/lib/hipblaslt/library/gfx950 --target gfx950 \
+    --indices solution-indices.txt --out results/gfx950
+```
+
+The index file contains unique nonnegative integers separated by whitespace.
+Omit `--indices` to discover every index from the device library. Use
+`--shard I/N` to select every Nth index starting at position I, counting from
+zero. Discovery fails if any mapped metadata shard cannot be loaded.
+
+A completed sweep writes `results.json` with an outcome for each selected index.
+Each invocation keeps its batch reports and any discovery log in a fresh
+directory under `--out`. If the emulator's exit status disagrees with a complete
+batch report, the affected entries record `PROCESS_ERROR` and retain the test
+verdict in `reported_outcome`.
+
+Use `--no-race` for targets that the race plugin does not support. The cases
+still check their numerical results, but they no longer read the race log, so
+they check neither for races nor for one dispatch of the intended kernel. Each
+entry's `race_log_checked` field records whether the sweep checked the race log,
+and the summary line notes when it did not.
+
+Use `--max-multiply-adds` to record cases above a work limit as `EXCLUDED`.
+The optional `--known-failures` file is a JSON array with
+`gfx_target_version`, `pci_id` (decimal), `cus`, `kernel`, `reason`,
+`tracker`, and `review_by` (YYYY-MM-DD) fields in each entry. An entry
+matches a test failure on that emulated device through its review date.
+Crashes, timeouts, and inconsistent process reports fail the sweep.

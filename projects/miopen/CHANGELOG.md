@@ -5,6 +5,15 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
+### Resolved Issues
+* [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
+  runtime when the host C++ standard library could not be parsed by the device compiler.
+  Runtime-compiled kernels no longer include the host STL headers.
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues

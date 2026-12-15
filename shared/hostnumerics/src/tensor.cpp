@@ -6,15 +6,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/storage_size.hpp>
-#include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "detail/index_iteration.hpp"
 #include "detail/layout_analysis.hpp"

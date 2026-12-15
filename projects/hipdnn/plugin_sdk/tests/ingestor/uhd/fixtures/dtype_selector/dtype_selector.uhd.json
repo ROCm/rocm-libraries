@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "e464fa40-1eea-4ab9-bbe5-ebbe6a52d7c7",
+  "id": "e12b8a7e-ccfd-407c-8a4e-d2502c8298ff",
   "name": "Dtype Selector UHD",
   "adapter": "tree_data",
   "features_signature": [
@@ -18,16 +18,18 @@
       "id": "f1900000-0000-0000-0000-000000000002",
       "revision": "1.0"
     },
-    "umd": []
+    "umd": [],
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
     "metric": "tflops",
     "calibrated": false,
-    "transform": "log1p"
+    "transform": "log"
   },
   "tree_data": {
-    "artifact": "model.bin"
+    "artifact": "model.bin",
+    "hash": "c22b807a575e7c4a975ee347554a56a03d98757a9dd509824b032cea8b7f38e8"
   },
   "categorical_encoding": {
     "$kernel.dtype": {
