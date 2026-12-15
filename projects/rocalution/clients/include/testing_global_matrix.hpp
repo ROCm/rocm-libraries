@@ -730,20 +730,70 @@ void testing_global_matrix_ghost_order(bool coo, bool use_acc, bool ghost_first)
     stop_rocalution();
 }
 
-// Identity with unequal partitions. The maximum of |b - x| is on rank 1, while
-// |b| has a tie across the two ranks. Both solves must report a global index.
-template <typename T>
-void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
+inline const MPI_Comm* testing_mpi_two_rank_comm()
 {
     if(!testing_mpi_launched())
     {
-        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+        return nullptr;
     }
 
     const MPI_Comm* comm = testing_mpi_comm();
     int             num_procs;
     MPI_Comm_size(*comm, &num_procs);
-    if(num_procs != 2)
+    return num_procs == 2 ? comm : nullptr;
+}
+
+inline void testing_global_matrix_amax_empty_partitions(bool use_acc)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    GlobalVector<double> v;
+    double               maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), -1);
+    EXPECT_EQ(maximum, 0);
+
+    // The manager initially has zero rows and columns on both ranks.
+    v.SetParallelManager(pm);
+    maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), -1);
+    EXPECT_EQ(maximum, 0);
+
+    // Rank 1 owns all the columns, so its first column is 0, not its first row (1).
+    pm.SetGlobalNrow(2);
+    pm.SetGlobalNcol(3);
+    pm.SetLocalNrow(1);
+    pm.SetLocalNcol(pm.GetRank() == 0 ? 0 : 3);
+    v.Allocate("column vector", 3);
+    v.Zeros();
+    if(use_acc)
+    {
+        v.MoveToAccelerator();
+    }
+
+    maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), 0);
+    EXPECT_EQ(maximum, 0);
+    v.Clear();
+    stop_rocalution();
+}
+
+// Identity with unequal partitions. The maximum of |b - x| is on rank 1, while
+// |b| has a tie across the two ranks. Both solves must report a global index.
+template <typename T>
+void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
     {
         GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
     }

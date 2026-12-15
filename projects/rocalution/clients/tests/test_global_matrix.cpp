@@ -99,6 +99,17 @@ INSTANTIATE_TEST_CASE_P(global_matrix,
                         parameterized_global_matrix_ghost_order,
                         testing::Combine(testing::Bool(), testing::Bool(), testing::Bool()));
 
+class parameterized_global_matrix_amax : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P(parameterized_global_matrix_amax, empty_partitions_double)
+{
+    testing_global_matrix_amax_empty_partitions(GetParam());
+}
+
+INSTANTIATE_TEST_CASE_P(global_matrix, parameterized_global_matrix_amax, testing::Bool());
+
 class parameterized_global_matrix_fixed_point : public testing::TestWithParam<bool>
 {
 };

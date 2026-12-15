@@ -663,6 +663,13 @@ namespace rocalution
         const int64_t index = this->vector_interior_.Amax(local);
 
 #ifdef SUPPORT_MULTINODE
+        // An empty rank with a manager must still participate in the reduction.
+        if(this->pm_ == NULL)
+        {
+            value = local;
+            return index;
+        }
+
         // Local Amax returns a real modulus even for complex vectors.
         auto                magnitude = std::real(local);
         decltype(magnitude) maximum;

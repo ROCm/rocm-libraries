@@ -218,7 +218,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual ValueType Asum(void) const;
         /** \brief Store the maximum component modulus in \p value and return its first
-         * zero-based global index. For an empty vector, store zero and return -1.
+         * zero-based global index. For a globally empty or default-constructed vector,
+         * store zero and return -1.
+         * \details With a parallel manager this is a blocking collective. All ranks in
+         * the communicator must call it, including ranks with no local entries.
          */
         ROCALUTION_EXPORT
         virtual int64_t Amax(ValueType& value) const;
