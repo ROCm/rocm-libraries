@@ -20,6 +20,7 @@
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/ExecMaskGrouping.hpp"
 
 #define DEBUG_TYPE "PrefetchBridgeSubstitutionPass"
 
@@ -165,9 +166,9 @@ Groups buildGroups(Function& func, const std::unordered_set<unsigned>& addrRegs)
 // Anchors elected by one consumer register, or empty when the consumer does not qualify.
 // Every group reaching it must be far enough away, since a join cannot rely on an anchor
 // that only some paths carry.
-std::vector<StinkyInstruction*> electAnchorsForReg(BasicBlock* bb, size_t idx, unsigned reg,
-                                                   unsigned consumerLds, const Groups& g,
-                                                   int required) {
+std::vector<StinkyInstruction*> electAnchorsForReg(
+    BasicBlock* bb, size_t idx, unsigned reg, unsigned consumerLds, const Groups& g, int required,
+    const std::unordered_set<const StinkyInstruction*>& execMasked) {
     std::unordered_set<BasicBlock*> seen;
     std::vector<const Ev*> pfs;
     reaching(bb, static_cast<int>(idx) - 1, reg, g.evs, seen, pfs);
@@ -179,6 +180,13 @@ std::vector<StinkyInstruction*> electAnchorsForReg(BasicBlock* bb, size_t idx, u
     for (const Ev* pf : pfs) {
         auto a = g.anchorOf.find(pf->inst);
         StinkyInstruction* anchor = a != g.anchorOf.end() ? a->second : pf->inst;
+        // A flat_prefetch issued under a narrowed EXEC (possibly no lanes) does not act as the
+        // FIFO sync point the vm_vsrc model assumes.
+        if (execMasked.count(anchor) != 0) {
+            PASS_DEBUG(std::cerr << "[PrefetchBridge] declined v" << reg
+                                 << " (anchor is EXEC-masked)\n");
+            return {};
+        }
         anchors.push_back(anchor);
         const unsigned anchorLds = g.ldsOf.at(anchor);
         // An anchor laid out after its consumer reaches it around a back edge: count the LDS
@@ -203,14 +211,15 @@ std::vector<StinkyInstruction*> electAnchorsForReg(BasicBlock* bb, size_t idx, u
 }
 
 // The last prefetch of every group that some consumer elected.
-std::unordered_set<StinkyInstruction*> chooseAnchors(const Groups& g, int required) {
+std::unordered_set<StinkyInstruction*> chooseAnchors(
+    const Groups& g, int required, const std::unordered_set<const StinkyInstruction*>& execMasked) {
     std::unordered_set<StinkyInstruction*> chosen;
     for (const auto& [bb, list] : g.evs) {
         for (size_t i = 0; i < list.size(); ++i) {
             if (list[i].isPrefetch) continue;
             for (unsigned reg : list[i].regs) {
                 std::vector<StinkyInstruction*> anchors =
-                    electAnchorsForReg(bb, i, reg, list[i].lds, g, required);
+                    electAnchorsForReg(bb, i, reg, list[i].lds, g, required, execMasked);
                 chosen.insert(anchors.begin(), anchors.end());
             }
         }
@@ -262,8 +271,16 @@ class PrefetchBridgeSubstitutionPass : public Pass {
         const std::unordered_set<unsigned> addrRegs = collectPrefetchAddrRegs(func);
         if (addrRegs.empty()) return preserveCFGAnalyses();
 
+        std::unordered_set<const StinkyInstruction*> execMasked;
+        const uint32_t wavefrontSize = getWaveFrontSize(arch);
+        for (BasicBlock& bb : func) {
+            const auto covered = execMaskedInstructions(bb, wavefrontSize);
+            execMasked.insert(covered.begin(), covered.end());
+        }
+
         const Groups groups = buildGroups(func, addrRegs);
-        const int substituted = rewriteToFlat(chooseAnchors(groups, required), flatDesc);
+        const int substituted =
+            rewriteToFlat(chooseAnchors(groups, required, execMasked), flatDesc);
 
         PASS_DEBUG(std::cerr << "[PrefetchBridge] substituted " << substituted
                              << " prefetch(es)\n");
