@@ -789,6 +789,23 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
     {
         return nativeInstance(kernel);
     }
+    // A label-carried implicit-GEMM instance (convolution_implicit_label.py): its fields
+    // are the engine's spec of a base identity whose other fields select code only, its
+    // instance_id the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its
+    // enrolled knob tuple apart from the base's. It launches exactly as that base.
+    if(const auto* id = stringMetadata(kernel, "instance_id");
+       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0)
+    {
+        const auto ordinal = intMetadata(kernel, "block_q");
+        if(!ordinal || *ordinal < 1)
+        {
+            return std::nullopt;
+        }
+        auto base = kernel;
+        base.metadata["block_q"] = int64_t{0};
+        base.metadata["instance_id"] = std::string("label-carried");
+        return gfx950Instance(base);
+    }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
     {
