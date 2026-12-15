@@ -451,3 +451,38 @@ def test_lr_fp8_legacy_addressing_is_emitted():
     module = Module()
     LR._lraTileAssignment_fp8_legacy(writer, kernel, module)
     assert module.items()
+
+
+def _fp8LegacyAsm(preShuffledA, preShuffledB):
+    kernel = _kernel()
+    writer = _Writer()
+    tiA = TileInfo(AB_GEOMETRY_MAP["AB_B8"], "A", writer, kernel)
+    tiB = TileInfo(AB_GEOMETRY_MAP["AB_B8"], "B", writer, kernel)
+    tiA.isPreShuffled = preShuffledA
+    tiB.isPreShuffled = preShuffledB
+    for tc, ti in (("a", tiA), ("b", tiB)):
+        LR._allocLROffsetRegisters(ti.lr.config.tag, ti.lr, ti, writer, kernel)
+        setattr(writer.states, tc, type("S", (), {"tileInfo": ti})())
+    module = Module()
+    LR._lraTileAssignment_fp8_legacy(writer, kernel, module)
+    return str(module)
+
+
+def test_lr_fp8_legacy_both_pre_shuffled_skips_the_rotation_math():
+    """Both operands read linearly, so no rotation temporaries are computed."""
+    asm = _fp8LegacyAsm(True, True)
+    assert "linear pre-shuffled LR offset 0" in asm
+    assert asm.count("laneId within wave") == 2
+    for rotationOp in ("lane16", "rotation", "colOffset", "v_xor_b32"):
+        assert rotationOp not in asm
+    assert "A: linear pre-shuffled LR offset 0" in asm
+    assert "B: linear pre-shuffled LR offset 0" in asm
+    assert "B matrix offset in LDS" in asm
+
+
+@pytest.mark.parametrize("preShuffledA", [True, False])
+def test_lr_fp8_legacy_one_pre_shuffled_operand_still_emits_the_rotation(preShuffledA):
+    asm = _fp8LegacyAsm(preShuffledA, not preShuffledA)
+    assert "rotation = 2 * (lane16 >> 3)" in asm
+    assert "colOffset_1 = colOffset_0 ^ 4" in asm
+    assert asm.count("linear pre-shuffled LR offset 0") == 1

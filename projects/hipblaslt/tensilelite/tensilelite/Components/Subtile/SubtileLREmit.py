@@ -435,8 +435,31 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   waves with waveId&1==1 (M-rows 8..15) wrote with rotation=2; lane16>=8
   reads them back with de-rotation=2. Together they achieve zero bank conflicts.
 
-  A host-pre-shuffled operand skips this scheme and uses linear LR offsets.
+  A host-pre-shuffled operand skips this scheme and uses linear LR offsets.  When both
+  are pre-shuffled the scheme is not emitted at all.
   """
+  tileInfoA = writer.states.a.tileInfo
+  tileInfoB = writer.states.b.tileInfo
+  if tileInfoA.isPreShuffled and tileInfoB.isPreShuffled:
+    # Nothing reads the rotation temporaries then, so skip computing them.
+    _computeLROffsetLinear(module, kernel, writer, tileInfoA)
+    _computeLROffsetLinear(module, kernel, writer, tileInfoB)
+  else:
+    _lraRotatedLROffsets_fp8(writer, kernel, module)
+  _lraWavePartitioning_legacy(module, writer, kernel)
+  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp")
+  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsStartOffsetB, comment="ldsStartOffsetB"))
+  for vgprId in range(len(tileInfoB.sharedVgprLROffset)):
+    module.add(VAddU32(dst=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
+               src0=sgpr(stmp),
+               src1=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
+               comment="B matrix offset in LDS"))
+  writer.sgprPool.checkIn(stmp)
+  return module
+
+
+def _lraRotatedLROffsets_fp8(writer, kernel, module):
+  """Emit the fp8 block-swap offsets; a pre-shuffled operand gets linear offsets instead."""
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
   subIterKBytes = tileInfoA.subIterKBytes
@@ -476,16 +499,6 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
                  src0=vgpr(tileInfo.sharedVgprLROffset[1]), src1=vgpr(rowOffset),
                  comment=f"{tileInfo.tc}: offset[1]"))
   writer.vgprPool.checkIn(tmpVgpr)
-  _lraWavePartitioning_legacy(module, writer, kernel)
-  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp")
-  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsStartOffsetB, comment="ldsStartOffsetB"))
-  for vgprId in range(len(tileInfoB.sharedVgprLROffset)):
-    module.add(VAddU32(dst=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
-               src0=sgpr(stmp),
-               src1=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
-               comment="B matrix offset in LDS"))
-  writer.sgprPool.checkIn(stmp)
-  return module
 
 
 def _lraColScatterBase(writer, module, tc, base, csc):
