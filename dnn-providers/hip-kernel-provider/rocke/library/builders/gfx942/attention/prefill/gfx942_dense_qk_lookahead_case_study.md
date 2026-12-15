@@ -596,10 +596,12 @@ per shape).
 
 ### Correctness
 
-Every arm, at every shape and in every run, matched an FP32 causal GQA reference
-computed in NumPy from the same bf16 inputs, at `atol=rtol=1e-2`. Each arm was
-checked once before timing (rocKE outputs filled with 0xFF first) and after each
-of the five timed blocks: 864 of 864 checks passed over the three runs.
+In the recorded runs above, every arm, at every shape and in every run, matched
+an FP32 causal GQA reference computed in NumPy from the same bf16 inputs at
+`atol=rtol=1e-2` (for new runs, the harness now defaults to `--tolerance
+attention`, which applies `attention_tolerance("bf16")`). Each arm was checked
+once before timing (rocKE outputs filled with 0xFF first) and after each of the
+five timed blocks: 864 of 864 checks passed over the three runs.
 
 The GPU tests in `tests/test_attention_dense_gfx942_numeric.py` check
 `qk_lookahead` against the float64 `rocke.numeric.sdpa_reference` oracle
@@ -738,15 +740,18 @@ non-Git workspace run with `--allow-dirty` and
 `--frozen-source-head fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (head asserted
 by the launcher); a host script checked every recorded `source_sha256` entry (9
 files per seed) against the git blobs of
-`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and all matched. The current-head
-Step-0 re-timing (`dense_step0_lever_sweep.py compare`) ran in a frozen
-`rocke-gpu` workspace snapped from commit
-`bca00273ca26efc41dbe22525be757448cadc336` (the subsequent gate/dispatch change
-between `fa3a4e42` and `bca00273` does not alter emitted IR, goldens unchanged).
-For the earlier AITER comparison table, the recorded hashes below are of an
-earlier pre-squash branch revision of the kernel and spec sources (not preserved
-as a standalone
-commit after a squash merge; identified by the file SHA-256 values below). In
+`fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and all matched. On the updated
+harness, `--combine` refuses dirty non-frozen checkouts, requires
+`--accept-frozen-provenance` for frozen-workspace runs, and supports
+`--verify-against-git <repo>` to verify every `source_sha256` entry against
+`git show <head_sha>:<path>`. The current-head Step-0 re-timing
+(`dense_step0_lever_sweep.py compare`) ran in a frozen `rocke-gpu` workspace
+snapped from commit `bca00273ca26efc41dbe22525be757448cadc336` (the subsequent
+gate/dispatch change between `fa3a4e42` and `bca00273` does not alter emitted
+IR, goldens unchanged). For the earlier AITER comparison table, the recorded
+hashes below are of an earlier pre-squash branch revision of the kernel and spec
+sources (not preserved as a standalone commit after a squash merge; identified
+by the file SHA-256 values below). In
 that text the `xcd_local` layout
 was fixed at 8 XCDs, 304 CTAs and Hq 32, and the kv head came from a select on
 Hkv. The current text derives the layout from the spec and divides by NQB,
