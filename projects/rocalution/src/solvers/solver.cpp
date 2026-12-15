@@ -817,7 +817,7 @@ namespace rocalution
             // x^(k+1) = x^k + omega * (b - Ax^k)
 
             // Solve M x = rhs
-            this->precond_->Solve(rhs, x);
+            this->precond_->SolveZeroSol(rhs, x);
 
             // x *= omega
             x->Scale(this->omega_);
@@ -851,8 +851,8 @@ namespace rocalution
                 return;
             }
 
-            // Solve M x_old = rhs
-            this->precond_->Solve(rhs, x);
+            // Solve M x = rhs
+            this->precond_->SolveZeroSol(rhs, x);
 
             // x *= omega
             x->Scale(this->omega_);

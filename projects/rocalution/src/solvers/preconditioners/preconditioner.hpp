@@ -409,6 +409,8 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Solve(const VectorType& rhs, VectorType* x);
         ROCALUTION_EXPORT
+        virtual void SolveZeroSol(const VectorType& rhs, VectorType* x);
+        ROCALUTION_EXPORT
         virtual void Build(void);
         ROCALUTION_EXPORT
         virtual void Clear(void);
@@ -423,6 +425,8 @@ namespace rocalution
         virtual void MoveToAcceleratorLocalData_(void);
 
     private:
+        void Advance_(void);
+
         int                                           num_precond_;
         int                                           counter_;
         Solver<OperatorType, VectorType, ValueType>** precond_;

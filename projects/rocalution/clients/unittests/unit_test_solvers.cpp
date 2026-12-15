@@ -3297,6 +3297,74 @@ TYPED_TEST(solvers, fixed_point_solve_zero_sol_returns_zero_when_it_does_not_ite
     }
 }
 
+TYPED_TEST(solvers, fixed_point_solve_zero_sol_starts_the_inner_solver_from_zero)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>(4, 1)));
+    auto b  = make_local_vector(*A, Vec<T>(4, 1));
+
+    for(bool smoother : {false, true})
+    {
+        SCOPED_TRACE(smoother ? "smoother" : "solver");
+        // With no iterations CG returns its initial guess unchanged.
+        CG<T> inner;
+        inner.Verbose(0);
+        inner.Init(0.0, 1e-6, 1e8, 0);
+        FixedPoint<T> outer;
+        if(smoother)
+        {
+            outer.FlagSmoother();
+        }
+        outer.Init(0.0, 1e-6, 1e8, 1);
+        set_up(outer, fixed_point<T>(), *A, &inner);
+
+        auto x = make_local_vector(*A, Vec<T>(4, 1000));
+        outer.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(values_of(*x), Vec<T>(4, 0));
+        EXPECT_EQ(inner.GetIterationCount(), 0);
+        EXPECT_EQ(inner.GetCurrentResidual(), 2);
+    }
+}
+
+TYPED_TEST(solvers, variable_preconditioner_forwards_zero_start_and_advances_once)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>(4, 1)));
+    auto b  = make_local_vector(*A, Vec<T>(4, 1));
+
+    for(bool smoother : {false, true})
+    {
+        SCOPED_TRACE(smoother ? "smoother" : "solver");
+        CG<T>     inner;
+        Jacobi<T> jacobi;
+        inner.Verbose(0);
+        inner.Init(0.0, 1e-6, 1e8, 0);
+        rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+        Solver<T>* sequence[] = {&inner, &jacobi};
+        variable.SetPreconditioner(2, sequence);
+
+        FixedPoint<T> outer;
+        if(smoother)
+        {
+            outer.FlagSmoother();
+        }
+        outer.Init(0.0, 1e-6, 1e8, 1);
+        set_up(outer, fixed_point<T>(), *A, &variable);
+
+        // CG takes no steps, so its initial guess is observable in the output.
+        auto x = make_local_vector(*A, Vec<T>(4, 1000));
+        outer.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(values_of(*x), Vec<T>(4, 0));
+
+        // Solve shares the same sequence: Jacobi, then CG with a nonzero start.
+        variable.Solve(*b, x.get());
+        EXPECT_EQ(values_of(*x), Vec<T>(4, 1));
+        x->SetValues(1000);
+        variable.Solve(*b, x.get());
+        EXPECT_EQ(values_of(*x), Vec<T>(4, 1000));
+    }
+}
+
 TYPED_TEST(solvers, fixed_point_smoothing_records_no_residuals)
 {
     using T = typename TypeParam::value_type;
