@@ -1374,6 +1374,13 @@ def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
         ]
         is False
     )
+    # fwd and dgrad never read the flag, so it never splits their hash.
+    for direction in ("fwd", "dgrad"):
+        fwd = _req(direction=direction)
+        assert (
+            dataclasses.replace(fwd, allow_16bit_atomic_split_k=False).normalized()
+            == fwd.normalized()
+        )
 
 
 @pytest.mark.parametrize("bad", ["false", "", 0, 1, None])
