@@ -898,7 +898,12 @@ TEST(TestGfx950ConvFwdAotDispatch, NchwCopiesFollowASplitCKernelsPartialSums)
     split.source.library = archive;
     auto shape = denseShape(512, 512, 7, 7);
     shape.n = 1;
-    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    // A split-C kernel runs through the split-C handler only.
+    (void)dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto* splitHandler
+        = DispatchRegistry<Handle>::resolve("hipkernel.gfx950_conv_fwd_aot.split_c_dispatch");
+    ASSERT_NE(splitHandler, nullptr);
+    const auto& handler = *splitHandler;
     const GraphFixture nhwc(buildGraph(convSpec(shape)), gfx950Properties());
     const auto nhwcBound = matchesGraph(GFX950_CONV_FWD_AOT, nhwc.context());
     ASSERT_TRUE(nhwcBound);

@@ -192,6 +192,10 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(specs):
             "artifacts.dvc",
             "heuristics.dvc",
             ".gitignore",
+            # The NCHW transposes: their source, launch contract and pack.
+            f"{_SLUG}_nchw_transpose.kdp.json",
+            "ConvNchwTranspose.cpp",
+            "ConvNchwTransposeContract.hpp",
         ]
     )
     matcher = json.loads(

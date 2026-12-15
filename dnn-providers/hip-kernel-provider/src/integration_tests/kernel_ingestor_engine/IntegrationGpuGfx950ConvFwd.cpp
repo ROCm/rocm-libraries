@@ -377,8 +377,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
 }
 
 // The NCHW checks are device tests over every graph: an instantiation under the Standard
-// prefix keeps them out of the quick tier. gfx950 only: the gfx942 forward bundle ships no
-// transposes.
+// prefix keeps them out of the quick tier.
 class IntegrationGpuGfx950ConvFwdAotNchw : public IntegrationGpuGfx950ConvFwdAot
 {
 };

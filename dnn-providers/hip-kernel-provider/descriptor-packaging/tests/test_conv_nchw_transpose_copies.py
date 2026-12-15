@@ -34,7 +34,9 @@ _ROCKE = (
 _BUNDLES = (
     "gfx950_conv_dgrad_aot",
     "gfx950_conv_fwd_aot",
+    "gfx942_conv_fwd_aot",
     "gfx942_conv_dgrad_aot",
+    "gfx1250_conv_fwd_aot",
     "gfx1250_conv_dgrad_aot",
 )
 _WIDTHS = (1, 2, 4, 8)
@@ -45,7 +47,9 @@ _ENTRIES = {"tile": "", "narrow_cols": "NarrowCols", "narrow_rows": "NarrowRows"
 _WAVE_SIZES = {
     "gfx950_conv_dgrad_aot": 64,
     "gfx950_conv_fwd_aot": 64,
+    "gfx942_conv_fwd_aot": 64,
     "gfx942_conv_dgrad_aot": 64,
+    "gfx1250_conv_fwd_aot": 32,
     "gfx1250_conv_dgrad_aot": 32,
 }
 

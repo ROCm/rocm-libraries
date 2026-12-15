@@ -71,15 +71,16 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx1250"
-constexpr std::array<const char*, 6> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 7> ARCH0_PACK_NAMES = {
     "hipkernel:gfx1250_conv_fwd_aot_bf16_direct",
     "hipkernel:gfx1250_conv_fwd_aot_bf16_mem_plain",
     "hipkernel:gfx1250_conv_fwd_aot_bf16_wavelet_plain",
     "hipkernel:gfx1250_conv_fwd_aot_fp16_direct",
     "hipkernel:gfx1250_conv_fwd_aot_fp16_mem_plain",
     "hipkernel:gfx1250_conv_fwd_aot_fp16_wavelet_plain",
+    "hipkernel:gfx1250_conv_fwd_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 526> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 538> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_fwd_aot_bf16_0f034337eb7df3f4dc6b9e7e0aaa992d0c289ef0",
     "gfx1250_conv_fwd_aot_bf16_1874191c67fbb857f8b5f28bad4c1d80f4b21ee9",
     "gfx1250_conv_fwd_aot_bf16_34faecde3abccd9f8d421a301c812cc27ccbb605",
@@ -286,6 +287,18 @@ constexpr std::array<const char*, 526> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_fwd_aot_merged_fp16_191f41dcc01af94473a0b4d88eeaf9a2044aa01d",
     "gfx1250_conv_fwd_aot_merged_fp16_1c4d723146651fefe07e46d289eb37723df239c5",
     "gfx1250_conv_fwd_aot_merged_fp16_d8bf24a8fcc4b44bc16995a6f571563c2ba50e91",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_cols_v1",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_cols_v2",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_cols_v4",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_cols_v8",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_rows_v1",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_rows_v2",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_rows_v4",
+    "gfx1250_conv_fwd_aot_nchw_transpose_narrow_rows_v8",
+    "gfx1250_conv_fwd_aot_nchw_transpose_v1",
+    "gfx1250_conv_fwd_aot_nchw_transpose_v2",
+    "gfx1250_conv_fwd_aot_nchw_transpose_v4",
+    "gfx1250_conv_fwd_aot_nchw_transpose_v8",
     "gfx1250_conv_fwd_aot_smallcwmma_bf16_02c51f36cf5c3ad1bdb8d0bddfea2e8a7639c3e2",
     "gfx1250_conv_fwd_aot_smallcwmma_bf16_03509989f6f4bcdebbbbc9368c759c3f94d693c9",
     "gfx1250_conv_fwd_aot_smallcwmma_bf16_1c475e587bad0204f037182da0e0312f2fe11fdf",

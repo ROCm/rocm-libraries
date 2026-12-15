@@ -94,9 +94,6 @@ struct Engine
     /// Private (`_`): the graph features already describe the problem, so it is no feature.
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
-    /// Whether the engine's bundle ships the NCHW transposes (conv_nchw), so it serves
-    /// NCHW operands through NHWC copies; an engine without them serves packed NHWC only.
-    bool nchwTransposes;
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -115,8 +112,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "gfx950_conv_fwd.w.uid",
                                "gfx950_conv_fwd.y.uid",
                                "_gfx950_conv_fwd.problem",
-                               &gfx950ConvFwdAotKpackModuleCache,
-                               true};
+                               &gfx950ConvFwdAotKpackModuleCache};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
@@ -130,10 +126,8 @@ constexpr Engine GFX942_ENGINE{"gfx942",
                                "gfx942_conv_fwd.w.uid",
                                "gfx942_conv_fwd.y.uid",
                                "_gfx942_conv_fwd.problem",
-                               &gfx942ConvFwdAotKpackModuleCache,
-                               false};
-/// gfx1250 ships no split-C kernel, so it registers no split-C dispatch, and no NCHW
-/// transpose.
+                               &gfx942ConvFwdAotKpackModuleCache};
+/// gfx1250 ships no split-C kernel, so it registers no split-C dispatch.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
                                 "hipkernel:Gfx1250ConvFwdAot",
@@ -147,8 +141,7 @@ constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 "gfx1250_conv_fwd_aot.w.uid",
                                 "gfx1250_conv_fwd_aot.y.uid",
                                 "_gfx1250_conv_fwd_aot.problem",
-                                &gfx1250ConvFwdAotKpackModuleCache,
-                                false};
+                                &gfx1250ConvFwdAotKpackModuleCache};
 
 /// Whether @p engine is the gfx1250 one, whose instances are gfx1250_conv_fwd kernels.
 constexpr bool isGfx1250(const Engine& engine)
@@ -310,17 +303,11 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
         return std::nullopt;
     }
     // Each operand packed NHWC or NCHW (W as KYXC or KCYX), the latter through an NHWC
-    // copy (conv_nchw) on an engine that ships the transposes.
+    // copy (conv_nchw).
     const auto xLayout = packedLayout(x);
     const auto wLayout = packedLayout(w);
     const auto yLayout = packedLayout(y);
     if(!xLayout || !wLayout || !yLayout)
-    {
-        return std::nullopt;
-    }
-    if(!E.nchwTransposes
-       && (*xLayout != conv_aot::Layout::NHWC || *wLayout != conv_aot::Layout::NHWC
-           || *yLayout != conv_aot::Layout::NHWC))
     {
         return std::nullopt;
     }
@@ -907,20 +894,17 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 
 /// The KernelPrepareFn registered under the AOT kernel matcher's symbol: the SDK runs it
 /// once per kernel when the engine loads, so matching a graph reads AotPrepared instead
-/// of parsing about fifty metadata fields per kernel. On an engine that ships the NCHW
-/// transposes it also files each transpose kernel (conv_nchw::fileTranspose). Must not throw.
+/// of parsing about fifty metadata fields per kernel. It also files each transpose kernel
+/// (conv_nchw::fileTranspose). Must not throw.
 template <const Engine& E>
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
         auto prepared = std::make_shared<const AotPrepared>(decodeAot<E>(kernel));
-        if constexpr(E.nchwTransposes)
+        if(!prepared->instance)
         {
-            if(!prepared->instance)
-            {
-                conv_nchw::fileTranspose(E.name, E.waveSize, kernel);
-            }
+            conv_nchw::fileTranspose(E.name, E.waveSize, kernel);
         }
         return prepared;
     }
@@ -1570,16 +1554,15 @@ public:
         // Implicit GEMM uses registers and statically allocated LDS only, the direct
         // kernels at most static LDS; only a split-C kernel's partial sums and the NHWC
         // copies of NCHW operands need scratch.
-        if constexpr(!E.nchwTransposes)
-        {
-            if(_launchNames.empty())
-            {
-                return 0;
-            }
-        }
         const auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
-        return launch ? static_cast<size_t>(launch->staging.workspaceBytes) : 0;
+        // Refused together with prepare: a split-C kernel runs through the split-C
+        // handler only, and every kernel of that pack is split-C.
+        if(!launch || launch->reduce.has_value() != !_launchNames.empty())
+        {
+            return 0;
+        }
+        return static_cast<size_t>(launch->staging.workspaceBytes);
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,

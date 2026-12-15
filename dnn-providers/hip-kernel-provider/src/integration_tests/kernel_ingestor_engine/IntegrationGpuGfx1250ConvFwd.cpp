@@ -310,9 +310,12 @@ std::vector<FwdVariant> graphVariants()
     return variants;
 }
 
-/// X stored NHWC (NCHW with @p channelsLast false), W KYXC, Y NHWK.
+/// Which of X, W and Y a graph stores packed NCHW (W as KCYX) instead of NHWC (W as KYXC).
+using NchwOperands = std::array<bool, 3>;
+
+/// X stored NHWC, W KYXC, Y NHWK; the operands @p nchw marks stored NCHW (W KCYX) instead.
 std::shared_ptr<Graph>
-    buildFwdGraph(DataType dtype, const FwdProblem& problem, bool channelsLast = true)
+    buildFwdGraph(DataType dtype, const FwdProblem& problem, const NchwOperands& nchw = {})
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name("gfx1250_conv_fwd")
@@ -326,16 +329,17 @@ std::shared_ptr<Graph>
     x->set_uid(X_UID)
         .set_name("X")
         .set_dim({p.n, p.c, p.hi, p.wi})
-        .set_stride(channelsLast ? std::vector<int64_t>{p.c * p.hi * p.wi, 1, p.wi * p.c, p.c}
-                                 : std::vector<int64_t>{p.c * p.hi * p.wi, p.hi * p.wi, p.wi, 1})
+        .set_stride(nchw[0] ? std::vector<int64_t>{p.c * p.hi * p.wi, p.hi * p.wi, p.wi, 1}
+                            : std::vector<int64_t>{p.c * p.hi * p.wi, 1, p.wi * p.c, p.c})
         .set_data_type(dtype);
-    // W [K, C/groups, Y, X] stored KYXC over the group's channels.
+    // W [K, C/groups, Y, X] stored KYXC (KCYX when NCHW) over the group's channels.
     const auto cpg = p.cpg();
     const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(W_UID)
         .set_name("W")
         .set_dim({p.k, cpg, p.y, p.x})
-        .set_stride({cpg * p.y * p.x, 1, p.x * cpg, cpg})
+        .set_stride(nchw[1] ? std::vector<int64_t>{cpg * p.y * p.x, p.y * p.x, p.x, 1}
+                            : std::vector<int64_t>{cpg * p.y * p.x, 1, p.x * cpg, cpg})
         .set_data_type(dtype);
 
     ConvFpropAttributes attributes;
@@ -345,13 +349,14 @@ std::shared_ptr<Graph>
         .set_dilation({p.dilationH, p.dilationW})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
     const auto y = graph->conv_fprop(x, w, attributes);
-    // Y [N, K, Ho, Wo] stored NHWK.
+    // Y [N, K, Ho, Wo] stored NHWK (NCHW when marked).
     const auto ho = p.ho();
     const auto wo = p.wo();
     y->set_uid(Y_UID)
         .set_name("Y")
         .set_dim({p.n, p.k, ho, wo})
-        .set_stride({p.k * ho * wo, 1, wo * p.k, p.k})
+        .set_stride(nchw[2] ? std::vector<int64_t>{p.k * ho * wo, ho * wo, wo, 1}
+                            : std::vector<int64_t>{p.k * ho * wo, 1, wo * p.k, p.k})
         .set_output(true)
         .set_data_type(dtype);
     return graph;
@@ -746,10 +751,14 @@ protected:
         ASSERT_TRUE(error.empty()) << error;
     }
 
-    Reference makeReference(const FwdVariant& variant, const FwdProblem& problem, unsigned seed)
+    Reference makeReference(const FwdVariant& variant,
+                            const FwdProblem& problem,
+                            unsigned seed,
+                            const NchwOperands& nchw = {})
     {
-        // Any built graph of the problem has the same tensors as every plan's graph.
-        const auto graph = buildFwdGraph(variant.dtype, problem);
+        // Any built graph of the problem and storage has the same tensors as every plan's
+        // graph.
+        const auto graph = buildFwdGraph(variant.dtype, problem, nchw);
         const auto built = graph->build_operation_graph(_handle);
         EXPECT_EQ(built.code, ErrorCode::OK) << built.err_msg;
         Reference reference;
@@ -1037,18 +1046,29 @@ TEST_P(IntegrationGpuGfx1250ConvFwdAot, CappedBenchmarkMatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(executeAndVerify(*recreated, variant.dtype, reference));
 }
 
-// The engine serves channels-last storage only, so a channels-first graph is not offered
-// to it at all.
-TEST_F(IntegrationGpuGfx1250ConvFwdAot, DeclinesChannelsFirstStorage)
+// NCHW operands (W as KCYX) run through NHWC copies in the workspace: all three NCHW, and X
+// or Y alone, served by the unbenchmarked plan and checked against the reference.
+TEST_P(IntegrationGpuGfx1250ConvFwdAot, NchwOperandsMatchCpuReference)
 {
-    const auto graph = buildFwdGraph(DataType::HALF, FwdProblem{}, /*channelsLast=*/false);
-    const auto result = graph->build_operation_graph(_handle);
-    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-    std::vector<int64_t> engineIds;
-    const auto ranked = graph->get_ranked_engine_ids(engineIds);
-    EXPECT_TRUE(ranked.code == ErrorCode::OK || ranked.code == ErrorCode::GRAPH_NOT_SUPPORTED)
-        << ranked.err_msg;
-    EXPECT_EQ(std::find(engineIds.begin(), engineIds.end(), engineId()), engineIds.end());
+    const auto& variant = GetParam();
+    const auto& graphCase = graphOf(variant);
+    unsigned int seed = 79;
+    for(const auto& nchw :
+        std::vector<NchwOperands>{{true, true, true}, {true, false, false}, {false, false, true}})
+    {
+        SCOPED_TRACE(std::to_string(nchw[0]) + std::to_string(nchw[1]) + std::to_string(nchw[2]));
+        auto reference = makeReference(variant, graphCase.problem, seed++, nchw);
+        const auto graph = buildFwdGraph(variant.dtype, graphCase.problem, nchw);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        int64_t workspaceSize = -1;
+        const auto result = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        if(nchw[0] && nchw[1] && nchw[2])
+        {
+            EXPECT_GT(workspaceSize, 0);
+        }
+        ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+    }
 }
 
 // The engine advertises only the families that serve the graph: a dilated 3x3 has no
