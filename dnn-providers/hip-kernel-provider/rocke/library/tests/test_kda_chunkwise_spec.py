@@ -15,6 +15,10 @@ be refused rather than silently miscompiled or quietly slow.
 
 from __future__ import annotations
 
+import dataclasses
+import math
+import re
+
 import pytest
 from rocke.tests.comgr import compile_kernel_or_skip
 
@@ -29,6 +33,9 @@ from kernels.gfx950.kda_chunkwise import (
     is_valid_fused_spec,
     is_valid_scan_spec,
     is_valid_spec,
+    kda_chunk_fused_spec_to_dict,
+    kda_chunk_prep_spec_to_dict,
+    kda_chunk_scan_spec_to_dict,
 )
 
 ARCH = "gfx950"
@@ -1253,3 +1260,82 @@ def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
     )
     assert not ok
     assert why.startswith("v slice (128) must equal waves (0) * scan atom m")
+
+
+def test_single_wave_prep_is_refused_and_fused_still_admits_it():
+    """The prep kernel overlaps Kt with the wave-0 solve on ``BLOCK - 64``
+    helper threads, so a 64-thread block is refused before the builder divides
+    by zero; the fused kernel only overlaps at block_size >= 512 and keeps it."""
+    tile = KdaTileSpec(chunk=32, tile_atom_m=32, block_size=64, solve_block=16)
+    prep = KdaChunkPrepSpec(head_k=32, tile=tile)
+    want = (
+        "block_size (64) must exceed 64 so the prep kernel has threads outside "
+        "wave 0 to overlap Kt with the solve"
+    )
+    assert is_valid_spec(prep, arch=ARCH) == (False, want)
+    with pytest.raises(ValueError, match=re.escape(want)):
+        build_kda_chunk_prep(prep, arch=ARCH)
+
+    fused = KdaChunkFusedSpec(
+        head_k=16,
+        head_v=16,
+        tile=KdaTileSpec(
+            chunk=32, block_size=64, tile_atom_m=32, solve_block=8, scan_atom_m=16
+        ),
+    )
+    assert is_valid_fused_spec(fused, arch=ARCH) == (True, "ok")
+    build_kda_chunk_fused(fused, arch=ARCH)
+
+
+@pytest.mark.parametrize("solve_block", [0, -8])
+def test_non_positive_solve_block_is_refused(solve_block):
+    """``chunk % solve_block`` must not divide by zero (or admit a negative
+    block) in the prep or the fused validator."""
+    want = f"solve_block ({solve_block}) must be positive"
+    prep = KdaChunkPrepSpec(tile=KdaTileSpec(solve_block=solve_block))
+    assert is_valid_spec(prep, arch=ARCH) == (False, want)
+    fused_tile = dataclasses.replace(KdaChunkFusedSpec().tile, solve_block=solve_block)
+    fused = KdaChunkFusedSpec(tile=fused_tile)
+    assert is_valid_fused_spec(fused, arch=ARCH) == (False, want)
+
+
+@pytest.mark.parametrize("bound", [0.0, 1.5, math.inf, -math.inf, math.nan])
+def test_fused_kda_gate_needs_a_finite_negative_lower_bound(bound):
+    """``lower_bound * sigmoid(...)`` is the log decay: a non-negative bound turns
+    decay into growth, a non-finite one poisons every token."""
+    spec = KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=bound)
+    assert is_valid_spec(spec, arch=ARCH) == (
+        False,
+        f"lower_bound must be finite negative for the fused KDA gate, got {bound}",
+    )
+
+
+def test_lower_bound_is_unread_without_the_fused_kda_gate():
+    """Only the fused KDA gate reads ``lower_bound``; an unfused spec keeps it."""
+    spec = KdaChunkPrepSpec(raw_inputs=True, fuse_qk_l2norm=True, lower_bound=1.5)
+    assert is_valid_spec(spec, arch=ARCH) == (True, "ok")
+    assert is_valid_spec(
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=-2), arch=ARCH
+    ) == (True, "ok")
+
+
+@pytest.mark.parametrize("bad", [True, False, "-5.0", None])
+def test_lower_bound_refuses_non_numbers(bad):
+    """An int or a float, not a bool: the engine's spec reader's text."""
+    with pytest.raises(TypeError, match="^lower_bound must be a float$"):
+        KdaChunkPrepSpec(lower_bound=bad)
+
+
+@pytest.mark.parametrize(
+    ("cls", "to_dict"),
+    [
+        (KdaChunkPrepSpec, kda_chunk_prep_spec_to_dict),
+        (KdaChunkFusedSpec, kda_chunk_fused_spec_to_dict),
+        (KdaChunkScanSpec, kda_chunk_scan_spec_to_dict),
+    ],
+)
+def test_spec_to_dict_has_one_key_per_dataclass_field(cls, to_dict):
+    """A field added to a spec must reach the engine, which refuses unknown keys."""
+    d = to_dict(cls())
+    assert d.keys() == {f.name for f in dataclasses.fields(cls)}
+    assert d["tile"].keys() == {f.name for f in dataclasses.fields(KdaTileSpec)}

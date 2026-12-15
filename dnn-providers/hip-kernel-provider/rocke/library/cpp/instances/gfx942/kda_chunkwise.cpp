@@ -1507,6 +1507,12 @@ std::tuple<bool, const char*>
                            + ") so the fold's offsets stay uniform";
         return std::tuple<bool, const char*>{false, py::keep(e_15)};
     }
+    if(t.solve_block <= 0)
+    {
+        std::string e_sb
+            = std::string("solve_block (") + py::str(t.solve_block) + ") must be positive";
+        return std::tuple<bool, const char*>{false, py::keep(e_sb)};
+    }
     if(((py::mod(t.solve_block, 8) != 0) ? py::mod(t.solve_block, 8)
                                          : py::mod(t.chunk, t.solve_block))
        != 0)

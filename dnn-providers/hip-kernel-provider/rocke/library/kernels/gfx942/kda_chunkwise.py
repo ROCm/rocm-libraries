@@ -486,6 +486,8 @@ def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
             f"cumsum group height ({t.chunk // n_groups}) must be a multiple of "
             f"the group count ({n_groups}) so the fold's offsets stay uniform"
         )
+    if t.solve_block <= 0:
+        return False, f"solve_block ({t.solve_block}) must be positive"
     if t.solve_block % 8 or t.chunk % t.solve_block:
         return False, (
             f"solve_block ({t.solve_block}) must be a multiple of 8 and divide "

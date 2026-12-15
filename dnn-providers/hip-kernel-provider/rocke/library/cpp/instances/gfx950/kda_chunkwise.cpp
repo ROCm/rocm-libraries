@@ -1807,9 +1807,9 @@ std::string py_KdaChunkScanSpec_kernel_name(const rocke_gfx950_kda_chunk_scan_sp
     return std::string(buf_12);
 }
 
-/* py: is_valid_spec (kda_chunkwise.py:455) */
-std::tuple<bool, const char*> py_is_valid_spec(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
-                                               const char* arch)
+/* py: _check_prep_geometry (kda_chunkwise.py:497): tile/LDS rules shared by prep and fused */
+std::tuple<bool, const char*>
+    py__check_prep_geometry(const rocke_gfx950_kda_chunk_prep_spec_t* spec, const char* arch)
 {
     if(spec == nullptr)
         return std::tuple<bool, const char*>{false, "kda_chunk_prep spec is NULL"};
@@ -1930,6 +1930,14 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_gfx950_kda_chunk_prep
                 "fuse_gate, fuse_beta_sigmoid)"};
         }
     }
+    if(py::eq(spec->gate_kind, "kda") && spec->fuse_gate
+       && ((!std::isfinite(spec->lower_bound)) || (spec->lower_bound >= 0.0)))
+    {
+        std::string e_lb
+            = std::string("lower_bound must be finite negative for the fused KDA gate, got ")
+              + py::str(spec->lower_bound);
+        return std::tuple<bool, const char*>{false, py::keep(e_lb)};
+    }
     rocke_gfx950_kda_tile_spec_t t = spec->tile;
     if(!(t.tile_atom_m == 32 || t.tile_atom_m == 16))
     {
@@ -2001,6 +2009,12 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_gfx950_kda_chunk_prep
                            + ") so the fold's offsets stay uniform";
         return std::tuple<bool, const char*>{false, py::keep(e_25)};
     }
+    if(t.solve_block <= 0)
+    {
+        std::string e_sb
+            = std::string("solve_block (") + py::str(t.solve_block) + ") must be positive";
+        return std::tuple<bool, const char*>{false, py::keep(e_sb)};
+    }
     if(((py::mod(t.solve_block, 8) != 0) ? py::mod(t.solve_block, 8)
                                          : py::mod(t.chunk, t.solve_block))
        != 0)
@@ -2047,6 +2061,26 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_gfx950_kda_chunk_prep
         std::string e_33
             = std::string("LDS request ") + py::str(lds) + " B exceeds the 163840 B budget";
         return std::tuple<bool, const char*>{false, py::keep(e_33)};
+    }
+    return std::tuple<bool, const char*>{true, "ok"};
+}
+
+/* py: is_valid_spec (kda_chunkwise.py:480) */
+std::tuple<bool, const char*> py_is_valid_spec(const rocke_gfx950_kda_chunk_prep_spec_t* spec,
+                                               const char* arch)
+{
+    std::tuple<bool, const char*> geometry = py__check_prep_geometry(spec, arch);
+    if(!std::get<0>(geometry))
+        return geometry;
+    /* The prep kernel always overlaps Kt with the wave-0 solve on the threads outside
+     * wave 0 (BLOCK - 64 workers); a single-wave block has none. The fused kernel only
+     * overlaps at block_size >= 512, so it validates the geometry alone. */
+    if(spec->tile.block_size <= 64)
+    {
+        std::string e_b64 = std::string("block_size (") + py::str(spec->tile.block_size)
+                            + ") must exceed 64 so the prep kernel has threads outside wave 0 to "
+                              "overlap Kt with the solve";
+        return std::tuple<bool, const char*>{false, py::keep(e_b64)};
     }
     return std::tuple<bool, const char*>{true, "ok"};
 }
@@ -3804,7 +3838,7 @@ std::tuple<bool, const char*>
     if(spec == nullptr)
         return std::tuple<bool, const char*>{false, "kda_chunk_fused spec is NULL"};
     rocke_gfx950_kda_chunk_prep_spec_t prep_1 = py_KdaChunkFusedSpec_prep(spec);
-    std::tuple<bool, const char*> is_valid_spec_2 = py_is_valid_spec(&prep_1, arch);
+    std::tuple<bool, const char*> is_valid_spec_2 = py__check_prep_geometry(&prep_1, arch);
     bool ok = std::get<0>(is_valid_spec_2);
     const char* why = std::get<1>(is_valid_spec_2);
     if(!ok)

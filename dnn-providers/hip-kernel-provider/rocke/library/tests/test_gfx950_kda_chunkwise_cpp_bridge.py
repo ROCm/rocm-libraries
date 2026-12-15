@@ -180,6 +180,18 @@ def test_binding_strict_type_boundaries_and_unexpected_fields():
         native.gfx950_kda_chunk_prep_serialize_ir(bad_float_bool, "gfx950")
 
 
+@pytest.mark.parametrize("bad", [True, "-5.0", None])
+def test_lower_bound_type_rejection_parity(bad):
+    """A non-number lower_bound is the same TypeError in Python and the bridge."""
+    with pytest.raises(TypeError) as py_exc:
+        KdaChunkPrepSpec(lower_bound=bad)
+    fields = asdict(KdaChunkPrepSpec())
+    fields["lower_bound"] = bad
+    with pytest.raises(TypeError) as cpp_exc:
+        native.gfx950_kda_chunk_prep_serialize_ir(fields, "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value) == "lower_bound must be a float"
+
+
 _SPEC_CLASSES = {
     "prep": KdaChunkPrepSpec,
     "fused": KdaChunkFusedSpec,

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import typing
 
 import pytest
@@ -326,3 +327,28 @@ def test_int_fields_refuse_bool_and_float(make, field, bad):
     field is a TypeError naming the field, without the C++ engine."""
     with pytest.raises(TypeError, match=f"^{field} must be an int$"):
         make(bad)
+
+
+@pytest.mark.parametrize("solve_block", [0, -8])
+def test_non_positive_solve_block_is_refused(solve_block):
+    """``chunk % solve_block`` must not divide by zero (or admit a negative
+    block) in the prep or the fused validator."""
+    want = f"solve_block ({solve_block}) must be positive"
+    tile = KdaTileSpec(solve_block=solve_block)
+    assert is_valid_spec(KdaChunkPrepSpec(tile=tile), arch=ARCH) == (False, want)
+    assert is_valid_fused_spec(KdaChunkFusedSpec(tile=tile), arch=ARCH) == (False, want)
+
+
+@pytest.mark.parametrize(
+    ("cls", "to_dict"),
+    [
+        (KdaChunkPrepSpec, kda_chunkwise.kda_chunk_prep_spec_to_dict),
+        (KdaChunkFusedSpec, kda_chunkwise.kda_chunk_fused_spec_to_dict),
+        (KdaChunkScanSpec, kda_chunkwise.kda_chunk_scan_spec_to_dict),
+    ],
+)
+def test_spec_to_dict_has_one_key_per_dataclass_field(cls, to_dict):
+    """A field added to a spec must reach the engine, which refuses unknown keys."""
+    d = to_dict(cls())
+    assert d.keys() == {f.name for f in dataclasses.fields(cls)}
+    assert d["tile"].keys() == {f.name for f in dataclasses.fields(KdaTileSpec)}

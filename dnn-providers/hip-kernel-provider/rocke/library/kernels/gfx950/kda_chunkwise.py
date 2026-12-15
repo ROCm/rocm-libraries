@@ -386,6 +386,11 @@ class KdaChunkPrepSpec:
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
         require_int_fields(self, "head_k", "head_v", "kv_group")
+        # The engine's spec reader takes an int or a float (not a bool) here.
+        if isinstance(self.lower_bound, bool) or not isinstance(
+            self.lower_bound, (int, float)
+        ):
+            raise TypeError("lower_bound must be a float")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -480,6 +485,23 @@ def g_elem_dtype(spec) -> str:
 
 def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a prep spec on ``arch``."""
+    ok, why = _check_prep_geometry(spec, arch)
+    if not ok:
+        return False, why
+    # The prep kernel always overlaps Kt with the wave-0 solve on the threads
+    # outside wave 0 (``BLOCK - 64`` workers); a single-wave block has none.
+    # The fused kernel only overlaps at block_size >= 512, so it validates the
+    # geometry alone (``_check_prep_geometry``).
+    if spec.tile.block_size <= 64:
+        return False, (
+            f"block_size ({spec.tile.block_size}) must exceed 64 so the prep "
+            "kernel has threads outside wave 0 to overlap Kt with the solve"
+        )
+    return True, "ok"
+
+
+def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
+    """Tile/LDS geometry rules shared by the prep and fused validators."""
     if arch != "gfx950":
         return False, f"kda_chunk_prep is gfx950-only (got {arch})"
     if spec.dtype not in _DTYPE_IR:
@@ -552,6 +574,15 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
                 "raw_inputs requires at least one fused preprocessing flag "
                 "(fuse_qk_l2norm, fuse_gate, fuse_beta_sigmoid)"
             )
+    if spec.gate_kind == "kda" and spec.fuse_gate:
+        # The KDA gate is ``lower_bound * sigmoid(...)``: a positive bound turns
+        # the decay into growth, and a non-finite one poisons every token.
+        lb = float(spec.lower_bound)
+        if not math.isfinite(lb) or lb >= 0.0:
+            return False, (
+                "lower_bound must be finite negative for the fused KDA gate, "
+                f"got {lb}"
+            )
 
     t = spec.tile
     if t.tile_atom_m not in _SCAN_ATOMS:
@@ -605,6 +636,8 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
             f"cumsum group height ({t.chunk // n_groups}) must be a multiple of "
             f"the group count ({n_groups}) so the fold's offsets stay uniform"
         )
+    if t.solve_block <= 0:
+        return False, f"solve_block ({t.solve_block}) must be positive"
     if t.solve_block % 8 or t.chunk % t.solve_block:
         return False, (
             f"solve_block ({t.solve_block}) must be a multiple of 8 and divide "
@@ -1962,7 +1995,7 @@ def is_valid_fused_spec(
     spec: KdaChunkFusedSpec, arch: str = "gfx950"
 ) -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a fused spec on ``arch``."""
-    ok, why = is_valid_spec(spec.prep, arch=arch)
+    ok, why = _check_prep_geometry(spec.prep, arch)
     if not ok:
         return False, why
 
