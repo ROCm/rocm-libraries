@@ -11,11 +11,12 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceRMSNorm.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/RMSNormRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -29,7 +30,9 @@ struct RMSNormBwdParams
                      const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dxAttributes,
                      const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dscaleAttributes,
                      const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* dbiasAttributes
-                     = nullptr)
+                     = nullptr,
+                     const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+                     = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : dyTensor(unpackTensorAttributes(dyAttributes))
         , xTensor(unpackTensorAttributes(xAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
@@ -39,6 +42,7 @@ struct RMSNormBwdParams
         , dbiasTensor(dbiasAttributes != nullptr
                           ? std::make_optional(unpackTensorAttributes(*dbiasAttributes))
                           : std::nullopt)
+        , computeType(computeType)
     {
     }
 
@@ -49,17 +53,17 @@ struct RMSNormBwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT dxTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT dscaleTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dbiasTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename DyDataType,
-          typename XDataType,
-          typename ScaleDataType,
-          typename DxDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time: every operand is loaded into a compute-type copy
+// (or used in place when it already is one), the gradients are computed in the node's compute
+// type, and dx, dscale and dbias are stored back in their own types.
 class RMSNormBwdPlan : public IGraphNodePlanExecutor
 {
 public:
-    RMSNormBwdPlan(RMSNormBwdParams&& params)
+    explicit RMSNormBwdPlan(RMSNormBwdParams&& params)
         : _params(std::move(params))
     {
     }
@@ -76,71 +80,59 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto shallowDyTensor = createShallowTensor<DyDataType>(
-            _params.dyTensor, variantPack.at(_params.dyTensor.uid));
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
+            using Operand = ComputeTypeTensor<ComputeType>;
 
-        const auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto dy = Operand::load(_params.dyTensor, variantPack.at(_params.dyTensor.uid));
+            auto x = Operand::load(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto scale
+                = Operand::load(_params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            auto invRms
+                = Operand::load(_params.invRmsTensor, variantPack.at(_params.invRmsTensor.uid));
+            auto dx = Operand::output(_params.dxTensor, variantPack.at(_params.dxTensor.uid));
+            auto dscale
+                = Operand::output(_params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
 
-        const auto shallowScaleTensor = createShallowTensor<ScaleDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            std::optional<Operand> dbias;
+            if(_params.dbiasTensor.has_value())
+            {
+                dbias.emplace(Operand::output(*_params.dbiasTensor,
+                                              variantPack.at(_params.dbiasTensor->uid)));
+            }
 
-        const auto shallowInvRmsTensor = createShallowTensor<ComputeDataType>(
-            _params.invRmsTensor, variantPack.at(_params.invRmsTensor.uid));
+            utilities::CpuFpReferenceRMSNorm::
+                backward<ComputeType, ComputeType, ComputeType, ComputeType, ComputeType>(
+                    dy.tensor(),
+                    x.tensor(),
+                    scale.tensor(),
+                    invRms.tensor(),
+                    dx.tensor(),
+                    dscale.tensor(),
+                    dbias.has_value() ? &dbias->tensor() : nullptr);
 
-        const auto shallowDxTensor = createShallowTensor<DxDataType>(
-            _params.dxTensor, variantPack.at(_params.dxTensor.uid));
-
-        const auto shallowDScaleTensor = createShallowTensor<ScaleDataType>(
-            _params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
-
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<ScaleDataType>> shallowDBiasTensor;
-        if(_params.dbiasTensor.has_value())
-        {
-            shallowDBiasTensor = createShallowTensor<ScaleDataType>(
-                *_params.dbiasTensor, variantPack.at(_params.dbiasTensor->uid));
-        }
-
-        utilities::CpuFpReferenceRMSNorm::
-            backward<DyDataType, XDataType, ScaleDataType, DxDataType, ComputeDataType>(
-                *shallowDyTensor,
-                *shallowXTensor,
-                *shallowScaleTensor,
-                *shallowInvRmsTensor,
-                *shallowDxTensor,
-                *shallowDScaleTensor,
-                shallowDBiasTensor.get());
+            dx.store(_params.dxTensor, variantPack.at(_params.dxTensor.uid));
+            dscale.store(_params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
+            if(dbias.has_value())
+            {
+                dbias->store(*_params.dbiasTensor, variantPack.at(_params.dbiasTensor->uid));
+            }
+        });
     }
 
 private:
     RMSNormBwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DyDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DxDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class RMSNormBwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using DyDataType = utilities::DataTypeToNative<DyDataTypeEnum>;
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using ScaleDataType = utilities::DataTypeToNative<ScaleDataTypeEnum>;
-    using DxDataType = utilities::DataTypeToNative<DxDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_RMSNormBackwardAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -155,18 +147,16 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dscale_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), DyDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->inv_rms_tensor_uid(), ComputeDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), DxDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dscale_tensor_uid(), ScaleDataTypeEnum);
-
         if(nodeAttributes->dbias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dbias_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->dbias_tensor_uid().value(), ScaleDataTypeEnum);
+        }
+
+        if(!utilities::reference_rules::acceptsRMSNormBwd(
+               utilities::reference_rules::resolveRMSNormBwdDataTypes(
+                   utilities::reference_rules::rmsNormBwdDataTypes(node, tensorMap))))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -190,15 +180,15 @@ public:
                                    ? tensorMap.at(nodeAttributes->dbias_tensor_uid().value())
                                    : nullptr;
 
-        return std::make_unique<
-            RMSNormBwdPlan<DyDataType, XDataType, ScaleDataType, DxDataType, ComputeDataType>>(
+        return std::make_unique<RMSNormBwdPlan>(
             RMSNormBwdParams(*tensorMap.at(nodeAttributes->dy_tensor_uid()),
                              *tensorMap.at(nodeAttributes->x_tensor_uid()),
                              *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                              *tensorMap.at(nodeAttributes->inv_rms_tensor_uid()),
                              *tensorMap.at(nodeAttributes->dx_tensor_uid()),
                              *tensorMap.at(nodeAttributes->dscale_tensor_uid()),
-                             dbiasPtr));
+                             dbiasPtr,
+                             node.compute_data_type()));
     }
 };
 

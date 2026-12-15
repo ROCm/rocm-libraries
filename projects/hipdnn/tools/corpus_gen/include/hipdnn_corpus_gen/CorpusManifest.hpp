@@ -86,6 +86,11 @@ struct ManifestContext
 {
     std::string tool = "corpus_gen";
 
+    /// The hipDNN version and commit the tool was built at (`<major>.<minor>.<patch>.<commit>`):
+    /// two sets made at the same flags and `--seed` by different builds can differ, since the
+    /// sampler and the search change between commits. Empty when the caller sets none.
+    std::string toolVersion;
+
     /// In generation order; the per-row authority is @ref ManifestEntry::operation.
     std::vector<std::string> operations;
 
@@ -182,6 +187,7 @@ inline nlohmann::json corpusManifest(const std::vector<ManifestEntry>& entries,
 
     nlohmann::json manifest;
     manifest["tool"] = context.tool;
+    manifest["tool_version"] = context.toolVersion;
     manifest["operations"] = context.operations;
     manifest["seed"] = context.seed;
     manifest["requested"] = context.requested;

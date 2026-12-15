@@ -59,7 +59,7 @@ inline auto to<data_objects::BlockScaleQuantizeAttributes>(flatbuffers::FlatBuff
 {
     namespace keys = hipdnn_flatbuffers_sdk::block_scale_quantize_json_keys;
 
-    auto& inputs = entry[keys::INPUTS];
+    auto& inputs = entry.at(keys::INPUTS);
 
     int32_t blockSize = 0;
     if(entry.contains(keys::BLOCK_SIZE))
