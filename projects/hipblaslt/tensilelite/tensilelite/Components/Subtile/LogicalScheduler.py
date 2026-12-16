@@ -5901,7 +5901,9 @@ class LogicalScheduler:
         Mainloop slot k refills the ring with K step k + kRingLead, so K steps
         R .. kRingLead - 1 are the preloop's.  Their slots held K steps
         0 .. plr - 1, which the preloop's LRs just read: wait for those reads
-        and sync before overwriting them.
+        and sync before overwriting them.  These are standalone preloop ops,
+        so the sync is its own op: a WaitLROp's has_sync only becomes a barrier
+        on a placement's preOps.
         """
         cfg = self.config
         grs = []
@@ -5913,7 +5915,7 @@ class LogicalScheduler:
             for k in range(ring, min(cfg.kRingLead(tensor), cfg.numSubIterK)):
                 grs.extend(self._make_preloop_gr_placements(
                     tensor, 0, MFMATileRange(k, k + 1, 0, side), 0))
-        return [WaitLROp(has_sync=True), *grs] if grs else []
+        return [WaitLROp(), SyncOp(), *grs] if grs else []
 
     def _make_preloop_gr_placements(self, tensor: str, mt: int,
                                     tiles: MFMATileRange, uid: int) -> List[GRPlacement]:
