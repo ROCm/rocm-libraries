@@ -1827,6 +1827,13 @@ private:
                 set(LLVMBuildTrunc(_b, a(0), to, ""));
                 return {};
             }
+            if(rt.scalar == Scalar::I1 && from.isFloatElem())
+            {
+                // Float to i1 is v != 0 (NaN is true), not fptosi/fptoui: those are poison for 1.0
+                // and cannot be selected for bf16.
+                set(LLVMBuildFCmp(_b, LLVMRealUNE, a(0), LLVMConstNull(type(from)), ""));
+                return {};
+            }
             if(op.isUnsigned) // v:ucast(T)
             {
                 if(from.isFloatElem())

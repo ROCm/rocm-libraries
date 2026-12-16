@@ -131,8 +131,8 @@ and comparisons are **signed** unless you use the unsigned forms (`jitkc.udiv`, 
 | Method | Meaning |
 |---|---|
 | `v:type()` | the type as a jkl string, e.g. `"vec<f16,8>"` |
-| `v:cast(T)` | numeric conversion (float↔float, float↔int signed, int width change signed; `i1`→float is unsigned; int→`i1` is `!= 0`). Lane counts must match. |
-| `v:ucast(T)` | unsigned numeric conversion: `zext`/`trunc` between integers, `uitofp`, `fptoui` (lane counts must match; float to float is `cast`). |
+| `v:cast(T)` | numeric conversion (float↔float, float↔int signed, int width change signed; `i1`→float is unsigned; int or float→`i1` is `!= 0`, so NaN is true). Lane counts must match. |
+| `v:ucast(T)` | unsigned numeric conversion: `zext`/`trunc` between integers, `uitofp`, `fptoui` (lane counts must match; float to float is `cast`; float→`i1` is `!= 0`, as for `cast`). |
 | `v:bitcast(T)` | same-size reinterpretation (e.g. `vec<bf16,16>` → `vec<i16,16>`). A pointer reinterprets to a pointer of another element type in the same address space (`p:bitcast("ptr<i16,global>")`), or to `i64` (its address: null tests). An `i64` (any address space) or `i32` (`lds`, `private`) reinterprets to a pointer (`inttoptr`, e.g. an LDS address computed as an integer); `jitkc.select` on two pointers works. |
 | `v:trunc(T)` | integer truncation to a narrower integer of equal lane count, keeping the low bits (LLVM `trunc`; to `i1` the lowest bit, where `v:cast("i1")` is `v != 0`). |
 | `p:at(i)` | pointer arithmetic: `p` + `i` elements (`i` as for `p[i]`) |

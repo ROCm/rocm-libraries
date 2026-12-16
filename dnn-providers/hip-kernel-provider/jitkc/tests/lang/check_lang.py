@@ -393,6 +393,25 @@ check(
 )
 
 
+# --- float to i1 is `fcmp une v, 0` (v != 0), never fptosi/fptoui: 1.0 would be poison, 0.5 false, and bf16
+# would not select
+j, f = case("cast_i1", "gfx942", emit="llvm,isa")
+ll = f["ll"]
+check(
+    "cast: float and bf16 to i1 compare une 0",
+    j.get("ok") is True
+    and re.search(r"fcmp (?:contract )?une float %\w+, 0\.0", ll)
+    and re.search(r"fcmp (?:contract )?une bfloat %\w+, 0\.0", ll)
+    and "fptosi" not in ll
+    and "fptoui" not in ll,
+    [l for l in ll.splitlines() if "fcmp" in l or "fpto" in l] or j,
+)
+check(
+    "cast: a constant to i1 folds to no poison",
+    "store i32" in ll and "poison" not in ll,
+    [l for l in ll.splitlines() if "store" in l or "poison" in l] or ll[-600:],
+)
+
 # --- the default nsw (C's signed int): i32 add / mul / neg and the for_ step carry it, shl does not, a wrap
 # scope removes it and a nuw scope replaces it; "wrap" with "nsw" is an error
 j, f = case("nsw_flags", "gfx942", emit="llvm")
