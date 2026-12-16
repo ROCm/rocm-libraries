@@ -1783,12 +1783,13 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     *_measured(
         _ATTENTION_BUILDS,
         _LLVM_20,
-        "gfx942 fp16 D128 tiled-2d, the shipped default geometry (wpe2): "
-        f"{_COMPILER_20} caps VGPR at 256 for its 2-wave tuning and spills this "
-        f"many bytes; {_COMPILER_24} compiles it with no scratch",
+        "gfx942 fp16 D128 tiled-2d, the shipped default geometry with the "
+        f"single-instruction exponential (wpe2): {_COMPILER_20} caps VGPR at 256 "
+        f"for its 2-wave tuning and spills this many bytes; {_COMPILER_24} "
+        "compiles it with no scratch",
         (
-            "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2",
-            44,
+            "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2_e2f",
+            64,
         ),
     ),
     *_measured(

@@ -1032,7 +1032,15 @@ def test_i64_kv_addressing_is_in_the_2d_kernel_name(routing_env, arch, num_cus):
     names = [au._tiled_spec_from_problem(p, arch).kernel_name() for p in (small, large)]
     assert "i64" not in names[0].split("_")
     assert "i64" in names[1].split("_")
-    assert names[0].replace("_bf16_", "_bf16_i64_", 1) == names[1]
+    # No exp2_fast body used 64-bit KV addressing, so the knob's default follows the
+    # 32-bit form only; the i64 token is the one difference besides it.
+    if arch == "gfx942":
+        # This problem resolves an adopted gfx942 body: the name carries the knob.
+        assert names[0].endswith("_e2f")
+    else:
+        assert not names[0].endswith("_e2f")
+    plain = names[0].removesuffix("_e2f")
+    assert plain.replace("_bf16_", "_bf16_i64_", 1) == names[1]
 
 
 @pytest.mark.parametrize(

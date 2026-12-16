@@ -252,7 +252,7 @@ def test_decode_feature_specs_keep_the_knob_off(name):
         assert _knob(featured) is False
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
+@pytest.mark.parametrize("arch", ["gfx1250"])
 def test_other_arches_never_resolve_the_knob(arch):
     for problem in _ON.values():
         assert au._enable_2d_exp2_fast(problem, arch) is False

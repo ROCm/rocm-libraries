@@ -119,9 +119,9 @@ _MIN_WAVES_PER_SIMD = {
     # waves/SIMD (512 VGPR/SIMD // 256). The LSE variant keeps the same limit.
     "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist256_bthkvmin": 2,
     "rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_lse_persist256_bthkvmin": 2,
-    # gfx942 fp16 D128 tiled-2d (shipped default geometry): 2 waves/EU caps VGPR at
-    # 256.
-    "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2": 2,
+    # gfx942 fp16 D128 tiled-2d (shipped default geometry, single-instruction
+    # exponential): 2 waves/EU caps VGPR at 256.
+    "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2_e2f": 2,
     # gfx942 fp16 D128 paged prefill at the BN=64 tile (wpe2).
     "rocke_attention_dense_d128_hq32_kv8_bn64_fp16_sq8192_sk8192_causal_swa4096_pgd16_nb512_lazyrs_gfx942_b1_wpe2": 2,
     # gfx942 D128 paged prefill at the smaller BN=32 tile (wpe2, window skip).

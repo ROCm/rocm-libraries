@@ -123,6 +123,7 @@ def _spec_gfx942_fp16_flash(problem: UnifiedAttentionProblem, arch: str):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, arch),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
     )
 
 
@@ -188,6 +189,7 @@ def _spec_gfx942_bf16_flash(problem: UnifiedAttentionProblem, arch: str):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, arch),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
     )
 
 
@@ -266,7 +268,10 @@ def _spec_generic_2d_non_gfx950(problem: UnifiedAttentionProblem, arch: str):
     unchanged.
     """
     UnifiedAttention2DTiledSpec, _, _ = _tiled_2d_impl(arch)
-    return UnifiedAttention2DTiledSpec(**_base_2d_generic_fields(problem, arch))
+    return UnifiedAttention2DTiledSpec(
+        **_base_2d_generic_fields(problem, arch),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
+    )
 
 
 def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
