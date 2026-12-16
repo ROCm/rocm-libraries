@@ -55,6 +55,12 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
           - [16, 16, 128, 1,  1, 2, 8,  4, 1]   # MT128x128 wg4x1
           - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2, 20 tiles of A
+          # Even, non-power-of-2 wave tiles
+          - [16, 16, 128, 1,  1, 6, 2,  1, 1]   # MT96x32   wg1x1
+          - [16, 16, 128, 1,  1, 2, 6,  1, 1]   # MT32x96   wg1x1
+          - [16, 16, 128, 1,  1, 6, 4,  2, 2]   # MT192x128 wg2x2
+          - [16, 16, 128, 1,  1, 6, 6,  2, 2]   # MT192x192 wg2x2
+          - [16, 16, 128, 1,  1, 2, 10, 2, 2]   # MT64x320  wg2x2
         - PrefetchGlobalRead: [0, 2]
         - PrefetchLocalRead: [0, 1]
         - DepthU: [256]
