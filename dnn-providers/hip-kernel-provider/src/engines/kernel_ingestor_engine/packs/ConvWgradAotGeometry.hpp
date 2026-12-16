@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -67,6 +68,19 @@ using conv_aot::wideProduct;
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
+/// Largest split-K degree a ws-store two-stage instance launches at: the workspace already holds
+/// DEFAULT_WS_REPLICAS slabs per group (slab bytes S x dW x 4; 4 left W6-class rows under-split).
+constexpr int64_t WS_STORE_MAX_SPLIT = 8;
+/// WS_STORE_MAX_SPLIT, or HKP_WS_STORE_MAX_SPLIT (2..64) when set (experiments).
+inline int64_t wsStoreMaxSplit()
+{
+    static const int64_t value = [] {
+        const char* env = std::getenv("HKP_WS_STORE_MAX_SPLIT");
+        const auto v = env != nullptr ? std::strtoll(env, nullptr, 10) : 0;
+        return v >= 2 && v <= 64 ? static_cast<int64_t>(v) : WS_STORE_MAX_SPLIT;
+    }();
+    return value;
+}
 /// The reduce helper's replica count an fp32-dW direct_wgrad_tiled instance casts its
 /// workspace with (the adapter's TILED_CAST_WS_REPLICAS): one slab, a pure cast.
 constexpr int64_t TILED_CAST_WS_REPLICAS = 1;
@@ -270,6 +284,10 @@ struct ImplicitInstance
     /// that was a bug, not a settled design -- see resolveWgradSplitK's docstring.)
     int64_t splitK = -1;
     bool twoStage = false;
+    /// two_stage == 2: the two-stage binary whose K-slice s stores its partials with plain
+    /// stores into slab s (no atomics, no workspace zero fill when the tail folds exactly the
+    /// launched slabs). Launched at a degree <= WS_STORE_MAX_SPLIT.
+    bool wsStore = false;
     /// identity_supports_problem's vector-alignment gate: dY/X/dW's contiguous per-group
     /// extent (kpg/cpg/cpg for wgrad) must stay divisible by these. 0 means unconstrained.
     int64_t vectorSizeA = 0;
@@ -505,6 +523,9 @@ struct Plan
     /// before every launch -- the caller zeroes the whole ws region, not dW, which Stage 2
     /// writes whole.
     bool zeroWs = false;
+    /// A ws-store two-stage plan: the number of workspace slabs per group its Stage 1 writes
+    /// whole (= splitK); 0 otherwise. The fused tail folds exactly these, so the zero fill can go.
+    int64_t wsStoreSlabs = 0;
     /// The resolved split-K degree (rides on the plan, never baked into the instance's
     /// binary identity). 1 everywhere a launch does not split.
     int64_t splitK = 1;
@@ -1257,6 +1278,7 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     plan.zeroDw = false;
     plan.zeroWs = true;
     plan.splitK = splitK;
+    plan.wsStoreSlabs = instance.wsStore ? splitK : 0;
     return plan;
 }
 
@@ -1283,7 +1305,15 @@ inline std::optional<Plan>
     {
         return std::nullopt;
     }
-    const auto splitK = *splitKOpt;
+    // A ws-store binary writes one slab per K-slice: at most WS_STORE_MAX_SPLIT of them.
+    const auto splitK = instance.wsStore ? std::min<int64_t>(*splitKOpt, wsStoreMaxSplit())
+                                         : *splitKOpt;
+    if(instance.wsStore
+       && (splitK < 2
+           || splitK > (instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS)))
+    {
+        return std::nullopt;
+    }
     const auto groupMerge = std::max<int64_t>(1, instance.groupMerge);
     if(p.groups % groupMerge != 0)
     {
@@ -2210,7 +2240,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
            || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
            || *wsReplicas < 0 || !splitK || *splitK == 0 || *splitK < -1 || !twoStage
-           || (*twoStage != 0 && *twoStage != 1) || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB
+           || (*twoStage != 0 && *twoStage != 1 && *twoStage != 2) || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB
            || *vectorSizeB < 0 || !vectorSizeC || *vectorSizeC < 0 || !grouped
            || (*grouped != 0 && *grouped != 1))
         {
@@ -2225,7 +2255,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         instance.groupMerge = *groupMerge;
         instance.wsReplicas = *wsReplicas;
         instance.splitK = *splitK;
-        instance.twoStage = *twoStage == 1;
+        instance.twoStage = *twoStage != 0;
+        instance.wsStore = *twoStage == 2;
         instance.vectorSizeA = *vectorSizeA;
         instance.vectorSizeB = *vectorSizeB;
         instance.vectorSizeC = *vectorSizeC;
