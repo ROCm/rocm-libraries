@@ -1454,3 +1454,103 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [3584, 4096, 1, 65536]
+
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+
+    -
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMXSA: [-1]
+        - LdsPadMXSB: [-1]
+        - LdsBlockSizePerPadMXSA: [-1]
+        - LdsBlockSizePerPadMXSB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - NumElementsPerBatchStore: [16]
+        - GroupLoadStore: [True]
+        - InterleaveAlpha: [2]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - CompactLoopStore: [False]
+        - PreloadKernArgs: [True]
+        - ClusterDim: [[4,4]]
+        - PrefetchGL2: [4]
+        - PrefetchGL2SAddr: [True]
+        - ClusterAIDMapping: [-2]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 10, 2, 2]
+        - DepthU: [256]
+        - HalfPLR: [0]
+        - UseLoopModel: [True]
+        - TDMSplitA: [0]
+        - TDMSplitB: [0]
+        - LDSSegmentInterleave: [1]
+        - LDSSegmentBRotate: [0]
+        - VectorWidthA: [8]
+        - VectorWidthB: [1]
+        - ClusterLocalReadA: [0]
+        - ClusterLocalReadB: [0]
+        - PrefetchLocalReadA: [2]
+        - PrefetchLocalReadB: [1]
+        - VgprAllocA: [3]
+        - VgprAllocB: [2]
+        - VgprGroupA: [1]
+        - VgprGroupB: [1]
+        - WmmaInnerOrder: [2]
+        - WmmaOuterOrder: [3]
+        - WmmaFactorM: [2]
+        - WmmaFactorN: [2]
+        - StinkyTofuRegisterAllocation: [3]
+        - Groups:
+          -
+            -
+              TDMFuse: [1]
+            -
+              TDMFuse: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1280, 1, 2048]
