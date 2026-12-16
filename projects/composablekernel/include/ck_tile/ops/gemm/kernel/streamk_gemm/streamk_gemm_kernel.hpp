@@ -390,6 +390,12 @@ struct StreamKKernel
 
     CK_TILE_HOST static bool IsSupportedArgument(const StreamKKernelArgs& kargs)
     {
+        return IsSupportedArgumentImpl<true>(kargs);
+    }
+
+    template <bool CheckSpinResidency>
+    CK_TILE_HOST static bool IsSupportedArgumentImpl(const StreamKKernelArgs& kargs)
+    {
         const auto reject = [](const char* reason) {
             if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
             {
@@ -492,7 +498,7 @@ struct StreamKKernel
         // Stream-K workgroups on the last XCCs), so it does not by itself make them all
         // co-resident. hipOccupancy* ignores the named-barrier pool, so the caller's
         // max_active_wgs is checked against the capped Occupancy().
-        if constexpr(!std::is_void_v<barrier_pipeline> &&
+        if constexpr(CheckSpinResidency && !std::is_void_v<barrier_pipeline> &&
                      TilePartitioner::ReductionStrategy != StreamKReductionStrategy::Atomic)
         {
             if(kargs.tile_partitioner.get_sk_ctas() > NumCU() * Occupancy())
@@ -581,6 +587,18 @@ struct StreamKKernel
                                     void* smem_ptr_0,
                                     const BarrierToken barriers) const
     {
+        StreamKGemmImpl(kargs, cta_idx, smem_ptr_0, barriers, nullptr);
+    }
+
+    // A grouped launch cannot spin on another CTA being resident. It supplies a writer
+    // for split tiles only; the second kernel reduces them after all writers have finished.
+    template <typename PartialWriter>
+    CK_TILE_DEVICE void StreamKGemmImpl(StreamKKernelArgs& kargs,
+                                        index_t cta_idx,
+                                        void* smem_ptr_0,
+                                        const BarrierToken barriers,
+                                        PartialWriter write_partial) const
+    {
         const StreamKOps sk_ops{};
         index_t iter_start, iter_end;
         kargs.tile_partitioner.get_iter_boundaries(iter_start, iter_end, cta_idx);
@@ -647,6 +665,19 @@ struct StreamKKernel
                 {
                     RunTileEpilogue<TilePartitioner::MemoryOperation>(
                         c_ptr, kargs, i_m, i_n, c_block_tile, ds_block_window, smem_ptr_0);
+                }
+            }
+            else if constexpr(!std::is_same_v<PartialWriter, std::nullptr_t>)
+            {
+                if(num_loop_sk == kargs.tile_partitioner.get_iters_per_tile())
+                {
+                    RunTileEpilogue<memory_operation_enum::set>(
+                        c_ptr, kargs, i_m, i_n, c_block_tile, ds_block_window, smem_ptr_0);
+                }
+                else if(IsMathWave<GemmPipeline>())
+                {
+                    write_partial(
+                        kargs.workspace_ptr, cta_idx, local_iter_start == 0, c_block_tile);
                 }
             }
             else if constexpr(TilePartitioner::ReductionStrategy ==
