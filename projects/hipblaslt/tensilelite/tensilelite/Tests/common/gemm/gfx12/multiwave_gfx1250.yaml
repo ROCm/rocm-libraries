@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 # gfx1250 MXF8, 8 waves (MIWaveGroup 2x4, LocalSplitU=1), DepthU=256, TDMInst=3,
-# TDMFuse 0 and 1 (both checked on hardware).
+# TDMFuse 0 and 1 (both checked on hardware), UseLoopModel False and True.
 # More TDM scale components than K-groups: the scale tile must repeat K-groups
 # over the even/odd waves, not row-split them. Random MX scales
 # (MXDataGenerator: false, DataInitTypeMXSA/MXSB: 3) make a wrong row show up.
@@ -64,6 +64,7 @@ BenchmarkProblems:
     - ForceDisableShadowInit: [true]
     - TDMInst: [3]
     - TDMFuse: [0, 1]
+    - UseLoopModel: [False, True]
     - TDMIterateMode: [0]
     - HalfPLR: [0]
     - TDMSplit: [false]
