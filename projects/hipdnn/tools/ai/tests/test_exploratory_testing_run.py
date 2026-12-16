@@ -1384,3 +1384,69 @@ def test_init_install_none_requires_runner_and_resume_advances(tmp_path):
     res_prefix = run_cli("resume", rd)
     assert "action: advance" in res_prefix.stdout
     assert "cycle 0 install" in res_prefix.stdout
+
+
+def test_runner_timeout_validation_backfill_and_persistence(tmp_path):
+    rd = tmp_path / "run_rt"
+    bad_fresh = run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-rt",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--runner",
+        "r1 /bin/r1",
+        "--runner-timeout",
+        "r1=300",
+        check=False,
+    )
+    assert bad_fresh.returncode == 1
+    assert "--runner-timeout requires --update" in bad_fresh.stderr
+
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-rt",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--runner",
+        "r1 /bin/r1",
+    )
+    assert read_run(rd)["runner_timeouts"] == {}
+
+    legacy = read_run(rd)
+    del legacy["runner_timeouts"]
+    write_run(rd, legacy)
+    run_cli("init", rd, "--update", "--install", "/opt/hipdnn")
+    assert read_run(rd)["runner_timeouts"] == {}
+
+    run_cli(
+        "init",
+        rd,
+        "--update",
+        "--runner",
+        "r2 /bin/r2",
+        "--runner-timeout",
+        "r1=600",
+        "--runner-timeout",
+        "r2=1200",
+    )
+    assert read_run(rd)["runner_timeouts"] == {"r1": 600, "r2": 1200}
+
+    run_cli("init", rd, "--update", "--runner-timeout", "r1=900")
+    assert read_run(rd)["runner_timeouts"] == {"r1": 900, "r2": 1200}
+
+    for bad_spec in ("r1", "unknown=300", "r1=0", "r1=-5", "r1=abc", "=300"):
+        bad = run_cli("init", rd, "--update", "--runner-timeout", bad_spec, check=False)
+        assert bad.returncode == 1, f"expected failure for {bad_spec!r}"
+    assert read_run(rd)["runner_timeouts"] == {"r1": 900, "r2": 1200}

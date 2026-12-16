@@ -538,6 +538,8 @@ def cmd_init(a):
         raise XtError(f"run.json does not exist in {rd}; omit --update to initialize")
     if not a.update and a.smoke_engines:
         raise XtError("--smoke-engines requires --update")
+    if not a.update and a.runner_timeout:
+        raise XtError("--runner-timeout requires --update")
     rd.mkdir(parents=True, exist_ok=True)
     with file_lock(lock):
         if a.update:
@@ -570,6 +572,7 @@ def cmd_init(a):
                 )
             data = read_json(rj, "run.json")
             data.setdefault("smoke_engines", {})
+            data.setdefault("runner_timeouts", {})
             data.setdefault("repo", "")
             if a.install is not None:
                 data["install"] = a.install
@@ -605,6 +608,31 @@ def cmd_init(a):
                         )
                     smoke_engines[runner] = engines
                 data["smoke_engines"] = smoke_engines
+            if a.runner_timeout:
+                runner_timeouts = dict(data.get("runner_timeouts", {}))
+                runners_map = data.get("runners", {})
+                for spec in a.runner_timeout:
+                    runner, sep, val_str = spec.partition("=")
+                    runner = runner.strip()
+                    val_str = val_str.strip()
+                    if not sep or not runner:
+                        raise XtError(
+                            f"bad --runner-timeout {spec!r}: expected '<runner>=<seconds>'"
+                        )
+                    if runner not in runners_map:
+                        raise XtError(f"--runner-timeout unknown runner {runner!r}")
+                    try:
+                        secs = int(val_str)
+                    except ValueError as exc:
+                        raise XtError(
+                            f"bad --runner-timeout {spec!r}: expected positive integer seconds"
+                        ) from exc
+                    if secs <= 0:
+                        raise XtError(
+                            f"bad --runner-timeout {spec!r}: timeout must be > 0"
+                        )
+                    runner_timeouts[runner] = secs
+                data["runner_timeouts"] = runner_timeouts
             if a.black_box is not None:
                 if a.black_box < 0:
                     raise XtError("--black-box must be >= 0")
@@ -703,6 +731,7 @@ def cmd_init(a):
             ),
             "runners": runners,
             "smoke_engines": {},
+            "runner_timeouts": {},
             "describe": {},
             "known": list(a.known or ()),
             "hazard_knowledge": a.hazard_knowledge,
@@ -1162,6 +1191,7 @@ def build_parser():
     sp.add_argument("--cores", type=int, default=None)
     sp.add_argument("--runner", action="append", default=None)
     sp.add_argument("--smoke-engines", action="append", default=None)
+    sp.add_argument("--runner-timeout", action="append", default=None)
     sp.add_argument("--since", default=None)
     sp.add_argument("--repo", default=None)
     sp.add_argument("--black-box", type=int, default=None)

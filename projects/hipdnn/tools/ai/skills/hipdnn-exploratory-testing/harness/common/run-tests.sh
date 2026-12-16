@@ -176,7 +176,7 @@ run_test() {
     if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then
         outcome=ERROR
         echo "timeout after ${timeout_s}s" >>"$log"
-    elif [ $rc -ne 0 ] && grep -qE 'no ROCm-capable device|no HIP device visible' "$log"; then
+    elif [ $rc -ne 0 ] && grep -qE 'no ROCm-capable device|no HIP device visible|No HIP GPUs are available|failed to open /dev/kfd|HIP driver version is insufficient|hipGetDeviceCount failed:|hipMalloc.*hipError(NoDevice|InsufficientDriver|InitializationError|NotInitialized)|HIP device access error' "$log"; then
         outcome=ERROR
     elif [ "$kind" = gtest ]; then
         if [ $rc -ne 0 ]; then

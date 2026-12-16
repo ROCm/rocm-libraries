@@ -16,10 +16,16 @@
 namespace harness
 {
 
+inline hipError_t queryVisibleDeviceCount(int& count)
+{
+    count = 0;
+    return hipGetDeviceCount(&count);
+}
+
 inline int visibleDeviceCount()
 {
     int n = 0;
-    if(hipGetDeviceCount(&n) != hipSuccess)
+    if(queryVisibleDeviceCount(n) != hipSuccess)
     {
         return 0;
     }
@@ -34,15 +40,29 @@ inline bool requireDevice()
 
 } // namespace harness
 
-#define HARNESS_SKIP_IF_NO_DEVICE()                                             \
-    do                                                                          \
-    {                                                                           \
-        if(::harness::visibleDeviceCount() == 0)                                \
-        {                                                                       \
-            if(::harness::requireDevice())                                      \
-            {                                                                   \
-                FAIL() << "no HIP device visible but HARNESS_REQUIRE_DEVICE=1"; \
-            }                                                                   \
-            GTEST_SKIP() << "no HIP device visible";                            \
-        }                                                                       \
+#define HARNESS_SKIP_IF_NO_DEVICE()                                                               \
+    do                                                                                            \
+    {                                                                                             \
+        int harnessDeviceCount_ = 0;                                                              \
+        const hipError_t harnessDeviceErr_                                                        \
+            = ::harness::queryVisibleDeviceCount(harnessDeviceCount_);                            \
+        if(harnessDeviceErr_ != hipSuccess)                                                       \
+        {                                                                                         \
+            if(::harness::requireDevice())                                                        \
+            {                                                                                     \
+                FAIL() << "no HIP device visible (" << hipGetErrorName(harnessDeviceErr_) << ": " \
+                       << hipGetErrorString(harnessDeviceErr_)                                    \
+                       << ") but HARNESS_REQUIRE_DEVICE=1";                                       \
+            }                                                                                     \
+            GTEST_SKIP() << "no HIP device visible (" << hipGetErrorName(harnessDeviceErr_)       \
+                         << ": " << hipGetErrorString(harnessDeviceErr_) << ")";                  \
+        }                                                                                         \
+        if(harnessDeviceCount_ == 0)                                                              \
+        {                                                                                         \
+            if(::harness::requireDevice())                                                        \
+            {                                                                                     \
+                FAIL() << "no HIP device visible but HARNESS_REQUIRE_DEVICE=1";                   \
+            }                                                                                     \
+            GTEST_SKIP() << "no HIP device visible";                                              \
+        }                                                                                         \
     } while(0)

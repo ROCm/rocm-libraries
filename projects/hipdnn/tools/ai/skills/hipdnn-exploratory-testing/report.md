@@ -33,6 +33,7 @@ Written by `xt_run.py` and `xt_runner.py describe --record`.
   "cycle_time": "6 h", "wave_time": "60 min", "grace": "15 min",
   "lanes_spec": [], "repo": "<repo>", "install": "", "install_flags": "", "therock_revision": "",
   "runners": {"<name>": ["<exe>", "<fixed-arg>"]},
+  "runner_timeouts": {},
   "smoke_engines": {"<name>": ["<engine>"]},
   "describe": {"<name>": {"arch": "gfx942", "variants": "default,asan,tsan", "approval": "per-cycle", "limits": "jobs-at-once=2 walltime=04:00:00", "latency": "async"}},
   "known": [], "hazard_knowledge": null, "contract_knowledge": [],
@@ -45,7 +46,7 @@ Written by `xt_run.py` and `xt_runner.py describe --record`.
 }
 ```
 
-Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `install`, `prepare`, `smoke`, `scope`, `regress`, `testing`, `gating`, `triage`, `critical-review`, `awaiting-user`, `closed`. `run.json["repo"]` records the pinned `$SCRATCH` checkout path, or `""` when not set. `describe.<name>.limits` preserves the runner's string verbatim. `smoke_engines` (`dict[str, list[str]]`) records the sorted unique loaded engine names per device runner from `SMOKE/Smoke.DeviceListLoadedEngines`.
+Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `install`, `prepare`, `smoke`, `scope`, `regress`, `testing`, `gating`, `triage`, `critical-review`, `awaiting-user`, `closed`. `run.json["repo"]` records the pinned `$SCRATCH` checkout path, or `""` when not set. `runner_timeouts` (`dict[str, int]`) records per-runner test timeout overrides in seconds. `describe.<name>.limits` preserves the runner's string verbatim; conventional keys are `jobs-at-once=<N> walltime=<HH:MM:SS>` (`walltime` is per-job walltime; both are informational to normal cycle enforcement, and `jobs-at-once` is used as fallback by `xt_runner.py check --concurrency` when `approval: none`). `smoke_engines` (`dict[str, list[str]]`) records the sorted unique loaded engine names per device runner from `SMOKE/Smoke.DeviceListLoadedEngines`.
 
 ### `<run-dir>/c<N>/envelope.json` (lock: `<run-dir>/c<N>/jobs/.lock-envelope`)
 
@@ -57,6 +58,14 @@ Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `ins
   }
 }
 ```
+
+| Field | Meaning | Freed when a job finishes? |
+|---|---|---|
+| `at_once` | Most unfinished jobs (`submitted`, `queued`, or `running`) allowed concurrently on this runner | Yes |
+| `tester_share`, `orch_share` | Cumulative total jobs testers / orchestrator may submit to this runner in cycle `N` | No; each job (`submit`, or `prepare` when it submits a build job) counts once and is never returned |
+| `tester_used`, `orch_used` | Cumulative jobs submitted so far in cycle `N` | n/a |
+| `approved` | Informational (not read by scripts): `tester_share + orch_share` | n/a |
+| `walltime` | Informational (not read by scripts): per-job walltime (`HH:MM:SS`) | n/a |
 
 ### `<run-dir>/c<N>/jobs/<job>/job.json` (lock: `<run-dir>/.lock-runner-<runner>`)
 
@@ -103,17 +112,17 @@ Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `ins
 | `<run-dir>/DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job` | Tester / orchestrator |
 | `$EVIDENCE/DECISIONS.md` | Table `id question ruling grounding lanes` | Orchestrator |
 | `<run-dir>/c<N>/critical-review.md` | Cold critical-review verdict table and per-entry `## Critical review` blocks | Orchestrator (persisted verbatim from Critical Reviewer before ledger/issue reconciliation) |
-| `<run-dir>/c<N>/REPORT.md` | Sections: `## Findings` (`### Actionable findings` scoped strictly to entries audited as `confirmed` or `adjusted` in cycle `N` from `c<N>/critical-review.md`, any summary of prior-run carried `OPEN` entries in a separate subsection/note so `RUNS.tsv` `--findings` never double-counts them, `### Culled and merged findings` sourced from `c<N>/critical-review.md` for cycle `N`, plus per-runner `smoke_engines`), `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
+| `<run-dir>/c<N>/REPORT.md` | Sections: `## Device verification status` (mandatory top-level section above `## Findings`, sourced from `xt_runner.py summary`), `## Findings` (`### Actionable findings` scoped strictly to entries audited as `confirmed` or `adjusted` in cycle `N` from `c<N>/critical-review.md`, any summary of prior-run carried `OPEN` entries in a separate subsection/note so `RUNS.tsv` `--findings` never double-counts them, `### Culled and merged findings` sourced from `c<N>/critical-review.md` for cycle `N`, plus per-runner `smoke_engines`), `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
 | `<run-dir>/c<N>/gate/reconcile-<runner>.txt` | `unlisted:`, `unreported:`, `unfetched:` lines, or `ok` | `xt_runner.py reconcile` |
 | `$EVIDENCE/issues/XT-NNN.md` | Sections from `$SKILL/harness/issues/TEMPLATE.md` | Orchestrator + triager (orchestrator writes `## Critical review` from `c<N>/critical-review.md`) |
 
 ## Runner CLI contract
 
-Runners execute without a shell (`<exe> [fixed args...] <command> ...`) with `XT_RUN_ID` set:
+Runners execute without a shell (`<exe> [fixed args...] <command> ...`) with `XT_RUN_ID` set. Concurrent jobs on a runner must each receive an exclusive GPU unless `describe` explicitly declares `gpu-sharing: shared`, and `jobs-at-once` in `limits` must reflect real concurrent capacity. See [runners/README.md](runners/README.md) for the reference `runners/local-gpu-runner.sh` implementation, install layout, and `xt_runner.py check` qualification:
 
-- `describe`: prints `arch`, `variants`, `approval` (`none` or `per-cycle`), `limits`, `latency` (`sync` or `async`).
-- `prepare <head> <variant>`: prepares an install for arch/variant and prints `<install-id>`. Because `$SCRATCH` is not required to be runner-visible, `prepare` takes only `<head> <variant>`; source-building runners receive their source repo location via registered `[fixed args...]` or runner-specific env/config and must resolve and build exact commit `<head>` into an isolated checkout/worktree (verifying `rev-parse HEAD == <head>`, fetching `<head>` or failing non-zero if absent rather than building an arbitrary working tree). `prepare` is idempotent and may reuse runner-managed build caches (`ccache` or locked per-variant incremental build directories) internally, provided every `<head>` installs into a clean, isolated prefix (never additive `cmake --install` over an existing prefix, which leaves stale engine `.so` plugins and descriptor trees).
-- `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]`: snapshots each `<lane-dir>` at submit time (later edits do not affect the queued job), builds against `<install-id>`, runs tests in isolated cache dirs, and prints `<job>`.
-- `status <job>`: prints `queued`, `running`, `done`, or `failed`.
-- `fetch <job>`: writes `outcomes.tsv` and logs into `<out-dir>` and exits `0` for both `done` and `failed` jobs once valid 7-col `outcomes.tsv` is written (non-zero exit means retrieval itself failed).
-- `list`: prints job IDs for `XT_RUN_ID`.
+- `describe`: prints `arch`, `variants`, `approval` (`none` or `per-cycle`), `limits` (conventionally `jobs-at-once=<N> walltime=<HH:MM:SS>`), `latency` (`sync` or `async`), and optional `resources` (human-readable per-job footprint) and `gpu-sharing` (`exclusive` or `shared`, default `exclusive`).
+- `prepare <head> <variant>`: prepares an install passing `lanes/SMOKE` for arch/variant and prints `<install-id>`. Because `$SCRATCH` is not required to be runner-visible, `prepare` takes only `<head> <variant>`; source-building runners receive their source repo location via registered `[fixed args...]` or runner-specific env/config and must resolve and build exact commit `<head>` into an isolated checkout/worktree (verifying `rev-parse HEAD == <head>`, fetching `<head>` or failing non-zero if absent rather than building an arbitrary working tree). `prepare` is idempotent and may reuse runner-managed build caches (`ccache` or locked per-variant incremental build directories) internally, provided every `<head>` installs into a clean, isolated prefix (never additive `cmake --install` over an existing prefix, which leaves stale engine `.so` plugins and descriptor trees). See [runners/README.md](runners/README.md) for the required install layout. In envelope accounting, `prepare` still passes the upfront admission check unless `approval: none`, and counts `0` jobs when no new job appears in `list` (for example, reusing an existing install or building locally) or `1` job per newly listed job.
+- `submit <install-id> <out-dir> <lane-dir>[:<filter>]... [--env K=V]... [--timeout S]`: snapshots each `<lane-dir>` at submit time (later edits do not affect the queued job), builds against `<install-id>`, runs tests in isolated cache dirs, and prints `<job>`. An `async` runner returns promptly (with the job `queued` or `running`) and never blocks waiting for hardware (`xt_runner.py` holds `.lock-runner-<runner>` across `submit`); a `sync` runner runs inline; a request the runner or cluster can never satisfy exits non-zero with a clear message.
+- `status <job>`: prints `queued`, `running`, `done`, or `failed` for that job only (not for any enclosing cluster allocation); `done` means the job completed (for `submit` jobs, `fetch` can write a valid `outcomes.tsv`).
+- `fetch <job>`: writes `outcomes.tsv` and logs into `<out-dir>` and exits `0` for both `done` and `failed` jobs once valid 7-col `outcomes.tsv` is written (non-zero exit means retrieval itself failed). Exits non-zero and writes nothing if the job is not yet `done` or `failed`.
+- `list`: prints job IDs submitted to this runner for `XT_RUN_ID` (excluding other registered runners even when they share a state directory).

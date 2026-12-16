@@ -20,10 +20,14 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -158,6 +162,57 @@ TEST(Smoke, DeviceConvFpropMatchesCpuReference)
 TEST(Smoke, DeviceListLoadedEngines)
 {
     HARNESS_SKIP_IF_NO_DEVICE();
+
+    int dev = 0;
+    HARNESS_HIP_CHECK(hipGetDevice(&dev));
+    hipDeviceProp_t prop{};
+    HARNESS_HIP_CHECK(hipGetDeviceProperties(&prop, dev));
+
+    char pciBuf[64] = {};
+    const std::string pci
+        = (hipDeviceGetPCIBusId(pciBuf, static_cast<int>(sizeof(pciBuf)), dev) == hipSuccess
+           && pciBuf[0] != '\0')
+              ? std::string(pciBuf)
+              : std::string("unknown");
+
+    char hostBuf[256] = {};
+    std::string host = "unknown";
+    if(gethostname(hostBuf, sizeof(hostBuf) - 1) == 0 && hostBuf[0] != '\0')
+    {
+        hostBuf[sizeof(hostBuf) - 1] = '\0';
+        host = hostBuf;
+    }
+
+    int devCount = 0;
+    HARNESS_HIP_CHECK(hipGetDeviceCount(&devCount));
+
+    const std::string gcnArch
+        = (prop.gcnArchName[0] != '\0') ? std::string(prop.gcnArchName) : std::string("unknown");
+    const auto colonPos = gcnArch.find(':');
+    const std::string baseArch
+        = (colonPos == std::string::npos) ? gcnArch : gcnArch.substr(0, colonPos);
+
+    const auto nowMs = []() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    };
+    const auto startMs = nowMs();
+    if(const char* holdEnv = std::getenv("XT_CONCURRENCY_HOLD_S"))
+    {
+        char* endPtr = nullptr;
+        const long val = std::strtol(holdEnv, &endPtr, 10);
+        if(endPtr != holdEnv && *endPtr == '\0' && val > 0)
+        {
+            const long clamped = (val > 120) ? 120 : val;
+            std::this_thread::sleep_for(std::chrono::seconds(clamped));
+        }
+    }
+    const auto endMs = nowMs();
+
+    std::cout << "SMOKE_DEVICE: host=" << host << " pci=" << pci << " arch=" << baseArch
+              << " gcn_arch=" << gcnArch << " devices=" << devCount << " start_ms=" << startMs
+              << " end_ms=" << endMs << std::endl;
 
     auto handle = harness::makeHandle();
     size_t numEngines = 0;

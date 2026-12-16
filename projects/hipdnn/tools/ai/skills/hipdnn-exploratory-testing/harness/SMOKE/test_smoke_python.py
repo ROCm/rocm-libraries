@@ -49,7 +49,15 @@ def check(result, what):
 
 
 def main():
-    if hipdnn.hip_get_device_count() == 0:
+    try:
+        device_count = hipdnn.hip_get_device_count()
+    except RuntimeError as exc:
+        if os.environ.get("HARNESS_REQUIRE_DEVICE") == "1":
+            print(f"FAIL: no HIP device visible ({exc}) but HARNESS_REQUIRE_DEVICE=1")
+            return 1
+        print(f"SKIP: no HIP device visible ({exc})")
+        return 77
+    if device_count == 0:
         if os.environ.get("HARNESS_REQUIRE_DEVICE") == "1":
             print("FAIL: no HIP device visible but HARNESS_REQUIRE_DEVICE=1")
             return 1
@@ -120,7 +128,7 @@ def test_python_import():
 def test_device_conv_fprop_matches_numpy():
     rc = main()
     if rc == 77:
-        pytest.skip("no HIP device visible")
+        pytest.skip("GPU unavailable")
     assert rc == 0
 
 

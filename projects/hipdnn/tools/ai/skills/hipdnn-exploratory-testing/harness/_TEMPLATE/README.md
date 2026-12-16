@@ -10,14 +10,15 @@ without edits: every `drafts/*.cpp` becomes a gtest executable and every `drafts
 beside the lane's own Python files. Name one gtest suite `Issue_<lane>_<nn>_<slug>` per draft
 (`drafts/Issue_<lane>_<nn>_<slug>.cpp`), or one pytest function `test_Issue_<lane>_<nn>_<slug>` per
 draft (`drafts/test_Issue_<lane>_<nn>_<slug>.py`). Force each engine in turn, for example one case
-per engine; the ledger combines a draft's cases. Device tests carry a `Device` prefix (`Device...`
-in gtest or `test_Device...` in pytest).
+per engine; the ledger combines a draft's cases. Device probes carry a `Device` prefix (`Device...`
+in gtest or `test_Device...` in pytest); C++ device draft cases should carry a `Device` prefix
+(`Issue_<lane>_<nn>_<slug>.Device...`), while pytest drafts remain `test_Issue_<lane>_<nn>_<slug>`.
 
 ## Worker loop
 
 1. Populate `COVERAGE.md` from the lane brief as a freeform Markdown checklist under `## Focus` and
    `## Checklist` (`- [ ]` items; never machine-parsed).
-2. Optionally compile-check or run host-only probes locally with `harness-common/build-lane.sh <lane-dir> <install> <build-dir>` using a `<build-dir>` under `$SCRATCH` (such as `<scratch>/lane-builds/<lane>/`, never inside `<lane-dir>`, and skipped when `run.json["install"] == "none"`). Run `xt_runner.py submit` (which rebuilds the lane inside each runner's environment) inside the cycle envelope, never directly. Use `DEVICE-QUEUE.md` only for device work outside the envelope.
+2. Optionally compile-check or run host-only probes locally with `harness-common/build-lane.sh <lane-dir> <install> <build-dir>` using a `<build-dir>` under `$SCRATCH` (such as `<scratch>/lane-builds/<lane>/`, never inside `<lane-dir>`, and skipped when `run.json["install"] == "none"`). Run `xt_runner.py submit` (which rebuilds the lane inside each runner's environment) with a fresh per-submit `<out-dir>` under `<run-dir>/c<N>/out/<lane>-<seq>/` (never inside `<lane-dir>`) inside the cycle envelope, never directly. Use `DEVICE-QUEUE.md` only for device work outside the envelope.
 3. Guard device sweeps with `DeviceHealth` (`harness::deviceHealthy()`) after each config and
    report coverage with `ProbeTally` (`HARNESS_REPORT_PROBE_TALLY`).
 4. On a red probe: minimize it, write `drafts/Issue_<lane>_<nn>_<slug>.md` from

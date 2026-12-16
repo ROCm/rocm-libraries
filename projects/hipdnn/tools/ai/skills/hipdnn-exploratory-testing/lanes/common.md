@@ -21,7 +21,7 @@ Your lane project is a copy of `harness/_TEMPLATE/` at `<run-dir>/lanes/<lane>/`
 
 - Invoke device execution strictly through `scripts/xt_runner.py` (`describe`, `prepare`, `submit`, `status`, `fetch`, `list`). NEVER invoke runner executables, `sbatch`, `srun`, `salloc`, `squeue`, `scancel`, `ssh`, or `rsync` directly.
 - Record out-of-envelope device requests in `DEVICE-QUEUE.md` instead of submitting.
-- Batch probes into one test binary and select subsets with `<lane-dir>:<filter>`. Mark rows waiting on a submitted job `pending:<job>` and keep probing host-side work while it runs.
+- Batch probes into one test binary and select subsets with `<lane-dir>:<filter>`. Put each `xt_runner.py submit`'s `<out-dir>` in a fresh per-submit directory under `<run-dir>/c<N>/out/<lane>-<seq>/` (never inside `<lane-dir>`). Mark rows waiting on a submitted job `pending:<job>` and keep probing host-side work while it runs.
 - Local `build-lane.sh` runs against `run.json["install"]` are optional fast compile-checks and host-only probes (`nice -n 19` and `-j4`, output redirected to a log; skipped when `run.json["install"] == "none"`). Put local `<build-dir>` under `$SCRATCH` (for example `<scratch>/lane-builds/<lane>/`, never inside `<lane-dir>`) so `xt_runner.py submit` snapshots do not copy host build artifacts into `$EVIDENCE`. Every `xt_runner.py submit` (including Gate verification) snapshots `<lane-dir>` and authoritatively rebuilds inside each runner's environment against `<install-id>`; only runner-produced `outcomes.tsv` promotes findings at Gate. NEVER edit or rebuild hipDNN source.
 - Test `asan` or `tsan` variants only when the lane brief or a focus item asks for it and the runner advertises it.
 
@@ -40,7 +40,7 @@ Your lane project is a copy of `harness/_TEMPLATE/` at `<run-dir>/lanes/<lane>/`
 - **Freeform `COVERAGE.md`**: Maintain `## Focus` and `## Checklist` with `- [ ]` / `- [x]` items. NEVER check off (`- [x]`) an item whose probe returned `SKIP` or `ERROR`.
 - **`NOTES.md`**: Append `- <UTC> <item>: <result>` after every probe. Record ungroundable spec questions (aliasing, negative strides, undocumented defaults) under `## Decisions needed` (`- <id>: <question>`) and in your return; keep affected items open.
 - **Drafts**: Minimize red results. Write `drafts/Issue_<lane>_<nn>_<slug>.md` (from `harness/issues/TEMPLATE.md`) and a failing test `drafts/Issue_<lane>_<nn>_<slug>.cpp` (one gtest suite `Issue_<lane>_<nn>_<slug>`) or `drafts/test_Issue_<lane>_<nn>_<slug>.py` (one pytest function `test_Issue_<lane>_<nn>_<slug>`).
-- **Write ownership**: Write ONLY `<run-dir>/lanes/<lane>/`, `<scratch>/lane-builds/<lane>/`, append-only rows in `CANDIDATES.md` (public entry point and observation only; never commits, PRs, or suspected causes) and `DEVICE-QUEUE.md`, and envelope/job state via `scripts/xt_runner.py`. NEVER spawn subagents.
+- **Write ownership**: Write ONLY `<run-dir>/lanes/<lane>/`, `<run-dir>/c<N>/out/<lane>-*/`, `<scratch>/lane-builds/<lane>/`, append-only rows in `CANDIDATES.md` (public entry point and observation only; never commits, PRs, or suspected causes) and `DEVICE-QUEUE.md`, and envelope/job state via `scripts/xt_runner.py`. NEVER spawn subagents.
 
 ## Deadline and STOP
 

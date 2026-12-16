@@ -8,6 +8,7 @@ No GPU and no hipDNN install is needed: `cmake` is a stub and the test executabl
 import importlib.util
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -21,6 +22,7 @@ HARNESS = SKILL / "harness"
 COMMON = HARNESS / "common"
 BUILD_LANE = COMMON / "build-lane.sh"
 RUN_TESTS = COMMON / "run-tests.sh"
+LOCAL_GPU_RUNNER = SKILL / "runners" / "local-gpu-runner.sh"
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 
@@ -58,7 +60,9 @@ def run(argv, env=None, **kw):
 # Static checks
 
 
-@pytest.mark.parametrize("script", [BUILD_LANE, RUN_TESTS], ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "script", [BUILD_LANE, RUN_TESTS, LOCAL_GPU_RUNNER], ids=lambda p: p.name
+)
 def test_shell_scripts_parse(script):
     assert script.stat().st_mode & stat.S_IXUSR
     r = run(["bash", "-n", script])
@@ -860,3 +864,904 @@ def test_build_lane_missing_lane_and_missing_install(tmp_path, stub_bin):
     )
     assert r2.returncode == 1
     assert "install prefix not found" in r2.stderr
+
+
+# run-tests.sh device-access error classification
+
+
+@pytest.mark.parametrize(
+    ("msg", "expected_outcome"),
+    [
+        ("hipGetDeviceCount failed: initialization error", "ERROR"),
+        ("failed to open /dev/kfd: Permission denied", "ERROR"),
+        ("HIP driver version is insufficient for ROCm runtime", "ERROR"),
+        ("Expected hipSuccess, got hipErrorNoDevice in mock unit test", "FAIL"),
+    ],
+)
+def test_run_tests_device_access_error_classification(tmp_path, msg, expected_outcome):
+    build = tmp_path / "build"
+    bindir = build / "L1" / "bin"
+    bindir.mkdir(parents=True)
+    exe = bindir / "probe"
+    exe.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "--gtest_list_tests" ]; then\n'
+        '    echo "Dev."\n'
+        '    echo "  Check"\n'
+        "    exit 0\n"
+        "fi\n"
+        f'echo "{msg}"\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    exe.chmod(0o755)
+    install = tmp_path / "install"
+    install.mkdir()
+    out = tmp_path / "out"
+    r = run(build_argv(build, out, install))
+    assert r.returncode == 0, r.stderr
+    assert outcome_rows(out)[0]["outcome"] == expected_outcome
+
+
+# local-gpu-runner.sh
+
+
+def _make_valid_install(prefix: Path, with_python: bool = True) -> Path:
+    (prefix / "lib" / "cmake" / "hipdnn_frontend").mkdir(parents=True, exist_ok=True)
+    (
+        prefix / "lib" / "cmake" / "hipdnn_frontend" / "hipdnn_frontendConfig.cmake"
+    ).write_text("# stub\n", encoding="utf-8")
+    (prefix / "lib" / "cmake" / "hipdnn_test_sdk").mkdir(parents=True, exist_ok=True)
+    (
+        prefix / "lib" / "cmake" / "hipdnn_test_sdk" / "hipdnn_test_sdkConfig.cmake"
+    ).write_text("# stub\n", encoding="utf-8")
+    (prefix / "lib" / "hipdnn_plugins" / "engines").mkdir(parents=True, exist_ok=True)
+    if with_python:
+        (prefix / "python" / "hipdnn_frontend").mkdir(parents=True, exist_ok=True)
+    return prefix
+
+
+def _make_stub_harness_common(
+    common_dir: Path,
+    *,
+    build_script: str | None = None,
+    run_script: str | None = None,
+) -> Path:
+    common_dir.mkdir(parents=True, exist_ok=True)
+    b = common_dir / "build-lane.sh"
+    b.write_text(
+        build_script
+        or (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "lane_dir=$1; prefix=$2; build_dir=$3\n"
+            'lane_id=$(basename "$lane_dir")\n'
+            'mkdir -p "$build_dir/$lane_id"\n'
+            'cp -a "$lane_dir/." "$build_dir/$lane_id/"\n'
+        ),
+        encoding="utf-8",
+    )
+    b.chmod(0o755)
+    r = common_dir / "run-tests.sh"
+    r.write_text(
+        run_script
+        or (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "build_dir=$1; out_dir=$2; shift 2\n"
+            "arch=host; variant=default; head=0000\n"
+            "while [[ $# -gt 0 ]]; do\n"
+            '  case "$1" in\n'
+            "    --arch) arch=$2; shift 2 ;;\n"
+            "    --variant) variant=$2; shift 2 ;;\n"
+            "    --head) head=$2; shift 2 ;;\n"
+            "    --install|--filter|--env|--timeout) shift 2 ;;\n"
+            "    *) shift ;;\n"
+            "  esac\n"
+            "done\n"
+            'mkdir -p "$out_dir/logs/L1"\n'
+            'echo "ran" > "$out_dir/logs/L1/test_ok.log"\n'
+            'printf "L1/test_ok\\t%s\\t%s\\t%s\\tPASS\\t0.010\\tlogs/L1/test_ok.log\\n" '
+            '"$head" "$arch" "$variant" >> "$out_dir/outcomes.tsv"\n'
+        ),
+        encoding="utf-8",
+    )
+    r.chmod(0o755)
+    return common_dir
+
+
+def _runner_cmd(
+    name: str,
+    state_dir: Path,
+    *args: str,
+    arch: str = "host",
+    device: int = 0,
+    install: Path | None = None,
+    prepare_cmd: Path | None = None,
+    harness_common: Path | None = None,
+    variants: str = "default",
+) -> list[str]:
+    cmd = [
+        str(LOCAL_GPU_RUNNER),
+        "--name",
+        name,
+        "--state-dir",
+        str(state_dir),
+        "--device",
+        str(device),
+        "--variants",
+        variants,
+    ]
+    if arch:
+        cmd += ["--arch", arch]
+    if install is not None:
+        cmd += ["--install", str(install)]
+    if prepare_cmd is not None:
+        cmd += ["--prepare-cmd", str(prepare_cmd)]
+    if harness_common is not None:
+        cmd += ["--harness-common", str(harness_common)]
+    cmd.extend(args)
+    return cmd
+
+
+def _poll_until_terminal(
+    name: str,
+    state_dir: Path,
+    job_id: str,
+    *,
+    arch: str = "host",
+    timeout_s: float = 15.0,
+) -> str:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        r = run(_runner_cmd(name, state_dir, "status", job_id, arch=arch))
+        assert r.returncode == 0, r.stderr
+        state = r.stdout.strip()
+        if state in {"done", "failed"}:
+            return state
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} did not finish within {timeout_s}s")
+
+
+def test_local_gpu_runner_describe_does_not_require_install(tmp_path):
+    state_dir = tmp_path / "state"
+    r = run(
+        _runner_cmd(
+            "local-host",
+            state_dir,
+            "describe",
+            arch="host",
+            install=tmp_path / "does-not-exist",
+            variants="default,asan",
+        )
+    )
+    assert r.returncode == 0, r.stderr
+    kv = dict(line.split(": ", 1) for line in r.stdout.strip().splitlines())
+    assert kv["arch"] == "host"
+    assert kv["variants"] == "default,asan"
+    assert kv["approval"] == "none"
+    assert "jobs-at-once=1" in kv["limits"]
+    assert kv["latency"] == "async"
+    assert kv["gpu-sharing"] == "exclusive"
+    assert kv["resources"] == "host CPU only (no GPU)"
+
+
+def test_local_gpu_runner_describe_rocminfo_detection_and_failure(tmp_path):
+    state_dir = tmp_path / "state"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    rocminfo = bindir / "rocminfo"
+    rocminfo.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES-<unset>}"\n'
+        'echo "HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES-<unset>}"\n'
+        "cat <<'EOF'\n"
+        "Agent 1\n"
+        "  Name:                    AMD EPYC\n"
+        "  Device Type:             CPU\n"
+        "Agent 2\n"
+        "  Name:                    gfx942:sramecc+:xnack-\n"
+        "  Device Type:             GPU\n"
+        "EOF\n",
+        encoding="utf-8",
+    )
+    rocminfo.chmod(0o755)
+    r = run(
+        _runner_cmd("gpu0", state_dir, "describe", arch="", device=2),
+        env={
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "HIP_VISIBLE_DEVICES": "99",
+        },
+    )
+    assert r.returncode == 0, r.stderr
+    kv = dict(line.split(": ", 1) for line in r.stdout.strip().splitlines())
+    assert kv["arch"] == "gfx942"
+    assert kv["resources"] == "1 local GPU (device 2), exclusive"
+
+    # CPU-only rocminfo must fail non-zero and never silently fall back to host.
+    rocminfo.write_text(
+        "#!/usr/bin/env bash\n"
+        "cat <<'EOF'\n"
+        "Agent 1\n"
+        "  Name:                    AMD EPYC\n"
+        "  Device Type:             CPU\n"
+        "EOF\n",
+        encoding="utf-8",
+    )
+    r_fail = run(
+        _runner_cmd("gpu0", state_dir, "describe", arch=""),
+        env={"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert r_fail.returncode != 0
+    assert "no GPU detected" in r_fail.stderr
+
+
+def test_local_gpu_runner_prepare_install_and_prepare_cmd(tmp_path):
+    state_dir = tmp_path / "state"
+    good_install = _make_valid_install(tmp_path / "good-install", with_python=True)
+    r = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=good_install)
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"{HEAD[:12]}-default"
+
+    # Missing python/hipdnn_frontend warns to stderr but succeeds.
+    no_py_install = _make_valid_install(tmp_path / "nopy-install", with_python=False)
+    r_nopy = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=no_py_install)
+    )
+    assert r_nopy.returncode == 0, r_nopy.stderr
+    assert "warning:" in r_nopy.stderr
+
+    # Missing required cmake config fails.
+    bad_install = tmp_path / "bad-install"
+    bad_install.mkdir()
+    r_bad = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=bad_install)
+    )
+    assert r_bad.returncode != 0
+
+    # Variant not in --variants fails.
+    r_var = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "asan", install=good_install)
+    )
+    assert r_var.returncode != 0
+
+    # --prepare-cmd builds once and caches via ready marker.
+    calls_log = tmp_path / "prep_calls.log"
+    prep_exe = tmp_path / "prep.sh"
+    prep_exe.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f'echo "$1 $2" >> "{calls_log}"\n'
+        'mkdir -p "$3/lib"\n'
+        'echo "stdout noise from prepare-cmd"\n',
+        encoding="utf-8",
+    )
+    prep_exe.chmod(0o755)
+    r_pc1 = run(
+        _runner_cmd(
+            "r2",
+            state_dir,
+            "prepare",
+            HEAD,
+            "asan",
+            prepare_cmd=prep_exe,
+            variants="default,asan",
+        )
+    )
+    assert r_pc1.returncode == 0, r_pc1.stderr
+    assert r_pc1.stdout.strip() == f"{HEAD[:12]}-asan"
+    r_pc2 = run(
+        _runner_cmd(
+            "r2",
+            state_dir,
+            "prepare",
+            HEAD,
+            "asan",
+            prepare_cmd=prep_exe,
+            variants="default,asan",
+        )
+    )
+    assert r_pc2.returncode == 0
+    assert len(calls_log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_local_gpu_runner_submit_async_early_fetch_and_snapshot(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    started = tmp_path / "worker.started"
+    release = tmp_path / "worker.release"
+    common = _make_stub_harness_common(
+        tmp_path / "common",
+        run_script=(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "build_dir=$1; out_dir=$2; shift 2\n"
+            f'touch "{started}"\n'
+            f'while [[ ! -f "{release}" ]]; do sleep 0.05; done\n'
+            'marker=$(cat "$build_dir/L1/marker.txt")\n'
+            'mkdir -p "$out_dir/logs/L1"\n'
+            'echo "marker=$marker" > "$out_dir/logs/L1/test_ok.log"\n'
+            'printf "L1/test_ok\\t0123456789ab\\thost\\tdefault\\tPASS\\t0.100\\tlogs/L1/test_ok.log\\n" >> "$out_dir/outcomes.tsv"\n'
+        ),
+    )
+    r_prep = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "prepare",
+            HEAD,
+            "default",
+            install=install,
+            harness_common=common,
+        )
+    )
+    install_id = r_prep.stdout.strip()
+
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "marker.txt").write_text("before-submit", encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    # If submit leaked stdout/stderr FDs, subprocess.run would hang until release exists.
+    r_sub = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            install_id,
+            str(out_dir),
+            str(lane),
+            harness_common=common,
+        )
+    )
+    assert r_sub.returncode == 0, r_sub.stderr
+    job_id = r_sub.stdout.strip()
+
+    try:
+        # Wait deterministically until worker is actively running.
+        deadline = time.monotonic() + 10.0
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert started.exists(), "worker did not start"
+
+        # Mutate lane after submit: snapshot must preserve "before-submit".
+        (lane / "marker.txt").write_text("after-submit", encoding="utf-8")
+
+        # Early fetch while running must fail and write nothing to out_dir.
+        r_early = run(_runner_cmd("r1", state_dir, "fetch", job_id))
+        assert r_early.returncode != 0
+        assert not out_dir.exists()
+    finally:
+        release.write_text("go\n", encoding="utf-8")
+    assert _poll_until_terminal("r1", state_dir, job_id) == "done"
+    r_fetch = run(_runner_cmd("r1", state_dir, "fetch", job_id))
+    assert r_fetch.returncode == 0, r_fetch.stderr
+    rows = outcome_rows(out_dir)
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "PASS"
+    assert (out_dir / rows[0]["log"]).read_text(
+        encoding="utf-8"
+    ).strip() == "marker=before-submit"
+
+
+def test_local_gpu_runner_filter_splitting_and_lane_dedup(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    args_log = tmp_path / "run_args.log"
+    common = _make_stub_harness_common(
+        tmp_path / "common",
+        run_script=(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'printf "%s\\n" "$@" > "{args_log}"\n'
+            "out_dir=$2\n"
+            'mkdir -p "$out_dir/logs/L1"\n'
+            'echo "ok" > "$out_dir/logs/L1/test_ok.log"\n'
+            'printf "L1/test_ok\\t0123456789ab\\thost\\tdefault\\tPASS\\t0.010\\tlogs/L1/test_ok.log\\n" >> "$out_dir/outcomes.tsv"\n'
+        ),
+    )
+    install_id = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+
+    lane1 = tmp_path / "a" / "L1"
+    lane1.mkdir(parents=True)
+    (lane1 / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+
+    # Duplicate lane1 with two multi-colon filters should deduplicate building and forward both filters.
+    out_dir = tmp_path / "out"
+    r_sub = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            install_id,
+            str(out_dir),
+            f"{lane1}:A*:B*",
+            f"{lane1}:C*",
+            "--env",
+            "FOO=bar",
+            "--timeout",
+            "45",
+            harness_common=common,
+        )
+    )
+    assert r_sub.returncode == 0, r_sub.stderr
+    assert _poll_until_terminal("r1", state_dir, r_sub.stdout.strip()) == "done"
+    argv_lines = args_log.read_text(encoding="utf-8").splitlines()
+    assert "L1/A*:B*" in argv_lines
+    assert "L1/C*" in argv_lines
+    assert "FOO=bar" in argv_lines
+    assert "45" in argv_lines
+
+    # Two distinct paths with the same basename must be rejected.
+    lane1_dup = tmp_path / "b" / "L1"
+    lane1_dup.mkdir(parents=True)
+    r_dup = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            install_id,
+            str(tmp_path / "out2"),
+            str(lane1),
+            str(lane1_dup),
+            harness_common=common,
+        )
+    )
+    assert r_dup.returncode != 0
+    assert "duplicate lane basename" in r_dup.stderr
+
+
+def test_local_gpu_runner_build_failure_and_zero_test_run_tests_error(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    common_build_fail = _make_stub_harness_common(
+        tmp_path / "common_bf",
+        build_script=(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "lane_dir=$1; build_dir=$3\n"
+            'lane_id=$(basename "$lane_dir")\n'
+            'mkdir -p "$build_dir/$lane_id"\n'
+            'echo "def test_stale(): pass" > "$build_dir/$lane_id/test_stale.py"\n'
+            'echo "compile error" > "$build_dir/$lane_id/build.log"\n'
+            "exit 2\n"
+        ),
+        run_script=(
+            "#!/usr/bin/env bash\n"
+            "echo 'run-tests should not have run!' >&2\n"
+            "exit 99\n"
+        ),
+    )
+    install_id = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "test_stale.py").write_text("def test_stale(): pass\n", encoding="utf-8")
+
+    out1 = tmp_path / "out1"
+    r1 = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            install_id,
+            str(out1),
+            str(lane),
+            harness_common=common_build_fail,
+        )
+    )
+    assert r1.returncode == 0, r1.stderr
+    job1 = r1.stdout.strip()
+    assert _poll_until_terminal("r1", state_dir, job1) == "failed"
+    assert run(_runner_cmd("r1", state_dir, "fetch", job1)).returncode == 0
+    rows1 = outcome_rows(out1)
+    assert len(rows1) == 1
+    assert rows1[0]["test"] == "L1/build"
+    assert rows1[0]["outcome"] == "ERROR"
+    assert "compile error" in (out1 / rows1[0]["log"]).read_text(encoding="utf-8")
+
+    # run-tests.sh exiting non-zero with 0 rows synthesizes <first_lane>/run-tests ERROR.
+    common_rt_fail = _make_stub_harness_common(
+        tmp_path / "common_rf",
+        run_script=("#!/usr/bin/env bash\n" 'echo "no test selected" >&2\n' "exit 1\n"),
+    )
+    out2 = tmp_path / "out2"
+    r2 = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            install_id,
+            str(out2),
+            str(lane),
+            harness_common=common_rt_fail,
+        )
+    )
+    assert r2.returncode == 0, r2.stderr
+    job2 = r2.stdout.strip()
+    assert _poll_until_terminal("r1", state_dir, job2) == "failed"
+    assert run(_runner_cmd("r1", state_dir, "fetch", job2)).returncode == 0
+    rows2 = outcome_rows(out2)
+    assert len(rows2) == 1
+    assert rows2[0]["test"] == "L1/run-tests"
+    assert rows2[0]["outcome"] == "ERROR"
+
+
+def test_local_gpu_runner_list_isolation_and_device_lock_serialization(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    common = _make_stub_harness_common(
+        tmp_path / "common",
+        run_script=(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "out_dir=$2\n"
+            't0=$(python3 -c "import time; print(time.monotonic())")\n'
+            "sleep 0.25\n"
+            't1=$(python3 -c "import time; print(time.monotonic())")\n'
+            'mkdir -p "$out_dir/logs/L1"\n'
+            'printf "%s %s\\n" "$t0" "$t1" > "$out_dir/logs/L1/test_ok.log"\n'
+            'printf "L1/test_ok\\t0123456789ab\\thost\\tdefault\\tPASS\\t0.250\\tlogs/L1/test_ok.log\\n" >> "$out_dir/outcomes.tsv"\n'
+        ),
+    )
+    id1 = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+    id2 = run(
+        _runner_cmd("r2", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+    # Submit two jobs to r1 (same device/host lock) and one to r2 under different XT_RUN_ID.
+    j1 = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            id1,
+            str(tmp_path / "o1"),
+            str(lane),
+            harness_common=common,
+        ),
+        env={"XT_RUN_ID": "runA"},
+    ).stdout.strip()
+    j2 = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            id1,
+            str(tmp_path / "o2"),
+            str(lane),
+            harness_common=common,
+        ),
+        env={"XT_RUN_ID": "runA"},
+    ).stdout.strip()
+    j3 = run(
+        _runner_cmd(
+            "r2",
+            state_dir,
+            "submit",
+            id2,
+            str(tmp_path / "o3"),
+            str(lane),
+            harness_common=common,
+        ),
+        env={"XT_RUN_ID": "runB"},
+    ).stdout.strip()
+
+    assert _poll_until_terminal("r1", state_dir, j1) == "done"
+    assert _poll_until_terminal("r1", state_dir, j2) == "done"
+    assert _poll_until_terminal("r2", state_dir, j3) == "done"
+
+    # List isolation per runner name and XT_RUN_ID.
+    l_r1 = run(
+        _runner_cmd("r1", state_dir, "list"), env={"XT_RUN_ID": "runA"}
+    ).stdout.splitlines()
+    l_r2 = run(
+        _runner_cmd("r2", state_dir, "list"), env={"XT_RUN_ID": "runB"}
+    ).stdout.splitlines()
+    l_r1_other = run(
+        _runner_cmd("r1", state_dir, "list"), env={"XT_RUN_ID": "runB"}
+    ).stdout.splitlines()
+    assert set(l_r1) == {j1, j2}
+    assert l_r2 == [j3]
+    assert l_r1_other == []
+
+    # Verify r1 jobs serialized via flock (non-overlapping [t0, t1]).
+    run(_runner_cmd("r1", state_dir, "fetch", j1))
+    run(_runner_cmd("r1", state_dir, "fetch", j2))
+    s1, e1 = [
+        float(x)
+        for x in (tmp_path / "o1" / "logs" / "L1" / "test_ok.log").read_text().split()
+    ]
+    s2, e2 = [
+        float(x)
+        for x in (tmp_path / "o2" / "logs" / "L1" / "test_ok.log").read_text().split()
+    ]
+    assert max(s1, s2) >= min(e1, e2), f"jobs overlapped: ({s1},{e1}) vs ({s2},{e2})"
+
+
+def test_local_gpu_runner_rejects_overlapping_out_dir_and_hides_host_gpus(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    env_capture = tmp_path / "host_gpu_env.txt"
+    common = _make_stub_harness_common(
+        tmp_path / "common",
+        run_script=(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "build_dir=$1; out_dir=$2; shift 2\n"
+            f'printf "ROCR=%s\\nHIP=%s\\n" "${{ROCR_VISIBLE_DEVICES-UNSET}}" "${{HIP_VISIBLE_DEVICES-UNSET}}" > "{env_capture}"\n'
+            'mkdir -p "$out_dir/logs/L1"\n'
+            'echo "ok" > "$out_dir/logs/L1/t.log"\n'
+            'printf "L1/test_ok\\t0123456789ab\\thost\\tdefault\\tPASS\\t0.010\\tlogs/L1/t.log\\n" >> "$out_dir/outcomes.tsv"\n'
+        ),
+    )
+    inst_id = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+    # out-dir inside lane-dir and out-dir enclosing lane-dir must both fail.
+    for bad_out in (lane / "nested", lane, lane.parent):
+        r_bad = run(
+            _runner_cmd(
+                "r1",
+                state_dir,
+                "submit",
+                inst_id,
+                str(bad_out),
+                str(lane),
+                harness_common=common,
+            )
+        )
+        assert r_bad.returncode != 0
+        assert "must not overlap lane-dir" in r_bad.stderr
+
+    # Valid submit under --arch host must explicitly mask ROCR/HIP GPUs.
+    out_dir = tmp_path / "out-ok"
+    r_ok = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            inst_id,
+            str(out_dir),
+            str(lane),
+            harness_common=common,
+        ),
+        env={"ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0"},
+    )
+    assert r_ok.returncode == 0, r_ok.stderr
+    assert _poll_until_terminal("r1", state_dir, r_ok.stdout.strip()) == "done"
+    assert env_capture.read_text(encoding="utf-8") == "ROCR=\nHIP=-1\n"
+
+
+def test_smoke_python_runtime_error_skips_or_fails(tmp_path):
+    stub_pkg = tmp_path / "stub_pkg"
+    stub_pkg.mkdir()
+    (stub_pkg / "hipdnn_frontend.py").write_text(
+        "def hip_get_device_count():\n"
+        "    raise RuntimeError('hipGetDeviceCount failed: initialization error')\n",
+        encoding="utf-8",
+    )
+    smoke_py = HARNESS / "SMOKE" / "test_smoke_python.py"
+
+    # Host-only (HARNESS_REQUIRE_DEVICE unset): main() returns 77 and pytest skips.
+    env_host = dict(os.environ, PYTHONPATH=str(stub_pkg), PYTHONDONTWRITEBYTECODE="1")
+    env_host.pop("HARNESS_REQUIRE_DEVICE", None)
+    r_host = subprocess.run(
+        [sys.executable, str(smoke_py)],
+        env=env_host,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert r_host.returncode == 77
+    assert "SKIP: no HIP device visible" in r_host.stdout
+
+    r_pytest = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            str(smoke_py),
+            "-k",
+            "test_device_conv_fprop_matches_numpy",
+        ],
+        env=env_host,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert r_pytest.returncode == 0
+    assert "1 skipped" in r_pytest.stdout
+
+    # Device required (HARNESS_REQUIRE_DEVICE=1): main() returns 1 with diagnostic text.
+    env_dev = dict(env_host, HARNESS_REQUIRE_DEVICE="1")
+    r_dev = subprocess.run(
+        [sys.executable, str(smoke_py)],
+        env=env_dev,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert r_dev.returncode == 1
+    assert "FAIL: no HIP device visible" in r_dev.stdout
+    assert "HARNESS_REQUIRE_DEVICE=1" in r_dev.stdout
+
+
+def test_smoke_python_numerical_failure_is_fail_not_error(tmp_path):
+    """A numerical mismatch in test_smoke_python.py must record FAIL, never ERROR."""
+    build = tmp_path / "build"
+    smoke_build = build / "SMOKE"
+    smoke_build.mkdir(parents=True)
+    shutil.copy2(HARNESS / "SMOKE" / "test_smoke_python.py", smoke_build)
+
+    # Stub hipdnn_frontend + install/python so run-tests.sh runs real pytest on test_smoke_python.py
+    # and hits a numerical mismatch (not a device-access error).
+    install = tmp_path / "install"
+    py_dir = install / "python"
+    py_dir.mkdir(parents=True)
+    (py_dir / "hipdnn_frontend.py").write_text(
+        "class DataType:\n"
+        "    FLOAT = 0\n"
+        "class _Err:\n"
+        "    def is_good(self): return True\n"
+        "class Tensor:\n"
+        "    _next = 1\n"
+        "    def __init__(self): self._uid = Tensor._next; Tensor._next += 1\n"
+        "    @classmethod\n"
+        "    def create(cls, *_): return cls()\n"
+        "    def get_uid(self): return self._uid\n"
+        "    def set_output(self, _): pass\n"
+        "class ConvFpropAttributes:\n"
+        "    def set_padding(self, _): pass\n"
+        "    def set_stride(self, _): pass\n"
+        "    def set_dilation(self, _): pass\n"
+        "class Graph:\n"
+        "    def set_name(self, _): pass\n"
+        "    def set_io_data_type(self, _): pass\n"
+        "    def set_compute_data_type(self, _): pass\n"
+        "    def set_intermediate_data_type(self, _): pass\n"
+        "    def conv_fprop(self, x, w, attrs): return Tensor()\n"
+        "    def validate(self): return _Err()\n"
+        "    def build_operation_graph(self, _): return _Err()\n"
+        "    def create_execution_plans(self): return _Err()\n"
+        "    def check_support(self): return _Err()\n"
+        "    def build_plans(self): return _Err()\n"
+        "    def get_workspace_size(self): return 0\n"
+        "    def execute(self, *_): return _Err()\n"
+        "class _Buf:\n"
+        "    def __init__(self, n): self._n = n\n"
+        "    def copy_from_host(self, _): pass\n"
+        "    def ptr(self): return 1\n"
+        "    def copy_to_host(self): return bytes(self._n)\n"
+        "def hip_get_device_count(): return 1\n"
+        "def create_handle(): return object()\n"
+        "def DeviceBuffer(n): return _Buf(n)\n"
+        "def hip_device_synchronize(): pass\n",
+        encoding="utf-8",
+    )
+
+    out = tmp_path / "out"
+    res = run(
+        [
+            "bash",
+            str(RUN_TESTS),
+            str(build),
+            str(out),
+            "--install",
+            str(install),
+            "--head",
+            HEAD,
+            "--arch",
+            "gfx942",
+            "--variant",
+            "default",
+            "--filter",
+            "SMOKE/test_device_conv_fprop_matches_numpy",
+        ],
+        env={"HARNESS_PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert res.returncode == 0, res.stderr
+    rows = outcome_rows(out)
+    assert len(rows) == 1
+    log_text = (out / rows[0]["log"]).read_text(encoding="utf-8")
+    assert rows[0]["test"] == "SMOKE/test_device_conv_fprop_matches_numpy"
+    assert "FAIL: max abs error" in log_text, log_text
+    assert rows[0]["outcome"] == "FAIL", log_text
+
+
+def test_local_gpu_runner_rejects_traversal_bad_run_id_and_missing_outcomes(tmp_path):
+    state_dir = tmp_path / "state"
+    install = _make_valid_install(tmp_path / "install")
+    common = _make_stub_harness_common(tmp_path / "common")
+    inst_id = run(
+        _runner_cmd("r1", state_dir, "prepare", HEAD, "default", install=install)
+    ).stdout.strip()
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+    # Path traversal in install-id must be rejected before sourcing.
+    evil = tmp_path / "evil.env"
+    evil.write_text("echo PWNED >&2\n", encoding="utf-8")
+    r_trav = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            "../../../evil",
+            str(tmp_path / "out-trav"),
+            str(lane),
+            harness_common=common,
+        )
+    )
+    assert r_trav.returncode == 2
+    assert "invalid install-id" in r_trav.stderr
+    assert "PWNED" not in r_trav.stderr
+
+    # Empty out-dir and root out-dir must be rejected.
+    r_empty = run(
+        _runner_cmd(
+            "r1", state_dir, "submit", inst_id, "", str(lane), harness_common=common
+        )
+    )
+    assert r_empty.returncode == 2
+    assert "must not be empty" in r_empty.stderr
+
+    r_root = run(
+        _runner_cmd(
+            "r1", state_dir, "submit", inst_id, "/", str(lane), harness_common=common
+        )
+    )
+    assert r_root.returncode != 0
+    assert "must not overlap lane-dir" in r_root.stderr
+
+    # XT_RUN_ID containing '/' must fail immediately instead of spinning forever.
+    r_bad_run = run(
+        _runner_cmd(
+            "r1",
+            state_dir,
+            "submit",
+            inst_id,
+            str(tmp_path / "out-bad-run"),
+            str(lane),
+            harness_common=common,
+        ),
+        env={"XT_RUN_ID": "bad/run"},
+    )
+    assert r_bad_run.returncode == 2
+    assert "invalid XT_RUN_ID" in r_bad_run.stderr
+
+    # Path traversal in status/fetch job-id must be rejected.
+    for cmd in ("status", "fetch"):
+        r_bad_job = run(_runner_cmd("r1", state_dir, cmd, "../escape"))
+        assert r_bad_job.returncode == 2
+        assert "invalid job-id" in r_bad_job.stderr
+
+    # Terminal job missing staged-out/outcomes.tsv must cause fetch to exit non-zero
+    # without creating out-dir.
+    fake_job = state_dir / "r1" / "jobs" / "run.r1.missing"
+    fake_job.mkdir(parents=True)
+    (fake_job / "state").write_text("failed\n", encoding="utf-8")
+    missing_out = tmp_path / "missing-out"
+    (fake_job / "out_dir").write_text(f"{missing_out}\n", encoding="utf-8")
+    r_missing = run(_runner_cmd("r1", state_dir, "fetch", "run.r1.missing"))
+    assert r_missing.returncode != 0
+    assert "no staged outcomes.tsv" in r_missing.stderr
+    assert not missing_out.exists()

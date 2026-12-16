@@ -21,7 +21,8 @@ inline void hipCheck(hipError_t err, const char* what)
 {
     if(err != hipSuccess)
     {
-        throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(err));
+        throw std::runtime_error(std::string(what) + ": " + hipGetErrorName(err) + " ("
+                                 + hipGetErrorString(err) + ")");
     }
 }
 
