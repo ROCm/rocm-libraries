@@ -1027,8 +1027,11 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   # no state, so run each tensor through the one matching its own layout. The
   # row-major path below interleaves A and B (it derives colIdB from colIdA), so
   # the odd operand out gets the single-tensor variant instead.
-  if aTLU1 or bTLU1:
+  if aTLU1 or bTLU1 or tileInfoA.isDirectToVgpr:
     for ti, isTLU1 in ((tileInfoA, aTLU1), (tileInfoB, bTLU1)):
+      # A direct-to-VGPR operand has no LDS-path GR offsets to compute.
+      if ti.isDirectToVgpr:
+        continue
       if isTLU1:
         module.add(_graTileAssignment_tlu(writer, kernel, ti))
         _grComputeSubtileOffsets_tlu(writer, module, ti)
@@ -1878,10 +1881,13 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   bTLU1 = _isGRTLU1(tileInfoB)
   if aTLU1 and bTLU1:
     return _globalReadDTLInitCommonSgpr_tlu(writer, kernel, module, tileInfoA, tileInfoB)
-  if aTLU1 or bTLU1:
+  if aTLU1 or bTLU1 or tileInfoA.isDirectToVgpr:
     # NN / TT: each tensor's DTL write base comes from its own layout.
     module.addComment0("Mixed TLU: per-operand DTL write base")
     for tc, ti, isTLU1 in (("A", tileInfoA, aTLU1), ("B", tileInfoB, bTLU1)):
+      # A direct-to-VGPR operand has no LDS write base.
+      if ti.isDirectToVgpr:
+        continue
       if isTLU1:
         _grDTLInitBase_tlu(writer, kernel, module, tc, ti)
       else:

@@ -208,8 +208,10 @@ def computeLdsLayout(tileInfos: Dict[str, TileInfo], kernel: dict, archCaps) -> 
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
 
+  # A loaded directly into VGPRs (DirectToVgprA) is never staged through LDS, so it gets no region.
   sizes = [(tc,
-            subtileRegionSize(tileInfos[tc], macroTiles[tc], ldsRowBankSize),
+            0 if tc == 'A' and kernel.get("DirectToVgprA")
+            else subtileRegionSize(tileInfos[tc], macroTiles[tc], ldsRowBankSize),
             subtileGroupStride(tileInfos[tc], macroTiles[tc], ldsRowBankSize))
            for tc in _AB_OPERANDS]
   # Scale regions are sized as a pair, so scales on one side only get no region

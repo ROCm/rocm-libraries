@@ -73,8 +73,8 @@ def restoreGlobals():
         d.update(snapshot)
 
 
-def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
-    """End to end: the real MIWaveTile 2x18 DepthU 256 PGR1 MXFP8 kernel is dropped."""
+def _codegenResult(mi, workGroup, problemTypeExtra, paramsExtra):
+    """Run the real codegen of a gfx950 MXFP8 subtile kernel and return its result."""
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Common.Capabilities import makeIsaInfoMap
     from tensilelite.Common.GlobalParameters import assignGlobalParameters
@@ -104,24 +104,25 @@ def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
         cxx, validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER), "default").assembler
     assignGlobalParameters({}, iim)
 
-    mi = [16, 16, 128, 1, 1, 2, 18, 4, 1]
     problemType = {
         "OperationType": "GEMM", "DataType": "F8", "DestDataType": "b",
         "ComputeDataType": "s", "HighPrecisionAccumulate": True,
         "TransposeA": True, "TransposeB": False, "UseBeta": True,
         "Batched": True, "StridedBatched": True, "MXBlockA": 32, "MXBlockB": 32,
     }
+    problemType.update(problemTypeExtra)
     params = {
         "ProblemType": problemType, "ISA": isa, "MatrixInstruction": mi,
-        "WorkGroup": [16, 16, 1], "WavefrontSize": 64, "DepthU": 256,
+        "WorkGroup": workGroup, "WavefrontSize": 64, "DepthU": 256,
         "KernelLanguage": "Assembly", "PrefetchGlobalRead": 1, "PrefetchLocalRead": 1,
         "ScheduleIterAlg": 3, "StaggerU": 0, "GlobalSplitU": 1, "InnerUnroll": 1,
         "TransposeLDS": 1, "DirectToLds": 0, "StreamK": 0, "UseSubtileImpl": True,
     }
+    params.update(paramsExtra)
     params.update(matrixInstructionToMIParameters(mi, isa, 64, problemType,
                                                   params["WorkGroup"], iim))
     sol = Solution(params, False, False, False, asm, iim)
-    assert sol.get("Valid"), "MIWaveTile 2x18 MXFP8 solution did not validate"
+    assert sol.get("Valid"), "mxfp8 subtile solution did not validate"
 
     with preserve_rocisa_kernel_state():
         (kernel,) = generateKernelObjectsFromSolutions([sol])
@@ -129,5 +130,26 @@ def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
         ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
         ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
         kwa = KernelWriterAssembly(asm, DebugConfig())
-        res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+        return processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+
+
+def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
+    """End to end: the real MIWaveTile 2x18 DepthU 256 PGR1 MXFP8 kernel is dropped."""
+    res = _codegenResult([16, 16, 128, 1, 1, 2, 18, 4, 1], [16, 16, 1], {}, {})
     assert res.err == -2
+
+
+def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch):
+    """DirectToVgprA has only the one-partition candidate, so a register overflow drops the kernel.
+
+    The solution validator rejects tiles large enough to overflow for real, so the
+    scheduler's register count is inflated instead.
+    """
+    kwargs = dict(
+        mi=[16, 16, 128, 1, 1, 2, 2, 2, 1], workGroup=[32, 4, 1],
+        problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True,
+                     "AssertSummationElementMultiple": 256, "AssertFree0ElementMultiple": 16})
+    assert _codegenResult(**kwargs).err == 0
+    monkeypatch.setattr(LogicalScheduler, "getNumVgpr", lambda *args, **kwargs: 10**6)
+    assert _codegenResult(**kwargs).err == -2

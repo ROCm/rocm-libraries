@@ -66,6 +66,7 @@ from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
+from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
 from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
@@ -5992,6 +5993,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
       module.add(emitLsuGroupKOffset(self, kernel))
+    if atileInfo.isDirectToVgpr:
+      module.add(initDtvOffsets(self, kernel, atileInfo, atileInfo.dtvOffsets))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and

@@ -414,8 +414,11 @@ def _maskOffLsuGroupBits(module, writer, kernel, waveIdVgpr, tc):
 def _lraWavePartitioning_legacy(module, writer, kernel):
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
-  _applyWavePartitionLROffset(module, writer, kernel, tileInfoA)
-  _applyWavePartitionLROffset(module, writer, kernel, tileInfoB)
+  for tileInfo in (tileInfoA, tileInfoB):
+    # A direct-to-VGPR operand has no LR offsets to partition.
+    if tileInfo.isDirectToVgpr:
+      continue
+    _applyWavePartitionLROffset(module, writer, kernel, tileInfo)
 
 def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   """FP8 LR offset: block-swap + wave de-rotation for MFMA 16x16x128.
@@ -439,8 +442,9 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   tileInfoB = writer.states.b.tileInfo
   if tileInfoA.isPreShuffled and tileInfoB.isPreShuffled:
     # Nothing reads the rotation temporaries then, so skip computing them.
-    _computeLROffsetLinear(module, kernel, writer, tileInfoA)
-    _computeLROffsetLinear(module, kernel, writer, tileInfoB)
+    for tileInfo in (tileInfoA, tileInfoB):
+      if not tileInfo.isDirectToVgpr:
+        _computeLROffsetLinear(module, kernel, writer, tileInfo)
   else:
     _lraRotatedLROffsets_fp8(writer, kernel, module)
   _lraWavePartitioning_legacy(module, writer, kernel)
@@ -479,6 +483,8 @@ def _lraRotatedLROffsets_fp8(writer, kernel, module):
   module.add(VXorB32(dst=vgpr(colOffset1), src0=vgpr(colOffset0), src1=hex(4), comment="colOffset_1 = colOffset_0 ^ 4"))
   module.add(VLShiftLeftB32(dst=vgpr(rowOffset), shiftHex=hex(subIterKBytes.bit_length()-1), src=vgpr(lane16), comment=f"rowOffset = lane16 * {subIterKBytes}"))
   for tileInfo in [tileInfoA, tileInfoB]:
+    if tileInfo.isDirectToVgpr:
+      continue
     if tileInfo.isPreShuffled:
       _computeLROffsetLinear(module, kernel, writer, tileInfo)
       continue

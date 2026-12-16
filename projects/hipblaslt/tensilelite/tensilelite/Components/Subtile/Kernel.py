@@ -10,7 +10,7 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused, UnschedulableKernelError)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
@@ -116,6 +116,7 @@ from .SubtileGREmit import (
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
 )
 from .SubtileLsu import emitLsuTailSrdClamp
+from .SubtileDTVEmit import allocDtvOffsetRegs, deallocDtvOffsetRegs
 from .SubtileLREmit import (
     _emitLocalReadOffset, _emitLocalRead,
     _allocLROffsetRegisters, _deallocLROffsetRegisters,
@@ -478,6 +479,10 @@ class TileInfo:
   grKWindowSplit   = 1
   grWindowsPerWave = 1
   grOtherAxisWaves = 1
+  # Only the A operand can be loaded global->VGPR on the subtile path.
+  isDirectToVgpr   = False
+  # Offset registers of the global->VGPR loads; set while they are allocated.
+  dtvOffsets       = None
   # Row padding is a TDM (gfx1250) concern, so non-AB tiles carry none.
   ldsRowPadBytes   = 0
 
@@ -494,6 +499,7 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
+    self.isDirectToVgpr = tc == 'A' and bool(kernel.get("DirectToVgprA", False))
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -870,9 +876,12 @@ class TileInfo:
   # --- Register allocation ---
 
   def allocOffsetRegisters(self, writer, kernel):
-    if self.gr is not None:
+    if self.isDirectToVgpr:
+      self.dtvOffsets = allocDtvOffsetRegs(writer, self)
+    # A direct-to-VGPR operand bypasses LDS, so it needs no LDS-path GR/LR offsets.
+    if self.gr is not None and not self.isDirectToVgpr:
       self.gr.allocOffsetRegisters(self, writer, kernel)
-    if self.lr is not None:
+    if self.lr is not None and not self.isDirectToVgpr:
       self.lr.allocOffsetRegisters(self, writer, kernel)
     # MXScaleTilePair offset registers
     # should be managed by scale-specific alloc in SubtileScaleEmit.py
@@ -924,6 +933,9 @@ class TileInfo:
         self.vgprTiles[-1].append(vstart + k)
 
   def deallocOffsetRegisters(self, writer, kernel):
+    if self.dtvOffsets is not None:
+      deallocDtvOffsetRegs(writer, self.dtvOffsets)
+      self.dtvOffsets = None
     if self.gr is not None:
       self.gr.deallocOffsetRegisters(self, writer, kernel)
     if self.lr is not None:
@@ -1538,7 +1550,10 @@ def mainLoop(writer, kernel):
   grMNA, grKA = tiA.subtileShape[0], tiA.subtileShape[1] * int(tiA.grKWindowSplit)
   grMNB, grKB = tiB.subtileShape[0], tiB.subtileShape[1] * int(tiB.grKWindowSplit)
   # TDM: one tensor_load_to_lds covers the full localMMATileGrid.
-  if kernel.get("enableTDMA", False):
+  if tiA.isDirectToVgpr:
+    # Each load fills one MFMA tile for one K window of the operand registers.
+    grAGran = ReadGranularity(mn=1, k=1)
+  elif kernel.get("enableTDMA", False):
     grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=tiA.localMMATileGrid[1])
   else:
     grAGran = ReadGranularity(mn=grMNA, k=grKA) if tiA.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNA, k=grKA)
@@ -1627,8 +1642,8 @@ def mainLoop(writer, kernel):
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
   # PGR 3 supports one partition only, so a tile that does not fit is reported as a
   # register overflow, like PLR 0/2/3, instead of tripping the scheduler assertion.
-  singlePartition = ((pgr in (0, 3)) or (schedulerPlr in (0, 2, 3))) \
-      and not schedulerPartitionPrefetch
+  singlePartition = (((pgr in (0, 3)) or (schedulerPlr in (0, 2, 3))) \
+      and not schedulerPartitionPrefetch) or tiA.isDirectToVgpr
   if forcedPartition is not None:
       candidates = [forcedPartition]
   else:
@@ -1732,6 +1747,7 @@ def mainLoop(writer, kernel):
         pgr=schedulerPgr,
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
+        dtvTensors=('A',) if tiA.isDirectToVgpr else (),
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
         grLoadsPerAtom=grLoadsPerAtom,
@@ -1788,6 +1804,13 @@ def mainLoop(writer, kernel):
     refused.append("%r x %r: %d vgprs%s, %d available" % (
         partSizeM, partSizeN, scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB),
         " + %d for the tail's iteration count" % tailScratch if tailScratch else "", vgprBudget - vgprUsed))
+  # Direct-to-VGPR A has only the one-partition candidate, so a miss means its operand sets do not fit.
+  if tiA.isDirectToVgpr and not fits:
+    raise UnschedulableKernelError(
+        "%s: direct-to-vgpr A needs %d vgprs, %d available" % (
+            writer.states.kernelName,
+            scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB) if scheduler else -1,
+            vgprBudget - vgprUsed))
   # A half-disjoint dual-period main loop has no fallback.  getSourceFileString
   # turns the RuntimeError into a codegen failure: tuning drops the kernel, and
   # a library build stops unless it is error tolerant.

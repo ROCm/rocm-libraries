@@ -8,8 +8,10 @@ import pytest
 
 from subtile_mxfp8_odd_test_helpers import emit_solution, make_params, solve
 from test_subtile_dtl_normalised import _bf16
+from test_subtile_dtva_gate import dtvaParams
 from test_subtile_localsplitu import _MI_TINY, _make_params as _lsuParams
-from tensilelite.Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
+from tensilelite.Components.Subtile.SubtileLdsLayout import (
+    buildTileInfo, computeLdsLayout, layoutOperands, subtileLdsNumBytes)
 from tensilelite.SolutionStructs.Solution import Solution
 
 # The package re-exports the class under the module's name, so go through sys.modules.
@@ -133,3 +135,36 @@ def test_validator_rejects_a_subtile_layout_that_overflows_lds(gp_gfx950, gfx950
     assert not sol["Valid"]
     assert "Kernel Uses %u > %u bytes of LDS" % (
         subtileLdsNumBytes(legacy, gfx950_iim[tuple(legacy["ISA"])].archCaps), maxLds) in capsys.readouterr().out
+
+
+def _dtvaSolution(gfx950_iim, assembler, scale2D, dtva):
+    params = dtvaParams(gfx950_iim, scale2D, DirectToVgprA=dtva)
+    return Solution(params, False, True, False, assembler, gfx950_iim)
+
+
+def _layoutOf(sol, gfx950_iim):
+    archCaps = gfx950_iim[tuple(sol["ISA"])].archCaps
+    tileInfos = {tc: buildTileInfo(sol, tc) for tc in layoutOperands(sol)}
+    return computeLdsLayout(tileInfos, sol, archCaps)
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+def test_direct_to_vgpr_a_has_no_lds_region_and_the_rest_is_unchanged(gp_gfx950, gfx950_iim, assembler, scale2D):
+    """A is 0 bytes with DirectToVgprA; the validator total is the twin's minus A's bytes, B and scales untouched."""
+    twin = _dtvaSolution(gfx950_iim, assembler, scale2D, False)
+    sol = _dtvaSolution(gfx950_iim, assembler, scale2D, True)
+    assert twin["Valid"] and sol["Valid"]
+    twinLayout = _layoutOf(twin, gfx950_iim)
+    layout = _layoutOf(sol, gfx950_iim)
+
+    twinABytes = twinLayout.offsets["B"] - twinLayout.offsets["A"]
+    assert twinABytes > 0
+    assert layout.offsets["B"] == layout.offsets["A"]
+    assert layout.totalSize == twinLayout.totalSize - twinABytes
+    assert {tc: layout.offsets[tc] - twinLayout.offsets[tc] for tc in ("B", "MXSA", "MXSB")} == \
+        {tc: -twinABytes for tc in ("B", "MXSA", "MXSB")}
+
+    assert int(sol["LdsNumElementsAlignedA"]) == 0
+    assert int(sol["LdsNumElementsAlignedB"]) == int(twin["LdsNumElementsAlignedB"]) > 0
+    assert int(sol["LdsNumBytes"]) == int(twin["LdsNumBytes"]) - twinABytes * int(sol["NumLdsBlk"])
+    assert int(sol["LdsNumBytes"]) == subtileLdsNumBytes(sol, gfx950_iim[tuple(sol["ISA"])].archCaps)

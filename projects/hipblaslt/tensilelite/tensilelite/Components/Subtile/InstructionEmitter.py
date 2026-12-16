@@ -17,6 +17,7 @@ from .SubtileGREmit import (
 from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
+from .SubtileDTVEmit import dtvLoadsPerAtom, emitDtvLoads
 from .SubtileScaleEmit import (
     emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
     scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP, OddScaleSchemeError, scaleFixIsIdentity,
@@ -493,10 +494,16 @@ class InstructionEmitter:
             subtileShapeK = int(ti.subtileShape[1])
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
-                    subtileK = (k - uid_k_base) // subtileShapeK
-                    request = emitSingleBufferLoad(
-                        ti, self.kernel, tileId, subtileK,
-                        writer=self.writer, mt=self._commentMt(placement))
+                    if tensor in self.config.dtvTensors:
+                        # Each K window lands in the registers its MFMAs read.
+                        request = emitDtvLoads(
+                            self.kernel, ti, ti.dtvOffsets, tileId, k,
+                            self.vgprTilesA[placement.vgpr_tile_map[unroll_iter][tileId]])
+                    else:
+                        subtileK = (k - uid_k_base) // subtileShapeK
+                        request = emitSingleBufferLoad(
+                            ti, self.kernel, tileId, subtileK,
+                            writer=self.writer, mt=self._commentMt(placement))
                     request_instructions = list(request.flatitems())
                     first_consumer = self._first_consumer_rank(
                         placement, tileId)
@@ -545,7 +552,10 @@ class InstructionEmitter:
                                    comment=f"Wait TDM ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")]
 
         # TODO. Hardcoded for now, but we should just get this from atomic emit codes (emitSingleBufferLoad, ...)
-        grMap = {'A': max(1,int(1.0/self.tileInfoA.loadRatioGR)),
+        # A direct-to-VGPR atom is one MFMA tile of one K window, several buffer loads.
+        grMap = {'A': (dtvLoadsPerAtom(self.kernel, self.tileInfoA)
+                       if 'A' in self.config.dtvTensors
+                       else max(1,int(1.0/self.tileInfoA.loadRatioGR))),
                  'B':  max(1,int(1.0/self.tileInfoB.loadRatioGR)),
                  'SA': 1, 
                  'SB': 1}  
@@ -655,7 +665,8 @@ class InstructionEmitter:
         else:
             module.add(globalReadPtrUpdates(tc, self.writer, self.kernel, hold,
                                             getattr(source, 'tightenLimit', False)))
-        module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
+        if tensor not in self.config.dtvTensors:
+            module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
 
     def emit_gl2_prefetch(self):

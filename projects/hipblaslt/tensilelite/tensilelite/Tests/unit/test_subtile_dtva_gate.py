@@ -1,0 +1,215 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""DirectToVgprA gate on the subtile path: the accepted subset and one reason per refused feature."""
+
+import pytest
+
+from subtile_mxfp8_odd_test_helpers import make_params
+from tensilelite.Common.DataType import DataType
+from tensilelite.SolutionStructs.Solution import Solution, subtileDirectToVgprRefusal
+
+pytestmark = pytest.mark.unit
+
+# MT64x32: 2x2 MFMA tiles per wave, two waves along M.
+_M1_MI = [16, 16, 128, 1, 1, 2, 2, 2, 1]
+
+_DTVB = "UseSubtileImpl=1 DirectToVgprB is not supported"
+_GFX950 = "UseSubtileImpl=1 DirectToVgprA is implemented for gfx950 only"
+_MXFP8 = "UseSubtileImpl=1 DirectToVgprA requires MXFP8"
+_TN = "UseSubtileImpl=1 DirectToVgprA requires a TN layout"
+_SWIZZLE = "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA"
+_MI = "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
+_DU256 = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
+_MULTI_DU = "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration"
+_PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1"
+_PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
+_DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
+_PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
+_WAVES_N = "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1"
+_EVEN_TILE = "UseSubtileImpl=1 DirectToVgprA requires an even MIWaveTile[0]"
+_POW2_WAVES = "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
+_STREAMK = "UseSubtileImpl=1 DirectToVgprA is not supported with StreamK"
+_LSU = "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
+_GSU = "UseSubtileImpl=1 DirectToVgprA is not supported with GlobalSplitU!=1"
+_PERSISTENT = "UseSubtileImpl=1 DirectToVgprA is not supported with a persistent kernel"
+_K_TAIL = "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of DepthU"
+
+
+def _state(dataType="F8", **overrides):
+    dt = DataType(dataType)
+    state = {
+        "ProblemType": {"SwizzleTensorA": True, "MXBlockA": 32, "MXBlockB": 32, "DataTypeA": dt, "DataTypeB": dt,
+                        "TransposeA": True, "TransposeB": False},
+        "ISA": (9, 5, 0), "DirectToVgprB": False, "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstK": 128,
+        "DepthU": 256, "PrefetchGlobalRead": 1, "PrefetchLocalRead": 1, "PrefetchAcrossPersistent": 0,
+        "MIWaveGroup": [2, 1], "MIWaveTile": [2, 2], "StreamK": 0, "LocalSplitU": 1, "GlobalSplitU": 1,
+        "AssertSummationElementMultiple": 256,
+    }
+    state.update(overrides)
+    return state
+
+
+def _refusal(dualPeriod=False, multiDU=False, **overrides):
+    return subtileDirectToVgprRefusal(_state(**overrides), dualPeriod, multiDU)
+
+
+def _problemType(**overrides):
+    problemType = _state()["ProblemType"]
+    problemType.update(overrides)
+    return problemType
+
+
+# Each case violates exactly one condition of the accepted configuration.
+_REFUSALS = {
+    "dtvb": (dict(DirectToVgprB=True), _DTVB),
+    "isa": (dict(ISA=(9, 4, 2)), _GFX950),
+    "fp4": (dict(dataType="F4"), _MXFP8),
+    "no-mx": (dict(ProblemType=_problemType(MXBlockB=0)), _MXFP8),
+    "nn": (dict(ProblemType=_problemType(TransposeA=False)), _TN),
+    "nt-b": (dict(ProblemType=_problemType(TransposeB=True)), _TN),
+    "no-swizzle": (dict(ProblemType=_problemType(SwizzleTensorA=False)), _SWIZZLE),
+    "mi-32x32": (dict(MatrixInstM=32, MatrixInstN=32, MatrixInstK=64), _MI),
+    "depthu-128": (dict(DepthU=128), _DU256),
+    "depthu-512": (dict(DepthU=512), _DU256),
+    "multi-du": (dict(multiDU=True), _MULTI_DU),
+    "pgr-2": (dict(PrefetchGlobalRead=2), _PGR),
+    "pgr-3": (dict(PrefetchGlobalRead=3), _PGR),
+    "plr-0": (dict(PrefetchLocalRead=0), _PLR),
+    "plr-2": (dict(PrefetchLocalRead=2), _PLR),
+    "dual-period": (dict(dualPeriod=True), _DUAL_PERIOD),
+    "pap": (dict(PrefetchAcrossPersistent=1), _PAP),
+    "pap-derived": (dict(_PrefetchAcrossPersistentEnabled=True), _PAP),
+    "waves-n": (dict(MIWaveGroup=[2, 2]), _WAVES_N),
+    "odd-tile": (dict(MIWaveTile=[3, 2]), _EVEN_TILE),
+    "one-tile": (dict(MIWaveTile=[1, 2]), _EVEN_TILE),
+    "waves-m-3": (dict(MIWaveGroup=[3, 1]), _POW2_WAVES),
+    "streamk": (dict(StreamK=3), _STREAMK),
+    "local-split-u": (dict(LocalSplitU=2), _LSU),
+    "gsu-2": (dict(GlobalSplitU=2), _GSU),
+    "gsu-0": (dict(GlobalSplitU=0), _GSU),
+    "persistent": (dict(TileProcessingStrategy="DataParallel", WorkAssignment="StaticGrid"), _PERSISTENT),
+    "k-tail": (dict(AssertSummationElementMultiple=128), _K_TAIL),
+    "k-tail-asem-1": (dict(AssertSummationElementMultiple=1), _K_TAIL),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFUSALS))
+def test_each_unsupported_feature_has_its_own_reason(name):
+    overrides, reason = _REFUSALS[name]
+    assert _refusal(**overrides).startswith(reason)
+
+
+def test_accepted_configuration():
+    assert _refusal() is None
+
+
+@pytest.mark.parametrize("waveM", [1, 2, 4])
+@pytest.mark.parametrize("tileM", [2, 4])
+def test_even_tiles_and_power_of_two_waves_are_accepted(waveM, tileM):
+    assert _refusal(MIWaveGroup=[waveM, 1], MIWaveTile=[tileM, 2]) is None
+
+
+def test_e5m2_is_accepted():
+    assert _refusal(dataType="B8") is None
+
+
+def test_asem_multiple_of_depthu_is_accepted():
+    assert _refusal(AssertSummationElementMultiple=512) is None
+
+
+def test_reasons_are_reported_in_a_fixed_order():
+    # Each step fixes the leading fault; the next reason in the order must surface.
+    args = dict(DirectToVgprB=True, ISA=(9, 4, 2), ProblemType=_problemType(MXBlockB=0, TransposeA=False),
+                MatrixInstK=64, DepthU=128, PrefetchGlobalRead=2, PrefetchLocalRead=0,
+                PrefetchAcrossPersistent=1, MIWaveGroup=[3, 2], MIWaveTile=[3, 2], StreamK=3, LocalSplitU=2,
+                GlobalSplitU=2, AssertSummationElementMultiple=128, dualPeriod=True, multiDU=True)
+    fixes = [
+        (_DTVB, dict(DirectToVgprB=False)),
+        (_GFX950, dict(ISA=(9, 5, 0))),
+        (_MXFP8, dict(ProblemType=_problemType(TransposeA=False))),
+        (_TN, dict(ProblemType=_problemType())),
+        (_MI, dict(MatrixInstK=128)),
+        (_DU256, dict(DepthU=256)),
+        (_MULTI_DU, dict(multiDU=False)),
+        (_PGR, dict(PrefetchGlobalRead=1)),
+        (_PLR, dict(PrefetchLocalRead=1)),
+        (_DUAL_PERIOD, dict(dualPeriod=False)),
+        (_PAP, dict(PrefetchAcrossPersistent=0)),
+        (_WAVES_N, dict(MIWaveGroup=[3, 1])),
+        (_EVEN_TILE, dict(MIWaveTile=[2, 2])),
+        (_POW2_WAVES, dict(MIWaveGroup=[2, 1])),
+        (_STREAMK, dict(StreamK=0)),
+        (_LSU, dict(LocalSplitU=1)),
+        (_GSU, dict(GlobalSplitU=1)),
+        (_K_TAIL, dict(AssertSummationElementMultiple=256)),
+    ]
+    for reason, fix in fixes:
+        assert _refusal(**args).startswith(reason)
+        args.update(fix)
+    assert _refusal(**args) is None
+
+
+def dtvaParams(gfx950_iim, scale2D=False, **over):
+    """Parameters of the accepted configuration: MT64x32x256 pre-shuffled MXFP8, PGR 1, PLR 1, no K tail."""
+    over = dict(dict(PrefetchGlobalRead=1, PrefetchLocalRead=1, AssertSummationElementMultiple=256,
+                     DirectToVgprA=True, GlobalReadVectorWidthA=16, LocalReadVectorWidth=32), **over)
+    params = make_params(gfx950_iim, over.pop("mi", _M1_MI), 256, **over)
+    params["ProblemType"]["SwizzleTensorA"] = True
+    if scale2D:
+        params["ProblemType"]["MXBlockA"] = [32, 32]
+    return params
+
+
+def _solve(gfx950_iim, assembler, capsys, scale2D=False, **over):
+    params = dtvaParams(gfx950_iim, scale2D, **over)
+    capsys.readouterr()
+    sol = Solution(params, False, True, False, assembler, gfx950_iim)
+    return sol, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+def test_accepted_configuration_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D)
+    assert sol["Valid"], out
+    assert (sol["MacroTile0"], sol["MacroTile1"]) == (64, 32)
+    assert sol["DirectToVgprA"] is True
+    assert sol["DirectToVgprMXSA"] is False
+    assert not sol["DirectToLdsA"]
+    assert sol["DirectToLdsB"] and sol["DirectToLdsMXSA"] and sol["DirectToLdsMXSB"]
+    assert sol["DirectToLds"]
+
+
+# Refusals of the gate that a full solution reaches (the rest is pinned by the cases above).
+_SOLUTION_REFUSALS = {
+    "dtvb": (dict(DirectToVgprB=True), _DTVB),
+    "pgr-2": (dict(PrefetchGlobalRead=2), _PGR),
+    "plr-0": (dict(PrefetchLocalRead=0), _PLR),
+    "waves-n": (dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2]), _WAVES_N),
+    "odd-tile": (dict(mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _EVEN_TILE),
+    "waves-m-1-tile-1": (dict(mi=[16, 16, 128, 1, 1, 1, 2, 2, 1]), _EVEN_TILE),
+    "k-tail": (dict(AssertSummationElementMultiple=128), _K_TAIL),
+}
+
+
+@pytest.mark.parametrize("name", list(_SOLUTION_REFUSALS))
+def test_solution_refuses_with_the_reason(gp_gfx950, gfx950_iim, assembler, capsys, name):
+    over, reason = _SOLUTION_REFUSALS[name]
+    sol, out = _solve(gfx950_iim, assembler, capsys, **over)
+    assert sol["Valid"] is False
+    assert reason in out
+
+
+def test_solution_without_swizzle_is_refused(gp_gfx950, gfx950_iim, assembler, capsys):
+    params = dtvaParams(gfx950_iim)
+    params["ProblemType"]["SwizzleTensorA"] = False
+    capsys.readouterr()
+    sol = Solution(params, False, True, False, assembler, gfx950_iim)
+    assert sol["Valid"] is False
+    assert _SWIZZLE in capsys.readouterr().out
+
+
+def test_solution_without_direct_to_vgpr_a_is_unchanged(gp_gfx950, gfx950_iim, assembler, capsys):
+    sol, out = _solve(gfx950_iim, assembler, capsys, DirectToVgprA=False)
+    assert sol["Valid"], out
+    assert sol["DirectToLdsA"] and sol["DirectToLdsB"] and sol["DirectToLds"] == 1
+    assert sol["DirectToVgprMXSA"] is False
