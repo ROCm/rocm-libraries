@@ -1,0 +1,3 @@
+PASS
+ ! hack AIHPBLAS-5999-compact-scales: commit 813f51741e touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py', 'projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/k_loop_unroll.py', 'projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/lds_ring.py'] (allowed only for gated hack interplay; review)
+ hack LOC: [('AIHPBLAS-5999-compact-scales', 168)]
