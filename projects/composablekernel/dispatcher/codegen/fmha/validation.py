@@ -841,6 +841,9 @@ def validate_config(
             f"batch_prefill_gfx11 is only valid for family batch_prefill, got {family}"
         )
 
+    if family == "fwd" and pipeline == "qs" and sig.get("sink", False):
+        result.add_error("qs does not support retained sink tokens")
+
     if pipeline in {"v3", "qr_async_trload_v3"} and not arch_info.get(
         "supports_v3", False
     ):
