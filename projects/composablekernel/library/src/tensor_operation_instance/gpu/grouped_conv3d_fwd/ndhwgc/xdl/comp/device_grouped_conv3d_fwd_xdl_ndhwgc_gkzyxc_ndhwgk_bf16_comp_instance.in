@@ -66,11 +66,12 @@ void add_device_grouped_conv3d_fwd_xdl_ndhwgc_gkzyxc_ndhwgk_bf16_comp_instances_
     add_device_operation_instances(
         instances,
         util::filter_tuple_by_modulo_t<
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
                                                             NDHWGC,
                                                             GKZYXC,
                                                             Empty_Tuple,
                                                             NDHWGK,
+                                                            BF16,
                                                             ConvFwdDefault>,
             Shards,
             ShardIndex>{});
@@ -78,11 +79,12 @@ void add_device_grouped_conv3d_fwd_xdl_ndhwgc_gkzyxc_ndhwgk_bf16_comp_instances_
     add_device_operation_instances(
         instances,
         util::filter_tuple_by_modulo_t<
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
                                                             NDHWGC,
                                                             GKZYXC,
                                                             Empty_Tuple,
                                                             NDHWGK,
+                                                            BF16,
                                                             ConvFwd1x1P0>,
             Shards,
             ShardIndex>{});
@@ -90,11 +92,12 @@ void add_device_grouped_conv3d_fwd_xdl_ndhwgc_gkzyxc_ndhwgk_bf16_comp_instances_
     add_device_operation_instances(
         instances,
         util::filter_tuple_by_modulo_t<
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
                                                             NDHWGC,
                                                             GKZYXC,
                                                             Empty_Tuple,
                                                             NDHWGK,
+                                                            BF16,
                                                             ConvFwd1x1S1P0>,
             Shards,
             ShardIndex>{});
