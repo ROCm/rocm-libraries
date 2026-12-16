@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -268,11 +269,23 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
     // Compare
     const auto* cpuYData = static_cast<const IOType*>(cpuY.rawHostData());
     const auto* gpuYData = static_cast<const IOType*>(gpuY.rawHostData());
+    constexpr size_t MAX_REPORTED_MISMATCHES = 10;
+    size_t mismatches = 0;
     for(size_t i = 0; i < cpuY.elementCount(); ++i)
     {
-        EXPECT_NEAR(static_cast<float>(gpuYData[i]), static_cast<float>(cpuYData[i]), tolerance)
-            << "Mismatch in y at index " << i;
+        const float gpuValue = static_cast<float>(gpuYData[i]);
+        const float cpuValue = static_cast<float>(cpuYData[i]);
+        if(!(std::abs(gpuValue - cpuValue) <= tolerance))
+        {
+            if(mismatches < MAX_REPORTED_MISMATCHES)
+            {
+                ADD_FAILURE() << "Mismatch in y at index " << i << ": GPU " << gpuValue << ", CPU "
+                              << cpuValue;
+            }
+            ++mismatches;
+        }
     }
+    EXPECT_EQ(mismatches, 0u) << "of " << cpuY.elementCount() << " elements";
 }
 
 } // anonymous namespace
@@ -295,6 +308,25 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanNhwc)
 
     runPlanExecuteVsCpuRef<float, float, float, float>(
         {2, 3, 4, 4}, TensorLayout::NHWC, batchnorm::getToleranceInference<float>());
+}
+
+// Spatial extents that need more than 65,535 blocks on grid Y (256 positions per block
+// channels-first, 128 for two channels channels-last), so the launch caps grid Y and the
+// kernel loops over the rest. Every element is compared, so a skipped position fails.
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNcl)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 1, 65537 * 256}, TensorLayout::NCL, batchnorm::getToleranceInference<float>());
+}
+
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlc)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 2, 65537 * 128}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
 }
 
 // ============================================================================
@@ -328,4 +360,49 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForTypesOutsideRule)
 
     const GpuBatchnormFwdInfPlanBuilder patient;
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+}
+
+// ============================================================================
+// Rejection test: shapes the GPU reference cannot run
+// ============================================================================
+
+TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForShapesTheReferenceRejects)
+{
+    struct Shape
+    {
+        const char* name;
+        std::vector<int64_t> ioDims, channelDims, ioStrides, channelStrides;
+    };
+    const std::vector<Shape> shapes = {
+        {"rank 2", {2, 3}, {1, 3}, {3, 1}, {3, 1}},
+        {"rank 6",
+         {1, 3, 2, 2, 2, 2},
+         {1, 3, 1, 1, 1, 1},
+         {48, 16, 8, 4, 2, 1},
+         {3, 1, 1, 1, 1, 1}},
+        {"padded strides", {1, 3, 2, 2}, {1, 3, 1, 1}, {24, 8, 4, 1}, {3, 1, 1, 1}},
+        {"per-activation statistics", {1, 3, 2, 2}, {1, 3, 2, 2}, {12, 4, 2, 1}, {12, 4, 2, 1}},
+    };
+
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    for(const auto& shape : shapes)
+    {
+        const auto builder = createValidBatchnormInferenceGraph(1,
+                                                                2,
+                                                                3,
+                                                                4,
+                                                                5,
+                                                                6,
+                                                                shape.ioDims,
+                                                                shape.channelDims,
+                                                                shape.ioStrides,
+                                                                shape.channelStrides,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap())) << shape.name;
+    }
 }

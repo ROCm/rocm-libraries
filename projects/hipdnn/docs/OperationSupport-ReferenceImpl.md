@@ -32,10 +32,10 @@ The following table lists all operations currently supported in the CPU Referenc
 
 | Operation | Datatypes | Layouts | Implementation | Notes |
 |-----------|-----------|---------|----------------|-------|
-| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp` |
-| BatchNorm Forward Inference with Variance | Same as inference | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp` |
-| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp`; statistics, momentum and running statistics optional |
-| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp`; saved statistics optional, as a pair |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp` |
+| BatchNorm Forward Inference with Variance | Same as inference | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp` |
+| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; statistics, momentum and running statistics optional |
+| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; saved statistics optional, as a pair |
 | Convolution Backward Data | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |
 | Convolution Forward | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |
 | Convolution Backward Weights | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |

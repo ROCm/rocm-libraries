@@ -153,6 +153,28 @@ public:
                          y);
     }
 
+    /// Whether fwdInference and fwdInferenceWithVariance accept these shapes: rank 3 to 5, no
+    /// zero dimension, packed channel-first or channel-last strides, and channel-only
+    /// statistics. The data pointers are not read. `statistic` is the inverse variance or the
+    /// variance.
+    static bool supportsFwdInfShapes(const BatchnormDeviceTensor& x,
+                                     const BatchnormDeviceTensor& scale,
+                                     const BatchnormDeviceTensor& bias,
+                                     const BatchnormDeviceTensor& estimatedMean,
+                                     const BatchnormDeviceTensor& statistic,
+                                     const BatchnormDeviceTensor& y)
+    {
+        try
+        {
+            validateFwdInfShapes(x, scale, bias, estimatedMean, statistic, y);
+        }
+        catch(const std::invalid_argument&)
+        {
+            return false;
+        }
+        return true;
+    }
+
     static void fwdInferenceWithVariance(DataType xType,
                                          DataType scaleBiasType,
                                          DataType meanVarianceType,
