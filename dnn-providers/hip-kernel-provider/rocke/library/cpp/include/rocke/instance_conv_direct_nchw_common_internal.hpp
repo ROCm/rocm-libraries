@@ -230,6 +230,14 @@ inline bool check_tiling(const Atom& a,
     return true;
 }
 
+/* Whether lds_bytes fits the arch's LDS. The comparison is made in 64 bits:
+ * rocke_arch_fits_lds takes a long, which is 32 bits on LLP64 hosts (Windows)
+ * and would truncate an oversized size into range. */
+inline bool lds_fits(const rocke_arch_target_t* target, long long lds_bytes)
+{
+    return target != NULL && lds_bytes >= 0 && lds_bytes <= (long long)target->lds_capacity_bytes;
+}
+
 /* mfma_arch_reason: whether target can run an already-validated forward /
  * dgrad spec (its atom, wave size, block size and LDS). */
 inline bool mfma_arch_check(const rocke_arch_target_t* target,
@@ -238,7 +246,7 @@ inline bool mfma_arch_check(const rocke_arch_target_t* target,
                             const Atom& atom,
                             bool bf16,
                             int wave_size,
-                            int threads_per_block,
+                            long long threads_per_block,
                             long long lds_bytes,
                             char* reason,
                             size_t reason_cap)
@@ -260,7 +268,7 @@ inline bool mfma_arch_check(const rocke_arch_target_t* target,
         rocke_spec_set_reason(reason, reason_cap, "too many threads for arch");
         return false;
     }
-    if(!rocke_arch_fits_lds(target, lds_bytes))
+    if(!lds_fits(target, lds_bytes))
     {
         rocke_spec_set_reasonf(
             reason, reason_cap, "LDS %lld B exceeds %d B", lds_bytes, target->lds_capacity_bytes);
@@ -301,7 +309,7 @@ template <class D>
 inline StageGeom stage_geom(const D& d, int wave, int stage_group, int ck, int n_taps)
 {
     StageGeom g;
-    g.threads = d.threads_per_block;
+    g.threads = static_cast<int>(d.threads_per_block); /* validated */
     g.wave = wave;
     g.atom_tile = d.atom_tile;
     g.atom_k = d.atom_k;
@@ -311,7 +319,7 @@ inline StageGeom stage_geom(const D& d, int wave, int stage_group, int ck, int n
     g.m_tiles_per_wave = d.m_tiles_per_wave;
     g.k_atoms = d.k_atoms;
     g.c_stride = static_cast<int>(d.c_stride); /* validated: fits the LDS */
-    g.lds_h = d.lds_h;
+    g.lds_h = static_cast<int>(d.lds_h); /* validated */
     g.stage_group = stage_group;
     g.ck = ck;
     g.n_taps = n_taps;
@@ -471,9 +479,14 @@ struct NchwStage
             V off = e.select(valid, em4, oob);
             w_meta.push_back({off, lds_idx});
         }
-        V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
-        x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
-        w_chunk_bytes = e.ci(g.ck * EB);
+        /* Emitted once: a builder that stages a later tile from inside a
+         * branch reuses the values of the first call. */
+        if(x_chunk_bytes == NULL)
+        {
+            V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
+            x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
+            w_chunk_bytes = e.ci(g.ck * EB);
+        }
     }
 
     /* The global loads of one chunk: G runs per X unit, one fragment per W
@@ -553,14 +566,20 @@ struct NchwStage
     }
 
     /* x_base / w_base: a lane's first X / W fragment element; x_row_elems is
-     * the window positions one wave's rows span. */
-    void read_bases(V wave_m, V wave_n, V lane, V lane_col, V lane_hi, int x_row_elems)
+     * the window positions one wave's rows span, x_lead the elements the X
+     * window starts into the LDS buffer. */
+    void read_bases(
+        V wave_m, V wave_n, V lane, V lane_col, V lane_hi, int x_row_elems, int x_lead = 0)
     {
         V x_base_1 = e.muli(wave_n, x_row_elems);
         V x_base_2 = e.add(x_base_1, lane_col);
         V x_base_3 = e.mul(x_base_2, e.ci(g.c_stride));
         V x_base_4 = e.mul(lane_hi, e.ci(g.frag));
         x_base = e.add(x_base_3, x_base_4);
+        if(x_lead)
+        {
+            x_base = e.addi(x_base, x_lead);
+        }
         V w_base_1 = e.muli(wave_m, g.m_tiles_per_wave * g.k_atoms * g.wave * g.frag);
         V w_base_2 = e.mul(lane, e.ci(g.frag));
         w_base = e.add(w_base_1, w_base_2);

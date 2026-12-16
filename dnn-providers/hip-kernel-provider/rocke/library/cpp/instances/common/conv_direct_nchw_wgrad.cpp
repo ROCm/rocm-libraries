@@ -59,7 +59,7 @@ struct Derived
     int wg_taps;
     int taps_per_wave;
     int mt_w, ct_w;
-    int threads;
+    long long threads; /* saturating product of unvalidated knobs */
     int halo_l, halo_r;
     int lds_h, lds_w;
     long long lds_w_stride; /* pads are unbounded until validated */
@@ -87,7 +87,8 @@ Derived derive(const rocke_direct_nchw_wgrad_spec_t* s)
     d.taps_per_wave = d.wg_taps / s->waves_t;
     d.mt_w = s->tile_m / (s->waves_m * kAtom);
     d.ct_w = s->tile_c / (s->waves_c * kAtom);
-    d.threads = s->waves_m * s->waves_c * s->waves_t * kWave;
+    d.threads
+        = rocke_dnchw::geom_mul(rocke_dnchw::geom_mul(s->waves_m, s->waves_c, s->waves_t), kWave);
     d.halo_l = p->PAD;
     int halo_r = p->KW - p->PAD - d.S;
     d.halo_r = halo_r > 0 ? halo_r : 0;
@@ -429,7 +430,7 @@ extern "C" bool rocke_direct_nchw_wgrad_is_valid_spec(const rocke_direct_nchw_wg
         rocke_spec_set_reason(reason, reason_cap, "too many threads for the arch limit");
         return false;
     }
-    if(!rocke_arch_fits_lds(target, d.lds_bytes))
+    if(!rocke_dnchw::lds_fits(target, d.lds_bytes))
     {
         rocke_spec_set_reasonf(
             reason, reason_cap, "LDS %lld B exceeds %d B", d.lds_bytes, target->lds_capacity_bytes);
@@ -502,7 +503,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     int YG = d.rows_per_group;
     int TM = spec->tile_m, TC = spec->tile_c, TH = spec->tile_h, TW = spec->tile_w;
     int G = spec->stage_group;
-    int THREADS = d.threads;
+    int THREADS = static_cast<int>(d.threads); /* validated */
     int MT_W = d.mt_w, CT_W = d.ct_w, TPW = d.taps_per_wave;
     /* Validated: both fit the LDS, so they fit an int. */
     int LDS_H = d.lds_h, LDS_W = static_cast<int>(d.lds_w_stride),

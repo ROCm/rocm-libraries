@@ -107,7 +107,7 @@ struct Derived
     int m_tiles_per_wave;
     int rows_per_wave;
     int k_atoms;
-    int threads_per_block;
+    long long threads_per_block; /* saturating product of unvalidated knobs */
     int d_h_lo, d_h_hi;
     int d_w_lo, d_w_hi;
     int halo_l, halo_r;
@@ -135,7 +135,7 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     d.m_tiles_per_wave = d.m_tiles_total / s->waves_m;
     d.rows_per_wave = s->tile_i / s->waves_n;
     d.k_atoms = s->ck / a.k;
-    d.threads_per_block = s->waves_m * s->waves_n * s->wave_size;
+    d.threads_per_block = rocke_dnchw::geom_mul(s->waves_m, s->waves_n, s->wave_size);
     d.taps_h = phase_taps(p->KH, p->PAD, S);
     int pad_w = rocke_direct_conv_problem_pad_w(p);
     d.taps_w = phase_taps(p->KW, pad_w, S);
@@ -356,7 +356,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const int EB = 2;
     const int KH = p->KH, KW = p->KW, S = p->stride;
     const int TI = spec->tile_i, TJ = spec->tile_j, TC = spec->tile_c, CK = spec->ck;
-    const int THREADS = d.threads_per_block;
+    const int THREADS = static_cast<int>(d.threads_per_block); /* validated */
     const int WAVE = spec->wave_size;
     const int AT = d.atom_tile, AK = d.atom_k, FRAG = d.frag;
     const int ACC = d.acc_per_lane;
