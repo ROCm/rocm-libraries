@@ -319,7 +319,6 @@ if(ROCTHRUST_ENABLE_COVERAGE)
   # bare add_compile_options() would also apply these to ASM (and any other
   # language) in fetched dependencies, which CMAKE_CXX_FLAGS never did.
   add_compile_options(
-    $<$<COMPILE_LANGUAGE:CXX>:-O0>
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fprofile-instr-generate>"
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fcoverage-mapping>"
   )

@@ -327,7 +327,6 @@ endif()
 
 if(HIPCUB_ENABLE_COVERAGE)
   add_compile_options(
-    $<$<COMPILE_LANGUAGE:CXX>:-O0>
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fprofile-instr-generate>"
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fcoverage-mapping>"
   )
