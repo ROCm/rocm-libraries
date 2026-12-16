@@ -68,3 +68,36 @@ def test_e3m2_and_mixed_types(gp_gfx950, gfx950_iim, assembler, problem, cbsz, b
     assert "A: fp6 packed-row GR offsets" in src and "B: fp6 packed-row GR offsets" in src
     formats = set(re.findall(r"v_mfma_scale_f32_16x16x128_f8f6f4 .* cbsz:(\d) blgp:(\d)", src))
     assert formats == {(str(cbsz), str(blgp))}
+
+
+_STA = {"SwizzleTensorA": True}
+_STB = {"SwizzleTensorB": True}
+
+
+def _dtlLoads(src, tc):
+    return [l for l in src.splitlines() if re.search(r"buffer_load_dwordx4 .*Srd%s.* lds" % tc, l)]
+
+
+@pytest.mark.parametrize("mi,problem,tc,other", [
+    (_MT32x32, _STA, "A", "B"),
+    (_MT64x64, _STB, "B", "A"),
+])
+def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, mi, problem, tc, other):
+    # A pre-shuffled operand is laid out in 16-row panels of 12 * K bytes; a
+    # lane's global offset is its tile's panel plus its chunk.
+    src = emit(gfx950_iim, assembler, mi, problem=problem)
+    stride = "StrideA0I" if tc == "A" else "StrideB1J"
+    assert "s_mul_i32 s[sgprFp6PanelBytes%s], s[sgpr%s], 12" % (tc, stride) in src
+    assert re.search(r"v_mul_lo_u32 v\d+, s\[sgprFp6PanelBytes%s\], v\d+" % tc, src)
+    assert "Fp6PanelBytes%s" % other not in src
+
+
+def test_pre_shuffled_k_step_past_the_immediate(gp_gfx950, gfx950_iim, assembler):
+    # A pre-shuffled K step is 1536 B: at DepthU 512, K steps 1 and 2 fit the
+    # 12-bit load immediate and K step 3 (4608 B) takes an SGPR soffset.
+    src = emit(gfx950_iim, assembler, _MT64x64, depth_u=512, problem=_STA)
+    loads = _dtlLoads(src, "A")
+    assert any("offset:1536 lds" in l for l in loads)
+    assert any("offset:3072 lds" in l for l in loads)
+    assert "s_mov_b32 s[sgprFp6KStepBytesA3], 4608" in src
+    assert any("s[sgprFp6KStepBytesA3] offen offset:0 lds" in l for l in loads)
