@@ -3317,8 +3317,10 @@ class GlobalWriteBatchWriter:
 
     The per-block SrdC gating only skips blocks that are entirely out of range, and the C
     descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
-    store masks the same lanes. A fully out-of-range block gets a full mask here, which is
-    safe because the SrdC gating above already zeroes its num_records.
+    store masks the same lanes. A fully out-of-range block may get a full or a partial mask
+    here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
+    gating above already zeroes its num_records.
     """
     states = self.parentWriter.states
     if (self.edge or not self.kernel.get("UseSubtileImpl") or not states.storeAlign8
@@ -4572,6 +4574,8 @@ class GlobalWriteBatchWriter:
     # blocks entirely -> the mask value is dead for them. The only caller that elided
     # those branches was the fused store, which now emits no mask at all (full-tile
     # only, see _fusedFullTileNoGuards), so no clamp is needed.
+    # The subtile C load caller (_maskSubtileCLoad) does not keep those branches; it
+    # relies on the SrdC gating (num_records 0) for fully-OOB blocks instead.
     module.add(mMaskDone)
 
     # --- N mask: per-column bit-mask for a partial N block ---
