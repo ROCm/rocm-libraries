@@ -4118,8 +4118,10 @@ class Solution(collections.abc.Mapping):
         # workgroup can then start in the second half of a group; the kernel
         # reads the aligned group dwords and resolves that runtime start parity
         # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on the
-        # single-period path (DepthU=256); the dual-period path (DepthU=128)
-        # rejects an odd tile in depthUIteration.  What
+        # single-period path (DepthU=256) and on the dual-period path
+        # (DepthU=128), whose half-disjoint schedule reads each scale dimension
+        # as one event and places the fix-ups at its first consumers
+        # (LogicalScheduler._attach_scale_fix_ops).  What
         # the schemes do not serve (any other architecture or scale format than
         # the gfx950 host-pre-swizzled one included) is rejected below, once
         # the parameters they look at are derived (oddScaleSchemeRefusal).
