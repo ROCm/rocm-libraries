@@ -653,6 +653,35 @@ def clusterEnabled(clusterDim):
     """True when a workgroup cluster is requested (ClusterDim [x, y] is not [1, 1])."""
     return (clusterDim[0] * clusterDim[1]) != 1
 
+# Runtime ClusterDim (one compiled kernel, cluster shape chosen per launch).
+# ClusterDimRuntime selects the set S of [Cs, Ck] shapes the kernel supports; 0 means
+# ClusterDim is a compile-time constant. Every shape is a power of two with Cs*Ck <= 16
+# and 1x1 is never in S (a runtime-CD kernel is always launched as a cluster).
+CLUSTER_DIM_RUNTIME_SETS = {
+    1: ((1, 2), (1, 4), (1, 8), (2, 1), (4, 1), (8, 1)),                                   # thin shapes
+    2: ((1, 2), (1, 4), (1, 8), (2, 1), (4, 1), (8, 1), (2, 2), (2, 4), (4, 2), (4, 4)),   # thin + 2D
+    3: ((1, 2), (2, 1)),                                                                   # smallest set
+}
+
+def clusterRuntime(d):
+    """True when ClusterDim is a per-launch runtime parameter (ClusterDimRuntime != 0).
+
+    ``d`` may be a kernel or a solution ``state`` dict.
+    """
+    return bool(d.get("ClusterDimRuntime", 0))
+
+def clusterRuntimeShapes(d):
+    """The supported [Cs, Ck] shapes S as a tuple, or () when ClusterDim is compile-time."""
+    return CLUSTER_DIM_RUNTIME_SETS.get(d.get("ClusterDimRuntime", 0), ())
+
+def clusterRuntimeRepresentative(mode):
+    """The shape ClusterDim is set to for a runtime-CD kernel.
+
+    It decides the generation-time facts that only depend on whether and how a kernel is clustered
+    (the Ck > 1 mask liveness, validity checks, the kernel name). The largest Ck, then the largest Cs.
+    """
+    return list(max(CLUSTER_DIM_RUNTIME_SETS[mode], key=lambda s: (s[1], s[0])))
+
 def isPow2(n):
     """True when ``n`` is a positive power of two."""
     return n > 0 and (n & (n - 1)) == 0

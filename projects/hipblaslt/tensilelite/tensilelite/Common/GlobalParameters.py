@@ -613,6 +613,7 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGlobalRead": [1]},
     {"PrefetchLocalRead": [1]},
     {"PrefetchGL2": [0]},
+    {"PrefetchGL2PadGuard": [0]},
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
     {"ClusterLocalRead": [1]},
@@ -790,6 +791,9 @@ defaultBenchmarkCommonParameters = [
     # [1, 1] disables clustering. Non-[1, 1] enables Multicast so workgroups within
     # a cluster can share data loaded via TDM-multicast, reducing redundant global reads.
     {"ClusterDim": [[1, 1]]},
+    # ClusterDimRuntime — 0: ClusterDim is compile-time. 1, 2, 3: ClusterDim is chosen per launch
+    # from a supported set (ValidParameters.py). ClusterDim is then derived and must be left at [1, 1].
+    {"ClusterDimRuntime": [0]},
     # ClusterAIDMapping — permute cluster ids so each AID (and its GL2) gets a contiguous
     # half of the cluster grid. -1 disables;
     # -2 reads each cluster's XCC from the hardware. When active, the runtime

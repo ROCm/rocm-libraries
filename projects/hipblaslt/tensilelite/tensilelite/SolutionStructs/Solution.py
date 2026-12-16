@@ -42,6 +42,8 @@ from ..Common import assignParameterWithDefault, IsaInfo, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
                     roundUpToNearestMultiple, ceilDivide, effectiveMatrixInstMN, isPow2, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
+                    clusterRuntime, clusterRuntimeShapes, clusterRuntimeRepresentative, \
+                    CLUSTER_DIM_RUNTIME_SETS, \
                     deriveWaveParams, \
                     swizzleGeometry
 from ..Common.Architectures import codeObjectVersionFor
@@ -706,6 +708,56 @@ def _validateStreamKClusterShape(cs, ck):
   case of the same check.
   """
   return isPow2(cs) and isPow2(ck) and 2 <= cs * ck <= 16
+
+
+def deriveClusterDimRuntime(config):
+  """Derive ClusterDim for a runtime-ClusterDim config; returns the config to use.
+
+  With ClusterDimRuntime != 0 the kernel is one binary launched with any shape in the supported
+  set, and ClusterDim only carries the set's representative shape (see clusterRuntimeRepresentative).
+  The config may leave ClusterDim at its default or name the representative (a logic file written
+  from a built solution does); any other shape contradicts the set and is kept so validation rejects it.
+  """
+  mode = config.get("ClusterDimRuntime", 0)
+  if not mode or mode not in CLUSTER_DIM_RUNTIME_SETS:
+    return config
+  rep = clusterRuntimeRepresentative(mode)
+  if list(config.get("ClusterDim", [1, 1])) in ([1, 1], rep):
+    config = dict(config)
+    config["ClusterDim"] = rep
+  return config
+
+
+def _validateClusterDimRuntime(state, printRejectionReason):
+  """Validate a runtime-ClusterDim solution (ClusterDimRuntime != 0). True when valid.
+
+  The kernel computes everything that depends on the cluster shape from the launch's shape instead of
+  from ClusterDim, so each shape-dependent feature either has a runtime form or is refused here.
+  """
+  if not clusterRuntime(state):
+    return True
+  if list(state["ClusterDim"]) != clusterRuntimeRepresentative(state["ClusterDimRuntime"]):
+    reject(state, printRejectionReason,
+           "ClusterDimRuntime=%d derives ClusterDim (%s); ClusterDim must be left at [1, 1] (got %s)"
+           % (state["ClusterDimRuntime"], clusterRuntimeRepresentative(state["ClusterDimRuntime"]),
+              state["ClusterDim"]))
+    return False
+  # The runtime forms exist for the persistent spatial cluster (StaticGrid DataParallel or StreamK).
+  if not (isPersistent(state) and hasStaticAssignment(state)):
+    reject(state, printRejectionReason,
+           "ClusterDimRuntime requires a persistent StaticGrid kernel (persistent spatial cluster)")
+    return False
+  # Features whose generated code depends on the shape and has no runtime form yet.
+  if state.get("ClusterAIDMapping", -1) != -1:
+    reject(state, printRejectionReason, "ClusterDimRuntime does not support ClusterAIDMapping")
+    return False
+  if state["ProblemType"].get("FusedA2A", "Disabled") != "Disabled":
+    reject(state, printRejectionReason, "ClusterDimRuntime does not support FusedA2A")
+    return False
+  if state["ProblemType"].get("Sparse", 0):
+    reject(state, printRejectionReason, "ClusterDimRuntime does not support Sparse (metadata multicast mask)")
+    return False
+  return True
 
 
 def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
@@ -1490,6 +1542,7 @@ class Solution(collections.abc.Mapping):
     self.isaInfoMap = isaInfoMap
     self.srcName = srcName
     self.splitGSU = splitGSU
+    config = deriveClusterDimRuntime(config)
     config = normalize_execution_policy(config, config.get("_ExplicitExecutionPolicyKeys"))
     if isCustomKernelConfig(config):
       validateCustomPersistentArgs(config)
@@ -1683,6 +1736,9 @@ class Solution(collections.abc.Mapping):
     state["AssignedProblemIndependentDerivedParameters"] = False
     if "Valid" not in state:
       state["Valid"] = True
+
+    if not _validateClusterDimRuntime(state, printRejectionReason):
+      return
 
     # SIA=4 means "use StinkyTofu with full optimization". Remap to SIA=0 so all
     # existing scheduling logic is unaffected, and record the opt level separately.
@@ -9606,6 +9662,8 @@ class Solution(collections.abc.Mapping):
     if state["PrefetchGL2"] == 0:
       state["PrefetchGL2Inc64Bit"] = False
       state["PrefetchGL2SAddr"] = False
+    if state["PrefetchGL2"] == 0 or not clusterRuntime(state):
+      state["PrefetchGL2PadGuard"] = 0
     if state["PrefetchGL2"] > 0:
       if not isaInfoMap[isa].asmCaps["HasGlobalPrefetch"]:
         reject(state, printRejectionReason, "ISA %s does not support global prefetch" % isa)
@@ -9645,6 +9703,19 @@ class Solution(collections.abc.Mapping):
       if state["ProblemType"]["Sparse"]:
         if state["DirectToVgprSparseMetadata"]:
           reject(state, printRejectionReason, "PrefetchGL2 with Sparse requires DirectToVgprSparseMetadata=0 (TDM metadata path)")
+          return
+      if clusterRuntime(state):
+        # The slot arithmetic of a runtime ClusterDim is closed-form only where the coalesced extent does not
+        # depend on the cluster extent: the K-contiguous (non-transposed-load) A and B. A swizzled tensor is
+        # refused when the prefetch is generated (GL2Prefetch.init).
+        pt = state["ProblemType"]
+        unsupported = [name for name, bad in (
+            ("TLUA/TLUB (a transposed-load operand)", pt["TLUA"] or pt["TLUB"]),
+            ("MX scales", pt["MXBlockA"] or pt["MXBlockB"]),
+            ("Sparse", pt["Sparse"])) if bad]
+        if unsupported:
+          reject(state, printRejectionReason,
+                 "ClusterDimRuntime with PrefetchGL2 does not support " + ", ".join(unsupported))
           return
       
 
