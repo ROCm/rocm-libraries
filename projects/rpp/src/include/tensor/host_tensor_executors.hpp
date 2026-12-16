@@ -929,25 +929,11 @@ RppStatus dilate_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptD
 
 // -------------------- flip --------------------
 
-RppStatus flip_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus flip_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus flip_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus flip_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus flip_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                           Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 RppStatus flip_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                                  Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,

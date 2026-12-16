@@ -182,9 +182,7 @@ RppStatus rppt_flip(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
             handle, executionBackend,
             [&] {
                 return flip_host_tensor(src, srcDescPtr, dst, dstDescPtr, horizontalTensor,
-                                        verticalTensor, roiTensorPtrSrc, roiType,
-                                        get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                        handle);
+                                        verticalTensor, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_flip_tensor(
