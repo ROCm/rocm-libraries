@@ -1636,6 +1636,23 @@ TEST_F(PrecondItilu0, sync_split_overflowing_residual_does_not_converge)
     EXPECT_NEAR(to_host(r.dilu)[2], -0.5f, 1.0e-6f);
 }
 
+// An overflowing correction is a breakdown even if the residual overflows too: in float,
+// from A = [[-1, 0.25], [2e38, 1e38]], the first sweep moves L(1,0) from 2e38 to -2e38.
+TEST_F(PrecondItilu0, sync_split_infinite_correction_reports_a_zero_pivot)
+{
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {-1.0f, 0.25f, 2.0e38f, 1.0e38f};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+    EXPECT_EQ(out.nmaxiter, 1);
+}
+
 // With the correction norm alone, sync_split stops on the correction, not the residual:
 // from A = [[8, 1], [1, 8]] at tol = 1/4, the first correction is 1/8 (one sweep), while
 // stopping alone sees residuals of 7/8 then 7/64 (two sweeps).
