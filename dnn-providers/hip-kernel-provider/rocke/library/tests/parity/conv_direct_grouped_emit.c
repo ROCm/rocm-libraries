@@ -32,7 +32,10 @@
  * from index 410 the register-reduction knobs, from index 427 the gfx1250
  * small-K wgrad spec, indices 433..449 reserved for sibling changes, from
  * index 450 the rocke_dw_wgrad_fold_spec_t block shapes, and from index 461
- * the rocke_dw_wgrad_mfma_spec_t adir form) identically to the Python emitter
+ * the rocke_dw_wgrad_mfma_spec_t adir form, indices 464..496 reserved for
+ * sibling changes, from index 497 the tiled wgrad pp_sched and pk16 split cap
+ * configs, indices 506..526 reserved for sibling changes, and from index 527
+ * the helpers of the flex kernels) identically to the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
  * rocke_lower_kernel_to_llvm (per-config arch, flavor AUTO) and prints the .ll
@@ -186,7 +189,7 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 /* gfx1250 small-K wgrad (small_c on the swapped problem) follows the 17
  * register-reduction ones. */
 #define WGRAD_SK_CFG_BASE 427
-/* Indices 433..449 and 464..526 belong to sibling changes to this emitter; until
+/* Indices 433..449, 464..496 and 506..526 belong to sibling changes to this emitter; until
  * they land both engines refuse them (a builder refusal, not "unknown config",
  * which ends the family). */
 #define RESERVED_CFG_BASE 433
@@ -197,6 +200,10 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define DW_ADIR_CFG_BASE 461
 /* The second reserved block starts past the adir configs. */
 #define RESERVED_END_CFG_BASE 464
+/* Tiled wgrad pp_sched and the pk16 split cap follow the reserved indices. */
+#define WGRAD_PPS_CFG_BASE 497
+/* First index past the pp_sched block (497..505). */
+#define WGRAD_PPS_END 506
 /* The flex kernels' helpers (tiled weight transpose, split-C folds of the flex
  * split degrees, two tiled transposes to reject) follow the reserved indices. */
 #define FLEX_HELPER_CFG_BASE 527
@@ -3207,6 +3214,80 @@ static int make_dw_adir_cfg(int idx, rocke_dw_wgrad_mfma_spec_t* dm)
     }
 }
 
+/* Tiled wgrad pp_sched and the pk16 split cap, emitted as WGRAD_PPS_CFG_BASE
+ * + idx (see _wgrad_pps_spec in the Python emitter). Returns 0 on success, -1
+ * if unknown. */
+static int make_wgrad_pps_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
+{
+    *ts = rocke_direct_wgrad_tiled_spec_default();
+    ts->problem = mk_wp();
+    if(idx == 0 || idx == 3 || idx == 4)
+    {
+        /* Two ping-pong groups on whole strips with the row tail. */
+        ts->q_groups = 2;
+        ts->pingpong = true;
+        ts->waves_k = 2;
+        ts->wave_k16 = 1;
+        ts->prefetch = 3;
+        ts->row_tail = true;
+        ts->rows_per_seg = 0;
+    }
+    switch(idx)
+    {
+    case 0:
+        ts->problem.H = 13;
+        ts->problem.dtype = "fp16";
+        ts->pp_sched = true;
+        ts->slab = true;
+        ts->target_blocks = 64;
+        return 0;
+    case 1:
+        ts->pingpong = true;
+        ts->pp_sched = true;
+        ts->slab = true;
+        ts->rows_per_seg = 12;
+        return 0;
+    case 2: /* pk16 at exactly 64 splits */
+    case 8: /* must reject: pk16 over 66 splits */
+        ts->problem.H = idx == 2 ? 96 : 99;
+        ts->problem.dtype = "fp16";
+        ts->pk16 = true;
+        ts->rows_per_seg = 3;
+        return 0;
+    case 3:
+        ts->problem.H = 13;
+        ts->one_split = true;
+        ts->dw16 = true;
+        return 0;
+    case 4:
+        ts->problem.H = 13;
+        ts->problem.dtype = "fp16";
+        ts->pk16 = true;
+        ts->target_blocks = 64;
+        return 0;
+    case 5:
+        ts->problem.kpg = 36;
+        ts->problem.dtype = "fp16";
+        ts->pk16 = true;
+        ts->rows_per_seg = 12;
+        return 0;
+    case 6:
+        ts->problem.W = 30;
+        ts->problem.pad_w = 0;
+        ts->problem.dtype = "fp16";
+        ts->slab = true;
+        ts->rows_per_seg = 15;
+        ts->row_unroll = 3;
+        return 0;
+    case 7: /* must reject: pp_sched without the ping-pong */
+        ts->pp_sched = true;
+        ts->rows_per_seg = 12;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* WIP knobs of the direct wgrad kernels, emitted as WGRAD_WIP_CFG_BASE + idx
  * (see _wgrad_wip_spec in the Python emitter). Returns 0 on success, -1 if
  * unknown. */
@@ -4137,6 +4218,20 @@ int main(int argc, char** argv)
             fprintf(stderr, "unknown config index %d\n", idx);
             return 2;
         }
+    }
+    else if(idx >= WGRAD_PPS_END)
+    {
+        fprintf(stderr, "config index %d is reserved\n", idx);
+        return 1;
+    }
+    else if(idx >= WGRAD_PPS_CFG_BASE)
+    {
+        if(make_wgrad_pps_cfg(idx - WGRAD_PPS_CFG_BASE, &swd.tiled) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_WGRAD_TILED;
     }
     else if(idx >= RESERVED_END_CFG_BASE)
     {

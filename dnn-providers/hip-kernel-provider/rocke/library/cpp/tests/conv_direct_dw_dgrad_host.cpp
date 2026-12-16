@@ -108,13 +108,13 @@ static_assert(sizeof(rocke_direct_dgrad_wmma_spec_t) == 144 && ROCKE_ABI_VERSION
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (31 added the smallk/swizzle/skew/persist knobs). Editing
+ * ROCKE_ABI_VERSION too (32 added the smallk/swizzle/skew/persist knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
  * platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 31,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 32,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -1433,6 +1433,57 @@ static void test_wgrad_tiled_geometry(void)
           reason);
 }
 
+/* pp_sched needs the ping-pong; pk16 sums its splits in fp16, so at most 64
+ * of them (Python's texts). */
+static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+    s.problem = dense_problem(16, 32, 64, 64);
+    s.rows_per_seg = 12;
+    s.pp_sched = true;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled accepted pp_sched without the ping-pong");
+    CHECK(strcmp(reason, "pp_sched needs the ping-pong") == 0,
+          "wgrad_tiled pp_sched reason: %s",
+          reason);
+    s.pingpong = true;
+    reason[0] = '\0';
+    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled pp_sched with the ping-pong refused: %s",
+          reason);
+
+    const int heights[2] = {96, 99};
+    const int want_splits[2] = {64, 66};
+    for(int i = 0; i < 2; ++i)
+    {
+        rocke_direct_wgrad_tiled_spec_t k = rocke_direct_wgrad_tiled_spec_default();
+        k.problem = dense_problem(heights[i], 32, 64, 64);
+        k.problem.KH = 3;
+        k.problem.KW = 3;
+        k.problem.PAD = 1;
+        k.problem.dtype = "fp16";
+        k.pk16 = true;
+        k.rows_per_seg = 3;
+        int splits = rocke_direct_wgrad_tiled_n_splits(&k);
+        CHECK(splits == want_splits[i], "wgrad_tiled pk16 H=%d: %d splits", heights[i], splits);
+        reason[0] = '\0';
+        bool ok = rocke_direct_wgrad_tiled_is_valid_spec(&k, "gfx950", reason, sizeof(reason));
+        if(splits <= 64)
+        {
+            CHECK(ok, "wgrad_tiled pk16 at %d splits refused: %s", splits, reason);
+        }
+        else
+        {
+            CHECK(!ok, "wgrad_tiled pk16 accepted %d splits", splits);
+            CHECK(strcmp(reason, "pk16 sums its splits in fp16: at most 64") == 0,
+                  "wgrad_tiled pk16 reason: %s",
+                  reason);
+        }
+    }
+}
+
 /* Every validator whose builder keeps a channel total in an int refuses
  * groups * cpg or groups * kpg past INT32_MAX first, with Python's
  * channel_totals_reason text (test_conv_direct_grouped_backend_parity.py pins
@@ -2261,6 +2312,7 @@ int main(void)
     test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
+    test_wgrad_tiled_pp_sched_and_pk16_cap();
     test_total_channels_past_i32();
     test_ceil_floor_div();
     test_problem_output_extents();
