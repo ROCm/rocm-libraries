@@ -294,6 +294,9 @@ size_t grid_data_parallel(const problem_t& problem, const config_t& config) {
 /**
  * @brief Grid that minimises the modelled latency over K splits of the output tiles.
  *
+ * Not the default for most reductions: the evaluation can be slow, because it prices every
+ * candidate split with the full latency model on each call.
+ *
  * Candidates are whole multiples of the output-tile count, tiles * split.  A split keeps the grid
  * within one wave of the usable CUs, leaves each workgroup at least MIN_ITERS_PER_CU iterations,
  * and (above 1) fits its partial tiles in config.workspace_size, as grid_k_split_aware does.
