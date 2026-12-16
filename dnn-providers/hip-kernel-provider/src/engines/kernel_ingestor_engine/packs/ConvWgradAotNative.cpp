@@ -180,8 +180,8 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
         return std::nullopt;
     }
     const auto dyLayout = packedLayout(dy);
-    const auto xLayout = packedLayout(x);
-    const auto dwLayout = packedLayout(dw);
+    auto xLayout = packedLayout(x);
+    auto dwLayout = packedLayout(dw);
     if(!dyLayout || !xLayout || !dwLayout)
     {
         return std::nullopt;
@@ -198,15 +198,46 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
         return std::nullopt;
     }
     const auto groups = xDims->Get(1) / cpg;
+    int64_t cpgView = cpg;
+    // A filter covering the whole unpadded X is a 1x1 conv on C * H * W channels (a view
+    // of the same bytes, no copy).
+    int64_t channels = xDims->Get(1);
+    int64_t hi = xDims->Get(2);
+    int64_t wi = xDims->Get(3);
+    int64_t fy = dwDims->Get(2);
+    int64_t fx = dwDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    if(const auto view
+       = conv_aot::fullWindowView(channels,
+                                  hi,
+                                  wi,
+                                  cpg,
+                                  fy,
+                                  fx,
+                                  attributes.pre_padding()->Get(0),
+                                  attributes.pre_padding()->Get(1),
+                                  attributes.dilation()->Get(0),
+                                  attributes.dilation()->Get(1),
+                                  conv_aot::hasPackedStrides(x, conv_aot::Layout::NCHW),
+                                  conv_aot::hasPackedStrides(dw, conv_aot::Layout::NCHW),
+                                  false))
+    {
+        channels = view->channels;
+        cpgView = view->channelsPerGroup;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        xLayout = dwLayout = conv_aot::Layout::NHWC;
+    }
     const wgrad::Problem problem{xDims->Get(0),
-                                 xDims->Get(2),
-                                 xDims->Get(3),
-                                 xDims->Get(1),
+                                 hi,
+                                 wi,
+                                 channels,
                                  dwDims->Get(0),
-                                 dwDims->Get(2),
-                                 dwDims->Get(3),
-                                 attributes.stride()->Get(0),
-                                 attributes.stride()->Get(1),
+                                 fy,
+                                 fx,
+                                 strideH,
+                                 strideW,
                                  attributes.pre_padding()->Get(0),
                                  attributes.pre_padding()->Get(1),
                                  attributes.dilation()->Get(0),
@@ -215,7 +246,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     const auto geometry = wgrad::deriveGeometry(problem);
     if(!geometry || dyDims->Get(0) != problem.n || dyDims->Get(1) != problem.k
        || dyDims->Get(2) != geometry->ho || dyDims->Get(3) != geometry->wo
-       || dwDims->Get(1) != geometry->cpg)
+       || cpgView != geometry->cpg)
     {
         return std::nullopt;
     }
