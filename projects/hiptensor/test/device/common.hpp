@@ -92,10 +92,10 @@ __device__ inline float gen_random_float(unsigned input)
 
 // fill kernel for 'elementSize' elements
 template <typename DataType>
-__global__ void fillKernel(DataType* data, uint32_t elementSize, uint32_t seed)
+__global__ void fillKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
-    uint32_t index       = (blockIdx.x * blockDim.x + threadIdx.x);
-    uint32_t seededIndex = static_cast<uint32_t>(uint64_t(index + seed) % UINT_MAX);
+    uint64_t index       = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
 
     if(index < elementSize)
     {
@@ -119,10 +119,10 @@ __global__ void fillKernel(DataType* data, uint32_t elementSize, uint32_t seed)
 
 // fill kernel wrapper for 'elementSize' elements with positive random values in range (0, range)
 template <typename DataType>
-__global__ void fillPositiveValKernel(DataType* data, uint32_t elementSize, uint32_t seed)
+__global__ void fillPositiveValKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
-    uint32_t index       = (blockIdx.x * blockDim.x + threadIdx.x);
-    uint32_t seededIndex = static_cast<uint32_t>(uint64_t(index + seed) % UINT_MAX);
+    uint64_t index       = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
 
     if(index < elementSize)
     {
@@ -133,9 +133,9 @@ __global__ void fillPositiveValKernel(DataType* data, uint32_t elementSize, uint
 
 // fill kernel wrapper for 'elementSize' elements with a specific value
 template <typename DataType>
-__global__ void fillValKernel(DataType* data, uint32_t elementSize, DataType value)
+__global__ void fillValKernel(DataType* data, uint64_t elementSize, DataType value)
 {
-    uint32_t index = (blockIdx.x * blockDim.x + threadIdx.x);
+    uint64_t index = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
 
     if(index < elementSize)
     {

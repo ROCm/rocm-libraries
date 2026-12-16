@@ -344,20 +344,20 @@ auto getProduct(const Container&               container,
 
 // fill kernel for 'elementSize' elements
 template <typename DataType>
-__host__ static inline void fillLaunchKernel(DataType* data, uint32_t elementSize, uint32_t seed)
+__host__ static inline void fillLaunchKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(ceilDiv(elementSize, blockDim.x), 1, 1);
+    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
     hipLaunchKernelGGL((fillKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, seed);
 }
 
 // fill kernel for 'elementSize' elements with positive values
 template <typename DataType>
 __host__ static inline void
-    fillPositiveValLaunchKernel(DataType* data, uint32_t elementSize, uint32_t seed)
+    fillPositiveValLaunchKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(ceilDiv(elementSize, blockDim.x), 1, 1);
+    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
     hipLaunchKernelGGL(
         (fillPositiveValKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, seed);
 }
@@ -365,10 +365,10 @@ __host__ static inline void
 // fill kernel wrapper for 'elementSize' elements with a specific value
 template <typename DataType>
 __host__ static inline void
-    fillValLaunchKernel(DataType* data, uint32_t elementSize, DataType value)
+    fillValLaunchKernel(DataType* data, uint64_t elementSize, DataType value)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(ceilDiv(elementSize, blockDim.x), 1, 1);
+    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
     hipLaunchKernelGGL(
         (fillValKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, value);
 }
