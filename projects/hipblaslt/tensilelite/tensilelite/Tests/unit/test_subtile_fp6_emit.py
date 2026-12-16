@@ -312,6 +312,18 @@ def test_ring_beside_cacheline_images(gp_gfx950, gfx950_iim, assembler):
     assert "s_xor_b32 s[sgprLocalWriteBaseAddrB]" not in src
 
 
+@pytest.mark.parametrize("mi", [
+    [16, 16, 128, 1, 1, 8, 4, 4, 1],    # MT512x64, 4x1 waves: two whole scale loads per thread
+    [16, 16, 128, 1, 1, 10, 2, 2, 2],   # MT320x64: a partial second load
+])
+def test_scale_tile_over_several_loads(gp_gfx950, gfx950_iim, assembler, mi):
+    # A scale tile larger than one 16 B load per thread takes several: load j
+    # copies chunk serial + j * NumThreads, with its own global offset and m0.
+    src = emit(gfx950_iim, assembler, mi, depth_u=512, problem=_STA, PrefetchGlobalRead=1)
+    assert "MXSA: load 1 offset" in src
+    assert "scaleMXSA: M0 for load 1" in src
+
+
 def test_gfx1250_scale_tile_keeps_one_load(gp_gfx1250, gfx1250_iim, assembler, capsys):
     # gfx1250 fp6 takes the fp4 tile geometry, whose scales stay one load per
     # thread: A's 8 tiles per wave at DepthU 256 would need two.
