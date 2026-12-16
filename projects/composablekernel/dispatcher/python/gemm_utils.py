@@ -35,6 +35,7 @@ import json
 import multiprocessing
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
@@ -436,7 +437,9 @@ class GemmKernelConfig:
         """
         if self.variant == "multi_abd":
             return self.layout4
-        if self.variant == "multi_d":
+        if self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        ):
             return self.layout + _LAYOUT_CHAR[self.d_layout]
         return self.layout
 
@@ -547,7 +550,9 @@ class GemmKernelConfig:
         # This mirrors KernelNaming.generate in the codegen.
         if self.variant == "multi_abd":
             layout_str = self.layout4
-        elif self.variant == "multi_d":
+        elif self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        ):
             layout_str = self.layout + _LAYOUT_CHAR[self.d_layout]
         else:
             layout_str = self.layout
@@ -1587,14 +1592,15 @@ def _dtype_from_kernel_name(name: str) -> str:
 
 
 def _layout_from_kernel_name(name: str) -> str:
-    """Extract the 3-char layout token (e.g. 'rcr') from a kernel name.
+    """Extract the 3-char A/B/C layout token (e.g. 'rcr') from a kernel name.
 
     Name format is ``gemm_<dtype>_<layout>_...``; each char is 'r' (row-major)
-    or 'c' (column-major) for operands A, B, C respectively.
+    or 'c' (column-major) for operands A, B, C (plus optional D for 4-char
+    multi-D / batched-with-D names).
     """
     parts = name.split("_")
-    if len(parts) > 2 and len(parts[2]) == 3 and set(parts[2]) <= {"r", "c"}:
-        return parts[2]
+    if len(parts) > 2 and len(parts[2]) in (3, 4) and set(parts[2]) <= {"r", "c"}:
+        return parts[2][:3]
     return "rcr"
 
 
@@ -1898,27 +1904,72 @@ def d_tensor_elems(
     return (batch_count - 1) * batch_stride + (M - 1) * row_stride + N
 
 
+_D_TENSOR_CACHE_LOCK = threading.Lock()
+_D_TENSOR_CACHE: Dict[str, Any] = {"shape": None, "bufs": {}}
+
+
 def d_tensor_inputs(
     M: int, N: int, d_strides: List[Tuple[int, int]], batch_count: int = 1
 ) -> List[np.ndarray]:
     """Seeded fp32 host buffers (standard normal * 0.1) for D tensors laid out
-    with ``d_strides`` [(row stride, batch stride)], one per D. The last shape's
-    buffers are reused (read-only), so a sweep worker draws them once."""
-    return list(
-        _d_tensor_inputs(M, N, tuple(map(tuple, d_strides)), batch_count)
-    )
+    with ``d_strides`` [(row stride, batch stride)], one per D. Buffers for the
+    active ``(M, N, batch_count)`` shape are cached per D index and stride pair
+    (read-only) so alternating D-count kernels share D0 without eviction while
+    peak RAM stays bounded to one problem shape."""
+    shape_key = (int(M), int(N), int(batch_count))
+    with _D_TENSOR_CACHE_LOCK:
+        if _D_TENSOR_CACHE["shape"] != shape_key:
+            _D_TENSOR_CACHE["shape"] = shape_key
+            _D_TENSOR_CACHE["bufs"].clear()
+        bufs = _D_TENSOR_CACHE["bufs"]
+        out: List[np.ndarray] = []
+        for i, (rs, bs) in enumerate(d_strides):
+            slot = (i, int(rs), int(bs))
+            d = bufs.get(slot)
+            if d is None:
+                rng = np.random.default_rng(7 + i)
+                d = rng.standard_normal(
+                    d_tensor_elems(M, N, rs, batch_count, bs), np.float32
+                )
+                d *= 0.1
+                d.flags.writeable = False
+                bufs[slot] = d
+            out.append(d)
+        return out
 
 
-@functools.lru_cache(maxsize=1)
-def _d_tensor_inputs(M, N, d_strides, batch_count) -> Tuple[np.ndarray, ...]:
-    rng = np.random.default_rng(7)
-    out = []
-    for rs, bs in d_strides:
-        d = rng.standard_normal(d_tensor_elems(M, N, rs, batch_count, bs), np.float32)
-        d *= 0.1
-        d.flags.writeable = False
-        out.append(d)
-    return tuple(out)
+def filter_d_tensor_pairs(
+    problems: List[Dict[str, Any]],
+    pairs: List[List[int]],
+    built_kernels: List[Tuple[GemmKernelConfig, Any]],
+    d_strides_list: List[Optional[List[Tuple[int, int]]]],
+    requested_indices: Optional[set] = None,
+) -> Tuple[List[List[int]], List[int]]:
+    """Filter per-problem candidate kernel indices by ``d_tensor_fits``.
+
+    Returns ``(filtered_pairs, uncovered_indices)`` where ``uncovered_indices``
+    lists every requested problem index whose filtered candidate list is empty,
+    and prints a warning naming each uncovered problem.
+    """
+    filtered = [
+        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds)]
+        for idx, ds in zip(pairs, d_strides_list)
+    ]
+    uncovered = [
+        i
+        for i, idx in enumerate(filtered)
+        if not idx and (requested_indices is None or i in requested_indices)
+    ]
+    for i in uncovered:
+        p = problems[i]
+        shape = f"{p['M']}x{p['N']}x{p['K']}"
+        if "batch_count" in p:
+            shape = f"batch={p['batch_count']} {shape}"
+        print(
+            f"  WARNING: problem #{i} ({shape}, d_strides={d_strides_list[i]}) "
+            f"has no compatible built kernel after D-tensor filtering"
+        )
+    return filtered, uncovered
 
 
 def d_tensor_fits(
@@ -3554,8 +3605,10 @@ def expand_sweep(
     # Multi-ABD carries a 4th (D) layout char; default D to C's layout otherwise.
     ld = layout[3] if (variant == "multi_abd" and len(layout) >= 4) else lc
 
-    # Multi-D: 4th layout char (if present) is the D-tensor layout; default row.
-    d_layout_char = layout[3] if (variant == "multi_d" and len(layout) >= 4) else "r"
+    # Multi-D / batched-with-D: 4th layout char (if present) is the D layout; default row.
+    d_layout_char = (
+        layout[3] if ((variant == "multi_d" or d_tensors) and len(layout) >= 4) else "r"
+    )
     d_layout_word = _LAYOUT_WORD[d_layout_char]
 
     # Multi-ABD (B2): the tensor counts and per-group element-wise ops are a real

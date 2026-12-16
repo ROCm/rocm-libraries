@@ -56,7 +56,8 @@ def test_fp32_is_a_dtype_choice_but_not_for_preshuffle():
 def test_fp16_only_variants_reject_fp32(monkeypatch, capsys, variant):
     rc, out, built = _main(monkeypatch, capsys, "--variant", variant, "--dtype", "fp32")
     assert rc == 1 and not built
-    assert f"variant {variant} supports dtypes ('fp16',)" in out
+    expected = drv.VARIANT_SUPPORTED_DTYPES[variant]
+    assert f"variant {variant} supports dtypes {expected}" in out
 
 
 @pytest.mark.parametrize(

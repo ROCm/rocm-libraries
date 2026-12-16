@@ -158,6 +158,18 @@ struct BatchedGemmKernel
     static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
                       UniversalGemmKernel::kIsTdmMultiDEpilogue,
                   "Batched GEMM with D tensors and a TDM pipeline requires TdmMultiDEpilogue");
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      std::is_same_v<CLayout, tensor_layout::gemm::RowMajor>,
+                  "Batched GEMM with D tensors and a TDM pipeline supports only row-major E");
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      !UniversalGemmKernel::ClusterLaunch,
+                  "Batched GEMM with D tensors and a TDM pipeline does not support cluster launch");
+    // TDM clips A/B/E against the tensor-view extents, so padded views would move the clip
+    // bound past the real M/N/K and let tail tiles touch adjacent data.
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      (!GemmPipeline::kPadM && !GemmPipeline::kPadN && !GemmPipeline::kPadK),
+                  "Batched GEMM with D tensors and a TDM pipeline requires kPadM, kPadN and kPadK "
+                  "== false");
 
     struct BatchedGemmKernelArgs : UniversalGemmKernel::KernelArgs
     {

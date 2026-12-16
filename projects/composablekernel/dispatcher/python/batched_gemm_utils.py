@@ -582,6 +582,8 @@ class GpuBatchedGemmRunner:
                 f"kernel expects {self.lib.num_d_tensors()} D tensors, got {len(Ds)}"
             )
         if Ds:
+            if _gu._multi_d_layout_from_kernel_name(self._kernel_name)[3] != "r":
+                raise ValueError("batched D tensors must be row-major")
             if problem.d_strides is None or len(problem.d_strides) != len(Ds):
                 raise ValueError(
                     f"problem.d_strides must have {len(Ds)} entries (one per D tensor), "
@@ -800,7 +802,7 @@ def setup_multiple_batched_gemm_dispatchers(
                 "codegen_script": str(codegen_script),
                 "output_dir": str(output_dir),
                 "dtype": c.dtype_a,
-                "layout": c.layout,
+                "layout": c.codegen_layout,
                 "gpu_target": gpu_target,
                 "tile_config_json": c.to_codegen_json(),
                 "hpp_glob_pattern": f"{c.header_stem}.hpp",

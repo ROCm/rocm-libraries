@@ -361,9 +361,9 @@ class TestBatchedDTensors(unittest.TestCase):
         self.assertEqual(
             sorted(self.with_d),
             [
-                "gemm_bf16_rcr_compv3_cshuffle_intrawave_True_True_True_False_128x128x64"
+                "gemm_bf16_rcrr_compv3_cshuffle_intrawave_True_True_True_False_128x128x64"
                 "_2x2x1_32x32x16_multid_MultiDAdd_d1_batched",
-                "gemm_bf16_rcr_compv3_default_intrawave_True_True_True_False_128x128x64"
+                "gemm_bf16_rcrr_compv3_default_intrawave_True_True_True_False_128x128x64"
                 "_2x2x1_32x32x16_multid_MultiDAdd_d1_batched",
             ],
         )
@@ -375,6 +375,61 @@ class TestBatchedDTensors(unittest.TestCase):
             ):
                 self.assertIn(line, text)
             self.assertIn("#define GEMM_KEY_NUM_D_TENSORS 1", text)
+
+    def test_batched_d_layout_disambiguates_rcrr_and_rcrc(self):
+        cfg = _sweep(["compv3"], ["cshuffle"], (32, 32, 16), pad=True)
+        cfg["batched_d_config"] = {"elementwise_ops": ["MultiDAdd"], "num_d_tensors": [1]}
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "shared_out"
+            cfg_path = Path(td) / "cfg.json"
+            cfg_path.write_text(json.dumps(cfg))
+            for layout in ("rcrr", "rcrc"):
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(CODEGEN_DIR / "unified_gemm_codegen.py"),
+                        "--output-dir", str(out),
+                        "--datatype", "bf16",
+                        "--layout", layout,
+                        "--gpu-target", "gfx942",
+                        "--config", str(cfg_path),
+                        "--variants", "batched",
+                        "--no-parallel",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    cwd=str(CODEGEN_DIR),
+                )
+            headers = {p.stem: p.read_text() for p in out.glob("*.hpp")}
+        self.assertEqual(len(headers), 2)
+        by_layout = {s.split("_")[2]: (s, txt) for s, txt in headers.items()}
+        self.assertEqual(set(by_layout), {"rcrr", "rcrc"})
+        self.assertIn(
+            "using DsLayout = tuple<tensor_layout::gemm::RowMajor>;",
+            by_layout["rcrr"][1],
+        )
+        self.assertIn(
+            "using DsLayout = tuple<tensor_layout::gemm::ColumnMajor>;",
+            by_layout["rcrc"][1],
+        )
+        self.assertIn(f'KERNEL_NAME = "{by_layout["rcrr"][0]}"', by_layout["rcrr"][1])
+        self.assertIn(f'KERNEL_NAME = "{by_layout["rcrc"][0]}"', by_layout["rcrc"][1])
+
+        col_cfg = bgu.BatchedGemmKernelConfig(
+            dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            layout_a="row", layout_b="col", layout_c="row", d_layout="col",
+            tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=32, warp_tile_n=32, warp_tile_k=16,
+            pipeline="compv3", epilogue="cshuffle", num_d_tensors=1,
+        )  # fmt: skip
+        self.assertEqual(col_cfg.codegen_layout, "rcrc")
+        self.assertEqual(col_cfg.header_stem, by_layout["rcrc"][0])
+        self.assertEqual(
+            gu._layout_from_kernel_name(
+                "gemm_bf16_rrrr_compv3_cshuffle_intrawave_batched"
+            ),
+            "rrr",
+        )
 
     def test_config_name_matches_codegen(self):
         cfg = bgu.BatchedGemmKernelConfig(
@@ -626,7 +681,7 @@ class TestStridedAbi(unittest.TestCase):
         runner = object.__new__(bgu.GpuBatchedGemmRunner)
         runner.lib = mock.MagicMock()
         runner.lib.num_d_tensors.return_value = 2
-        runner._kernel_name = "gemm_bf16_rcr_compv3_cshuffle_intrawave_batched"
+        runner._kernel_name = "gemm_bf16_rcrr_compv3_cshuffle_intrawave_batched"
         runner._arch = "gfx942"
         runner._use_ocp = None
         a = np.zeros((2, 2, 2), np.float32)
@@ -638,6 +693,203 @@ class TestStridedAbi(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "d_strides must have 2 entries"):
                 runner.run(a, a, prob, Ds=[d_ok, d_short])
+        # Non-row-major D kernel is rejected before copying host buffers.
+        runner._kernel_name = "gemm_bf16_rcrc_compv3_cshuffle_intrawave_batched"
+        runner.lib.num_d_tensors.return_value = 1
+        prob = bgu.BatchedGemmProblem(batch_count=2, M=2, N=2, K=2, d_strides=[(2, 4)])
+        with self.assertRaisesRegex(ValueError, "batched D tensors must be row-major"):
+            runner.run(a, a, prob, Ds=[np.zeros(8, np.float32)])
+
+    def test_d_tensor_inputs_shares_buffers_across_d_counts(self):
+        d1 = gu.d_tensor_inputs(16, 32, [(32, 0)])
+        d2 = gu.d_tensor_inputs(16, 32, [(32, 0), (32, 0)])
+        d1_again = gu.d_tensor_inputs(16, 32, [(32, 0)])
+        d2_again = gu.d_tensor_inputs(16, 32, [(32, 0), (32, 0)])
+        self.assertIs(d1[0], d2[0])
+        self.assertIs(d1[0], d1_again[0])
+        self.assertIs(d2[1], d2_again[1])
+        self.assertFalse(np.array_equal(d2[0], d2[1]))
+        self.assertFalse(d2[0].flags.writeable)
+        # Moving to a new shape replaces the active-shape cache.
+        gu.d_tensor_inputs(32, 32, [(32, 0)])
+        self.assertEqual(gu._D_TENSOR_CACHE["shape"], (32, 32, 1))
+        self.assertEqual(len(gu._D_TENSOR_CACHE["bufs"]), 1)
+
+
+class TestDriverDTensorHandling(unittest.TestCase):
+    """Uncovered problems after D filtering fail --verify, and gemm_full_benchmark
+    routes gemm_multi_d to run_one_gemm_multi_d_kernel.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        gemm_te = DISPATCHER_DIR.parent / "tile_engine" / "ops" / "gemm"
+        common = gemm_te.parent / "common"
+        for p in (str(gemm_te), str(common)):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+
+    def test_batched_driver_fails_verify_on_uncovered_problem(self):
+        import batched_gemm_full_benchmark as bdrv
+
+        bias_cfg = bgu.BatchedGemmKernelConfig(
+            dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", gfx_arch="gfx1250",
+            num_d_tensors=1, elementwise_op="MultiDAdd", d_row_broadcast_mask=1,
+        )  # fmt: skip
+        problems = [
+            _problem(128, 128, ([2, 128], [128, 1], "bf16"), batch=2),
+            _problem(128, 128, ([2, 16384], [16384, 1], "bf16"), batch=2),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "probs.json"
+            pfile.write_text(json.dumps({"problems": problems}))
+            cfile = Path(td) / "cfg.json"
+            cfile.write_text(json.dumps(_te_sweep(_sweep(["comp_tdm"], ["tdm"], TDM_WT))))
+            fake_so = Path(td) / "libbias.so"
+            fake_so.write_text("")
+            csv_out = Path(td) / "out.csv"
+
+            def run_once(extra_args):
+                argv = [
+                    "batched_gemm_full_benchmark.py",
+                    str(cfile),
+                    "--arch", "gfx1250",
+                    "--dtype", "bf16",
+                    "--problems", str(pfile),
+                    "--devices", "0,",
+                    "--csv", str(csv_out),
+                    *extra_args,
+                ]
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(bdrv, "expand_sweep", return_value=[bias_cfg]),
+                    mock.patch.object(
+                        bdrv, "setup_multiple_batched_gemm_dispatchers",
+                        return_value=[fake_so],
+                    ),
+                    mock.patch.object(
+                        bdrv, "_run_batch_on_device",
+                        return_value=([], [], 0),
+                    ),
+                ):
+                    return bdrv.main()
+
+            self.assertEqual(run_once(["--verify"]), 1)
+            self.assertEqual(run_once([]), 0)
+
+    def test_multi_d_driver_fails_verify_on_uncovered_problem(self):
+        import gemm_multi_d_full_benchmark as mdrv
+
+        bias_cfg = gu.GemmKernelConfig(
+            variant="multi_d", dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", gfx_arch="gfx1250",
+            num_d_tensors=1, elementwise_op="MultiDAdd", d_row_broadcast_mask=1,
+        )  # fmt: skip
+        problems = [
+            _problem(128, 128, ([128], [1], "bf16")),
+            _problem(128, 128, ([128, 128], [128, 1], "bf16")),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "probs.json"
+            pfile.write_text(json.dumps({"problems": problems}))
+            cfile = Path(td) / "cfg.json"
+            cfile.write_text(json.dumps(_te_sweep(_sweep(["comp_tdm"], ["tdm"], TDM_WT))))
+            fake_so = Path(td) / "libbias.so"
+            fake_so.write_text("")
+            csv_out = Path(td) / "out.csv"
+
+            def run_once(extra_args):
+                argv = [
+                    "gemm_multi_d_full_benchmark.py",
+                    str(cfile),
+                    "--arch", "gfx1250",
+                    "--dtype", "bf16",
+                    "--problems", str(pfile),
+                    "--devices", "0,",
+                    "--csv", str(csv_out),
+                    *extra_args,
+                ]
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(mdrv, "expand_sweep", return_value=[bias_cfg]),
+                    mock.patch.object(
+                        mdrv, "setup_multiple_gemm_dispatchers",
+                        return_value=[fake_so],
+                    ),
+                    mock.patch.object(
+                        mdrv, "_run_batch_on_device",
+                        return_value=([], [], 0),
+                    ),
+                ):
+                    return mdrv.main()
+
+            self.assertEqual(run_once(["--verify"]), 1)
+            self.assertEqual(run_once([]), 0)
+
+    def test_gemm_full_benchmark_routes_multi_d_worker_and_fails_verify_if_uncovered(self):
+        import gemm_full_benchmark as gdrv
+
+        self.assertEqual(
+            gdrv.worker_setup("gemm_multi_d")[0].name,
+            "run_one_gemm_multi_d_kernel.py",
+        )
+        self.assertEqual(gdrv.worker_setup()[0].name, "run_one_gemm_kernel.py")
+
+        bias_cfg = gu.GemmKernelConfig(
+            variant="multi_d", dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", gfx_arch="gfx1250",
+            num_d_tensors=1, elementwise_op="MultiDAdd", d_row_broadcast_mask=1,
+        )  # fmt: skip
+        problems = [
+            _problem(128, 128, ([128], [1], "bf16")),
+            _problem(128, 128, ([128, 128], [128, 1], "bf16")),
+        ]
+        captured = {}
+
+        def fake_bench(problems_arg, pairs_arg, built_arg, devices, args, worker_path, *a, **kw):
+            captured["worker"] = worker_path.name
+            captured["pairs"] = pairs_arg
+            captured["problems"] = problems_arg
+            return {"measurements": 1, "failures": 0, "skipped": 0, "seconds": 0.0}
+
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "probs.json"
+            pfile.write_text(json.dumps({"problems": problems}))
+            cfile = Path(td) / "cfg.json"
+            cfile.write_text(json.dumps(_te_sweep(_sweep(["comp_tdm"], ["tdm"], TDM_WT))))
+            fake_so = Path(td) / "libbias.so"
+            fake_so.write_text("")
+            csv_out = Path(td) / "out.csv"
+            argv = [
+                "gemm_full_benchmark.py",
+                str(cfile),
+                "--variant", "gemm_multi_d",
+                "--arch", "gfx1250",
+                "--dtype", "bf16",
+                "--problems", str(pfile),
+                "--devices", "0,",
+                "--csv", str(csv_out),
+                "--verify",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(gdrv, "expand_sweep", return_value=[bias_cfg]),
+                mock.patch.object(
+                    gdrv, "setup_multiple_gemm_dispatchers", return_value=[fake_so]
+                ),
+                mock.patch.object(gdrv, "benchmark_on_devices", side_effect=fake_bench),
+            ):
+                rc = gdrv.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(captured["worker"], "run_one_gemm_multi_d_kernel.py")
+        self.assertEqual(captured["pairs"], [[0], []])
+        self.assertEqual(captured["problems"][0]["d_strides"], [(0, 0)])
 
 
 if __name__ == "__main__":

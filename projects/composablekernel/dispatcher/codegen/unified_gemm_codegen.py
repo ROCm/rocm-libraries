@@ -331,10 +331,13 @@ class KernelNaming:
         t = config.tile
         tr = config.trait
 
-        # For multi-d / multi-abd, use 4-char layout (abcd), otherwise 3-char (abc).
-        # For multi-abd the 4th char is the D layout (A,B,E,D convention); the
-        # incoming ``layout`` is the 3-char A,B,E slice.
-        if config.variant in (GemmVariant.MULTI_D, GemmVariant.MULTI_ABD):
+        # For multi-d / multi-abd (and batched with D tensors), use 4-char
+        # layout (abcd), otherwise 3-char (abc). For multi-abd the 4th char is
+        # the D layout (A,B,E,D convention); ``layout`` is the 3-char slice.
+        if (
+            config.variant in (GemmVariant.MULTI_D, GemmVariant.MULTI_ABD)
+            or config.has_d_tensors
+        ):
             full_layout = layout + config.d_layout  # e.g., "rcr" + "r" = "rcrr"
         else:
             full_layout = layout
@@ -2446,6 +2449,7 @@ class UnifiedGemmCodegen:
             layout=(
                 self.layout + self.d_layout
                 if variant == GemmVariant.MULTI_D
+                or self._d_tensor_config(variant) is not None
                 else self.layout
             ),
             operator=operator,

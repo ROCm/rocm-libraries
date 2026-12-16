@@ -61,6 +61,7 @@ from gemm_utils import (  # noqa: E402
     _output_dtype,
     d_tensor_fits,
     expand_sweep,
+    filter_d_tensor_pairs,
     problem_d_strides,
     setup_multiple_gemm_dispatchers,
 )
@@ -398,10 +399,12 @@ def main():
     print("Phase 2: Load test problems")
     print(f"{'=' * 80}")
 
-    pairs = [
-        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds)]
-        for idx, ds in zip(vfb.pairs(problems, built_kernels), d_strides)
-    ]
+    pairs, uncovered = filter_d_tensor_pairs(
+        problems,
+        vfb.pairs(problems, built_kernels),
+        built_kernels,
+        d_strides,
+    )
 
     # ========================================================================
     # Phase 3: Benchmark across all visible GPUs (subprocess isolation, batched)
@@ -494,7 +497,15 @@ def main():
     print(f"  Devices used: {len(devices)}")
     print(f"  Successful measurements: {stats['measurements']}")
     print(f"  Failed measurements: {stats['failures']}")
+    if uncovered:
+        print(f"  Uncovered problems (no compatible kernel): {uncovered}")
     print(f"  Output: {csv_path}")
+    if args.verify and uncovered:
+        print(
+            f"  ERROR: --verify failed because {len(uncovered)} problem(s) had "
+            f"no compatible built kernel: {uncovered}"
+        )
+        return 1
     return 1 if stats["failures"] else 0
 
 

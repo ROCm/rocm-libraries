@@ -68,8 +68,11 @@ sys.path.insert(0, str(_THIS_DIR))
 from gemm_utils import (  # noqa: E402
     MULTI_D_DTYPES,
     _resolve_arch,
+    d_tensor_fits,
     expand_sweep,
+    filter_d_tensor_pairs,
     parse_streamk_budgets,
+    problem_d_strides,
     setup_multiple_gemm_dispatchers,
     with_streamk_budgets,
 )
@@ -610,7 +613,13 @@ def candidate_pairs(vfb, problems, configs):
     """Per problem, the indices into ``configs`` the driver would measure if every
     config built: the same pairing rule as the measurement, without its summary."""
     with contextlib.redirect_stdout(io.StringIO()):
-        return vfb.pairs(problems, [(c, None) for c in configs])
+        pairs = vfb.pairs(problems, [(c, None) for c in configs])
+    if any(getattr(c, "variant", "") == "multi_d" for c in configs):
+        pairs = [
+            [i for i in idx if d_tensor_fits(configs[i], p.get("d_strides"))]
+            for idx, p in zip(pairs, problems)
+        ]
+    return pairs
 
 
 def listed_pairs(problems, wanted, paired, built_kernels):
@@ -681,6 +690,8 @@ def run_repeats(plan, count, problems, built_kernels, devices, run_args, extra=N
         for p, name in plan:
             prob = problems[p]
             prob_dict = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+            if prob.get("d_strides") is not None:
+                prob_dict["d_strides"] = prob["d_strides"]
             i = index[name]
             work.put((rep, (p, prob_dict, [(i, *built_kernels[i])])))
     stats = {"ok": 0, "failed": 0}
@@ -771,14 +782,19 @@ def unique_built_kernels(configs, lib_paths):
     return kernels, len(built) - len(kernels)
 
 
-def worker_setup():
+def worker_setup(variant=None):
     """The common GEMM worker script and its environment: the driver's,
     plus GEMM_PYPATH so the worker finds the dispatcher's python modules."""
     base_env = os.environ.copy()
     base_env["GEMM_PYPATH"] = os.pathsep.join(
         [str(_DISPATCHER_ROOT / "python"), str(_THIS_DIR)]
     )
-    return _THIS_DIR / "run_one_gemm_kernel.py", base_env
+    script = (
+        "run_one_gemm_multi_d_kernel.py"
+        if variant == "gemm_multi_d"
+        else "run_one_gemm_kernel.py"
+    )
+    return _THIS_DIR / script, base_env
 
 
 def benchmark_on_devices(
@@ -829,6 +845,8 @@ def benchmark_on_devices(
     pinned = None if device_of is None else {d: queue.Queue() for d in devices}
     for prob_idx, (prob, idx) in enumerate(zip(problems, pairs)):
         prob_dict = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+        if prob.get("d_strides") is not None:
+            prob_dict["d_strides"] = prob["d_strides"]
         q = work_q if pinned is None else pinned[device_of[prob_idx]]
         for start in range(0, len(idx), args.batch_size):
             batch = [(i, *built_kernels[i]) for i in idx[start : start + args.batch_size]]
@@ -1214,6 +1232,13 @@ def main():
         return 1
 
     problems = load_problems(args.problems, args.variant)
+    d_strides_list = None
+    if codegen_variant == "multi_d":
+        d_strides_list = [problem_d_strides(p) for p in problems]
+        problems = [
+            {**p, **({"d_strides": ds} if ds is not None else {})}
+            for p, ds in zip(problems, d_strides_list)
+        ]
     vfb = VectorFallback(
         problems, args.layout, args.dtype, codegen_variant, args.no_vector_fallback,
         args.tune_c_vector_width,
@@ -1392,7 +1417,7 @@ def main():
         }
         return run_gemm_search(
             args, search_settings, hooks, problems=problems, configs=all_configs,
-            eligible=eligible, devices=devices, worker=worker_setup(),
+            eligible=eligible, devices=devices, worker=worker_setup(args.variant),
             context=context,
         )
     print(f"  Build workers: {args.workers}")
@@ -1503,11 +1528,22 @@ def main():
             )
         fail_file.flush()
 
+    uncovered = []
+    if codegen_variant == "multi_d":
+        requested_indices = (
+            None
+            if wanted is None
+            else {i for i, p in enumerate(problems) if problem_key(p) in wanted}
+        )
+        pairs, uncovered = filter_d_tensor_pairs(
+            problems, pairs, built_kernels, d_strides_list, requested_indices=requested_indices
+        )
+
     def record_failures(fails):
         fail_writer.writerows(fails)
         fail_file.flush()
 
-    worker_path, base_env = worker_setup()
+    worker_path, base_env = worker_setup(args.variant)
     csv_path = Path(args.csv)
     # The hooks are passed only when asked for, so the call is unchanged otherwise.
     hooks = {}
@@ -1561,6 +1597,8 @@ def main():
         fail_file.close()
 
     print_summary(build_time, stats, devices, csv_path)
+    if uncovered:
+        print(f"  Uncovered problems (no compatible kernel): {uncovered}")
     if fail_file:
         print(f"  Failures: {args.failures_csv}")
     if repeat_result:
@@ -1568,6 +1606,12 @@ def main():
             f"  Re-timing: {repeat_result[0]} launches ok, {repeat_result[1]} failed "
             f"-> {repeat_path}"
         )
+    if args.verify and uncovered:
+        print(
+            f"  ERROR: --verify failed because {len(uncovered)} problem(s) had "
+            f"no compatible built kernel: {uncovered}"
+        )
+        return 1
     return int(bool(build_failures or stats["failures"]))
 
 
