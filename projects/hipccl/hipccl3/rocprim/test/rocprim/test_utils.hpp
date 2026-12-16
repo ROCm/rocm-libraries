@@ -49,6 +49,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <iterator>
 #include <numeric>
@@ -553,7 +554,20 @@ void iota(ForwardIt first, ForwardIt last, T value)
     using value_type = typename std::iterator_traits<ForwardIt>::value_type;
     while(first != last)
     {
-        *first++ = static_cast<value_type>(value);
+        if constexpr(common::is_custom_type_copyable<value_type>::value)
+        {
+            // Zero struct padding (e.g. custom_type_copyable<char, double>) so host-to-device
+            // copies hold no uninitialised bytes (reported by valgrind).
+            const auto tmp = static_cast<value_type>(value);
+            std::memset(static_cast<void*>(&(*first)), 0, sizeof(value_type));
+            first->x = tmp.x;
+            first->y = tmp.y;
+            ++first;
+        }
+        else
+        {
+            *first++ = static_cast<value_type>(value);
+        }
         ++value;
     }
 }

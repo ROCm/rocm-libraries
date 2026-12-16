@@ -60,7 +60,7 @@ def test_a_feature_row_is_gfx11s_feature_pins_on_the_perf_pins_of_the_archs_sibl
         s
         for kernel in ("dkdv", "dq")
         for s in specs_for(kernel, SDPA_BWD_GFX11_TARGET)
-        if s.bias_f32 or s.u2
+        if (s.bias_f32 or s.u2) and not s.split_q
     ]
     assert len(feature) == len(gfx11) == 72
     assert collections.Counter(
