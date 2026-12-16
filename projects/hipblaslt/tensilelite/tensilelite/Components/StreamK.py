@@ -657,8 +657,7 @@ class StreamK(TileProcessingStrategy):
             return 1
         if not kernel["ProblemType"].get("SwizzleTensor%s" % tc):
             return 1
-        # A pre-shuffled fp6 operand (panel-major two-plane blocks) also keeps a
-        # 16-row panel's K steps together, 16 rows of K per K step.
+        # A pre-shuffled fp6 operand also keeps a 16-row panel's K steps together.
         if not (isSubtileSwizzledTensor(kernel) or isSubtilePreShuffledFp6Tensor(kernel, tc)):
             return 1
         return kernel["MatrixInstM"] if tc == "A" else kernel["MatrixInstN"]

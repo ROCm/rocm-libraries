@@ -430,7 +430,7 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
   inc = int(ti.loopDepthUGlobalBytes * rowMultiplier)
   if ti.isPreShuffledFp6:
-    # Pre-shuffled fp6: DepthU / 128 consecutive K-step blocks of each panel.
+    # Pre-shuffled fp6: DepthU / 128 K steps.
     inc = int(ti.depthU) // TILE16_K * TILE16_BYTES
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit)
   return module
@@ -894,15 +894,13 @@ def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, ro
   """Per-lane GR offsets of a pre-shuffled fp6 operand, one VGPR per
   (subtile row, load).
 
-  A 16-row tile's K step is its LDS image, 1536 B of 16 B chunks, and the SRD
-  starts at the macro tile's first panel.  As for canonical fp6
-  (_grComputeOffsetsFp6Rows), lane L of a tile's first or second load fills
-  chunk q = 32 * second + L, so with t the tile's index in the macro tile and
-  a panel Fp6PanelBytes (12 * K) long:
+  A tile's K step is its LDS image, so as for canonical fp6
+  (_grComputeOffsetsFp6Rows) lane L of a tile's first or second load fills
+  chunk q = 32 * second + L; with t the tile's index in the macro tile:
 
       offset = Fp6PanelBytes * t + 16 * q
 
-  The K step (1536 B per step) is added per load (emitSingleBufferLoad).
+  The K step is added per load (emitSingleBufferLoad).
   """
   tc = tileInfo.tc
   rowsPerTile = int(tileInfo.mmaTileShape[0])
@@ -1856,8 +1854,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   isPreShuffledFp6 = tileInfo.isPreShuffledFp6
   if isPreShuffledFp6:
     assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == TILE16_K
-    # A panel's K steps are consecutive blocks; past the 12-bit immediate the
-    # step rides in soffset (Fp6KStepBytes, below).
+    # Past the 12-bit immediate the K step rides in soffset (Fp6KStepBytes).
     offsetK = sId1 * TILE16_BYTES
   else:
     offsetK = _globalKBytes(tileInfo, sId1)
