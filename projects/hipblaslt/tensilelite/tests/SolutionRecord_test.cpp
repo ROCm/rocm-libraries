@@ -97,7 +97,8 @@ namespace
         return joinJson(values, [](int value) { return std::to_string(value); });
     }
 
-    std::string jsonDim(TensileLite::dim3 const& value, int count)
+    template <typename T>
+    std::string jsonDim(TensileLite::vector3<T> const& value, int count)
     {
         std::vector<int> const parts
             = {static_cast<int>(value.x), static_cast<int>(value.y), static_cast<int>(value.z)};

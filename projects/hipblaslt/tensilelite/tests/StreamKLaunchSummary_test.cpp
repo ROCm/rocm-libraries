@@ -1132,7 +1132,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelGridIsWholeClusters)
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    solution.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     auto problem = makeGemmProblem(4096, 4224, 512);
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
@@ -1154,7 +1154,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelGridRoundsToClustersAndBloc
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    solution.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     auto problem = makeGemmProblem(4096, 4224, 512);
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
@@ -1177,7 +1177,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentPre
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    solution.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     solution.sizeMapping.prefetchAcrossPersistent = 1;
     auto problem = makeGemmProblem(4096, 4224, 512);
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
@@ -1196,7 +1196,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelRejectsPaddedTileCountOverf
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    solution.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
     device.persistentFixedGrid = 4;
@@ -1233,7 +1233,8 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         ContractionSolution solution;
         initStreamKSolution(solution, 3);
         solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-        solution.sizeMapping.clusterDim = cluster;
+        solution.sizeMapping.clusterDim
+            = {int32_t(cluster.x), int32_t(cluster.y), int32_t(cluster.z)};
         solution.sizeMapping.prefetchAcrossPersistent = prefetch;
         solution.sizeMapping.globalSplitU = 0;
         solution.sizeMapping.workGroupMapping = 1;
@@ -1300,12 +1301,12 @@ TEST(PersistentLaunchSummaryTest, ClusterClampRequiresWholeTilesAndSpatialPeers)
     ContractionSolution invalid;
     initStreamKSolution(invalid, 4);
     invalid.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    invalid.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    invalid.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     EXPECT_THROW(invalid.resolvePersistentSettings(problem, device), std::runtime_error);
 
     ContractionSolution streamK;
     initStreamKSolution(streamK, 3);
-    streamK.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    streamK.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     auto partial = streamK.computeStreamKDecisions(problem, device);
     EXPECT_FALSE(partial.clusterDPGridClamped);
     EXPECT_EQ(partial.grid(), partial.selectedGrid);
@@ -1313,7 +1314,7 @@ TEST(PersistentLaunchSummaryTest, ClusterClampRequiresWholeTilesAndSpatialPeers)
     ContractionSolution dataParallel;
     initStreamKSolution(dataParallel, 3);
     dataParallel.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    dataParallel.sizeMapping.clusterDim = TensileLite::dim3(1, 1, 8);
+    dataParallel.sizeMapping.clusterDim = TensileLite::ClusterDim(1, 1, 8);
     auto launch = dataParallel.resolvePersistentSettings(problem, device);
     EXPECT_FALSE(launch.clusterGridClamp);
     EXPECT_EQ(launch.grid, static_cast<size_t>(_CPX_CU));
@@ -1333,7 +1334,7 @@ TEST(PersistentLaunchSummaryTest, DataParallelSummaryUsesCanonicalFields)
         ContractionSolution solution;
         initStreamKSolution(solution, 3);
         solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-        solution.sizeMapping.clusterDim = clustered ? TensileLite::dim3(2, 2, 1) : TensileLite::dim3(1, 1, 1);
+        solution.sizeMapping.clusterDim = clustered ? TensileLite::ClusterDim(2, 2, 1) : TensileLite::ClusterDim(1, 1, 1);
         auto launch = solution.resolvePersistentSettings(problem, device);
         std::ostringstream output;
         solution.printPersistentLaunchSummary(output, problem, launch);
@@ -1358,7 +1359,7 @@ TEST(PersistentLaunchSummaryTest, SpatialClusterKeepsWholeClusterFixedGrid)
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
+    solution.sizeMapping.clusterDim = TensileLite::ClusterDim(2, 2, 1);
     auto problem = makeGemmProblem(4096, 4224, 512);
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
@@ -2208,7 +2209,7 @@ protected:
     void SetUp() override
     {
         initStreamKSolution(solution, 3);
-        solution.sizeMapping.clusterDim = TensileLite::dim3(4, 1, 1);
+        solution.sizeMapping.clusterDim = TensileLite::ClusterDim(4, 1, 1);
         solution.sizeMapping.globalSplitU = 0;
         solution.sizeMapping.workGroupMapping = 1;
         solution.sizeMapping.workGroupMappingXCC = 1;

@@ -238,7 +238,7 @@ namespace
     // Non-persistent 192x192 tile solution, as generated for
     // MatrixInstruction [16, 16, 32, 1, 1, 6, 6, 2, 2].
     void initClusterSolution(TensileLite::ContractionSolution& solution,
-                             TensileLite::dim3 const&          clusterDim)
+                             TensileLite::ClusterDim const&    clusterDim)
     {
         solution.kernelName                  = "LaunchDimGuard_test_cluster_solution";
         solution.sizeMapping.workGroupSize   = {128, 1, 1};
@@ -288,10 +288,10 @@ TEST(LaunchDimGuard, LaunchLimitsRejectsClusterGridBeyond16Bits)
 
 namespace
 {
-    TensileLite::dim3 clusterLaunchGridOf(TensileLite::dim3 const& clusterDim,
-                                          size_t                   k,
-                                          uint32_t                 world,
-                                          bool                     keep)
+    TensileLite::dim3 clusterLaunchGridOf(TensileLite::ClusterDim const& clusterDim,
+                                          size_t                         k,
+                                          uint32_t                       world,
+                                          bool                           keep)
     {
         using namespace TensileLite;
         ContractionSolution solution;
@@ -317,4 +317,21 @@ TEST(LaunchDimGuard, ClusterLaunchGridAppendsA2AGemmTailRows)
     EXPECT_EQ(clusterLaunchGridOf({5, 4, 1}, 4096, 4, true), (dim3{25, 24, 1}));
     // 3072 tail work-groups of one row each, in 128 rows of 24.
     EXPECT_EQ(clusterLaunchGridOf({2, 2, 1}, 1 << 20, 2, true), (dim3{24, 144, 1}));
+}
+
+// A runtime ClusterDim picks a shape that fits, so only a grid that no shape
+// fits rejects it: the batch count in z, which no ClusterDim divides.
+TEST(LaunchDimGuard, LaunchLimitsAcceptsRuntimeClusterDimWhenAShapeFits)
+{
+    TensileLite::ContractionSolution runtime;
+    initClusterSolution(runtime, {-1, -1, 1});
+
+    EXPECT_TRUE(launchLimitsAccept(runtime, 224, 128, 65535));
+    EXPECT_FALSE(launchLimitsAccept(runtime, 224, 128, 65536));
+
+    // Too many y clusters for 2x2, but a shape with a taller y fits.
+    EXPECT_TRUE(launchLimitsAccept(runtime, 192, 192 * (2 * 65535 + 1), 1));
+    // 8 * 65535 tiles fill 65535 clusters of the tallest shape; one more fits none.
+    EXPECT_TRUE(launchLimitsAccept(runtime, 192, 192 * (8 * 65535), 1));
+    EXPECT_FALSE(launchLimitsAccept(runtime, 192, 192 * (8 * 65535 + 1), 1));
 }

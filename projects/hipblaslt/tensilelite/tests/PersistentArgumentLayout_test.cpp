@@ -329,7 +329,8 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
                      << ", cluster=" << cluster.x << 'x' << cluster.y);
         ContractionSolution solution;
         configurePersistentSolution(solution, 3, 1);
-        solution.sizeMapping.clusterDim = cluster;
+        solution.sizeMapping.clusterDim
+            = {int32_t(cluster.x), int32_t(cluster.y), int32_t(cluster.z)};
         solution.problemType.useInitialStridesAB = initialStrides;
         solution.problemType.useInitialStridesCD = initialStrides;
         solution.problemType.stridedBatched = !pointerArray;
@@ -452,7 +453,7 @@ namespace
     {
         configurePersistentSolution(solution, 3, 2);
         solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
-        solution.sizeMapping.clusterDim = {cs, cn, 1};
+        solution.sizeMapping.clusterDim = {int32_t(cs), int32_t(cn), 1};
         solution.sizeMapping.workspaceSizePerElemC = 4;
     }
 
@@ -1085,7 +1086,7 @@ TEST(PersistentArgumentLayout, OccupancyProbeDisabledForMultiDimGridBelowMinGrid
 
     ContractionSolution cluster;
     configurePersistentSolution(cluster, 3, 1);
-    cluster.sizeMapping.clusterDim             = TensileLite::dim3(2, 2, 1);
+    cluster.sizeMapping.clusterDim             = TensileLite::ClusterDim(2, 2, 1);
     cluster.internalArgsSupport.occupancyProbe = true;
     problem.setParams().setOccupancyProbe(&probe, 41, 256);
     auto launch = cluster.resolvePersistentSettings(problem, device);

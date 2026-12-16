@@ -584,7 +584,7 @@ TEST(SolutionState, ClusterStreamKAcceptsPersistentLoopArgsVersion2)
     auto solution                     = build(options);
     EXPECT_EQ(solution->sizeMapping.tileProcessingStrategy, TileProcessingStrategy::StreamK);
     EXPECT_EQ(solution->sizeMapping.workAssignment, StreamK::WorkAssignment::StaticGrid);
-    EXPECT_EQ(solution->sizeMapping.clusterDim, TensileLite::dim3(2, 1, 1));
+    EXPECT_EQ(solution->sizeMapping.clusterDim, TensileLite::ClusterDim(2, 1, 1));
     EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 2);
     EXPECT_EQ(solution->internalArgsSupport.version, 3);
 }

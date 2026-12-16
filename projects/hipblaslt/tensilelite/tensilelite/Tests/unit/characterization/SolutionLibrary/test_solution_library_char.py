@@ -9,6 +9,7 @@
 # lightweight fakes is pinned here.
 ################################################################################
 import importlib
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,10 +19,12 @@ M = importlib.import_module("tensilelite.SolutionLibrary")
 
 
 class FakeSol:
-    """Stand-in for a Contractions.Solution: has a mutable `.index`."""
+    """Stand-in for a Contractions.Solution: has a mutable `.index` and a
+    `.sizeMapping.clusterDim`."""
 
     def __init__(self, index):
         self.index = index
+        self.sizeMapping = SimpleNamespace(clusterDim=[1, 1])
 
 
 # ---------------------------------------------------------------------------

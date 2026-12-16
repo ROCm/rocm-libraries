@@ -251,6 +251,11 @@ namespace TensileLite
         throw std::runtime_error("Invalid WorkAssignment");
     }
 
+    // ClusterDim as the solution declares it, signed so that it holds the
+    // runtime ClusterDim [-1, -1] as Python writes it. A launch uses the dim3
+    // that ContractionSolution::resolveClusterDim returns.
+    using ClusterDim = vector3<int32_t>;
+
     struct SizeMapping
     {
         int                     a2aSubRounds     = 1;
@@ -260,7 +265,7 @@ namespace TensileLite
         int                     adaptiveGemmNTAB = 0;
         bool                    BufferLoad       = true;
         bool                    BufferStore      = true;
-        dim3                    clusterDim{1, 1, 1};
+        ClusterDim              clusterDim{1, 1, 1};
         int                     CUOccupancy                            = 0;
         int                     customMainLoopScheduling               = 0;
         size_t                  depthU                                 = 0;
@@ -351,6 +356,26 @@ namespace TensileLite
         int cacheHintD() const
         {
             return hasTemporalHint ? (temporalHintD == 1 ? 4 : 0) : NonTemporalD;
+        }
+
+        // The host picks the cluster shape per problem at launch. The picked
+        // shape always has more than one workgroup.
+        bool hasRuntimeClusterDim() const
+        {
+            return clusterDim.x == -1 && clusterDim.y == -1;
+        }
+
+        // The declared shape of a solution without a runtime ClusterDim.
+        dim3 fixedClusterDim() const
+        {
+            if(hasRuntimeClusterDim())
+                throw std::runtime_error("A runtime ClusterDim has no fixed shape");
+            if(clusterDim.x <= 0 || clusterDim.y <= 0 || clusterDim.z <= 0)
+                throw std::runtime_error("ClusterDim extents must be positive or the runtime "
+                                         "ClusterDim [-1, -1]");
+            return dim3(static_cast<size_t>(clusterDim.x),
+                        static_cast<size_t>(clusterDim.y),
+                        static_cast<size_t>(clusterDim.z));
         }
 
         bool hasDynamicAssignment() const
@@ -682,12 +707,25 @@ namespace TensileLite
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
+        // Cluster shape a launch of this problem uses. A fixed ClusterDim is
+        // returned as declared. A runtime ClusterDim gets the shape
+        // selectRuntimeClusterDim picks for the launch grid, or the shape
+        // TENSILE_RUNTIME_CLUSTER_DIM="x,y" forces; nullopt when that shape does
+        // not fit the cluster launch limits.
+        std::optional<dim3>  resolveClusterDim(Problem const& problem, Hardware const& hardware) const;
+        // Shape for a runtime ClusterDim, from the workgroup grid before it is
+        // rounded up to whole clusters (GSU folded into y): x and y are powers of
+        // two up to 8 with 2 to 16 workgroups in all. It pads the fewest
+        // workgroups, then has the most workgroups, then the smallest x + y, then
+        // the largest x. nullopt when no shape keeps the y and z cluster counts
+        // within KernelInvocation::MaxClusterGridDimYZ.
+        static std::optional<dim3> selectRuntimeClusterDim(dim3 const& grid);
         // Workgroup grid that generateSingleCall hands to the cluster launch of a
         // non-persistent kernel with clusterDim > 1. Not meaningful otherwise.
         dim3                 clusterLaunchGrid(Problem const& problem, Hardware const& hardware) const;
         // False when a non-persistent cluster launch of this problem would hold
-        // more than KernelInvocation::MaxClusterGridDimYZ clusters in y or z.
-        // Always true for other kernels.
+        // more than KernelInvocation::MaxClusterGridDimYZ clusters in y or z, or
+        // when no runtime ClusterDim shape fits. Always true for other kernels.
         bool                 clusterLaunchGridFits(Problem const&  problem,
                                                    Hardware const& hardware) const;
         origami::reduction_t getSKReduction(Problem const& problem, Hardware const& hardware) const;
@@ -967,12 +1005,28 @@ namespace TensileLite
         // generateCustomCall path is validated for newer features (subtile,
         // gfx950, StreamK work-stealing). Handwritten/external custom kernels
         // still go through generateCustomCall. See gating in solve().
+        // clusterDim is the shape resolveClusterDim returns for this problem.
         template <bool T_Debug>
         KernelInvocation generateSingleCall(Problem const&           problem,
                                             ContractionInputs const& inputs,
                                             Hardware const&          hardware,
                                             PersistentLaunchSettings const&   launch,
-                                            GSUSettings const&       gsuSettings) const;
+                                            GSUSettings const&       gsuSettings,
+                                            dim3 const&              clusterDim) const;
+        // For callers other than solve(): resolves the cluster shape itself.
+        template <bool T_Debug>
+        KernelInvocation generateSingleCall(Problem const&           problem,
+                                            ContractionInputs const& inputs,
+                                            Hardware const&          hardware,
+                                            PersistentLaunchSettings const&   launch,
+                                            GSUSettings const&       gsuSettings) const
+        {
+            auto clusterDim = resolveClusterDim(problem, hardware);
+            if(!clusterDim)
+                throw std::runtime_error("No runtime ClusterDim fits the cluster launch limits");
+            return generateSingleCall<T_Debug>(
+                problem, inputs, hardware, launch, gsuSettings, *clusterDim);
+        }
 
         template <bool T_Debug, typename KA>
         KernelInvocation generateSingleCallGroupedGemm(std::vector<Problem> const& problems,
@@ -1225,6 +1279,9 @@ namespace TensileLite
                                          Hardware const*             hardware,
                                          int32_t                     autoWGM) const;
         uint32_t calculateAutoGSU(Problem const& problem, Hardware const* hardware) const;
+        // The non-persistent workgroup grid of generateSingleCall before it is
+        // rounded up to whole clusters.
+        dim3 unpaddedLaunchGrid(Problem const& problem, Hardware const& hardware) const;
 
         double calculateDimensionM(Problem const&  problem) const;
         double calculateDimensionN(Problem const&  problem) const;

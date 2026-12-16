@@ -110,13 +110,17 @@ namespace TensileLite
                         details << "workItems=" << workItems << " <= max=" << std::numeric_limits<uint32_t>::max();
                         if(rv && !task.solution.clusterLaunchGridFits(task.problem, task.hardware))
                         {
-                            rv        = false;
+                            rv              = false;
+                            auto clusterDim = task.solution.resolveClusterDim(task.problem,
+                                                                              task.hardware);
                             dim3 grid = task.solution.clusterLaunchGrid(task.problem, task.hardware);
-                            // grid.y is a whole number of clusters; clusterDim.z is 1.
-                            details << ", clusters y="
-                                    << grid.y / task.solution.sizeMapping.clusterDim.y
-                                    << " z=" << grid.z
-                                    << " <= max=" << KernelInvocation::MaxClusterGridDimYZ;
+                            if(clusterDim)
+                                // grid.y is a whole number of clusters; clusterDim.z is 1.
+                                details << ", clusters y=" << grid.y / clusterDim->y
+                                        << " z=" << grid.z;
+                            else
+                                details << ", no runtime ClusterDim fits grid " << grid;
+                            details << " <= max=" << KernelInvocation::MaxClusterGridDimYZ;
                         }
                         PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                         return rv;
