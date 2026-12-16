@@ -380,6 +380,36 @@ def main():
     # read as their LF form, with the same key, code object and diagnostic lines.
     check_line_endings(build, tmp, check, expect)
 
+    # 12. compile -o: the output prefix's directory is created, and a file that cannot be written fails the
+    # command instead of being listed as written.
+    prefix = os.path.join(tmp, "new", "dir", "ok")
+    j, _ = jitkc(build, "compile", DESC, "--target", "gfx1151", "-o", prefix)
+    check(
+        "compile -o: creates the directory",
+        j.get("ok") is True
+        and all(os.path.isfile(f) for f in j.get("files", []))
+        and j.get("files") == [prefix + ".co", prefix + ".json"],
+        json.dumps(j)[:400],
+    )
+    blocker = os.path.join(tmp, "a_file")
+    with open(blocker, "w") as f:
+        f.write("x")
+    j, _ = jitkc(
+        build, "compile", DESC, "--target", "gfx1151", "-o", os.path.join(blocker, "ok")
+    )
+    expect(
+        "compile -o: unwritable path fails",
+        j,
+        False,
+        None,
+        "cannot write " + os.path.join(blocker, "ok") + ".co",
+    )
+    check(
+        "compile -o: failure names the stage",
+        j.get("stage") == "write",
+        json.dumps(j)[:400],
+    )
+
     print(
         "%d failure(s)" % len(failures) if failures else "all diagnostics checks passed"
     )

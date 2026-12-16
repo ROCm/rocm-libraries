@@ -88,7 +88,8 @@ build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 \
 ```
 
 This writes `out/rmsnorm.co` (the code object) and `out/rmsnorm.json` (the launch metadata, the same JSON as
-`jitkcArtifactMetadataJson`), and prints a summary:
+`jitkcArtifactMetadataJson`), creating `out/` if needed, and prints a summary (a file that cannot be written fails
+the command, with `"stage": "write"`):
 
 ```json
 {
