@@ -507,8 +507,7 @@ TYPED_TEST(HipcubDeviceHistogramRange, Range)
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::random_device rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<unsigned int> bin_length_dis(
         TestFixture::params::min_bin_length,
@@ -1069,8 +1068,7 @@ TYPED_TEST(HipcubDeviceHistogramMultiRange, MultiRange)
     constexpr unsigned int channels = TestFixture::params::channels;
     constexpr unsigned int active_channels = TestFixture::params::active_channels;
 
-    std::random_device rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     unsigned int bins[active_channels];
     int num_levels[active_channels];

@@ -137,8 +137,7 @@ TYPED_TEST(RocprimDeviceSegmentedScan, InclusiveScan)
 
     scan_op_type scan_op;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -309,8 +308,7 @@ TYPED_TEST(RocprimDeviceSegmentedScan, ExclusiveScan)
 
     scan_op_type scan_op;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,

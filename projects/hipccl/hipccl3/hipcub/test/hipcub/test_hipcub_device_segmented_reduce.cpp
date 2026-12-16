@@ -86,8 +86,7 @@ TYPED_TEST(HipcubDeviceSegmentedReduceOp, Reduce)
     const input_type init = test_utils::convert_to_device<input_type>(TestFixture::params::init);
     reduce_op_type   reduce_op;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1264,8 +1263,7 @@ void test_argminmax_allinf(TypeParam value, TypeParam empty_value)
 
     hipStream_t                stream = 0; // default
     DispatchFunction           function;
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
     // include empty segments
     std::uniform_int_distribution<size_t> segment_length_dis(0, 1000);
     const size_t                          size = 100'000;

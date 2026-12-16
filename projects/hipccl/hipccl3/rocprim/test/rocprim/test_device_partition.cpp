@@ -1247,7 +1247,7 @@ TEST_P(RocprimDevicePartitionLargeInputTests, LargeInputPartition)
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
 
-    for(const auto size : test_utils::get_large_sizes(std::random_device{}()))
+    for(const auto size : test_utils::get_large_sizes(get_random_device_seed()))
     {
         // limit the running time of the test
         if(size > (size_t{1} << 35))
@@ -1331,7 +1331,7 @@ TEST_P(RocprimDevicePartitionLargeInputTests, LargeInputPartitionTwoWay)
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
 
-    for(const auto size : test_utils::get_large_sizes(std::random_device{}()))
+    for(const auto size : test_utils::get_large_sizes(get_random_device_seed()))
     {
         // limit the running time of the test
         if(size > (size_t{1} << 35))
@@ -1431,7 +1431,7 @@ TEST_P(RocprimDevicePartitionLargeInputTests, LargeInputPartitionThreeWay)
     const auto modulo_a = std::get<0>(param);
     const auto modulo_b = modulo_a + 1;
 
-    for(const auto size : test_utils::get_large_sizes(std::random_device{}()))
+    for(const auto size : test_utils::get_large_sizes(get_random_device_seed()))
     {
         // limit the running time of the test
         if(size > (size_t{1} << 35))

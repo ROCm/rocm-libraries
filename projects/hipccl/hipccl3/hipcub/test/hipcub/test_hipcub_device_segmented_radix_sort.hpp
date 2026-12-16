@@ -77,8 +77,7 @@ inline void sort_keys()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -682,8 +681,7 @@ inline void sort_keys_unspecified_ranges()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -866,8 +864,7 @@ inline void sort_pairs()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1062,8 +1059,7 @@ inline void sort_pairs_unspecified_ranges()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1289,8 +1285,7 @@ inline void sort_keys_double_buffer()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1446,8 +1441,7 @@ inline void sort_pairs_double_buffer()
 
     hipStream_t stream = 0;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,

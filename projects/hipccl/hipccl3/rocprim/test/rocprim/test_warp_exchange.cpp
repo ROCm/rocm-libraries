@@ -389,7 +389,7 @@ TYPED_TEST(WarpExchangeScatterTest, WarpExchangeScatter)
     std::vector<T> input(items_count);
     std::iota(input.begin(), input.end(), static_cast<T>(0));
     const auto                 expected = stripe_vector(input, warp_size, items_per_thread);
-    std::default_random_engine prng(std::random_device{}());
+    std::default_random_engine prng(get_random_device_seed());
     for(auto it = input.begin(), end = input.end(); it != end; it += warp_size)
     {
         std::shuffle(it, it + warp_size, prng);

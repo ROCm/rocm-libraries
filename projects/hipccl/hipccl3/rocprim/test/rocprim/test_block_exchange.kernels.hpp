@@ -542,7 +542,9 @@ auto test_block_exchange(int /*device_id*/) -> typename std::enable_if<Method ==
     {
         auto block_ranks = ranks.begin() + bi * items_per_block;
         std::iota(block_ranks, block_ranks + items_per_block, 0);
-        std::shuffle(block_ranks, block_ranks + items_per_block, std::mt19937{std::random_device{}()});
+        std::shuffle(block_ranks,
+                     block_ranks + items_per_block,
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<type> values(size);
     test_utils::iota_modulo(values.begin(),
@@ -624,7 +626,9 @@ auto test_block_exchange(int /*device_id*/) -> typename std::enable_if<Method ==
     {
         auto block_ranks = ranks.begin() + bi * items_per_block;
         std::iota(block_ranks, block_ranks + items_per_block, 0);
-        std::shuffle(block_ranks, block_ranks + items_per_block, std::mt19937{std::random_device{}()});
+        std::shuffle(block_ranks,
+                     block_ranks + items_per_block,
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<type> values(size);
     test_utils::iota_modulo(values.begin(),

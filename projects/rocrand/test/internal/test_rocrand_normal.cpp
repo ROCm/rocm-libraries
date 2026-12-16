@@ -249,8 +249,7 @@ void run_host_numeric_test(const NormalDistFunc& ndf, const ReadMeanFunc& rmf, R
 
     std::vector<OutputType> output(test_size);
 
-    std::random_device                       rd;
-    std::mt19937                             gen(rd());
+    std::mt19937                             gen(get_random_device_seed());
     std::uniform_int_distribution<InputType> dis(std::numeric_limits<InputType>::min(),
                                                  std::numeric_limits<InputType>::max());
 
