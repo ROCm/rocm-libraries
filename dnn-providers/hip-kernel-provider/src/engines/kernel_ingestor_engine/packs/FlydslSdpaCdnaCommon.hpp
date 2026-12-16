@@ -4,7 +4,7 @@
 #pragma once
 
 // Redundant with the CMake gate on purpose; see FlydslSdpaCdnaNative.cpp.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_PACK_FLYDSL_SDPA_CDNA)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
 #include <algorithm>
 #include <array>
@@ -49,8 +49,6 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaVarlen.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
-
-#include "engines/kernel_ingestor_engine/PrebuiltOrJitKernelCode.hpp"
 
 /**
  * @file FlydslSdpaCdnaCommon.hpp
@@ -2363,23 +2361,6 @@ private:
 };
 
 /**
- * @brief A candidate's code: its prebuilt object, or, for a `jitkc` UKD (engine
- *        `jitkc:flydsl_sdpa_cdna`), jitkc's port of the generic kernel compiled for the
- *        plan's device at plan build. The port keeps FlyDSL's symbol and argument list, so the
- *        rest of this dispatch serves both alike.
- */
-inline IngestorKernelCode cdnaKernelCode(const compilation::IKernelCompiler& kernelCompiler,
-                                         const compilation::KpackKernelLoader& kpackLoader,
-                                         const MatchContext& context,
-                                         const KernelDefinition& kernel,
-                                         const compilation::KernelCompileOptions& options,
-                                         const std::vector<KernelArgument>& signature)
-{
-    return prebuiltOrJitKernelCode(
-        kernelCompiler, kpackLoader, context, kernel, options, signature);
-}
-
-/**
  * @brief The native dispatch behind this pack's UDD. Everything graph/kernel-derived
  *        resolves once at prepare(); launch() only resolves buffers and the scale.
  */
@@ -2447,12 +2428,13 @@ public:
         }
 
         const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
-        auto code = cdnaKernelCode(_kernelCompiler,
-                                   _kpackLoader,
-                                   context,
-                                   kernel,
-                                   options,
-                                   tile->dualwave ? dualwaveSignature() : genericSignature());
+        auto code
+            = buildIngestorKernelCode(_kernelCompiler,
+                                      _kpackLoader,
+                                      context,
+                                      kernel,
+                                      options,
+                                      tile->dualwave ? dualwaveSignature() : genericSignature());
         const int64_t threads = candidateThreads(*tile);
         // A split object runs one grid row per split (vendored-kernel modification 14).
         const auto splits = candidateSplits(problem,
@@ -3000,4 +2982,4 @@ private:
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa_cdna
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_PACK_FLYDSL_SDPA_CDNA
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

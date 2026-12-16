@@ -280,7 +280,7 @@ compiling on demand:
 | `--aot-select all` | Default. Compile every shipped variant |
 | `--aot-select defaults` | Compile the variants whose `tuning` knobs (the default role) are at their default values; the other knobs are enumerated. A catalog descriptor must then list only such variants: its variants have no tag to name a JIT UKD with |
 | `--artifact-fields` | Default. Each prebuilt UKD carries its launch metadata and its descriptor, so the provider can check it and compile fused variants of it |
-| `--no-artifact-fields` | Leave those two fields out. For catalogs too large to carry the metadata (`flydsl_sdpa_cdna`) |
+| `--no-artifact-fields` | Leave those two fields out. For catalogs too large to carry the metadata |
 | `--manifest F` | Write the manifest to `F`, which must lie outside `-o`. Default: `<DIR>/<kernel>.manifest.json` |
 | `--verify` | Read the output back and check it (below), before writing the manifest. A failure exits with status 1 |
 | `--verify-only` | Check an existing output without compiling or writing anything. Takes the same `--arch`, `--manifest`, `--aot-select` and `--[no-]artifact-fields` as the run that wrote it |

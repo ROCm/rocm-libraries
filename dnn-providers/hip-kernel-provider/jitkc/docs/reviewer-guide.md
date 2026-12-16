@@ -32,7 +32,7 @@ configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
 | Operation library | `ops/` | One definition per operation (RMSNorm, convolution, attention, ...): roles, references, tolerances, smoke problems |
 | Developer tools | `tools/` | `jitkc-tools` (run, check and time one variant; resource budgets; LDS conflicts), determinism and boundary checks. Never in the compile path |
 | Knowledge base | `kb/` | Language reference, playbooks, GPU facts and test policy, for agents and people |
-| Kernel trees | `kernels/`, `ported/` | Native kernels by family (RMSNorm, the CDNA attention forward derived from FlyDSL, and direct, small-group and 3-D convolution) and the hip kernel provider's convolution kernels ported to jitkc. hipDNN's jitkc engines use RMSNorm, the attention forward and the two ported convolutions. Built with jitkc, not part of it |
+| Kernel trees | `kernels/`, `ported/` | Native kernels by family (RMSNorm, and direct, small-group and 3-D convolution) and the hip kernel provider's convolution kernels ported to jitkc. hipDNN's jitkc engines use RMSNorm and the two ported convolutions. Built with jitkc, not part of it |
 
 The [design](design.md) explains why the parts are separate and the rules that keep them apart.
 
@@ -48,8 +48,6 @@ On the provider side (paths under `dnn-providers/hip-kernel-provider/src/engines
   at plan build through the C API, and launches it.
 - `packs/Jitkc*.cpp` are the per-engine packs: RMSNorm and convolution. Each matches graphs, binds tensors to
   kernel parameters, and translates fused pointwise operations into a jitkc fusion request.
-- `PrebuiltOrJitKernelCode.hpp` lets an engine whose kernels also ship prebuilt share matching and dispatch with
-  its jitkc port. The FlyDSL CDNA attention forward pack uses it for `jitkc:flydsl_sdpa_cdna`.
 
 The [hipDNN integration](hipdnn-integration.md) page covers the details.
 

@@ -426,7 +426,7 @@ struct ParamField
 };
 
 // A kernel argument. A scalar/vector/pointer param has `value`. A by-value struct param
-// (one kernarg whose bytes are a C struct with natural alignment, e.g. FlyDSL's tensor
+// (one kernarg whose bytes are a C struct with natural alignment, e.g. a DSL's tensor
 // descriptors {i32, i32, i64}) has `fields` instead, each bound to its own value; `value`
 // is null and `type` is void.
 struct Param

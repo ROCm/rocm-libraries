@@ -1,8 +1,8 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# c[i] = a[i] * b[i] + a[i], compiled with backend options when llvm_opts = "set" (the options FlyDSL's
-# RDNA attention objects were built with).
+# c[i] = a[i] * b[i] + a[i], compiled with backend options when llvm_opts = "set" (per-kernel
+# backend options of the kind DSL-built attention objects use).
 kernel: llvm_opts
 language: jkl
 code:

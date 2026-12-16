@@ -327,7 +327,7 @@ struct EngineOrderRule
 /// seqlen_q equals seqlen_kv (a top-left and a bottom-right causal mask coincide there), and
 /// the dense engine was measured faster on every shared shape of the ground truth.
 ///
-/// The next four place each jitkc engine after every shipped engine it overlaps: a jitkc engine
+/// The next three place each jitkc engine after every shipped engine it overlaps: a jitkc engine
 /// ranks after them until measurements justify otherwise. Rules sharing an `other` compose,
 /// since a rule only reorders the engines from its `other`'s slot onward. A rule whose engines
 /// are not both in the list does nothing, so these are inert in a build without jitkc. They
@@ -356,12 +356,11 @@ struct EngineOrderRule
 ///     (FlyDSL 10.4 us, hand-written 7.8 us).
 /// A repeat run on gfx942 gave geomeans of 1.27x forward and 2.44x backward. An engine-level
 /// heuristic choosing per graph would recover the graphs the hand-written engines win.
-inline constexpr std::array<EngineOrderRule, 7> ENGINE_ORDER_RULES{{
+inline constexpr std::array<EngineOrderRule, 6> ENGINE_ORDER_RULES{{
     {GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
     {RMS_NORM_FWD_ENGINE_NAME, "jitkc:rmsnorm"},
     {FLYDSL_RMSNORM_ENGINE_NAME, "jitkc:rmsnorm"},
     {"hipkernel:Gfx950ConvFwdAot", "jitkc:conv_fwd_dw_rowtile"},
-    {"hipkernel:flydsl_sdpa_cdna", "jitkc:flydsl_sdpa_cdna"},
     {FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     {FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
 }};

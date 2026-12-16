@@ -56,7 +56,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | `tools/kernel_policy.py` | per-kernel test policy: looks up a kernel's tolerance rows, resource budgets and ISA rules (its `<kernel>.test.json` beside the descriptor, over the defaults in `policy/`), and validates the defaults and every kernel test file |
 | `tools/jitkc_lds.py` | LDS bank-conflict model for every table target (rows in `B/std/target.lua`, ported from rocKE `analysis/lds`; each labelled VERIFIED / SOURCED / UNVERIFIED): one instruction's per-lane addresses → cycles, conflict-free cycles, depth; UNVERIFIED rows refused unless `--allow-unverified`; `--probe-bundle` / `--ingest` / `--fit` run and read the `lds_banks` probe (data in `tools/jitkc_lds_data.json`); `--self-test` gates every number (rocKE golden cases, gfx90a rocprof and gfx1151 probe corpora, probe data, std.lds's golden table) |
 | `tools/check_kb.py` | KB drift checks (reference coverage, tolerance copies, policy defaults, paths, tool table); `ninja jitkc_check_kb` |
-| `tools/jitkc_reuse.py` | reuse report per kernel set (flydsl, hipdnn, native): code lines, private-module lines, std use and fan-in, raw intrinsics, duplicated lines; `--users [std.<module>]` lists the kernels importing each std module; `--record F` appends a dated JSON line to track reuse over time |
+| `tools/jitkc_reuse.py` | reuse report per kernel set (hipdnn, native): code lines, private-module lines, std use and fan-in, raw intrinsics, duplicated lines; `--users [std.<module>]` lists the kernels importing each std module; `--record F` appends a dated JSON line to track reuse over time |
 
 ## Rules that apply to every task
 

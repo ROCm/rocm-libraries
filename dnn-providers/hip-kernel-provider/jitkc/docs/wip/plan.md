@@ -23,10 +23,10 @@ jitkc lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off, so the MVP proves two thi
 changes, and with it on the trial engines work. Everything that only matters for turning the flag on by default
 is under [Before default on](#before-default-on).
 
-1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma`,
-   `jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`, built by `HkpJitkcAot.cmake` under
+1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and
+   `jitkc:conv_fwd_dw_rowtile`, built by `HkpJitkcAot.cmake` under
    `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused graphs run the shipped object; fused graphs and knob vectors
-   outside the catalog compile JIT.
+   outside the catalog compile JIT. Ports of the FlyDSL attention kernels are a separate, later effort.
    - **Gate:** the provider builds with the option on and off; every `jitkc_aot_verify_<engine>` check passes.
 2. **Nothing changes with jitkc off.** The provider's build, packed content and packages match `develop`, and
    the existing engines, convolutions included, behave as before.

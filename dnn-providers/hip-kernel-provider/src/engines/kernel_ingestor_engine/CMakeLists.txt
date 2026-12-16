@@ -253,6 +253,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaAiwNative.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDualwaveNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaDropoutMaskNative.cpp
@@ -261,17 +262,6 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaBwdSplitNative.cpp
     )
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_FLYDSL=1)
-endif()
-
-# The FlyDSL CDNA SDPA pack serves hipkernel:flydsl_sdpa_cdna (FlyDSL's objects) and
-# jitkc:flydsl_sdpa_cdna (jitkc's port, same symbols and dispatch), so it is compiled when
-# either engine is. HIPDNN_ENGINE_FLYDSL implies HIPDNN_PACK_FLYDSL_SDPA_CDNA, so the other
-# FlyDSL packs, which include its headers, still compile.
-if(HIPKERNELPROVIDER_FLYDSL_ACTIVE OR HIPKERNELPROVIDER_ENABLE_JITKC)
-    target_sources(hip_kernel_provider_impl PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
-    )
-    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_PACK_FLYDSL_SDPA_CDNA=1)
 endif()
 
 # The HIP MLOps operations (ALMIOPEN-3066), one engine per primary operation: their pack

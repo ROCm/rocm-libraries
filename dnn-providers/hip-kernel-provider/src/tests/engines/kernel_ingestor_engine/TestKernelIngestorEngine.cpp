@@ -768,6 +768,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_rdna.dispatch",
         "hipkernel.flydsl_sdpa_rdna_decode.dispatch",
         "hipkernel.flydsl_sdpa_aiw.dispatch",
+        "hipkernel.flydsl_sdpa_cdna.dispatch",
         "hipkernel.flydsl_sdpa_cdna_dualwave.dispatch",
         "hipkernel.flydsl_sdpa_cdna_decode.dispatch",
         "hipkernel.flydsl_sdpa_dropout_mask.dispatch",
@@ -776,11 +777,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         // The split engine is one pack with a handler per slot: the first slot stands for
         // the pack above, the others are probed beside it.
         "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch",
-#endif
-#ifdef HIPDNN_PACK_FLYDSL_SDPA_CDNA
-        // The FlyDSL CDNA SDPA pack serves both FlyDSL's objects and jitkc's port, so it is
-        // compiled whenever either engine is.
-        "hipkernel.flydsl_sdpa_cdna.dispatch",
 #endif
         "hipkernel.gfx950_attention_dense.dispatch",
         "hipkernel.gfx950_attention_unified_2d.dispatch",

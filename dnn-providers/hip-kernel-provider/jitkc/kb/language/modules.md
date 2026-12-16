@@ -130,8 +130,8 @@ jitkc-std 1.1.0. Generated from the module headers by `kb/tools/std_index.py --w
 (`gemm_wmma_lds --target gfx1201` emits 4-VGPR `v_wmma_f32_16x16x16_f16` operands); that layout is
 UNVERIFIED on hardware. `acc_to_b` / `gather8 "perm"` are gfx11-only (`jitkc.require`).
 
-Kernels on std: `ported/hipdnn/conv_fwd_igemm_wmma` (index, wmma, sched), `kernels/attention/fwd_prefill_flydsl`
-(buffer, mfma, lds, shuffle, sched, math, rng, convert), `kernels/norm/rmsnorm` (reduce) and the test kernels
+Kernels on std: `ported/hipdnn/conv_fwd_igemm_wmma` (index, wmma, sched), `kernels/norm/rmsnorm` (reduce) and
+the test kernels
 `tests/kernels/gemm_blocks` (block.gemm, mma, tiles, grid) and `tests/kernels/valu_gemm` (fma_tile).
 
 ## Module bundles (self-contained output)

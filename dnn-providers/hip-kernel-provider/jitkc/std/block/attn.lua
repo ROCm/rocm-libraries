@@ -15,11 +15,10 @@
 -- piece is an existing std module.
 -- Layout: the gfx11 S^T layout (lane l owns query l % 16, its 8 slots are keys 2i + l / 16), so a block
 -- needs atom.kind == "wmma_gfx11" (jitkc.require otherwise). gfx12 / MFMA versions need frag.convert's
--- "direct" path plus a softmax combine over their row owners: std-side work, planned; the CDNA kernel
--- (flydsl_sdpa_cdna) keeps its inline step meanwhile.
+-- "direct" path plus a softmax combine over their row owners: std-side work, planned.
 -- Hook contract: the caller applies jitkc.prologue("s", ...) to s before the step (bias / softcap / mask).
--- Evidence: std self-test blocks.jitkc (attn.step on gfx11); a WMMA attention forward kernel uses the same
--- sequence inline.
+-- Evidence: std self-test blocks.jitkc (attn.step on gfx11, which checks only that V = 0 keeps O = 0):
+-- COMPILED and runs; the attention values are UNVERIFIED(hw) in tree.
 -- Targets: gfx11 (WMMA). Do not use when: the KV loop needs interleaved stages (softmax(i) with mma(i+1)):
 -- that is L3 (std.pipeline) and needs schedule control (R-SCHED).
 

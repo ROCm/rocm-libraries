@@ -64,7 +64,6 @@ behind it are in the [design](../design.md).
 ## Kernels
 
 - `kernels/norm`: RMSNorm with fused epilogues.
-- `kernels/attention`: a CDNA scaled dot-product attention forward derived from FlyDSL's prefill kernel.
 - `kernels/conv`: direct (2-D NHWC), small-group WMMA and 3-D convolution forward. GPU-tested, not hipDNN
   engines.
 - `ported/hipdnn`: the hip kernel provider's implicit-GEMM (WMMA) and depthwise convolution forward kernels,
@@ -73,8 +72,8 @@ behind it are in the [design](../design.md).
 ## hipDNN integration
 
 - hipDNN's plugin SDK has a `jitkc` kernel-source kind, with an optional knob vector.
-- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc and four engines: `jitkc:rmsnorm`,
-  `jitkc:conv_fwd_igemm_wmma`, `jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`. Each ranks after the
+- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc and three engines: `jitkc:rmsnorm`,
+  `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`. Each ranks after the
   existing engines it overlaps.
 - **AOT with JIT fallback.** `HkpJitkcAot.cmake` compiles each engine's catalog for the selected architectures
   and the descriptor packer packs it. Unfused graphs run the shipped object after checking its symbol, target

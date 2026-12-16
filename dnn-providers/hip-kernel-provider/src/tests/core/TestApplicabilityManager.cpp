@@ -2035,15 +2035,6 @@ TEST(TestEngineOrderRules, JitkcConvDwComesAfterGfx950ConvFwdAot)
     EXPECT_LT(position(ids, aot), position(ids, jitkc));
 }
 
-TEST(TestEngineOrderRules, JitkcFlydslSdpaCdnaComesAfterPrebuilt)
-{
-    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:flydsl_sdpa_cdna");
-    const auto prebuilt = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:flydsl_sdpa_cdna");
-    std::vector<int64_t> ids{jitkc, 0x41, prebuilt};
-    applyEngineOrderRules(ids);
-    EXPECT_LT(position(ids, prebuilt), position(ids, jitkc));
-}
-
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 {
     // Every pair listed the wrong way round, a bystander after the pairs. Rules may share an

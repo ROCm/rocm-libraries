@@ -20,7 +20,7 @@
 --   rsq    "hw": v_rsq_f32 (~1 ulp); "ieee": jitkc.rsqrt.
 --   max / min  "propagate" (llvm.maximum / minimum: NaN in -> NaN out; FlyDSL's form) or "number"
 --          (maxnum / minnum: a NaN operand is ignored; jitkc.max / jitkc.min) or "maxnum" (the same
---          semantics spelled as the llvm.maxnum / minnum intrinsic call, the FlyDSL ports' form).
+--          semantics spelled as the llvm.maxnum / minnum intrinsic call, FlyDSL's form).
 --   tanh   odd minimax polynomial (Cephes tanhf coefficients) for |x| < 0.625, else 1 - 2 / (e^{2|x|} + 1)
 --          with the sign restored; |x| > 9 gives +-1. NaN in -> NaN out.
 --   erf    |x| < 0.5: Taylor to x^9 (relative error < 1e-7); else 1 - t * exp(-x^2 + P(t)) (Numerical

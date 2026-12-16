@@ -692,7 +692,7 @@ jobs:
           printf '%s\n' "${kpacks[@]}"
 
       # Guard against silently dropping jitkc integration lanes when jitkc is enabled:
-      # gfx942 compiles rmsnorm, conv_fwd_dw_rowtile and flydsl_sdpa_cdna (3 lanes).
+      # gfx942 compiles rmsnorm and conv_fwd_dw_rowtile (2 lanes).
       - name: Check jitkc integration lanes are registered
         run: |
           set -euo pipefail
@@ -700,7 +700,7 @@ jobs:
             | grep -o 'hip-kernel-provider-jitkc-[a-z0-9-]*-external-integration' \
             | sort -u || true)
           echo "$lanes"
-          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 3 || { echo "expected 3 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 2 || { echo "expected 2 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
 
       # ctest runs in parallel: the suites are independent processes, and the ones that share
       # state are marked RUN_SERIAL / FIXTURES_* in CMake, which ctest honors. Serial this step

@@ -2728,7 +2728,7 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
 // jitkc.fn_attr(key, value): adds an LLVM function attribute to the kernel, e.g.
 // jitkc.fn_attr("amdgpu-waves-per-eu", "2,2") or jitkc.fn_attr("target-features", "+cumode").
 // Only "amdgpu-*" keys, "target-features" and the denormal modes ("denormal-fp-math",
-// "denormal-fp-math-f32", e.g. "preserve-sign,preserve-sign" for FlyDSL's DAZ) are accepted.
+// "denormal-fp-math-f32", e.g. "preserve-sign,preserve-sign" for flush-to-zero) are accepted.
 int bFnAttr(jkl_State* l)
 {
     const std::string key = jklL_checkstring(l, 1);
@@ -2754,7 +2754,7 @@ int bFnAttr(jkl_State* l)
 // flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn, nocontract.
 // contract is on by default (DEFAULT_FMF) and in every scope; "nocontract" removes it, so the
 // scope's multiplies and adds each round separately (error-free transforms, compensated sums).
-// For ports whose original sets them (FlyDSL's fastmath=fast reductions): the backend then
+// For ports whose original sets them (fastmath=fast reductions): the backend then
 // reassociates exactly as it does for the original.
 int bFastMath(jkl_State* l)
 {
@@ -2907,7 +2907,7 @@ int bIrFlags(jkl_State* l)
 }
 
 // jitkc.llvm_option(name, value): an LLVM backend option for this kernel's code generation, e.g.
-// jitkc.llvm_option("enable-post-misched", "false") -- what FlyDSL's per-kernel llvm_options set.
+// jitkc.llvm_option("enable-post-misched", "false") -- per-kernel backend options, as other DSLs set them.
 // Applied (as -name=value) to this compile's backend only.
 int bLlvmOption(jkl_State* l)
 {
@@ -2923,7 +2923,7 @@ int bLlvmOption(jkl_State* l)
     };
     // Aggregate-initialized in place, so each row's initializer_list array lives as long as the row.
     static const std::array<Allowed, 6> s_allowed = {{
-        // FlyDSL's per-kernel llvm_options (RDNA prefill / decode, backward dQ / dK/dV).
+        // Per-kernel backend options that DSL kernels set (attention prefill / decode, backward dQ / dK/dV).
         {.name = "enable-post-misched", .values = {"true", "false"}},
         {.name = "lsr-drop-solution", .values = {"true", "false"}},
         {.name = "amdgpu-use-amdgpu-trackers", .values = {"true", "false"}},
@@ -2969,7 +2969,7 @@ int bLlvmOption(jkl_State* l)
 }
 
 // jitkc.symbol(name): the kernel's symbol for this knob vector, overriding the descriptor's entry
-// (a family whose original names its kernels per variant, e.g. FlyDSL's f32 twins).
+// (a family whose original names its kernels per variant, e.g. an f32 twin of a 16-bit kernel).
 int bSymbol(jkl_State* l)
 {
     const std::string name = jklL_checkstring(l, 1);

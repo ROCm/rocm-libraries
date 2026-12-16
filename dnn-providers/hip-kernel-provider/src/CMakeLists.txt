@@ -919,24 +919,20 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # hkp_add_jitkc_aot), routed into that architecture's shard like the FlyDSL entries
     # above. The configure-time probe never sees the generated catalogs, so the arch lists
     # come from the AOT wiring instead. Each entry's TOML skips every other architecture
-    # the engine compiled for. jitkc:flydsl_sdpa_cdna takes the FlyDSL SDPA forward
-    # configuration: the same TOML, the LSE validator and HIPDNN_TEST_VALIDATOR=cpu. No
-    # jitkc engine declares graph-capture support, so none gets a graph-capture lane.
+    # the engine compiled for. No jitkc engine declares graph-capture support, so none gets a
+    # graph-capture lane.
     if(HIPKERNELPROVIDER_ENABLE_JITKC AND TARGET hipdnn_integration_tests)
-        set(_jitkc_sdpa_static "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa.toml")
         set(_jitkc_lanes_registered 0)
-        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
+        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma)
             set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
             if(NOT _archs)
                 continue()
             endif()
-            set(_toml_static "")
             set(_toml_trailer "")
-            set(_lane_environment ${TEST_ENVIRONMENT})
             if(_name STREQUAL "rmsnorm")
                 set(_bundles RMSNorm RMSNormPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_RMSNORM_INTEGRATION_CATEGORIES_YAML}")
-            elseif(_name MATCHES "^conv_fwd_")
+            else()
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_CONV_FWD_INTEGRATION_CATEGORIES_YAML}")
                 # The gfx11 WMMA accumulation sits slightly outside the SDK's "sum in float, round
@@ -956,18 +952,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     "engine executes it, but neither the GPU nor the CPU reference implements that "
                     "operand order with a half bias node, so the case is unverifiable; reference "
                     "gap tracked in ALMIOPEN-3227\"\n")
-            else()
-                if(NOT HIPDNN_ENABLE_SDPA)
-                    continue()
-                endif()
-                set(_bundles SdpaFwd SdpaFwdPlan)
-                set(_yaml "${HIPKERNELPROVIDER_JITKC_SDPA_FWD_INTEGRATION_CATEGORIES_YAML}")
-                set(_toml_static "${_jitkc_sdpa_static}")
-                string(CONCAT _toml_trailer
-                    "\n[[validator_overrides]]\nfilters = [\"*_SdpaFwd*\"]\n"
-                    "tensors = [\"LSE\", \"*::Stats\"]\n"
-                    "validator = \"allclose_matching_infinities\"\n")
-                list(APPEND _lane_environment "HIPDNN_TEST_VALIDATOR=cpu")
             endif()
             set(_engine "jitkc:${_name}")
             string(REPLACE "_" "-" _name_dash "${_name}")
@@ -985,7 +969,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     ENGINE "${_engine}"
                     ARCH "${_arch}"
                     GENERATED_BY "hip-kernel-provider/src/CMakeLists.txt"
-                    STATIC_TOML "${_toml_static}"
                     ARCHS ${_archs}
                     TRAILER "${_toml_trailer}")
 
@@ -1009,7 +992,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     TEST_CONFIG    "${_toml}"
                     REFERENCE_EXECUTOR gpu
                     GTEST_FILTER   "${_filter}"
-                    ENVIRONMENT    ${_lane_environment}
+                    ENVIRONMENT    ${TEST_ENVIRONMENT}
                     ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                     ${_category_args}
                 )

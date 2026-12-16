@@ -12,8 +12,6 @@
 #   jitkc_kernels_determinism  every kernel compiles byte-identically across processes (check_determinism.py)
 #   jitkc_kernels_isa_listing  every kernel's --emit isa is LLVM's listing of the shipped code (check_isa_listing.py)
 #   jitkc_kernels_run_dry      every kernel naming an operation validates, compiles and binds (run_cases.py --dry-run)
-#   jitkc_kernels_flydsl_sdpa_cdna_{descriptor,catalog}  the generated descriptor and catalog are up to date
-#   jitkc_kernels_flydsl_sdpa_cdna_binding  its sdpa_fwd binding packs the provider engine's kernel arguments
 #   jitkc_kernels_run_gpu      jitkc-tools run on one kernel per family against its reference (tests/run_cases.json)
 cmake_minimum_required(VERSION 3.25)
 project(jitkc_kernels LANGUAGES C CXX)
@@ -24,7 +22,7 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-foreach(family attention conv norm)
+foreach(family conv norm)
   jitkc_add_kernel_tests(DIR ${family}/tests ROOT ${family} LABELS kernels)
 endforeach()
 
@@ -42,20 +40,6 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_kernels_isa_listing PROPERTIES LABELS "nogpu;slow;kernels" TIMEOUT 1800)
   add_test(NAME jitkc_kernels_run_dry COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} --dry-run ${_k})
   set_tests_properties(jitkc_kernels_run_dry PROPERTIES LABELS "nogpu;kernels" TIMEOUT 900)
-  # flydsl_sdpa_cdna's descriptor and catalog are generated: from its generator, and from FlyDSL's instance lists,
-  # which the hip kernel provider holds beside this tree (checked only where they are present).
-  set(_fwd_prefill ${_k}/attention/fwd_prefill_flydsl)
-  add_test(NAME jitkc_kernels_flydsl_sdpa_cdna_descriptor COMMAND ${_py} ${_fwd_prefill}/gen_descriptor.py --check)
-  set_tests_properties(jitkc_kernels_flydsl_sdpa_cdna_descriptor PROPERTIES LABELS "nogpu;kernels" TIMEOUT 60)
-  add_test(NAME jitkc_kernels_flydsl_sdpa_cdna_binding
-           COMMAND ${_py} ${_k}/attention/tests/check_flydsl_sdpa_cdna_binding.py ${JITKC_ROOT})
-  set_tests_properties(jitkc_kernels_flydsl_sdpa_cdna_binding PROPERTIES LABELS "nogpu;kernels" TIMEOUT 600)
-  get_filename_component(_flydsl ${_k}/../../flydsl ABSOLUTE)
-  if(EXISTS ${_flydsl}/generators/_instances.py)
-    add_test(NAME jitkc_kernels_flydsl_sdpa_cdna_catalog
-             COMMAND ${_py} ${_fwd_prefill}/gen_catalog.py --flydsl ${_flydsl} --check)
-    set_tests_properties(jitkc_kernels_flydsl_sdpa_cdna_catalog PROPERTIES LABELS "nogpu;kernels" TIMEOUT 60)
-  endif()
   if(JITKC_HIP_LIB)
     add_test(NAME jitkc_kernels_run_gpu COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} ${_k}/tests/run_cases.json
                                               --target ${JITKC_TEST_TARGET})
