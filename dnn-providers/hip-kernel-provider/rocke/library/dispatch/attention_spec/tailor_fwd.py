@@ -9,8 +9,8 @@ same kernel:
 - **Layout, band arches** (gfx942 / gfx950 / gfx1250): always
   ``layout="auto"``, plus ``kv_block_size`` = the page size when paged. That is
   the production unified candidates' own ABI (packed Q, paged K/V), which dense
-  and varlen tensors reach through the unified binding; hipDNN's SDPA
-  translation and the paged sweeps pass it too. An explicit layout, or
+  and varlen tensors reach through the unified binding; rocKE's Python hipDNN
+  SDPA route (``dispatch.sdpa``) and the paged sweeps pass it too. An explicit layout, or
   ``tensor_layout="bhsd"``, would decline those candidates. The opt-in dense
   kernels stay behind ``expert`` pins.
 - **Layout, RDNA**: the explicit ``dense`` / ``ragged`` / ``paged`` (and
@@ -26,7 +26,10 @@ same kernel:
   / ``window_bottom_right`` fields. ``window_left`` is FlashAttention's window
   (``W`` keeps ``W + 1`` keys), so it is ``L - 1``
   (``hipdnn_left_to_window``).
-- **CU count**: never 0; see :func:`.target.forward_num_cus`.
+- **CU count**: the caller's (argument, else ``spec.target.num_cus``), else 0,
+  which dispatch resolves itself. Each candidate family reads 0 its own way
+  (the dense candidates as their persistent-grid size, the unified ones as the
+  live or placeholder count), so no single number would route the same.
 
 A spec feature with no forward kernel (``dropout``, ``packed_qkv``) is not
 dropped: it is returned as a ``field: NOT_YET_IMPLEMENTED: reason`` decline.
@@ -34,13 +37,12 @@ dropped: it is returned as a ``field: NOT_YET_IMPLEMENTED: reason`` decline.
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Any
 
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window
 
 from .spec import AttentionSpec, Mask, SpecError
-from .target import forward_num_cus, is_rdna, resolve_target
+from .target import is_rdna, resolve_target
 
 __all__ = ["fwd_declines", "fwd_mask_fields", "tailor_fwd"]
 
@@ -189,9 +191,7 @@ def tailor_fwd(
             spec.mask,
             arch,
             square_fixed_lengths=(
-                spec.max_seq_q == spec.max_seq_kv
-                and spec.varlen is None
-                and spec.kv_cache is None
+                spec.max_seq_q == spec.max_seq_kv and spec.fixed_lengths
             ),
         ),
         **_layout_fields(spec, arch),
@@ -202,7 +202,4 @@ def tailor_fwd(
             use_attn_bias=True,
             attn_bias_dtype="f32" if spec.bias.dtype == "fp32" else "q",
         )
-    request = AttentionRequest(**fields)
-    if num_cus is None:
-        num_cus = forward_num_cus(request)
-    return dataclasses.replace(request, num_cus=num_cus)
+    return AttentionRequest(**fields, num_cus=0 if num_cus is None else num_cus)
