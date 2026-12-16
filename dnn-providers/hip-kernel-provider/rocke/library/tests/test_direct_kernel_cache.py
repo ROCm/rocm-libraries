@@ -2744,36 +2744,151 @@ def test_per_axis_pad_variants_drive_both_gates():
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
 
 
+_SWEEP_HELPER_CONSTRUCTORS = (
+    "_helper_identity",
+    "wgrad_reduce_identity",
+    "_split_reduce_identity",
+    "wgrad_slab_fold_identity",
+)
+
+
 def test_sweep_helper_identities_carry_the_launching_flavor():
     """Every helper identity the direct sweep builds outside the default-grid
     enumerators names the LLVM flavor of the pipeline that launches it: a
     helper is built alongside that pipeline, so one looked up at the default
-    flavor misses the cache of any other. Each constructor call passes
-    ``llvm_flavor`` as an expression read from the launching identity or a
-    caller's argument -- a literal (``None``, ``"llvm22"``) pins a flavor and
-    fails here."""
+    flavor misses the cache of any other.
+
+    Each constructor call must pass ``llvm_flavor`` as ``<name>.llvm_flavor``
+    (read from the launching identity) or as a bare parameter of the
+    enclosing function (a caller's flavor). A literal, a call such as
+    ``current_llvm_flavor()``, a module-level name or any other expression
+    fails here. Blind spot: the guard reads syntax only, so a parameter or an
+    identity that itself carries the wrong flavor passes it;
+    :func:`test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor` checks
+    the values."""
     import ast
     from pathlib import Path
 
-    constructors = (
-        "_helper_identity",
-        "wgrad_reduce_identity",
-        "_split_reduce_identity",
-        "wgrad_slab_fold_identity",
-    )
-    source = Path(dks.__file__).read_text()
-    calls = [
-        node
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in constructors
-    ]
-    assert {node.func.id for node in calls} == set(constructors)
+    tree = ast.parse(Path(dks.__file__).read_text())
+    # ast.walk is breadth-first, so a nested function's parameters overwrite
+    # its enclosing one's: each call is judged in its innermost function.
+    calls = {}
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = {
+            a.arg
+            for a in (
+                *func.args.posonlyargs,
+                *func.args.args,
+                *func.args.kwonlyargs,
+            )
+        }
+        for node in ast.walk(func):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) in _SWEEP_HELPER_CONSTRUCTORS
+            ):
+                calls[id(node)] = (node, params)
+    calls = list(calls.values())
+    assert {node.func.id for node, _ in calls} == set(_SWEEP_HELPER_CONSTRUCTORS)
     bad = []
-    for node in calls:
+    for node, params in calls:
         flavor = next((k.value for k in node.keywords if k.arg == "llvm_flavor"), None)
-        if flavor is None or isinstance(flavor, ast.Constant):
+        from_identity = (
+            isinstance(flavor, ast.Attribute)
+            and flavor.attr == "llvm_flavor"
+            and isinstance(flavor.value, ast.Name)
+        )
+        from_caller = isinstance(flavor, ast.Name) and flavor.id in params
+        if not (from_identity or from_caller):
             bad.append((node.func.id, node.lineno))
     assert not bad, f"helper identities not at the launching flavor: {bad}"
+
+
+def test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor(monkeypatch):
+    """Behavioural twin of the AST guard above: plan every gfx950 direct
+    instance (at llvm24, with the process default at llvm22) through the
+    sweep's ``direct_plans``/``plan_for`` against a cache that holds every
+    helper, record each helper identity the four constructors build, and
+    require all of them at llvm24. The fp32-partial ``slab`` tiled kernel and
+    the replicated ``direct_wgrad`` kernel (the only callers of the slab fold
+    and the wgrad reduce) are planned from crafted identities, so every
+    constructor is reached."""
+    from types import SimpleNamespace
+
+    from dispatch import grouped_convolution as gc
+
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm22")
+    built = {name: [] for name in _SWEEP_HELPER_CONSTRUCTORS}
+    for name in _SWEEP_HELPER_CONSTRUCTORS:
+
+        def record(*args, _build=getattr(dks, name), _name=name, **kwargs):
+            identity = _build(*args, **kwargs)
+            built[_name].append(identity.llvm_flavor)
+            return identity
+
+        monkeypatch.setattr(dks, name, record)
+
+    def cache_of(identities):
+        return SimpleNamespace(
+            compatible=lambda problem, direction: (
+                (i, "kernel.hsaco", {"kernel_name": "kernel"})
+                for i in identities
+                if i.direction == direction
+            ),
+            entry_meta=lambda identity: {"kernel_name": "helper"},
+            hsaco_path=lambda identity: "helper.hsaco",
+        )
+
+    shapes = (
+        dict(N=2, C=64, K=64, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=8, C=64, K=64, G=64, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=4, C=256, K=256, Hi=7, Wi=7, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=2, C=32, K=32, G=4, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+    )
+    registered = [
+        replace(e.identity, llvm_flavor="llvm24")
+        for direction in ("fwd", "dgrad", "wgrad")
+        for e in gc.registered_conv_grouped_instances("gfx950", direction=direction)
+        if e.identity.is_direct
+    ]
+    for direction in ("fwd", "dgrad", "wgrad"):
+        for kw in shapes:
+            req = gc.ConvGroupedRequest(arch="gfx950", direction=direction, **kw)
+            problem, _ = gc._direct_problem(req)
+            dks.direct_plans(cache_of(registered), problem, direction, "gfx950")
+
+    tiled = next(i for i in registered if i.algorithm == "direct_wgrad_tiled")
+    slab = replace(
+        tiled,
+        knobs=json.dumps(
+            {**json.loads(tiled.knobs), "slab": 1, "dw16": 0, "one_split": 0},
+            sort_keys=True,
+        ),
+    )
+    dense = gc._direct_problem(
+        gc.ConvGroupedRequest(arch="gfx950", direction="wgrad", **shapes[0])
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([slab]), slab, "k.hsaco", {"kernel_name": "k"}, dense, "gfx950"
+    )
+    assert plan is not None, why
+    replicated = replace(
+        tiled,
+        arch="gfx1250",
+        wave_size=32,
+        algorithm="direct_wgrad",
+        knobs=json.dumps({"image_per_block": True, "ws_replicas": 4, "wave_size": 32}),
+    )
+    meta = {"kernel_name": "k", "spec_wave_size": 32}
+    plan, why = dks.plan_for(
+        cache_of([replicated]), replicated, "k.hsaco", meta, dense, "gfx1250"
+    )
+    assert plan is not None, why
+
+    assert all(built.values()), {k: len(v) for k, v in built.items()}
+    assert {f for flavors in built.values() for f in flavors} == {"llvm24"}
 
 
 @pytest.mark.parametrize("cached", ("llvm22", "llvm24"))
