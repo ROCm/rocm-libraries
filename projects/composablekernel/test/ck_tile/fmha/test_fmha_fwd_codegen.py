@@ -109,13 +109,18 @@ def _is_family_kernel(kernel):
 # These stubs provide types and unique launch IDs only. All selection predicates,
 # branch ordering, and v3/v2 fallback come from the renderer.
 _HOST_HIP_STUB = """#pragma once
+#include <cstdint>
 #include <cstdlib>
 constexpr int hipSuccess = 0;
 using hipStream_t = void*;
+inline const hipStream_t hipStreamLegacy = reinterpret_cast<hipStream_t>(std::uintptr_t{0x1});
+inline const hipStream_t hipStreamPerThread = reinterpret_cast<hipStream_t>(std::uintptr_t{0x2});
 struct hipDeviceProp_t { unsigned multiProcessorCount = 256; };
 inline int& stub_current_device() { static int dev = 0; return dev; }
-inline int hipGetDevice(int* device) { *device = stub_current_device(); return hipSuccess; }
-inline int hipSetDevice(int device) { stub_current_device() = device; return hipSuccess; }
+inline int& stub_get_device_calls() { static int calls = 0; return calls; }
+inline int& stub_set_device_calls() { static int calls = 0; return calls; }
+inline int hipGetDevice(int* device) { ++stub_get_device_calls(); *device = stub_current_device(); return hipSuccess; }
+inline int hipSetDevice(int device) { ++stub_set_device_calls(); stub_current_device() = device; return hipSuccess; }
 inline int hipGetDeviceProperties(hipDeviceProp_t* props, int) {
     const char* value = std::getenv("FMHA_TEST_NUM_CUS");
     if(value != nullptr) props->multiProcessorCount = std::atoi(value);
@@ -134,12 +139,15 @@ using index_t = int;
 struct stream_config { hipStream_t stream_id_ = nullptr; };
 struct gfx125_t {};
 namespace detail {
+inline bool is_default_stream(hipStream_t stream) {
+    return stream == nullptr || stream == hipStreamLegacy || stream == hipStreamPerThread;
+}
 inline int resolve_device_id(hipStream_t stream = nullptr) {
-    return stream != nullptr ? 1 : stub_current_device();
+    return !is_default_stream(stream) ? 1 : stub_current_device();
 }
 }
 inline std::string get_device_name(hipStream_t stream = nullptr) {
-    if(stream != nullptr) {
+    if(!detail::is_default_stream(stream)) {
         if(const char* sdev = std::getenv("FMHA_TEST_STREAM_DEVICE"); sdev != nullptr)
             return sdev;
     }
@@ -147,7 +155,7 @@ inline std::string get_device_name(hipStream_t stream = nullptr) {
     return value == nullptr ? "gfx1250" : value;
 }
 inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(hipStream_t stream = nullptr) {
-    if(stream != nullptr) {
+    if(!detail::is_default_stream(stream)) {
         if(const char* scus = std::getenv("FMHA_TEST_STREAM_NUM_CUS"); scus != nullptr)
             return {static_cast<std::uint32_t>(std::atoi(scus)), 8u};
     }
@@ -272,11 +280,21 @@ int main() {
     }
     a.o_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + o_offset);
     ck_tile::stream_config sc{};
-    if(std::getenv("FMHA_TEST_USE_PEER_STREAM") != nullptr)
+    const bool use_peer_stream = std::getenv("FMHA_TEST_USE_PEER_STREAM") != nullptr;
+    if(use_peer_stream)
         sc.stream_id_ = reinterpret_cast<hipStream_t>(std::uintptr_t{0x100});
+    else if(const char* tok = std::getenv("FMHA_TEST_DEFAULT_STREAM"); tok != nullptr)
+        sc.stream_id_ = std::string(tok) == "legacy" ? hipStreamLegacy : hipStreamPerThread;
     const float out = fmha_fwd(t, a, sc);
     if(stub_current_device() != 0)
         return 3;
+    if(use_peer_stream) {
+        if(stub_get_device_calls() != 1 || stub_set_device_calls() != 2)
+            return 4;
+    } else {
+        if(stub_get_device_calls() != 0 || stub_set_device_calls() != 0)
+            return 5;
+    }
     std::cout << out << '\\n';
 }
 """
@@ -367,6 +385,7 @@ class _CompiledDispatcher:
         num_cus=256,
         stream_device=None,
         stream_num_cus=None,
+        default_stream=None,
         **changes,
     ):
         case = dict(
@@ -424,6 +443,8 @@ class _CompiledDispatcher:
                 environment["FMHA_TEST_STREAM_DEVICE"] = stream_device
             if stream_num_cus is not None:
                 environment["FMHA_TEST_STREAM_NUM_CUS"] = str(stream_num_cus)
+        if default_stream is not None:
+            environment["FMHA_TEST_DEFAULT_STREAM"] = default_stream
         result = subprocess.run(
             [str(self.binary)],
             input=" ".join(map(str, case.values())) + "\n",
@@ -3464,7 +3485,9 @@ class TestCompiledGfx125V128Dispatch(unittest.TestCase):
         # The entry point hands FP8 inputs with MX scales to the MX instances.
         stub = """#include <iostream>
 #include <string>
-namespace ck_tile { struct stream_config {}; }
+using hipStream_t = void*;
+struct ScopedStreamDevice { explicit ScopedStreamDevice(hipStream_t) {} };
+namespace ck_tile { struct stream_config { hipStream_t stream_id_ = nullptr; }; }
 enum class quant_scale_enum { no_scale, pertensor, blockscale, kv_blockscale, mx, perhead };
 struct fmha_fwd_traits { std::string data_type; quant_scale_enum qscale_type; };
 struct fmha_fwd_args { int max_seqlen_q = 1; };
@@ -5256,6 +5279,28 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
+        for default_tok in ("legacy", "per_thread"):
+            tok_id = dispatch.run(
+                device="gfx1250",
+                num_cus=256,
+                default_stream=default_tok,
+                hdim_q=128,
+                hdim_v=128,
+                layout=0,
+                group=0,
+                batch=1,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=3072,
+                max_seqlen_q=3072,
+                seqlen_k=16384,
+                mask=0,
+            )[0]
+            tok_k = by_id[tok_id]
+            self.assertEqual(
+                (tok_k.F_pipeline.tag, tok_k.F_tile.F_bm0, tok_k.F_tile.F_bn0),
+                ("qr_tdm_sched", 128, 128),
+            )
         peer_id_96 = dispatch.run(
             device="gfx1250",
             num_cus=256,

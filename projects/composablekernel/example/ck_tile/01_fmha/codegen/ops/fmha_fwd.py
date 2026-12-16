@@ -227,6 +227,8 @@ struct ScopedStreamDevice {
     int previous = -1;
     bool changed = false;
     explicit ScopedStreamDevice(hipStream_t stream) {
+        if(ck_tile::detail::is_default_stream(stream))
+            return;
         const int target = ck_tile::detail::resolve_device_id(stream);
         if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
             changed = (hipSetDevice(target) == hipSuccess);
@@ -260,7 +262,6 @@ unsigned get_num_thread_blocks(unsigned batch, unsigned nheads, unsigned max_seq
 FMHA_FWD_API_FUNC_TEMPLATE = """
 namespace {{
 float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fwd_args a, [[maybe_unused]] const ck_tile::stream_config& s) {{
-    ScopedStreamDevice stream_device_guard(s.stream_id_);
     float r = -1;
 
     [[maybe_unused]] const float min_cu_util_rate = 0.8; // minimum CU utilization rate
@@ -283,6 +284,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
 """
 FMHA_FWD_API_FOOTER = """
 float fmha_fwd(fmha_fwd_traits traits, fmha_fwd_args args, const ck_tile::stream_config& config) {
+    ScopedStreamDevice stream_device_guard(config.stream_id_);
     // MX scales on FP8 inputs select the MX instances with the same output type.
     if (traits.qscale_type == quant_scale_enum::mx && (traits.data_type == "fp8" || traits.data_type == "fp8bf16"))
         traits.data_type = "mx" + traits.data_type;
