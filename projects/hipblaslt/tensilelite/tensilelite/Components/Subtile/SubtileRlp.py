@@ -43,8 +43,8 @@ import os
 from rocisa.code import Module
 from rocisa.container import sgpr
 from rocisa.instruction import (
-    SAddCU32, SAddU32, SAndB32, SCmpEQU32, SCmpGeU32, SCSelectB32, SMovB32,
-    SSubI32, SSubU32,
+    SAddCU32, SAddU32, SAndB32, SBfeU32, SCmpEQU32, SCmpGeU32, SCSelectB32,
+    SMovB32, SMulI32, SSubI32, SSubU32,
 )
 
 # One switch, read once.  M1.1 is a scaffold: it is deliberately not a solution
@@ -353,19 +353,39 @@ def rlpSgprNames(kernel: dict, period: int):
       # the advance in hand and index 1 the sum that produces the next one.
       names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
   if rlpUso(kernel):
-    # The same permutation again, in LDS stages instead of SRD bytes.  One set
-    # serves every tensor: they all stage into rings of the same stride, so a
-    # delta of n slices is a move of n stages whichever tensor takes it.
-    names.append("RlpLdsFirst")
-    names.extend("RlpLdsDelta%d" % step for step in range(period))
-    if rlpWantsFinal(kernel):
-      names.extend("RlpLdsFinal%d" % step for step in range(period))
+    # The same permutation again, in LDS stages instead of SRD bytes.  One
+    # register serves every tensor and every step: they all stage into rings
+    # of the same stride, so a delta of n slices is a move of n stages
+    # whichever tensor takes it, and a stage number is three bits.
+    names.append("RlpLdsSteps")
   return names
 
 
-def rlpLdsStepDelta(step: int, period: int, final: bool = False) -> str:
-  """Register holding the write ring's advance for a body copy."""
-  return "RlpLds%s%d" % ("Final" if final else "Delta", step % period)
+# Bits per packed stage count.  An advance is held reduced mod the ring depth,
+# so it names a stage and not a byte distance, and the deepest ring any tile
+# affords is 6 (MT64x64 at PGR5) -- three bits with one to spare.  Checked in
+# ``initRlpLdsDeltas`` rather than trusted.
+_LDS_FIELD_BITS = 3
+
+
+def rlpLdsField(step, period: int, final: bool = False) -> int:
+  """Bit offset of one advance inside ``RlpLdsSteps``.
+
+  Field 0 is the pre-loop's opening advance (``step`` None), then the steady
+  advances, then the shortened finals.  Packing them is what makes four phases
+  affordable: the unpacked form cost ``1 + 2P`` registers, which is five at
+  P=2 but nine at P=4, against a 102-SGPR ceiling with two to spare (4.2e).
+  """
+  if step is None:
+    idx = 0
+  else:
+    idx = 1 + (period if final else 0) + step % period
+  return idx * _LDS_FIELD_BITS
+
+
+def rlpLdsFieldOperand(step, period: int, final: bool = False) -> int:
+  """``s_bfe_u32`` src1 selecting that field: width in 16:22, offset in 0:5."""
+  return (_LDS_FIELD_BITS << 16) | rlpLdsField(step, period, final)
 
 
 def initRlpLdsDeltas(writer, module, kernel, period):
@@ -380,18 +400,20 @@ def initRlpLdsDeltas(writer, module, kernel, period):
   if not rlpUso(kernel):
     return
   from .SubtileLdsRing import ldsRingDepth
-  depth, stride = ldsRingDepth(kernel), writer.ldsTotalSize
+  depth = ldsRingDepth(kernel)
+  if depth >= (1 << _LDS_FIELD_BITS):
+    raise RuntimeError("RLP/USO: ring depth %d does not fit %d-bit stage fields"
+                       % (depth, _LDS_FIELD_BITS))
   if os.environ.get("TENSILE_SUBTILE_RLP_USO_IDENTITY", "0") != "0":
     # DEBUG: a write ring that steps one stage per load is the plain ring, so
     # the kernel must come out bit-identical to the same build with USO off.
     module.addComment1("RLP/USO: DEBUG identity write ring")
-    for name in (["RlpLdsFirst"]
-                 + [rlpLdsStepDelta(i, period, f) for i in range(period)
-                    for f in ((0, 1) if rlpWantsFinal(kernel) else (0,))]):
-      module.add(SMovB32(dst=sgpr(name), src=stride, comment=""))
+    ident = sum(1 << rlpLdsField(step, period, final)
+                for final in ((False, True) if rlpWantsFinal(kernel) else (False,))
+                for step in range(period))
+    module.add(SMovB32(dst=sgpr("RlpLdsSteps"),
+               src=hex(ident | (1 << rlpLdsField(None, period))), comment=""))
     return
-  module.addComment1("RLP/USO: the same per-step advance, in LDS stages")
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
   # The traversal's last advance is one slice shorter wherever the steady
   # delta is the long one, so the SRD does not overshoot the final slice
   # (emitSrdAdvance's rlpFinal).  The write ring has to take the same step or
@@ -403,20 +425,26 @@ def initRlpLdsDeltas(writer, module, kernel, period):
   def shorten(d):
     return (d - 1 if d > 0 else d) % depth
   byPhase = rlpPhaseDeltas(kernel, period)
-  finals = (False, True) if rlpWantsFinal(kernel) else (False,)
-  for step in range(period):
-    zero, one = byPhase[0][step], byPhase[1][step]
-    for final in finals:
-      pick = shorten if final else (lambda d: d % depth)
-      dst = sgpr(rlpLdsStepDelta(step, period, final))
-      module.add(SMovB32(dst=dst, src=pick(one) * stride, comment=""))
-      module.add(SCSelectB32(dst=dst, src0=pick(zero) * stride, src1=dst,
-                 comment="body copy %u%s: %+d or %+d slices"
-                         % (step, " (final)" if final else "", zero, one)))
   first = rlpPhaseFirst(kernel, period)
-  module.add(SMovB32(dst=sgpr("RlpLdsFirst"), src=(first[1] % depth) * stride, comment=""))
-  module.add(SCSelectB32(dst=sgpr("RlpLdsFirst"), src0=(first[0] % depth) * stride,
-             src1=sgpr("RlpLdsFirst"), comment="the pre-loop's first advance"))
+  finals = (False, True) if rlpWantsFinal(kernel) else (False,)
+
+  def word(phase):
+    bits = (first[phase] % depth) << rlpLdsField(None, period)
+    for step in range(period):
+      d = byPhase[phase][step]
+      for final in finals:
+        pick = shorten(d) if final else d % depth
+        bits |= pick << rlpLdsField(step, period, final)
+    return bits
+
+  module.addComment1("RLP/USO: every per-step advance, %d bits of LDS stage each"
+                     % _LDS_FIELD_BITS)
+  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
+  module.add(SMovB32(dst=sgpr("RlpLdsSteps"), src=hex(word(1)), comment=""))
+  module.add(SCSelectB32(dst=sgpr("RlpLdsSteps"), src0=hex(word(0)),
+             src1=sgpr("RlpLdsSteps"),
+             comment="first, then %d steady, then %d final"
+                     % (period, period if rlpWantsFinal(kernel) else 0)))
 
 
 def rlpNoteLdsStep(writer, kernel, tc, step, final=None):

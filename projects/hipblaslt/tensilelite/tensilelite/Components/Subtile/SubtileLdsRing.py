@@ -21,8 +21,8 @@ scale write bases and the local-read offsets all stay on the same stage.
 from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import (
-    SAddU32, SCmpEQU32, SCmpGeU32, SCSelectB32, SMovB32, SSubU32, SXorB32,
-    VAddU32, VXorB32,
+    SAddU32, SBfeU32, SCmpEQU32, SCmpGeU32, SCSelectB32, SMovB32, SMulI32,
+    SSubU32, SXorB32, VAddU32, VXorB32,
 )
 
 
@@ -75,26 +75,39 @@ def advanceLdsRingSgpr(writer, kernel, base, tc):
     module.add(SXorB32(dst=sgpr(base), src0=sgpr(base), src1=sgpr("Swap%s" % tc),
                comment=""))
     return module
-  from .SubtileRlp import (rlpLdsStepDelta, rlpPeriod, rlpTakeLdsStep,
+  from .SubtileRlp import (rlpLdsFieldOperand, rlpPeriod, rlpTakeLdsStep,
                            rlpTensors, rlpUso)
   # A tensor loaded in canonical order stages in canonical order: the write
   # ring only carries the permutation for the tensors that take one.
+  pick = None
   if rlpUso(kernel) and tc in rlpTensors(kernel):
     step, final = rlpTakeLdsStep(writer, tc)
-    name = ("RlpLdsFirst" if step is None
-            else rlpLdsStepDelta(step, rlpPeriod(kernel)))
-    inc, why = sgpr(name), "ring stage of this load's slice"
+    period = rlpPeriod(kernel)
+    field = rlpLdsFieldOperand(step, period)
+    pick = writer.sgprPool.checkOut(1, tag="rlpLdsStep_%s" % tc,
+                                    preventOverflow=False)
     if final is not None:
-      # Same test the SRD just made, on the same counter.
-      shortName = rlpLdsStepDelta(step, rlpPeriod(kernel), final=True)
-      pick = writer.sgprPool.checkOut(1, tag="rlpLdsFinal_%s" % tc,
-                                      preventOverflow=False)
+      # Same test the SRD just made, on the same counter.  The two advances
+      # differ only in which field of ``RlpLdsSteps`` they read, so the
+      # select happens on the extract operand and one extract serves both.
+      # The steady operand is moved in first because a select cannot carry
+      # two literals, and ``s_mov_b32`` leaves SCC for the compare.
+      module.add(SMovB32(dst=sgpr(pick), src=hex(field),
+                 comment="%s: the steady step's field" % tc))
       module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=final,
                  comment="%s: advance that positions the last load?" % tc))
-      module.add(SCSelectB32(dst=sgpr(pick), src0=sgpr(shortName), src1=sgpr(name),
+      module.add(SCSelectB32(dst=sgpr(pick),
+                 src0=hex(rlpLdsFieldOperand(step, period, final=True)),
+                 src1=sgpr(pick),
                  comment="%s: short final step, or the steady one" % tc))
-      writer.sgprPool.checkIn(pick)
-      inc = sgpr(pick)
+      field = sgpr(pick)
+    else:
+      field = hex(field)
+    module.add(SBfeU32(dst=sgpr(pick), src0=sgpr("RlpLdsSteps"), src1=field,
+               comment="%s: stages this load's slice moves" % tc))
+    module.add(SMulI32(dst=sgpr(pick), src0=sgpr(pick), src1=writer.ldsTotalSize,
+               comment=""))
+    inc, why = sgpr(pick), "ring stage of this load's slice"
   else:
     inc, why = writer.ldsTotalSize, "next ring stage"
   with writer.allocTmpSgpr(1) as tmpRes:
@@ -105,6 +118,8 @@ def advanceLdsRingSgpr(writer, kernel, base, tc):
     module.add(SCmpGeU32(src0=sgpr(base), src1=sgpr("RingWrap%s" % tc),
                comment="past the top?"))
     module.add(SCSelectB32(dst=sgpr(base), src0=sgpr(tmp), src1=sgpr(base), comment=""))
+  if pick is not None:
+    writer.sgprPool.checkIn(pick)
   return module
 
 
