@@ -185,7 +185,8 @@ void syevj_heevj_initData(const rocblas_handle handle,
                           const rocblas_int bc,
                           Th& hA,
                           std::vector<T>& A,
-                          bool test = true)
+                          const bool test,
+                          const rocblas_int infnan = 0)
 {
     if(CPU)
     {
@@ -203,6 +204,22 @@ void syevj_heevj_initData(const rocblas_handle handle,
                     else
                         hA[b][i + j * lda] -= 4;
                 }
+            }
+
+            // introduce inf or nan in some fixed positions when required
+            if(infnan == 1)
+            {
+                const float inf = std::numeric_limits<float>::infinity();
+                hA[b][n / 2] = inf;
+                hA[b][lda] = inf;
+                hA[b][1] = inf;
+            }
+            else if(infnan == 2)
+            {
+                const float nan = std::numeric_limits<float>::quiet_NaN();
+                hA[b][n / 2] = nan;
+                hA[b][lda] = nan;
+                hA[b][1] = nan;
             }
 
             // make copy of original data to test vectors if required
@@ -249,7 +266,8 @@ void syevj_heevj_getError(const rocblas_handle handle,
                           Sh& hWRes,
                           Ih& hInfo,
                           Ih& hInfoRes,
-                          double* max_err)
+                          double* max_err,
+                          const rocblas_int infnan)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
     S atol = (abstol <= 0) ? get_epsilon<S>() : abstol;
@@ -261,7 +279,7 @@ void syevj_heevj_getError(const rocblas_handle handle,
     std::vector<T> A(lda * n * bc);
 
     // input data initialization
-    syevj_heevj_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A);
+    syevj_heevj_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A, true, infnan);
 
     // execute computations
     // GPU lapack
@@ -281,76 +299,114 @@ void syevj_heevj_getError(const rocblas_handle handle,
         cpu_syev_heev(evect, uplo, n, hA[b], lda, hW[b], work.data(), lwork, rwork.data(), lrwork,
                       hInfo[b]);
 
-    // (We expect the used input matrices to always converge)
-    // Check info for non-convergence
     *max_err = 0;
-    for(rocblas_int b = 0; b < bc; ++b)
+    
+    if(infnan > 0)
     {
-        EXPECT_EQ(hInfoRes[b][0], 0) << "where b = " << b;
-        if(hInfoRes[b][0] != 0)
-            *max_err += 1;
-    }
+        // For matrices with inf and/or nan:
 
-    // Also check validity of residual
-    for(rocblas_int b = 0; b < bc; ++b)
-    {
-        EXPECT_GE(hResidualRes[b][0], 0) << "where b = " << b;
-        if(hResidualRes[b][0] < 0)
-            *max_err += 1;
-        else
+        // We want info = 1 (non-convergence) but with zero sweeps, suggesting a problem
+        // with the input (inf and nan should be propagated)
+        for(rocblas_int b = 0; b < bc; ++b)
         {
-            S threshold = snorm('F', n, n, A.data() + b * lda * n, lda) * atol;
-            EXPECT_LE(hResidualRes[b][0], threshold) << "where b = " << b;
-            if(hResidualRes[b][0] > threshold)
+            EXPECT_EQ(hInfoRes[b][0], 1) << "where b = " << b;
+            if(hInfoRes[b][0] != 1)
+                *max_err += 1;
+
+            EXPECT_EQ(hSweepsRes[b][0], 0) << "where b = " << b;
+            if(hSweepsRes[b][0] != 0)
+                *max_err += 1;
+        }       
+    }
+    else
+    {
+        // for normal matrices:
+
+        // Check info for non-convergence
+        /** The used random input matrices are always expected to converge when using the default 
+            max number of sweeps, which is currently set to 100. For the google tests, we also use 
+            max_sweeps = 1 (and tolerance == eps) only to verify the mechanism detecting 
+            non-convergence. The following test only verifies that info = 1 when not converging, but
+            it does not check that the resulting rotations generate a matrix that is similar to the
+            original input matrix (i.e. that they have the same eigenvalues and vectors). 
+            Such a test could be considered in the future **/
+        if(max_sweeps == 1 || max_sweeps == 100)
+        {
+            for(rocblas_int b = 0; b < bc; ++b)
+            {
+                int val = (max_sweeps == 1) ? 1 : 0;  
+                EXPECT_EQ(hInfoRes[b][0], val) << "where b = " << b;
+                if(hInfoRes[b][0] != val)
+                    *max_err += 1; 
+            }
+        }
+    
+        // Also check validity of residual
+        /** The residual should be always positive. If the algorithm converged, it should be 
+            smaller than tol*||A||. If non-convergence is detected, we could check if the residual
+            is smaller than the norm of the off-diagonal elements of the input matrix, or if it is
+            monotonically decreasing with every additional sweep. 
+            Such a test could be considered in the future **/  
+        for(rocblas_int b = 0; b < bc; ++b)
+        {
+            EXPECT_GE(hResidualRes[b][0], 0) << "where b = " << b;
+            if(hResidualRes[b][0] < 0)
+                *max_err += 1;
+            if(hInfoRes[b][0] == 0)
+            {
+                S threshold = snorm('F', n, n, A.data() + b * lda * n, lda) * atol;
+                EXPECT_LE(hResidualRes[b][0], threshold) << "where b = " << b;
+                if(hResidualRes[b][0] > threshold)
+                    *max_err += 1;
+            }
+        }
+    
+        // Also check validity of sweeps
+        for(rocblas_int b = 0; b < bc; ++b)
+        {
+            EXPECT_GE(hSweepsRes[b][0], 0) << "where b = " << b;
+            EXPECT_LE(hSweepsRes[b][0], max_sweeps) << "where b = " << b;
+            if(hSweepsRes[b][0] < 0 || hSweepsRes[b][0] > max_sweeps)
                 *max_err += 1;
         }
-    }
-
-    // Also check validity of sweeps
-    for(rocblas_int b = 0; b < bc; ++b)
-    {
-        EXPECT_GE(hSweepsRes[b][0], 0) << "where b = " << b;
-        EXPECT_LE(hSweepsRes[b][0], max_sweeps) << "where b = " << b;
-        if(hSweepsRes[b][0] < 0 || hSweepsRes[b][0] > max_sweeps)
-            *max_err += 1;
-    }
-
-    double err = 0;
-
-    for(rocblas_int b = 0; b < bc; ++b)
-    {
-        if(evect != rocblas_evect_original)
+    
+        // check error on eigenvalues and vectors
+        double err = 0;
+        for(rocblas_int b = 0; b < bc; ++b)
         {
-            // only eigenvalues needed; can compare with LAPACK
-            // (no need to test the non-sorted case --lapack return sorted eigenvalues--)
-
-            // error is ||hW - hWRes|| / ||hW||
-            // using frobenius norm
-            if(hInfo[b][0] == 0 && esort == rocblas_esort_ascending)
-                err = norm_error('F', 1, n, 1, hW[b], hWRes[b]);
-            *max_err = rocblas_max_nan(err, *max_err);
-        }
-        else
-        {
-            // both eigenvalues and eigenvectors needed; need to implicitly test
-            // eigenvectors due to non-uniqueness of eigenvectors under scaling
-            if(hInfo[b][0] == 0)
+            if(evect != rocblas_evect_original)
             {
-                // multiply A with each of the n eigenvectors and divide by corresponding
-                // eigenvalues
-                T alpha;
-                T beta = 0;
-                for(int j = 0; j < n; j++)
-                {
-                    alpha = T(1) / hWRes[b][j];
-                    cpu_symv_hemv(uplo, n, alpha, A.data() + b * lda * n, lda, hARes[b] + j * lda,
-                                  1, beta, hA[b] + j * lda, 1);
-                }
-
-                // error is ||hA - hARes|| / ||hA||
+                // only eigenvalues needed; can compare with LAPACK
+                // (no need to test the non-sorted case --lapack return sorted eigenvalues--)
+    
+                // error is ||hW - hWRes|| / ||hW||
                 // using frobenius norm
-                err = norm_error('F', n, n, lda, hA[b], hARes[b]);
+                if(hInfo[b][0] == 0 && esort == rocblas_esort_ascending)
+                    err = norm_error('F', 1, n, 1, hW[b], hWRes[b]);
                 *max_err = rocblas_max_nan(err, *max_err);
+            }
+            else
+            {
+                // both eigenvalues and eigenvectors needed; need to implicitly test
+                // eigenvectors due to non-uniqueness of eigenvectors under scaling
+                if(hInfo[b][0] == 0)
+                {
+                    // multiply A with each of the n eigenvectors and divide by corresponding
+                    // eigenvalues
+                    T alpha;
+                    T beta = 0;
+                    for(int j = 0; j < n; j++)
+                    {
+                        alpha = T(1) / hWRes[b][j];
+                        cpu_symv_hemv(uplo, n, alpha, A.data() + b * lda * n, lda, hARes[b] + j * lda,
+                                      1, beta, hA[b] + j * lda, 1);
+                    }
+    
+                    // error is ||hA - hARes|| / ||hA||
+                    // using frobenius norm
+                    err = norm_error('F', n, n, lda, hA[b], hARes[b]);
+                    *max_err = rocblas_max_nan(err, *max_err);
+                }
             }
         }
     }
@@ -393,7 +449,7 @@ void syevj_heevj_getPerfData(const rocblas_handle handle,
 
     if(!perf)
     {
-        syevj_heevj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevj_heevj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, false);
 
         // cpu-lapack performance (only if not in perf mode)
         *cpu_time_used = get_time_us_no_sync();
@@ -403,12 +459,12 @@ void syevj_heevj_getPerfData(const rocblas_handle handle,
         *cpu_time_used = get_time_us_no_sync() - *cpu_time_used;
     }
 
-    syevj_heevj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+    syevj_heevj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, false);
 
     // cold calls
     for(int iter = 0; iter < 2; iter++)
     {
-        syevj_heevj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevj_heevj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, false);
 
         CHECK_ROCBLAS_ERROR(rocsolver_syevj_heevj(STRIDED, handle, esort, evect, uplo, n, dA.data(),
                                                   lda, stA, abstol, dResidual.data(), max_sweeps,
@@ -432,7 +488,7 @@ void syevj_heevj_getPerfData(const rocblas_handle handle,
 
     for(rocblas_int iter = 0; iter < hot_calls; iter++)
     {
-        syevj_heevj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevj_heevj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, false);
 
         timer.start(stream);
         rocsolver_syevj_heevj(STRIDED, handle, esort, evect, uplo, n, dA.data(), lda, stA, abstol,
@@ -589,7 +645,7 @@ void testing_syevj_heevj(Arguments& argus)
             syevj_heevj_getError<STRIDED, T>(handle, esort, evect, uplo, n, dA, lda, stA, abstol,
                                              dResidual, max_sweeps, dSweeps, dW, stW, dInfo, bc, hA,
                                              hARes, hResidualRes, hSweepsRes, hW, hWRes, hInfo,
-                                             hInfoRes, &max_error);
+                                             hInfoRes, &max_error, argus.singular);
         }
 
         // collect performance data
@@ -631,7 +687,7 @@ void testing_syevj_heevj(Arguments& argus)
             syevj_heevj_getError<STRIDED, T>(handle, esort, evect, uplo, n, dA, lda, stA, abstol,
                                              dResidual, max_sweeps, dSweeps, dW, stW, dInfo, bc, hA,
                                              hARes, hResidualRes, hSweepsRes, hW, hWRes, hInfo,
-                                             hInfoRes, &max_error);
+                                             hInfoRes, &max_error, argus.singular);
         }
 
         // collect performance data
@@ -644,11 +700,11 @@ void testing_syevj_heevj(Arguments& argus)
         }
     }
 
-    // validate results for rocsolver-test
+    // validate numerical error for rocsolver-test
     // using 2 * n * machine_precision as tolerance
-    if(argus.unit_check)
+    if(argus.unit_check && max_sweeps > 1)
         ROCSOLVER_TEST_CHECK(T, max_error, 2 * n);
-
+    
     // output results for rocsolver-bench
     if(argus.timing)
     {
