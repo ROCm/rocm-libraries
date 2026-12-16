@@ -168,6 +168,7 @@ TYPED_TEST(TestGpuFpReferenceRmsEightBitValidation, AgreesWithCpuUsingUnroundedT
 
     // NaN fails on both sites
     impl.memory().hostData()[41] = std::numeric_limits<TypeParam>::quiet_NaN();
+    impl.markHostModified();
     EXPECT_FALSE(createGpuRmsValidator(feType, 10.0f)->allClose(ref, impl));
     EXPECT_FALSE(createRmsValidator(dataType, 10.0f)->allClose(ref, impl));
 }
@@ -207,6 +208,7 @@ TEST(TestGpuFpReferenceRmsValidationHighRank, RankNineAndTenStridedAgreeWithCpu)
     EXPECT_TRUE(CpuFpReferenceMiopenRmsValidation<float>(0.0f).allClose(ref9, impl9));
 
     impl9(1, 0, 1, 0, 1, 0, 1, 0, 1) = 2.0f;
+    impl9.markHostModified();
     EXPECT_FALSE(GpuFpReferenceRmsValidation<float>(1e-4f).allClose(ref9, impl9));
     EXPECT_FALSE(CpuFpReferenceMiopenRmsValidation<float>(1e-4f).allClose(ref9, impl9));
 
@@ -235,6 +237,7 @@ TEST(TestGpuFpReferenceRmsValidationHighRank, RankNineAndTenStridedAgreeWithCpu)
     }
     EXPECT_TRUE(GpuFpReferenceRmsValidation<float>(0.0f).allClose(ref10, impl10));
     impl10(1, 0, 0, 0, 1, 0, 0, 0, 1, 0) = 3.0f;
+    impl10.markHostModified();
     EXPECT_FALSE(GpuFpReferenceRmsValidation<float>(1e-4f).allClose(ref10, impl10));
 }
 

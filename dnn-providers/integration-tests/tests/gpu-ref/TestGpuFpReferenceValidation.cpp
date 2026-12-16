@@ -1194,10 +1194,13 @@ TYPED_TEST(TestGpuIntExtendedValidation, FactoryMatchesCpuForExactAndStridedAndS
         // bool has no sentinel: true == true must pass
         ref(1, 2) = true;
         impl(1, 2) = true;
+        ref.markHostModified();
+        impl.markHostModified();
         EXPECT_TRUE(gpuValidator->allClose(ref, impl));
         EXPECT_TRUE(cpuValidator->allClose(ref, impl));
 
         impl(1, 2) = false;
+        impl.markHostModified();
         EXPECT_FALSE(gpuValidator->allClose(ref, impl));
         EXPECT_FALSE(cpuValidator->allClose(ref, impl));
     }
@@ -1206,15 +1209,20 @@ TYPED_TEST(TestGpuIntExtendedValidation, FactoryMatchesCpuForExactAndStridedAndS
         // int64_t extreme values and sentinel (INT64_MAX)
         ref(0, 0) = std::numeric_limits<int64_t>::min();
         impl(0, 0) = std::numeric_limits<int64_t>::min();
+        ref.markHostModified();
+        impl.markHostModified();
         EXPECT_TRUE(gpuValidator->allClose(ref, impl));
         EXPECT_TRUE(cpuValidator->allClose(ref, impl));
 
         impl(0, 0) = 0;
+        impl.markHostModified();
         EXPECT_FALSE(gpuValidator->allClose(ref, impl));
         EXPECT_FALSE(cpuValidator->allClose(ref, impl));
 
         ref(0, 0) = std::numeric_limits<int64_t>::max();
         impl(0, 0) = std::numeric_limits<int64_t>::max();
+        ref.markHostModified();
+        impl.markHostModified();
         EXPECT_FALSE(gpuValidator->allClose(ref, impl));
         EXPECT_FALSE(cpuValidator->allClose(ref, impl));
     }
@@ -1279,6 +1287,7 @@ TEST(TestGpuMatchingInfinitiesValidation, HandlesInfinitiesNanAndTolerance)
     EXPECT_TRUE(fp8Gpu->allClose(fp8Ref, fp8Impl));
 
     fp8Impl.memory().hostData()[1] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.markHostModified();
     EXPECT_FALSE(fp8Gpu->allClose(fp8Ref, fp8Impl));
 }
 
@@ -1327,6 +1336,7 @@ TEST(TestGpuStridedHighRankValidation, RankNineAndTenFloatingAndIntegralMatchCpu
         EXPECT_TRUE(cpu.allClose(ref, impl));
 
         impl(1, 0, 1, 0, 1, 0, 0, 0, 1) = 999.0f;
+        impl.markHostModified();
         EXPECT_FALSE(gpu.allClose(ref, impl));
         EXPECT_FALSE(cpu.allClose(ref, impl));
     }
@@ -1354,6 +1364,7 @@ TEST(TestGpuStridedHighRankValidation, RankNineAndTenFloatingAndIntegralMatchCpu
         EXPECT_TRUE(cpu.allClose(ref, impl));
 
         impl(1, 0, 0, 0, 1, 0, 1, 0, 1, 0) = -1;
+        impl.markHostModified();
         EXPECT_FALSE(gpu.allClose(ref, impl));
         EXPECT_FALSE(cpu.allClose(ref, impl));
     }
