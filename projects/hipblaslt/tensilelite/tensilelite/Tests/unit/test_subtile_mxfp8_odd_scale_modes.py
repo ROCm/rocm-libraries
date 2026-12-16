@@ -783,14 +783,22 @@ def test_decision_is_read_from_the_writer_state():
 def test_modtile_structure(gp_gfx950, gfx950_iim, assembler):
     src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)
     regions = _regions(src)
-    body = regions["MAINLOOP_C0"]
+    body, tail = regions["MAINLOOP_C0"], regions["MAINLOOP_C1"]
     sc, _ = _scale_path(src, "MXSA")
+    # C0 reads the mod tile's dword only, through its own address register, at the wave's base
     reads = sc.reads(body)
-    # two pair dwords through one address register, the mod tile's dword through its own, at the wave's base
-    assert [i for _, _, _, i in reads] == [0, 1, None], reads
-    assert reads[0][2] == reads[1][2] == sc.pairAddr and reads[2][2] == sc.modAddr != sc.pairAddr
-    assert re.search(r"^ds_read_b32 %s, %s offset:0\b" % (reads[2][1], sc.modAddr), body, re.M)
-    pairRegs, modReg = [reads[0][1], reads[1][1]], reads[2][1]
+    assert [i for _, _, _, i in reads] == [None], reads
+    modReg = reads[0][1]
+    assert reads[0][2] == sc.modAddr != sc.pairAddr
+    assert re.search(r"^ds_read_b32 %s, %s offset:0\b" % (modReg, sc.modAddr), body, re.M)
+    # the two pair dwords, through one address register, are the entry scales (partition 0 has tiles 0..2):
+    # C1 reads them for the next epoch, each behind the last MFMA of C1 that takes its register
+    ahead = sc.reads(tail)
+    assert [i for _, _, _, i in ahead] == [0, 1], ahead
+    assert ahead[0][2] == ahead[1][2] == sc.pairAddr
+    pairRegs = [ahead[0][1], ahead[1][1]]
+    for pos, reg, _, _ in ahead:
+        assert pos > max(m.pos for m in sc.mfmas(tail) if m.scale("MXSA")[0] == reg), reg
     assert _mod_fixups(body, "MXSA") == [(modReg,) * 3], "one self-permute, on the mod tile's register"
     assert not _fixups(src, "MXSA")
     # ... in front of the first MFMA that uses the mod tile (tile 4, in a later partition), not at the loop top
@@ -810,7 +818,7 @@ def test_modtile_structure(gp_gfx950, gfx950_iim, assembler):
     for name, text in regions.items():
         nRead = len([r for r in sc.reads(text) if r[3] is None])
         assert len(sc.fixes(text)) == nRead, name
-    assert not sc.reads(regions["MAINLOOP_C1"]) and not sc.fixes(regions["MAINLOOP_C1"])
+    assert not sc.fixes(tail), "a prefetched pair register takes no fix-up"
     # global read: the last strip register is per wave; guards count rows in slot order
     assert _gr_follows_ownership(src, "MXSA", 2, 5)
     assert _guard_counts_slots(src, "MXSA", 5)
@@ -1038,11 +1046,16 @@ def test_modtile_other_destinations(gp_gfx950, gfx950_iim, assembler, dest, path
     pt = _problem_type(dest)
     for mi, tcs in ((_ODD_M5_2W, ["MXSA"]), ([16, 16, 128, 1, 1, 4, 5, 2, 2], ["MXSB"]), (_BOTH_ODD_2W, ["MXSA", "MXSB"])):
         src = e(mi, ProblemType=pt)
-        body = _regions(src)["MAINLOOP_C0"]
+        regions = _regions(src)
+        body = regions["MAINLOOP_C0"]
         for tc in ("MXSA", "MXSB"):
             sc, _ = _scale_path(src, tc)
             if tc in tcs:
-                assert [i for _, _, _, i in sc.reads(body)] == [0, 1, None]
+                # dual-period: the pair dwords are prefetched in C1 and C0 reads the mod tile; single-period: all in C0
+                inC0 = [0, 1, None] if path is _DU256 else [None]
+                assert [i for _, _, _, i in sc.reads(body)] == inC0
+                if path is not _DU256:
+                    assert [i for _, _, _, i in sc.reads(regions["MAINLOOP_C1"])] == [0, 1]
                 assert len(_mod_fixups(body, tc)) == 1
             # the global read follows the ownership of exactly the "modtile" dimensions
             assert _gr_follows_ownership(src, tc, 2, 5 if tc in tcs else 4) == (tc in tcs)
@@ -1679,18 +1692,19 @@ def _scale_register_peaks(monkeypatch, gfx950_iim, assembler, mi, **over):
 
 @pytest.mark.parametrize("mi,over,peaks", [
     (_ODD_M5_1W, _DU128, {"SA": 3, "SB": 2}),        # "perm", 5 tiles: three pair dwords; the even N side: two
-    (_ODD_M5_2W, _DU128, {"SA": 3, "SB": 2}),        # "modtile": two pair dwords and the mod tile
+    (_ODD_M5_2W, _DU128, {"SA": 3, "SB": 2}),        # "modtile": two pair dwords (prefetched in C1) and the mod tile
     (_BOTH_ODD_2W, _DU128, {"SA": 3, "SB": 3}),
     (_ODD_M9_1W, _DU128, {"SA": 5, "SB": 4}),        # two partitions, one read event: one set
 ])
 def test_odd_dimension_has_one_scale_register_per_pair(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over, peaks):
     got, src = _scale_register_peaks(monkeypatch, gfx950_iim, assembler, mi, **over)
     assert got == peaks
-    # every register the reads fill is an MFMA operand: none is idle
-    body = _regions(src)["MAINLOOP_C0"]
+    # every register the loop's reads fill is an MFMA operand: none is idle.  The loop is C0 and C1: a
+    # "modtile" kernel reads its entry scales in C1, for the C0 that follows.
+    regions = _regions(src)
     sc, _ = _scale_path(src, "MXSA")
-    filled = {dst for _, dst, _, _ in sc.reads(body)}
-    used = {m.sa for m in sc.mfmas(body)}
+    filled = {dst for name in ("MAINLOOP_C0", "MAINLOOP_C1") for _, dst, _, _ in sc.reads(regions[name])}
+    used = {m.sa for m in sc.mfmas(regions["MAINLOOP_C0"])}
     assert len(filled) == peaks["SA"] and filled <= used
 
 

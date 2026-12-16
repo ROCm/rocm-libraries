@@ -14,8 +14,8 @@ These tests pin:
   * that a half-disjoint cell keeps a scale fix-up, and the reads it depends
     on, ahead of the cell's first MFMA, and that what it refuses stops the
     build with the kernel and the region named;
-  * that the scale reads of an odd kernel are not moved across the loop's
-    back edge;
+  * that a "modtile" kernel prefetches its entry scales in the body ahead of
+    C0, like an even kernel, and a "perm" kernel keeps its scale reads in C0;
   * that the fix-up wait state and the scale order check are applied to the
     order that is emitted, after the passes that edit a region once it has
     been scheduled: in the plain regions and, where a kernel has a fused
@@ -145,28 +145,62 @@ def test_odd_kernel_runs_the_half_disjoint_checks_and_the_scale_order_check(odd_
     assert seen["scaleOrder"]
 
 
-def test_odd_kernel_keeps_its_scale_reads_in_c0(odd_kernel):
-    """The scale order check starts each region with nothing known, so a
-    schedule must not carry a group-read scale read across the back edge: the
-    entry-scale prefetch does not apply to an odd kernel."""
-    _name, _src, seen = odd_kernel
-    assert seen["entryScales"] and not any(seen["entryScales"])
+# The odd kernels above whose odd dimensions all take "modtile" (two or more waves).
+_MODTILE_KERNELS = ("5x4", "4x5", "3x5", "5x4 Stream-K")
 
 
-@pytest.mark.parametrize("groupRead, expected", [((), True), (("SA",), False), (("SA", "SB"), False)])
-def test_entry_scale_prefetch_is_refused_for_group_read_scales(groupRead, expected):
-    """The rule itself, on a geometry that otherwise qualifies (today an odd
-    dimension already fails the two-tiles-per-read condition; the refusal
-    does not depend on that)."""
+def _scale_read_count(text):
+    return sum(line.startswith("ds_read_b32 ") for line in _code(text))
+
+
+def test_modtile_kernel_prefetches_its_entry_scales_and_a_perm_kernel_does_not(odd_kernel):
+    """The pair registers of a "modtile" dimension take no fix-up, so the ones
+    partition 0 consumes are read in the tail of C1 for the next epoch, as in
+    an even kernel, and C0 opens with an MFMA.  A "perm" dimension fixes every
+    pair register in front of its first consumer, an order the scale order
+    check holds within one region only: its reads stay in C0, ahead of the
+    first MFMA."""
+    name, src, seen = odd_kernel
+    regions = _loop_regions(src)
+    c0, c1 = _code(regions["MAINLOOP_C0"]), regions["MAINLOOP_C1"]
+    firstMfma = next(i for i, line in enumerate(c0) if line.startswith("v_mfma"))
+    readsAhead = sum(line.startswith("ds_read_b32 ") for line in c0[:firstMfma])
+    assert seen["entryScales"]
+    if name in _MODTILE_KERNELS:
+        assert all(seen["entryScales"])
+        assert _scale_read_count(c1) > 0 and readsAhead == 0
+        assert not any(line.startswith("s_barrier") for line in c0[:firstMfma])
+    else:
+        assert not any(seen["entryScales"])
+        assert _scale_read_count(c1) == 0 and readsAhead > 0
+
+
+def _prefetch_rule(perm=(), mod=(), mnA=2, mnB=2, firstA=(0, 4), firstB=(0, 2)):
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
-    gran = types.SimpleNamespace(mn=2)
     scheduler = types.SimpleNamespace(
         config=types.SimpleNamespace(
-            scaleGroupReadTensors=groupRead, dualPeriodScale=True, scaleReuse=2, pgr=2,
+            scalePermTensors=perm, scaleModTensors=mod, dualPeriodScale=True, scaleReuse=2, pgr=2,
             prefetchNextPartition=True, uniformPgrEpoch=True, numSubIterK=1,
-            numPartitionsM=2, numPartitionsN=2, lrSA=gran, lrSB=gran),
-        _partition_tile_range=lambda index: {"A": (0, 4), "B": (0, 2)})
-    assert LogicalScheduler._entry_scales_qualify(scheduler) is expected
+            numPartitionsM=2, numPartitionsN=2,
+            lrSA=types.SimpleNamespace(mn=mnA), lrSB=types.SimpleNamespace(mn=mnB)),
+        _partition_tile_range=lambda index: {"A": firstA, "B": firstB})
+    return LogicalScheduler._entry_scales_qualify(scheduler)
+
+
+def test_entry_scale_prefetch_rule_for_odd_scale_dimensions():
+    """The rule itself, on a geometry that otherwise qualifies."""
+    assert _prefetch_rule() is True
+    # "perm": every pair register is fixed in front of its first consumer, so the reads stay with the fix-ups
+    assert _prefetch_rule(perm=("SA",)) is False
+    assert _prefetch_rule(perm=("SA",), mod=("SB",), mnB=1) is False
+    # "modtile": reads placed per tile, one register per pair, partition 0 may end inside a pair
+    assert _prefetch_rule(mod=("SA",), mnA=1, firstA=(0, 5)) is True
+    assert _prefetch_rule(mod=("SA", "SB"), mnA=1, mnB=1, firstA=(0, 3), firstB=(0, 3)) is True
+    # the even dimension beside it still has to consume whole pairs, and partition 0 starts each dimension
+    assert _prefetch_rule(mod=("SA",), mnA=1, firstA=(0, 5), firstB=(0, 3)) is False
+    assert _prefetch_rule(mod=("SA",), mnA=1, firstA=(2, 5)) is False
+    # an even dimension read one tile at a time has a register per tile, not per pair
+    assert _prefetch_rule(mnA=1) is False
 
 
 def test_scale_order_is_checked_on_the_emitted_order(odd_kernel):

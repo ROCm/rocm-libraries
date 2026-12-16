@@ -162,8 +162,9 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     is emitted is that plan after the instruction scheduler has interleaved
     reads and MFMAs.  Walking the final order, straight-line (what is known is
     dropped at a label: a scale read still in flight from the body before is
-    not seen, so a schedule that carries group-read scale reads across the
-    back edge must not be built; see _entry_scales_qualify):
+    not seen, so a register that takes a fix-up must be read in the region
+    that fixes it; _entry_scales_qualify prefetches across the back edge
+    only registers that take none):
       - a fix-up or an MFMA must not read a scale register whose read is not
         yet covered by a wait: a full drain, or a wait for N when at least N
         lgkm ops followed the read and no scalar load can be in flight;
@@ -1658,7 +1659,8 @@ class LogicalScheduler:
         for tensor, gran, numTiles in (('SA', cfg.lrSA, cfg.numMFMATilesM),
                                        ('SB', cfg.lrSB, cfg.numMFMATilesN)):
             for g in range(0, numTiles, gran.mn):
-                use = entryUses.get((tensor, g))
+                # The empty placement of a group-read pair's odd tile goes with its pair's read.
+                use = entryUses.get((tensor, self._reg_tile(tensor, g)))
                 lr = LRPlacement(
                     tensor=tensor,
                     mtIteration=0 if use is None else 1,
@@ -1685,14 +1687,27 @@ class LogicalScheduler:
         """Can partition 0's scale reads leave C0 for the body ahead of it?
 
         Needs the half-disjoint dual-period schedule with both dimensions
-        partitioned and a scale read per two MFMA tiles; partition 0 then
-        consumes whole scale groups, and each tensor keeps a group that
-        only a later partition reads.
+        partitioned and one scale register per two MFMA tiles; each tensor
+        then keeps a register that only a later partition reads.
+
+        An even dimension reads a pair per placement, and partition 0 has to
+        consume whole pairs.  A "modtile" dimension (odd MIWaveTile) places
+        its reads per tile but still fills one register per pair
+        (_reg_tile), and its pairs need no fix-up: only the mod tile's
+        register is fixed, and the mod tile is the dimension's last tile,
+        which a partitioned dimension never has in partition 0.  Its
+        partition 0 may end inside a pair; the pair's register is then an
+        entry scale that later partitions read as well
+        (_entry_scale_uses ranks every reader).
+
+        A "perm" dimension fixes every pair register in front of its first
+        consumer, from the register behind it as read.  Prefetched, those
+        fix-ups would have to follow reads issued in the body before, an
+        order checkScaleFixOrder does not see (it walks one region), so its
+        reads stay in C0.
         """
         cfg = self.config
-        # Group-read scale tensors (odd MIWaveTile) keep their reads in C0:
-        # checkScaleFixOrder does not follow a read across the back edge.
-        if cfg.scaleGroupReadTensors:
+        if cfg.scalePermTensors:
             return False
         if not (cfg.dualPeriodScale
                 and cfg.scaleReuse == 2
@@ -1701,21 +1716,27 @@ class LogicalScheduler:
                 and cfg.uniformPgrEpoch
                 and cfg.numSubIterK == 1
                 and cfg.numPartitionsM > 1
-                and cfg.numPartitionsN > 1
-                and cfg.lrSA.mn == 2
-                and cfg.lrSB.mn == 2):
+                and cfg.numPartitionsN > 1):
             return False
         first = self._partition_tile_range(0)
-        return (first['A'][0] == 0
-                and first['B'][0] == 0
-                and (first['A'][1] - first['A'][0]) % cfg.lrSA.mn == 0
-                and (first['B'][1] - first['B'][0]) % cfg.lrSB.mn == 0)
+        for tensor, gran in (('SA', cfg.lrSA), ('SB', cfg.lrSB)):
+            start, end = first[TENSOR_SIDE[tensor]]
+            if start != 0:
+                return False
+            if tensor in cfg.scaleModTensors:
+                continue
+            if gran.mn != SCALE_SUBTILES_PER_GROUP or (end - start) % gran.mn:
+                return False
+        return True
 
     def _entry_scale_uses(self) -> Dict[Tuple[str, int], EntryScaleUse]:
-        """(tensor, first tile) of each scale group partition 0 consumes -> its uses.
+        """(tensor, register tile) of each scale register partition 0 consumes -> its uses.
 
         The ranks come from the logical MFMA order: partitions in sequence,
-        each issuing mfmaTilePairs, with the emitter's scale group per MFMA.
+        each issuing mfmaTilePairs, with the register each MFMA takes its
+        scale from (_reg_tile).  A register partition 0 shares with a later
+        partition (a "modtile" pair cut by the partition boundary) has that
+        partition's MFMAs among its uses.
         The instruction scheduler never reorders MFMAs, so these are the
         ranks in the emitted body as well.  Empty unless _entry_scales_qualify.
         """
@@ -1731,8 +1752,8 @@ class LogicalScheduler:
             pairs = mfmaTilePairs(list(range(*tiles['A'])), list(range(*tiles['B'])))
             for _ in range(cfg.numSubIterK):
                 for a, b in pairs:
-                    for key in (('SA', (a // cfg.lrSA.mn) * cfg.lrSA.mn),
-                                ('SB', (b // cfg.lrSB.mn) * cfg.lrSB.mn)):
+                    for key in (('SA', self._reg_tile('SA', a)),
+                                ('SB', self._reg_tile('SB', b))):
                         ranks.setdefault(key, [rank, rank])[1] = rank
                     rank += 1
         first = self._partition_tile_range(0)
