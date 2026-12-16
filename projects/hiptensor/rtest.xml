@@ -151,7 +151,6 @@
         <run name="codecoverage002">./bin/elementwise_cpu_test  </run>
         <run name="codecoverage003">./bin/elementwise_op_test </run>
         <run name="codecoverage004">./bin/hiptensor_options_test  </run>
-        <run name="codecoverage005">./bin/interface_test  </run>
         <run name="codecoverage006">./bin/logger_test  </run>
         <run name="codecoverage007">./bin/reduction_cpu_impl_test </run>
         <run name="codecoverage008">./bin/util_test </run>

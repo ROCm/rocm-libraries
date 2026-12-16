@@ -320,12 +320,14 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 **How to build and run:**
 ```bash
-cmake -B build -DHIPTENSOR_CODE_COVERAGE=ON
+CXX=/opt/rocm/llvm/bin/clang++ cmake -B build -DGPU_TARGETS=<gfx> -DHIPTENSOR_CODE_COVERAGE=ON
 cmake --build build -- -j$(nproc)
-# Run tests, then:
-llvm-profdata merge -sparse default.profraw -o coverage.profdata
-llvm-cov report ./bin/<test_binary> -instr-profile=coverage.profdata
+scripts/code_coverage/run_coverage.sh build   # outputs in build/coverage/
 ```
+
+`run_coverage.sh` runs every test of the `codecoverage` set in its own process, merges the profiles, and writes the line-by-line HTML report (`report/html/`), a per-file summary, an lcov export, and a one-page dashboard (`report/dashboard.html`, rendered by `scripts/code_coverage/coverage_dashboard.py`). It lists `libhiptensor.so` and every test executable as `llvm-cov` objects, restricted to `library/` sources, so library header code compiled into the tests is counted. It puts `<build>/lib` first on `LD_LIBRARY_PATH`, because an `LD_LIBRARY_PATH` that contains `/opt/rocm/lib` (common in containers) overrides the binaries' RUNPATH and loads an uninstrumented `libhiptensor.so`.
+
+With `HIPTENSOR_CODE_COVERAGE=ON`, `hiptensorCreate` registers an exit handler that writes libhiptensor's host profile and marks it written, so the profile runtime skips its own write at library unload. That write would also collect device counters through a per-TU device symbol that some CK instance TUs are built without (ROCm 10.1 compiler), and HIP aborts the process at exit. The handler overwrites the profile file instead of merging into it, so keep `%p` in `LLVM_PROFILE_FILE` (the script does).
 
 **Coverage test configs:** the `codecoverage` set in `rtest.xml` reads its YAML configs from `<build_dir>/code_coverage_config/`, which the build populates (`copy_code_coverage_config_files` in `cmake/Functions/CopyYamlFolder.cmake`). Contraction and reduction copy from their `configs/code_coverage/` directories; elementwise copies from `configs/emulation/quick/` (permutation, binary_op, trinary_op). `test/02_elementwise/configs/code_coverage/` is not used — edit `emulation/quick` to change elementwise coverage.
 

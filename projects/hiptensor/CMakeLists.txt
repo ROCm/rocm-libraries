@@ -223,6 +223,7 @@ endif()
 
 if(HIPTENSOR_CODE_COVERAGE)
     add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+    add_compile_definitions(HIPTENSOR_CODE_COVERAGE=1)
     add_link_options(-fprofile-instr-generate)
 endif()
 
