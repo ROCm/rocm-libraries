@@ -66,7 +66,7 @@ def _inputs(spec, seed=0, **given):
     names = {"q": spec.dtype, "k": spec.dtype, "v": spec.dtype}
     if spec.sinks:
         names["sinks"] = spec.dtype
-    return shapes, R._inputs(spec, shapes, given, names, seed=seed)
+    return shapes, R._inputs(shapes, given, names, seed=seed)
 
 
 def _reference_run(spec, logical, *, band_spec=None, sinks=True):
@@ -84,7 +84,71 @@ def _reference_run(spec, logical, *, band_spec=None, sinks=True):
     return shapes, scale, _direction_run(outputs=outputs)
 
 
+def _reference_bwd_run(spec, seed=0):
+    """A backward run whose gradients are the reference's, on the reference
+    forward's O and LSE."""
+    from rocke.numeric.sdpa_reference import sdpa_reference_bwd
+
+    shapes = R.logical_shapes(spec)
+    names = dict.fromkeys(("q", "k", "v", "do"), spec.dtype)
+    logical = R._inputs(shapes, {}, names, seed=seed)
+    scale = 1.0 / np.sqrt(spec.head_dim.qk)
+    o, lse = R._reference_fwd(spec, shapes, logical, scale)
+    logical["out"] = shapes.from_tokens(o.astype(np.float32), "out")
+    logical["lse"] = shapes.lse_from_tokens(lse.astype(np.float32))
+    ref = sdpa_reference_bwd(
+        *(shapes.tokens(logical[n], n) for n in ("q", "k", "v", "out", "do")),
+        shapes.lse_tokens(logical["lse"]),
+        scale=scale, q_offsets=shapes.cu_q, kv_offsets=shapes.cu_kv,
+        **R.reference_band(spec),
+    )  # fmt: skip
+    grads = {
+        n: shapes.from_tokens(getattr(ref, n).astype(np.float32), n)
+        for n in ("dq", "dk", "dv")
+    }
+    return shapes, scale, _direction_run("bwd", outputs=dict(logical, **grads))
+
+
 class TestRefusals:
+    @pytest.mark.parametrize(
+        "counts",
+        [{"iters": -1}, {"warmup": -1}, {"batches": 0}, {"iters": 1.5}],
+        ids=["iters", "warmup", "batches", "not_an_int"],
+    )
+    def test_bad_counts_are_refused(self, on_device, counts):
+        name = next(iter(counts))
+        with pytest.raises(ValueError, match=name):
+            R.run(_spec(), **counts)
+
+    def test_nothing_launches_when_a_later_direction_cannot_run(
+        self, monkeypatch, on_device
+    ):
+        """fwd + bwd on a paged cache: the paged backward is refused before the
+        forward launches, not after."""
+        calls = []
+        monkeypatch.setattr(R, "_run_fwd", lambda *a, **kw: calls.append("fwd"))
+        monkeypatch.setattr(R, "_run_bwd", lambda *a, **kw: calls.append("bwd"))
+        spec = _spec(
+            bwd={}, kv_cache={"paged": True}, target={"arch": ARCH, "num_cus": 256}
+        )
+        with pytest.raises(R.NotRunnable, match="paged backward"):
+            R.run(spec)
+        assert calls == []
+
+    def test_a_forward_without_a_builder_is_refused_before_launch(
+        self, monkeypatch, on_device
+    ):
+        calls = []
+        monkeypatch.setattr(R, "_run_fwd", lambda *a, **kw: calls.append("fwd"))
+
+        def no_builder(result):
+            raise R.NotRunnable("run(): no tensor builder")
+
+        monkeypatch.setattr(R, "_fwd_abi", no_builder)
+        with pytest.raises(R.NotRunnable, match="no tensor builder"):
+            R.run(_spec())
+        assert calls == []
+
     def test_another_arch_than_the_device_is_refused(self, monkeypatch):
         monkeypatch.setattr(R, "detected_arch", lambda: "gfx942")
         with pytest.raises(SpecError, match=r"local device \(gfx942\)"):
@@ -275,6 +339,44 @@ class TestCheckCatchesWrongOutputs:
         run = dataclasses.replace(run, outputs=dict(run.outputs, out=zero))
         assert not self._check(spec, run, scale).passed
 
+    def test_a_nonzero_fully_masked_row_fails(self):
+        # Bottom-right causal with Sq > Skv: rows 0..3 see no key, O is 0.
+        spec = _spec(seq_len={"q": 8, "kv": 4})
+        _shapes, logical = _inputs(spec)
+        _s, scale, run = _reference_run(spec, logical)
+        out = run.outputs["out"].copy()
+        out[0, 0] = 5e-3
+        run = dataclasses.replace(run, outputs=dict(run.outputs, out=out))
+        checked = self._check(spec, run, scale)
+        assert checked.max_abs["out"] <= checked.tolerance["out"]
+        assert not checked.passed
+        assert any("fully masked" in p for p in checked.problems)
+
+    def test_the_reference_gradients_pass(self):
+        spec = _spec(fwd=None, bwd={}, heads={"q": 2}, seq_len={"q": 64})
+        shapes, scale, run = _reference_bwd_run(spec)
+        checked = R._check_bwd(spec, shapes, run, scale)
+        assert checked.passed, checked.problems
+
+    def test_a_zeroed_key_row_fails_the_row_check(self):
+        """A dk row zeroed (a dropped key) passes the tensor-wide bound when
+        the row is small next to the tensor's largest, but not its row bound."""
+        spec = _spec(fwd=None, bwd={}, heads={"q": 2}, seq_len={"q": 64})
+        shapes, scale, run = _reference_bwd_run(spec)
+        dk = run.outputs["dk"]  # [B, S, H, D]
+        atol, rtol = R.default_tolerance(spec, "bwd")
+        row_max = np.abs(dk).max(axis=-1)
+        small = (row_max > 2 * atol) & (row_max < atol + rtol * np.abs(dk).max())
+        assert small.any()
+        b, t, h = np.argwhere(small)[0]
+        wrong = dk.copy()
+        wrong[b, t, h] = 0.0
+        run = dataclasses.replace(run, outputs=dict(run.outputs, dk=wrong))
+        checked = R._check_bwd(spec, shapes, run, scale)
+        assert checked.max_abs["dk"] <= checked.tolerance["dk"]
+        assert not checked.passed
+        assert any(p.startswith("dk: 1 of") for p in checked.problems)
+
     @pytest.mark.parametrize("kv", [512, 32768])
     def test_half_a_nat_on_the_lse_fails(self, kv):
         spec = _spec(batch=1, heads={"q": 2}, seq_len={"q": 4, "kv": kv},
@@ -410,6 +512,25 @@ class TestCliRun:
         cli.main(["run", spec_file, "--check"])
         assert "out max_abs=2 (tol 1) FAIL" in capsys.readouterr().out
 
+    def test_a_long_error_is_cut_to_one_line(self, monkeypatch, capsys, spec_file):
+        self._stub(monkeypatch, SpecError("target.arch", "x" * 25000))
+        cli.main(["run", spec_file])
+        out = capsys.readouterr().out
+        assert len(out) < 400 and "--json for every reason" in out
+
+    def test_the_json_error_is_whole(self, monkeypatch, capsys, spec_file):
+        self._stub(monkeypatch, SpecError("target.arch", "x" * 25000))
+        cli.main(["run", spec_file, "--json"])
+        assert "x" * 25000 in capsys.readouterr().out
+
+    def test_failed_row_checks_are_named(self, monkeypatch, capsys, spec_file):
+        res = _direction_run(passed=False, max_abs={"out": 0.0},
+                             tolerance={"out": 1.0},
+                             problems=("out: 1 of 8 rows past their bound",))  # fmt: skip
+        self._stub(monkeypatch, res)
+        cli.main(["run", spec_file, "--check"])
+        assert "out: 1 of 8 rows past their bound" in capsys.readouterr().out
+
     def test_the_scalar_fallback_is_shown(self, monkeypatch, capsys, spec_file):
         self._stub(monkeypatch, _direction_run(path="scalar", fallback=True))
         cli.main(["run", spec_file])
@@ -520,7 +641,9 @@ class TestLaunchPathsWithoutAGpu:
         seen = {}
 
         def launch_bwd(result, *, tensors, workspace, workspace_size, stream, cache):
-            seen.update(tensors=tensors, workspace=workspace, stream=stream)
+            seen.update(tensors=tensors, workspace=workspace, stream=stream,
+                        workspace_size=workspace_size,
+                        plan_bytes=result.spec.workspace_bytes)  # fmt: skip
             return ["bwd_kernel_a", "bwd_kernel_b"]
 
         monkeypatch.setattr(registry, "launch_attention_bwd", launch_bwd)
@@ -529,6 +652,26 @@ class TestLaunchPathsWithoutAGpu:
         assert res.kernels == ("bwd_kernel_a", "bwd_kernel_b")
         assert {"q", "k", "v", "o", "do", "dq", "dk", "dv"} <= set(seen["tensors"])
         assert seen["workspace"] % WORKSPACE_ALIGN == 0 and seen["stream"] == 0
+        assert seen["workspace_size"] == seen["plan_bytes"]
         shapes = R.logical_shapes(spec)
         for name in ("dq", "dk", "dv"):
             assert res.outputs[name].shape == shapes.shape(name)
+
+
+def test_the_backward_launcher_refuses_an_undersized_workspace():
+    """The other side of ``_run_bwd``'s workspace of exactly the plan's size:
+    one byte less is refused before anything is compiled or launched."""
+    from dispatch.attention_bwd.registry import (
+        dispatch_attention_bwd,
+        launch_attention_bwd,
+    )
+    from dispatch.attention_spec.tailor import tailor
+
+    spec = _spec(
+        fwd=None, bwd={}, seq_len={"q": 256}, target={"arch": ARCH, "num_cus": 256}
+    )
+    result = dispatch_attention_bwd(tailor(spec)["bwd"].request)
+    size = int(result.spec.workspace_bytes)
+    assert size > 0
+    with pytest.raises(ValueError, match="smaller than the plan"):
+        launch_attention_bwd(result, tensors={}, workspace=0, workspace_size=size - 1)

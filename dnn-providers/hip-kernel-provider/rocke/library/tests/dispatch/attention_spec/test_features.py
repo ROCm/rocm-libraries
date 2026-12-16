@@ -87,3 +87,61 @@ class TestCell:
 
     def test_nothing_served_is_no(self):
         assert features._cell("fwd", {"dropout": {"p": 0.1}}, "gfx950") == features.NO
+
+    def test_a_fallback_with_a_pin_is_marked(self):
+        # gfx942 top-left causal with Sq < Skv: the default route takes the
+        # scalar fallback; pinned tuning kernels serve it too.
+        overrides = dict(features.FWD_ROWS)["causal, top-left, Sq < Skv"]
+        assert features._cell("fwd", overrides, "gfx942") == features.FALLBACK_PIN
+
+
+_RDNA = ("gfx1151", "gfx1201")
+_FWD_LABELS = [label for label, _ in features.FWD_ROWS]
+
+# Each served cell run() cannot launch yet (the README's "Not run yet" list),
+# with the field its NotRunnable names. A cell that changes either way must be
+# added or removed here.
+EXPECTED_NOT_RUNNABLE = {
+    **{("fwd", label, arch): "RDNA" for label in _FWD_LABELS for arch in _RDNA},
+    **{("fwd", "ALiBi", arch): "alibi" for arch in _RDNA},
+    **{("fwd", "additive bias", arch): "bias" for arch in _RDNA},
+    ("fwd", "FP8 K / V", "gfx942"): "FNUZ",
+    ("bwd", "paged KV (page 16)", "gfx942"): "paged backward",
+    ("bwd", "paged KV (page 16)", "gfx950"): "paged backward",
+}
+
+
+def _not_runnable(direction, spec, arch):
+    """``run``'s pre-launch refusal of ``spec`` on ``arch`` (no GPU), or ``None``."""
+    from dispatch.attention_spec import run as R
+    from dispatch.attention_spec.tailor import tailor
+
+    try:
+        R._not_runnable(spec)
+        shapes = R.logical_shapes(spec)
+        tailored = tailor(spec, arch=arch, num_cus=features.NUM_CUS)[direction]
+        if direction == "fwd":
+            R._fwd_selection(tailored, shapes)
+        else:
+            R._bwd_runnable(tailored)
+    except R.NotRunnable as exc:
+        return str(exc)
+    return None
+
+
+def test_every_served_cell_is_runnable_or_listed():
+    """The table reflects ``explain()``; every cell it serves either passes
+    ``run``'s pre-launch checks or is listed in :data:`EXPECTED_NOT_RUNNABLE`."""
+    refused, served = {}, set()
+    for direction, rows in (("fwd", features.FWD_ROWS), ("bwd", features.BWD_ROWS)):
+        for label, overrides in rows:
+            for arch in features.ARCHES:
+                _value, spec = features.cell_spec(direction, overrides, arch)
+                if spec is None:
+                    continue
+                served.add((direction, label, arch))
+                if (why := _not_runnable(direction, spec, arch)) is not None:
+                    refused[(direction, label, arch)] = why
+    assert set(refused) == set(EXPECTED_NOT_RUNNABLE) & served
+    for cell, why in refused.items():
+        assert EXPECTED_NOT_RUNNABLE[cell] in why, (cell, why)

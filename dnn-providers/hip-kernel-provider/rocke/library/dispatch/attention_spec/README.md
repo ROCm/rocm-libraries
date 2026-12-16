@@ -39,7 +39,7 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 | `features.py` | Generates [`FEATURES.md`](FEATURES.md), what each arch serves. |
 | `examples/` | Example specs; every one is loaded by the tests and run by the GPU tests. |
 
-The attention benchmark harness builds on `run()` too.
+A follow-up change builds the attention benchmark harness on `run()`.
 
 ## Fields
 
@@ -322,15 +322,24 @@ results["fwd"].outputs["out"]                      # numpy, logical layout
 `run(spec, tensors)` takes **logical** host arrays (numpy) by name, in the
 shapes the spec describes, and packs them into whatever the selected kernel
 reads (token-major Q, a paged K/V cache, the backward's strided views); missing
-inputs are random (`seed`, else `inputs.seed`). A name the run does not read (a
-typo, `sinks` on a spec without sinks, a backward input on a forward run) is a
-`ValueError`. `Dqk` is `head_dim.qk` and `Dv` is `head_dim.v`:
+inputs are random (`seed`, else `inputs.seed`). `tensors` takes inputs only:
+`q`, `k`, `v`, `sinks` (a spec with sinks) and, on a backward run, `do`, `out`,
+`lse`; a name the run does not read (a typo, `sinks` on a spec without sinks, a
+backward input on a forward run, an output such as `dq`) is a `ValueError`.
+Outputs come back on `DirectionRun.outputs` in the same shapes.
+
+Notation: `B` = `batch`; `Sq` / `Skv` = `seq_len.q` / `seq_len.kv`; `Hq` / `Hkv`
+= `heads.q` / `heads.kv`; `Dqk` = `head_dim.qk`, `Dv` = `head_dim.v`; `Tq` /
+`Tkv` = the sum of `varlen.seq_lens_q` / `seq_lens_kv`; `max_kv` = the longest
+KV sequence (`Skv`, or the largest varlen KV length; not `Tkv`). The LSE is the
+natural log of each query row's softmax denominator.
 
 | Name | Dense `bshd` | Dense `bhsd` | Varlen |
 |---|---|---|---|
-| `q`, `dq` | `[B, Sq, Hq, Dqk]` | `[B, Hq, Sq, Dqk]` | `[Tq, Hq, Dqk]` |
-| `k`, `dk` | `[B, Skv, Hkv, Dqk]` | `[B, Hkv, Skv, Dqk]` | `[Tkv, Hkv, Dqk]` |
-| `v`, `dv` | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
+| `q`, `dq` (output) | `[B, Sq, Hq, Dqk]` | `[B, Hq, Sq, Dqk]` | `[Tq, Hq, Dqk]` |
+| `k`, `dk` (output) | `[B, Skv, Hkv, Dqk]` | `[B, Hkv, Skv, Dqk]` | `[Tkv, Hkv, Dqk]` |
+| `v` | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
+| `dv` (output) | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
 | `out`, `do` | `[B, Sq, Hq, Dv]` | `[B, Hq, Sq, Dv]` | `[Tq, Hq, Dv]` |
 | `lse` | `[B, Hq, Sq]` | `[B, Hq, Sq]` | `[Tq, Hq]` |
 | `sinks` | `[Hq]` | `[Hq]` | `[Hq]` |
@@ -348,12 +357,27 @@ norm-relative bound and values of the hipDNN backward tests
 fp16 atol 1e-4, rtol 4e-3. Forward, `r = rtol` (O is a softmax-weighted
 average, its error does not grow with the KV length); backward,
 `r = min(rtol * g, 1/2)` with that test's KV growth `g = max(1, sqrt(max_kv /
-1024))`. FP8 K/V takes the bf16 values: the reference reads the same rounded
-K/V. An all-zero output therefore fails at any KV length unless
-`max|ref| <= 2 * atol`. The LSE is graded per element, as the hipDNN forward
-tests grade it (`TOLERANCE_LSE` in `tests/sdpa/helpers.py`):
-`|got - ref| <= 1e-2 + 1e-2 * |ref|` in every cell, with no KV growth. An empty
-row's `-inf` LSE must come back as `-inf`. `DirectionRun.tolerance` holds each output's bound (the LSE's worst cell's).
+1024))`. FP8 K/V takes the values of the spec's `dtype`: the reference reads the
+same rounded K/V. An all-zero output therefore fails at any KV length unless
+`max|ref| <= 2 * atol`. On top of that tensor-wide bound, as `compare_bwd` does,
+each row (a query row of O / dQ, a key row of dK / dV; per head, over the head
+dim) must hold `max|got - ref| <= atol + r * max(max|ref_row|, 0.05 * max|ref|)`
+(`ROW_FLOOR_BWD`), which catches an error confined to one row, such as a
+dropped key zeroing a dK / dV row; and a query row the mask leaves no key
+(without sinks) must hold `|O|, |dQ| <= atol`. The LSE is graded per element,
+as the hipDNN forward tests grade it (`TOLERANCE_LSE` in
+`tests/sdpa/helpers.py`): `|got - ref| <= 1e-2 + 1e-2 * |ref|` in every cell,
+with no KV growth; an empty row's `-inf` LSE (without sinks) must come back as
+`-inf`. `DirectionRun.tolerance` holds each output's tensor-wide bound (the
+LSE's worst cell's) and `DirectionRun.problems` names each failed check.
+`test_run_layout.py` pins these values to the hipDNN tables.
+
+The forward takes the backward test values without a forward calibration of
+its own. Measured on gfx950 over the example specs and the packing cases of
+`test_run_numeric.py`, the largest error is 0.16 of its tensor-wide bound and
+0.2 of its row bound, forward and backward alike: about 5x headroom, so a
+false failure needs an error several times what those kernels show. The
+blind spot is the other side: an output with `max|ref| <= 2 * atol`.
 
 `run` launches the forward through the same route production uses (unified
 2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned
@@ -365,8 +389,15 @@ workspace allocation hipDNN's SDPA binding still pays. Not run yet, with a
 `NotRunnable` (a `NotImplementedError`) naming the field (`explain` still
 answers): `alibi`, `bias`, `packed_qkv` and explicit strides, paged backward,
 FNUZ FP8 K/V (gfx942; `DeviceArray` has no FNUZ element type yet), the RDNA
-WMMA kernels (their packing has not run on RDNA hardware yet) and the gfx1250
-WMMA and strided-decode candidates.
+WMMA kernels (their packing has not run on RDNA hardware yet), the gfx1250
+WMMA and strided-decode candidates, a dense kernel on paged or bhsd tensors
+(`run` builds bshd and varlen tensors for dense kernels only), and a varlen
+spec whose dense selection builds a non-varlen kernel spec (a dispatch gap:
+the dense candidates admit a ragged request, and their runner then refuses
+the offsets). `run` checks every direction it will launch for these before it
+launches any, so a `fwd` + `bwd` spec on a paged cache fails before the
+forward runs. `FEATURES.md` shows what dispatch serves, not what `run` can
+launch.
 
 ## Why was my spec declined?
 

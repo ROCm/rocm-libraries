@@ -30,7 +30,7 @@ from .spec import (
     SPEC_LIST_SCHEMA,
     AttentionSpec,
     SpecError,
-    _decode,
+    decode_spec_json,
     load_spec,
     load_spec_list,
 )
@@ -53,7 +53,7 @@ def load_specs(path: str | Path) -> list[tuple[str, AttentionSpec]]:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise SpecError("", f"cannot read {path}: {exc.strerror or exc}") from None
-    obj = _decode(text, str(path))
+    obj = decode_spec_json(text, str(path))
     if not isinstance(obj, Mapping):
         raise SpecError(
             "", f"{path}: the top level must be a JSON object, got {type(obj).__name__}"
@@ -91,7 +91,8 @@ _REASON_CHARS = 240
 
 
 def _short(reason: str) -> str:
-    """A decline reason cut to one readable line (``--json`` has it whole)."""
+    """A decline reason or run error cut to one readable line (``--json`` has
+    it whole)."""
     reason = " ".join(str(reason).split())
     if len(reason) <= _REASON_CHARS:
         return reason
@@ -149,6 +150,7 @@ def _run_text(name: str, direction: str, res) -> str:
             for out, err in res.max_abs.items()
         ]
         parts.append(", ".join(checks) + f" {verdict}")
+        parts += [_short(problem) for problem in res.problems]
     return "  ".join(parts)
 
 
@@ -179,9 +181,10 @@ def _cmd_run(args) -> int:
             )
         except (SpecError, NotImplementedError, ValueError) as exc:
             status = EXIT_FAILED
-            rows.append({"spec": name, "error": f"{type(exc).__name__}: {exc}"})
+            error = f"{type(exc).__name__}: {exc}"
+            rows.append({"spec": name, "error": error})
             if not args.json:
-                print(f"{name}: {type(exc).__name__}: {exc}")
+                print(f"{name}: {_short(error)}")
             continue
         for direction, res in results.items():
             if res.passed is False:

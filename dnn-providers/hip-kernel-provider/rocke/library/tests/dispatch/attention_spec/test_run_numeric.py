@@ -22,11 +22,14 @@ A direction the device's dispatcher declines, or that ``run`` cannot launch yet
 where :data:`EXPECTED_SKIPS` lists it for the arch; anything else fails. On an
 arch the table does not list, every skip is allowed (its coverage is unknown).
 ``test_kernel_abis`` launches the packings the examples do not reach (FP8 K / V,
-bhsd, expert-pinned dense and tuned unified kernels) on gfx950.
+bhsd, sinks, expert-pinned dense kernels with and without LSE, and pinned tuned
+unified kernels), per arch from :data:`ABI_CASES`: gfx950, and gfx942 (no FP8:
+gfx942's FNUZ K / V is not run yet), which the PR runners' GPU lane covers.
 
 Enrolled in ``rocke_library_gpu_pytest`` (``tests/ctest_lists.cmake``). On
-gfx950 the whole file takes under a minute; its slowest test, a full-size
-decode check, about 16 s, well under half the entry's per-test limit.
+gfx950 the whole file takes under a minute (53 s); its slowest tests, the two
+full-size decode checks, about 16 s each, under half the entry's 120 s
+per-test limit.
 """
 
 from __future__ import annotations
@@ -177,8 +180,9 @@ _OUTPUTS = {"fwd": ("out", "lse"), "bwd": ("dq", "dk", "dv")}
 def _assert_passed(name, results):
     for direction, res in results.items():
         assert res.passed, (
-            f"{name} [{direction}] {res.candidate} path={res.path}: max_abs "
-            f"{dict(res.max_abs)} > tolerance {dict(res.tolerance)}"
+            f"{name} [{direction}] {res.candidate} path={res.path}: "
+            f"{'; '.join(res.problems)} (max_abs {dict(res.max_abs)}, tolerance "
+            f"{dict(res.tolerance)})"
         )
 
 
@@ -232,34 +236,68 @@ _BASE = {
     "seq_len": {"q": 256}, "head_dim": 128, "mask": "causal", "fwd": {},
 }  # fmt: skip
 _DECODE = {"seq_len": {"q": 1, "kv": 2048}, "kv_cache": {"paged": True}}
-
-# (id, overrides, expected run() path): the packings the examples do not reach.
-ABI_CASES = (
-    ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
-    ("bhsd_prefill", {"layout": "bhsd", "fwd": {"lse": True}}, None),
-    ("dense_pinned", {"expert": {"algorithm": "attention_dense_grid",
-                                 "spec_id": "gfx950_dense_grid"}}, "dense"),
-    ("tuned_2d_pinned", {"expert": {
-        "algorithm": "unified_tuning",
-        "spec_id": "gfx950_u2d_narrow_nw4_mw16_t1xb_llvm"}}, "2d"),
-    ("tuned_3d_pinned", {**_DECODE, "expert": {
-        "algorithm": "unified_tuning",
-        "spec_id": "gfx950_u3d_splitkv_seg128_t1xb"}}, "3d"),
-)  # fmt: skip
+_LSE = {"fwd": {"lse": True}}
 
 
-@pytest.mark.skipif(_ARCH != "gfx950", reason="gfx950 kernel pins")
-@pytest.mark.parametrize(
-    "name, overrides, path", ABI_CASES, ids=[c[0] for c in ABI_CASES]
-)
-def test_kernel_abis(name, overrides, path):
-    """Each tensor packing ``run`` builds matches the reference on silicon."""
+def _dense(algorithm, spec_id, **over):
+    return {"expert": {"algorithm": algorithm, "spec_id": spec_id}, **over}
+
+
+def _tuned(spec_id, **over):
+    return {"expert": {"algorithm": "unified_tuning", "spec_id": spec_id}, **over}
+
+
+# Per arch, (id, overrides, expected fwd (path, algorithm, candidate)) for the
+# packings the examples do not reach; ``None`` checks the numbers only. The
+# unified kernels decline sinks with an LSE output, so the sinks cases have none.
+ABI_CASES = {
+    "gfx950": (
+        ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
+        ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+        ("sinks_prefill", {"sinks": True}, None),
+        ("sinks_decode", {**_DECODE, "sinks": True}, None),
+        ("dense_pinned", _dense("attention_dense_grid", "gfx950_dense_grid"),
+         ("dense", "attention_dense_grid", "attention_gfx950_dense_grid")),
+        ("dense_pinned_lse",
+         _dense("attention_dense_grid", "gfx950_dense_grid", **_LSE),
+         ("dense", "attention_dense_grid", "attention_gfx950_dense_grid")),
+        ("tuned_2d_pinned", _tuned("gfx950_u2d_narrow_nw4_mw16_t1xb_llvm"),
+         ("2d", "unified_tuning", "attention_gfx950_u2d_narrow_nw4_mw16_t1xb_llvm")),
+        ("tuned_3d_pinned", _tuned("gfx950_u3d_splitkv_seg128_t1xb", **_DECODE),
+         ("3d", "unified_tuning", "attention_gfx950_u3d_splitkv_seg128_t1xb")),
+    ),
+    "gfx942": (
+        ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+        ("sinks_prefill", {"sinks": True}, None),
+        ("sinks_decode", {**_DECODE, "sinks": True}, None),
+        ("dense_pinned", _dense("attention_dense", "gfx942_dense", mask="none"),
+         ("dense", "attention_dense", "attention_gfx942_dense")),
+        ("dense_pinned_lse",
+         _dense("attention_dense", "gfx942_dense", mask="none", **_LSE),
+         ("dense", "attention_dense", "attention_gfx942_dense")),
+        ("tuned_2d_pinned", _tuned("gfx942_u2d_narrow_nw4_mw16_t1xb_llvm"),
+         ("2d", "unified_tuning", "attention_gfx942_u2d_narrow_nw4_mw16_t1xb_llvm")),
+        ("tuned_3d_pinned", _tuned("gfx942_u3d_splitkv_seg128_t1xb", **_DECODE),
+         ("3d", "unified_tuning", "attention_gfx942_u3d_splitkv_seg128_t1xb")),
+    ),
+}  # fmt: skip
+_ABI = ABI_CASES.get(_ARCH, ())
+
+
+@pytest.mark.skipif(not _ABI, reason=f"no ABI cases for {_ARCH}")
+@pytest.mark.parametrize("name, overrides, expected", _ABI, ids=[c[0] for c in _ABI])
+def test_kernel_abis(name, overrides, expected):
+    """Each tensor packing ``run`` builds matches the reference on silicon, on
+    the kernel the case pins (a pin ``run`` ignored would fail here)."""
     from dispatch.attention_spec.run import run
 
     spec = load_spec(dict(_BASE, **overrides))
     results = run(spec, check=True)
-    if path is not None:
-        assert results["fwd"].path == path, results["fwd"]
+    fwd = results["fwd"]
+    if expected is not None:
+        assert (fwd.path, fwd.algorithm, fwd.candidate) == expected, fwd
+    if spec.fwd.lse:
+        assert "lse" in fwd.max_abs
     _assert_passed(name, results)
 
 
