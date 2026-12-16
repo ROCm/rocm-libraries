@@ -470,6 +470,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             ),
             ("sk K 9", _problem(1, 32, 32, 64, 9), sk, "smallk: K 9 > 8"),
             ("sk atom", sk_p, dict(sk, atom="32x32x16"), "smallk: atom"),
+            ("sk waves_m", sk_p, dict(sk, waves_m=2), "smallk: atom"),
+            ("sk tile_k", sk_p, dict(sk, tile_k=32), "smallk: atom"),
             ("sk waves_n", sk_p, dict(sk, waves_n=3), "smallk: waves_n"),
             ("sk tile_j", sk_p, dict(sk, tile_j=24), "smallk: tile_j % 16"),
             ("sk ck", sk_p, dict(sk, ck=16), "smallk: ck % 32"),
@@ -477,6 +479,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             ("sk W % 8", _problem(1, 32, 12, 64, 3), sk, "smallk: W 12"),
             ("sk Wo odd", _problem(1, 32, 32, 64, 3, F=4), sk, "smallk: Wo % 2"),
             ("sk split_c", sk_p, dict(sk, split_c=2), "smallk: no split_c"),
+            ("sk col_split", sk_p, dict(sk, col_split=True), "smallk: no split_c"),
+            ("sk whole_halo", sk_p, dict(sk, whole_halo=True), "smallk: no split_c"),
             ("sk skew", sk_p, dict(sk, commit_skew=2), "smallk: no commit_skew"),
             ("sk persist", sk_p, dict(sk, persist=1), "smallk: no persist"),
             (
