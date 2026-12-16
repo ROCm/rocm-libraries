@@ -804,17 +804,19 @@ TEST(TestAsmSdpaShippedL1Catalog, ResolvesTheShippedModelsAsTheEagerCatalogDoes)
 }
 
 /// An MI300X-like device for a host-side estimate on @p arch; the crafted models read no
-/// feature, so only the architecture decides which model answers.
-hipDeviceProp_t hostDevice(const std::string& arch)
+/// feature, so only the architecture decides which model answers, and the XCD and physical
+/// CU counts stay unresolved (0).
+hipdnn_plugin_sdk::PredictionDevice hostDevice(const std::string& arch)
 {
-    hipDeviceProp_t device{};
-    std::snprintf(device.gcnArchName, sizeof(device.gcnArchName), "%s", arch.c_str());
-    device.warpSize = 64;
-    device.memoryBusWidth = 8192;
-    device.multiProcessorCount = 304;
-    device.memoryClockRate = 1300000;
-    device.sharedMemPerBlock = 65536;
-    device.totalGlobalMem = 206141652992;
+    hipdnn_plugin_sdk::PredictionDevice device{};
+    std::snprintf(
+        device.properties.gcnArchName, sizeof(device.properties.gcnArchName), "%s", arch.c_str());
+    device.properties.warpSize = 64;
+    device.properties.memoryBusWidth = 8192;
+    device.properties.multiProcessorCount = 304;
+    device.properties.memoryClockRate = 1300000;
+    device.properties.sharedMemPerBlock = 65536;
+    device.properties.totalGlobalMem = 206141652992;
     return device;
 }
 
@@ -863,7 +865,7 @@ TEST_F(TestAsmSdpaEngine, OnlyAnEstimateForAServedGraphReadsTheL1Models)
     const EngineConfigWrapper config(nullptr, 0);
     const auto device = hostDevice("gfx942");
     const AsmSdpaEngine::DeviceQuery deviceOf
-        = [&device]() -> const hipDeviceProp_t& { return device; };
+        = [&device]() -> const hipdnn_plugin_sdk::PredictionDevice& { return device; };
 
     // A graph no builder serves, and a configuration estimate, decline before any model.
     auto declining = std::make_unique<::testing::NiceMock<MockPlanBuilder>>();
@@ -919,7 +921,7 @@ TEST_F(TestAsmSdpaEngine, ConcurrentFirstEstimatesBindTheL1ModelsOnce)
     const EngineConfigWrapper config(nullptr, 0);
     const auto device = hostDevice("gfx942");
     const AsmSdpaEngine::DeviceQuery deviceOf
-        = [&device]() -> const hipDeviceProp_t& { return device; };
+        = [&device]() -> const hipdnn_plugin_sdk::PredictionDevice& { return device; };
 
     constexpr size_t THREADS = 8;
     std::vector<hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT> estimates(THREADS);
@@ -961,7 +963,7 @@ TEST_F(TestAsmSdpaEngine, AFailedL1ReadLeavesNoEstimateAndIsNotRetried)
     const EngineConfigWrapper config(nullptr, 0);
     const auto device = hostDevice("gfx942");
     const AsmSdpaEngine::DeviceQuery deviceOf
-        = [&device]() -> const hipDeviceProp_t& { return device; };
+        = [&device]() -> const hipdnn_plugin_sdk::PredictionDevice& { return device; };
     const auto dir = scratchDirectory("unreadable");
 
     std::atomic<int> reads{0};
