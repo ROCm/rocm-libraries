@@ -1630,6 +1630,13 @@ TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
             EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
             EXPECT_EQ(zeros.ilu, ones.ilu);
             EXPECT_EQ(zeros.history, ones.history);
+            // Both histories could otherwise be empty or leave the same slots untouched.
+            ASSERT_EQ(zeros.history.size(), 2 * static_cast<size_t>(zeros.nmaxiter));
+            for(size_t i = 0; i < zeros.history.size(); ++i)
+            {
+                EXPECT_TRUE(std::isfinite(zeros.history[i])) << "history " << i;
+                EXPECT_GE(zeros.history[i], real_of<T>(0)) << "history " << i;
+            }
             // Both runs could otherwise reach the cap with the same wrong factor.
             EXPECT_GE(zeros.nmaxiter, 1);
             EXPECT_LT(zeros.nmaxiter, 200);
