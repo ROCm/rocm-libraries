@@ -258,3 +258,15 @@ def test_pre_shuffled_uneven_last_round_fits_lds(gp_gfx950, gfx950_iim, assemble
 ], ids=["4x1_canonB", "1x4_canonA", "8x1_canonB", "4x1_du256", "4x1_canonA"])
 def test_cacheline_or_k_step_images_for_any_waves_across(gfx950_iim, assembler, mi, problem, depth_u):
     assert solve(gfx950_iim, assembler, mi, depth_u, problem, PrefetchGlobalRead=1).get("Valid")
+
+
+@pytest.mark.parametrize("mi", [
+    [16, 16, 128, 1, 1, 8, 4, 4, 1],    # MT512x64, 4x1 waves: two whole scale loads per thread
+    [16, 16, 128, 1, 1, 10, 2, 2, 2],   # MT320x64: a partial second load
+])
+def test_scale_tile_over_several_loads(gp_gfx950, gfx950_iim, assembler, mi):
+    # A scale tile larger than one 16 B load per thread takes several: load j
+    # copies chunk serial + j * NumThreads, with its own global offset and m0.
+    src = emit(gfx950_iim, assembler, mi, depth_u=512, problem=_STA, PrefetchGlobalRead=1)
+    assert "MXSA: load 1 offset" in src
+    assert "scaleMXSA: M0 for load 1" in src
