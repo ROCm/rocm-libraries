@@ -1,0 +1,21 @@
+{
+  "gpu": 6,
+  "bdf": "0000:e5:00.0",
+  "uuid": "GPU-9077bc2e51b29402",
+  "container": "rkayaith-aiter-custom-hipblaslt-image-fmtall-gpu6",
+  "workspace": "/dev/shm/rkayaith-fmtall-20261215/gpu6/workspace",
+  "preflight": {
+    "processes": [
+      {
+        "gpu": 6,
+        "process_list": [
+          {
+            "process_info": "No running processes detected"
+          }
+        ]
+      }
+    ],
+    "busy": 0,
+    "vram": 297754624
+  }
+}
