@@ -12,7 +12,7 @@
     },
     "trait_config": {
         "pipeline": {"values": [
-            "mem", "compv3", "compv4", "comp_async", "comp_tdm", "comp_tdm_v2", "comp_tdm_v3",
+            "mem", "compv3", "comp_async", "comp_tdm", "comp_tdm_v2", "comp_tdm_v3",
             "comp_tdm_pc", "comp_tdm_pc_s3l1", "comp_tdm_ra",
             "comp_tdm_ra_s2r1", "comp_tdm_ra_s3r2", "comp_tdm_ra_s4r2"
         ]},

@@ -110,10 +110,14 @@ class TestGroupedVariant(unittest.TestCase):
             )
             path = GROUPED_CONFIGS / f"gfx1250_streamk_{dtype}.json"
             sk = expand_sweep(path, "gfx1250", dtype, "rcr", "grouped_stream_k")
+            # The fp8 sweep omits compv4. With 8-bit inputs, Stream-K compv4 can fault
+            # on gfx1250 at 256x256 tiles with 2x2x1 waves, and a sweep config cannot
+            # exclude a single combination.
+            sk_families = families - {"compv4"} if dtype == "fp8" else families
             for strategy in ("atomic", "linear", "tree"):
                 self.assertEqual(
                     {c.pipeline for c in sk if c.reduction_strategy == strategy},
-                    families,
+                    sk_families,
                 )
             for c in direct + sk:
                 if c.pipeline == "comp_async":
