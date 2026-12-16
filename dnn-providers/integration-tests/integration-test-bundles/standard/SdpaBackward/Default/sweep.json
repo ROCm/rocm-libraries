@@ -9419,7 +9419,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_2177x2177_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_2177x2177_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -10111,7 +10111,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_2113x2113_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_2113x2113_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -15181,7 +15181,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_1985x1985_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_1985x1985_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -17480,7 +17480,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_1921x1921_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_1921x1921_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -60932,7 +60932,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355R_b1h2k2_4096x256_d88_none_bfp16_bshd_tolu: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355R_b1h2k2_4096x256_d88_none_bfp16_bshd_tolu: 1 models"
       }
     },
     {
@@ -61162,7 +61162,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_4095x255_d88_none_bfp16_bshd_tolu: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_4095x255_d88_none_bfp16_bshd_tolu: 1 models"
       }
     },
     {
@@ -61392,7 +61392,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355T_b1h2k2_4096x257_d88_none_bfp16_bshd_tolu: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355T_b1h2k2_4096x257_d88_none_bfp16_bshd_tolu: 1 models"
       }
     },
     {
@@ -102234,7 +102234,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217R_b1h2k2_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217R_b1h2k2_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -102463,7 +102463,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_576x576_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_576x576_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -108895,7 +108895,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_514x514_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_514x514_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -120372,7 +120372,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_450x450_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_450x450_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {

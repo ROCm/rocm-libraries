@@ -181,7 +181,8 @@ def _positive(value) -> bool:
 def fit_curve(points: list, floor: float | None) -> dict | None:
     """miss(n) = floor + a * n^-b through (n, miss) points, by least squares in log-log.
 
-    A None `floor` is searched over [0, min miss). Returns None with fewer than three
+    A None `floor` is searched over [0, min miss) by least squares in miss space, so
+    candidates with different floors are comparable. Returns None with fewer than three
     points clear of the floor.
     """
 
@@ -197,15 +198,26 @@ def fit_curve(points: list, floor: float | None) -> dict | None:
             return None
         slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
         intercept = my - slope * mx
-        residual = sum((y - (intercept + slope * x)) ** 2 for x, y in zip(xs, ys))
+        try:
+            a = math.exp(intercept)
+            # Residual in miss space: log-space SSE shrinks as floor -> 0 and blows up as
+            # floor -> min(miss), biasing floor estimation toward 0 on flattening curves.
+            residual = sum(
+                (m - (fixed + math.exp(intercept + slope * x))) ** 2
+                for (_, m), x in zip(usable, xs)
+            )
+        except OverflowError:
+            return None
         return {
-            "a": math.exp(intercept),
+            "a": a,
             "b": -slope,
             "floor": fixed,
             "sse": residual,
             "points": len(usable),
         }
 
+    if not points:
+        return None
     if floor is not None:
         fit = solve(floor)
         if fit:
@@ -293,6 +305,27 @@ def stratified_test_set(shapes_by_regime: dict, fraction: float, seed: int) -> l
 def default_sizes(pool: int) -> list:
     sizes = {max(1, round(pool * f)) for f in (1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1)}
     return sorted(s for s in sizes if s >= min(20, pool))
+
+
+def _regime_key(
+    benchmark: str,
+    regime_of: dict[str, str],
+    operation_of: dict[str, str],
+) -> tuple[str, str] | None:
+    """(operation, regime) for `benchmark`, or None when it carries no regime."""
+    regime = regime_of.get(benchmark)
+    if not regime:
+        return None
+    return (operation_of.get(benchmark, ""), regime)
+
+
+def _format_regime_key(key: tuple[str, str] | None, qualify: bool) -> str:
+    if key is None:
+        return "unlabelled"
+    operation, regime = key
+    if qualify:
+        return f"{operation or 'unknown'}/{regime}"
+    return regime
 
 
 # ---------------------------------------------------------------------------------------------
@@ -390,30 +423,40 @@ def run_size(args: argparse.Namespace) -> int:
         )
 
         # Row regimes win; manifests fill older rows and add regimes nothing measured.
-        regime_of, operation_of = {}, {}
+        # Both are keyed by benchmark: operations in the same family share regime labels
+        # (e.g. conv_fwd and conv_bwd_weights both spell small_dense_2d).
+        regime_of: dict[str, str] = {}
+        operation_of: dict[str, str] = {}
         for manifest in args.corpus_manifest:
             for benchmark, columns in read_regime_manifest(Path(manifest)).items():
-                regime_of.setdefault(benchmark, columns["regime"])
+                if columns.get("regime"):
+                    regime_of.setdefault(benchmark, columns["regime"])
                 if columns.get("regime.operation"):
-                    operation_of.setdefault(
-                        columns["regime"], columns["regime.operation"]
-                    )
+                    operation_of.setdefault(benchmark, columns["regime.operation"])
         for _, row in labels.values():
+            benchmark = str(row["benchmark"])
             if row.get("regime"):
-                regime_of[str(row["benchmark"])] = row["regime"]
-                if row.get("regime.operation"):
-                    operation_of.setdefault(row["regime"], row["regime.operation"])
+                regime_of[benchmark] = row["regime"]
+            if row.get("regime.operation"):
+                operation_of[benchmark] = row["regime.operation"]
         usable = {
             key: row
             for key, (_, row) in labels.items()
             if _positive(row.get(label_column))
         }
         shapes = sorted({key[0] for key in usable})
-        shapes_by_regime: dict = {}
+        all_labelled = {
+            bucket
+            for benchmark in set(regime_of) | set(shapes)
+            if (bucket := _regime_key(benchmark, regime_of, operation_of)) is not None
+        }
+        qualify = len({op for op, _ in all_labelled}) > 1
+        shapes_by_regime: dict[str, list[str]] = {}
         for shape in shapes:
-            shapes_by_regime.setdefault(regime_of.get(shape, "unlabelled"), []).append(
-                shape
+            label = _format_regime_key(
+                _regime_key(shape, regime_of, operation_of), qualify
             )
+            shapes_by_regime.setdefault(label, []).append(shape)
 
         test_path = Path(args.test_set)
         if test_path.is_file():
@@ -671,19 +714,26 @@ def run_size(args: argparse.Namespace) -> int:
             else:
                 recommendation["basis"] = "target"
 
-        # Per regime, from the whole-pool model.
-        regimes: dict = {}
-        for regime in set(regime_of.values()) | set(shapes_by_regime):
-            regimes[regime] = {"train": 0, "test": 0, "misses": 0, "errors": []}
+        # Per (operation, regime), from the whole-pool model.
+        regimes: dict[tuple[str, str] | None, dict] = {
+            bucket: {"train": 0, "test": 0, "misses": 0, "errors": []}
+            for bucket in all_labelled
+        }
+        if any(_regime_key(shape, regime_of, operation_of) is None for shape in shapes):
+            regimes[None] = {"train": 0, "test": 0, "misses": 0, "errors": []}
         for shape in pool:
-            regimes[regime_of.get(shape, "unlabelled")]["train"] += 1
+            bucket = _regime_key(shape, regime_of, operation_of)
+            regimes[bucket]["train"] += 1
         for (benchmark, *_), error in (full_errors or {}).items():
-            info = regimes[regime_of.get(benchmark, "unlabelled")]
+            bucket = _regime_key(benchmark, regime_of, operation_of)
+            info = regimes.setdefault(
+                bucket, {"train": 0, "test": 0, "misses": 0, "errors": []}
+            )
             info["test"] += 1
             info["misses"] += error > args.tolerance
             info["errors"].append(error)
         table = {
-            regime: {
+            _format_regime_key(bucket, qualify): {
                 "train": info["train"],
                 "test": info["test"],
                 "within": (1 - info["misses"] / info["test"]) if info["test"] else None,
@@ -691,23 +741,47 @@ def run_size(args: argparse.Namespace) -> int:
                     100 * statistics.median(info["errors"]) if info["errors"] else None
                 ),
             }
-            for regime, info in sorted(regimes.items())
+            for bucket, info in sorted(
+                regimes.items(), key=lambda item: (item[0] is None, item[0] or ("", ""))
+            )
         }
 
         new_shapes = recommendation.get("new_shapes") or 0
-        labelled = {r: v for r, v in regimes.items() if r != "unlabelled"}
+        labelled = {
+            bucket: info for bucket, info in regimes.items() if bucket is not None
+        }
         quotas = allocate(new_shapes, labelled, args.floor) if labelled else {}
-        # Inflate quotas by the usable-row rate, since untimed shapes are lost.
+        # Inflate quotas by each operation's usable-row rate (falling back to the global
+        # rate for unmeasured operations), since untimed shapes are lost.
         yielded = sum(
             _positive(row.get(label_column)) for _, row in labels.values()
         ) / max(1, len(labels))
-        corpus_quotas: dict = {}
-        for regime, quota in quotas.items():
-            operation = operation_of.get(regime, "unknown")
-            corpus_quotas.setdefault(operation, {})[regime] = math.ceil(
-                quota / max(yielded, 1e-6)
+        op_usable: dict[str, list[bool]] = {}
+        for _, row in labels.values():
+            op = operation_of.get(str(row["benchmark"]), "")
+            op_usable.setdefault(op, []).append(_positive(row.get(label_column)))
+        yielded_by_op = {op: sum(ok) / len(ok) for op, ok in op_usable.items() if ok}
+        corpus_quotas: dict[str, dict[str, int]] = {}
+        missing_op_regimes: list[str] = []
+        for (operation, regime), quota in sorted(quotas.items()):
+            if not operation:
+                missing_op_regimes.append(regime)
+            rate = yielded_by_op.get(operation) or yielded
+            corpus_quotas.setdefault(operation or "unknown", {})[regime] = math.ceil(
+                quota / max(rate, 1e-6)
             )
-        recommendation["regime_quotas"] = quotas
+        if missing_op_regimes:
+            logger.warning(
+                "Regimes without regime.operation written under 'unknown' in "
+                "regime_quotas.json (%d regime(s), e.g. %s); hipdnn_corpus_gen will "
+                "reject 'unknown' unless manifests supply 'op'.",
+                len(missing_op_regimes),
+                missing_op_regimes[0],
+            )
+        recommendation["regime_quotas"] = {
+            _format_regime_key(bucket, qualify): quota
+            for bucket, quota in sorted(quotas.items())
+        }
         recommendation["usable_row_rate"] = yielded
 
         checked = None

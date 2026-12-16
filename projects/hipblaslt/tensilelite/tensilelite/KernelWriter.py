@@ -6303,13 +6303,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
 
-    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
-    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
-    # it, so put both after each tensor op of the final stream.
-    module.setParent()
-    for item in module.flatitems():
-      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
-        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
+    # Archs with RequiresVNopAfterTensorOp: a v_nop must follow every tensor op. StinkyTofu
+    # places it for other kernels; this path skips it, so put one after each tensor op of the
+    # final stream.
+    if self.states.archCaps["RequiresVNopAfterTensorOp"]:
+      module.setParent()
+      for item in module.flatitems():
+        if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+          item.parent.add(VNop(1, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
@@ -8662,6 +8663,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                    self.states.archCaps["RequiresXCntForVolatileVMEM"]),
                                "EnableXnackReplay": bool(
                                    self.states.archCaps["EnableXnackReplay"]),
+                               # Arch capability read by InsertTensorOpVNopPass: a v_nop
+                               # must follow every tensor op.
+                               "RequiresVNopAfterTensorOp": bool(
+                                   self.states.archCaps["RequiresVNopAfterTensorOp"]),
                               }
 
       # Region-clone jobs for StinkyTofu RegionClonePass.
@@ -11641,8 +11646,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if mxsbRotateMidGroup(kernel):
         self.defineSgpr("MXSBRotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
-      # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET under
-      # TDMFuse=1 with B-rotate, otherwise one data mask and one scale mask.
+      # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.
       _owners = list(tdmPairedSwapOwners(kernel) or ["A"])
       if kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
         _owners += tdmPairedSwapOwners(kernel, True) or ["MXSA"]
