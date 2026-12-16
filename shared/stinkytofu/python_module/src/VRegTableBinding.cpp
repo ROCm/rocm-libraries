@@ -98,6 +98,14 @@ nb::tuple useTuple(const VRegUse& use) {
                           use.reads ? (use.writes ? "rw" : "r") : "w");
 }
 
+/// [(id, lo, hi)] in the set's order.
+nb::list rangeList(const VRegRangeSet& registers) {
+    nb::list out;
+    for (const VRegInterval& interval : registers)
+        out.append(nb::make_tuple(interval.vreg, interval.lo, interval.hi));
+    return out;
+}
+
 class PyVRegTable {
    public:
     int64_t declare(const std::string& kind, int64_t size, const std::string& name,
@@ -175,6 +183,133 @@ class PyVRegTable {
         out["blocks"] = blocks;
         out["instructions"] = instructions;
         return out;
+    }
+
+    nb::dict liveness() const {
+        VRegControlFlow flow;
+        if (const auto error = buildVRegControlFlow(table_, flow)) fail("liveness", *error);
+        VRegLiveness liveness;
+        if (const auto error = analyzeVRegLiveness(table_, flow, liveness))
+            fail("liveness", *error);
+        nb::list blocks;
+        for (const VRegBlockLiveness& block : liveness.blocks) {
+            nb::dict row;
+            row["live_in"] = rangeList(block.liveIn);
+            row["live_out"] = rangeList(block.liveOut);
+            row["defined_in"] = rangeList(block.definedIn);
+            row["defined_out"] = rangeList(block.definedOut);
+            blocks.append(row);
+        }
+        nb::list instructions;
+        for (const VRegInstructionLiveness& inst : liveness.instructions) {
+            nb::dict row;
+            row["ordinal"] = inst.ordinal;
+            row["live_before"] = rangeList(inst.liveBefore);
+            row["live_after"] = rangeList(inst.liveAfter);
+            row["live_during"] = rangeList(inst.liveDuring);
+            row["in_flight"] = rangeList(inst.inFlight);
+            row["defined_before"] = rangeList(inst.definedBefore);
+            row["defined_after"] = rangeList(inst.definedAfter);
+            instructions.append(row);
+        }
+        nb::list coexistence;
+        for (const VRegCoexistence& pair : liveness.coexistence)
+            coexistence.append(nb::make_tuple(pair.block, pair.index, pair.ordinal, pair.left.vreg,
+                                              pair.left.offset, pair.left.count, pair.right.vreg,
+                                              pair.right.offset, pair.right.count));
+        nb::dict out;
+        out["blocks"] = blocks;
+        out["instructions"] = instructions;
+        out["coexistence"] = coexistence;
+        return out;
+    }
+
+    nb::dict constraints() const {
+        VRegConstraints constraints;
+        if (const auto failure = analyzeVRegConstraints(table_, constraints))
+            fail("constraints", failure->text);
+        nb::list authoredAndWidth;
+        for (const VRegConstraint& constraint : constraints.authoredAndWidth)
+            authoredAndWidth.append(constraintDict(constraint));
+        nb::list merged;
+        for (const VRegConstraint& constraint : constraints.merged)
+            merged.append(constraintDict(constraint));
+        nb::dict out;
+        out["authored_and_width"] = authoredAndWidth;
+        out["merged"] = merged;
+        return out;
+    }
+
+    nb::dict conflicts() const {
+        VRegControlFlow flow;
+        VRegLiveness liveness;
+        VRegConflicts conflicts;
+        analyzeConflicts("conflicts", flow, liveness, conflicts);
+        nb::list groups;
+        for (const VRegGroup& group : conflicts.groups) {
+            const VRegRangeSet& registers = vregGroupRegisters(liveness, group);
+            uint64_t vgprs = 0;
+            uint64_t sgprs = 0;
+            for (const VRegInterval& interval : registers)
+                (table_.entries[interval.vreg].type == RegType::V ? vgprs : sgprs) +=
+                    interval.hi - interval.lo;
+            nb::dict row;
+            row["source"] = vregGroupSourceName(group.source);
+            row["position"] = group.position;
+            row["block"] = group.block;
+            row["index"] =
+                group.index ? nb::object(nb::int_(*group.index)) : nb::object(nb::none());
+            row["registers"] = rangeList(registers);
+            row["widths"] = nb::make_tuple(vgprs, sgprs);
+            groups.append(row);
+        }
+        const auto peakDict = [](const VRegPressurePeak& peak) {
+            nb::list activeSpans;
+            for (const VRegSpan& span : peak.activeSpans) activeSpans.append(spanTuple(span));
+            nb::dict row;
+            row["width"] = peak.width;
+            row["group"] = peak.group ? nb::object(nb::int_(*peak.group)) : nb::object(nb::none());
+            row["active_spans"] = activeSpans;
+            return row;
+        };
+        nb::dict pressure;
+        pressure["v"] = peakDict(conflicts.vgprPressure);
+        pressure["s"] = peakDict(conflicts.sgprPressure);
+        nb::list edges;
+        for (const VRegConflictEdge& edge : conflicts.edges)
+            edges.append(nb::make_tuple(edge.left.vreg, edge.left.offset, edge.left.count,
+                                        edge.right.vreg, edge.right.offset, edge.right.count));
+        nb::list edgeDegree;
+        for (uint32_t degree : conflicts.edgeDegree) edgeDegree.append(degree);
+        nb::list neighbourCount;
+        for (uint32_t count : conflicts.neighbourCount) neighbourCount.append(count);
+        nb::dict out;
+        out["groups"] = groups;
+        out["pressure"] = pressure;
+        out["edges"] = edges;
+        out["edges_from_groups"] = conflicts.edgesFromGroups;
+        out["degree_edges"] = edgeDegree;
+        out["degree_neighbours"] = neighbourCount;
+        return out;
+    }
+
+    void checkPressure(std::optional<int64_t> vgprBudget, std::optional<int64_t> sgprBudget) const {
+        for (const std::optional<int64_t>& value : {vgprBudget, sgprBudget})
+            if (value && (*value < 0 || *value > UINT32_MAX))
+                fail("check_pressure", "a budget must be in [0, 2**32 - 1]");
+        // A bound not given is the table's; daedalus resolves its budget before the analyses.
+        VRegBudget budget;
+        if (!vgprBudget || !sgprBudget)
+            if (const auto error = resolveVRegBudget(table_, budget))
+                fail("check_pressure", *error);
+        if (vgprBudget) budget.vgpr = static_cast<uint32_t>(*vgprBudget);
+        if (sgprBudget) budget.sgpr = static_cast<uint32_t>(*sgprBudget);
+        VRegControlFlow flow;
+        VRegLiveness liveness;
+        VRegConflicts conflicts;
+        analyzeConflicts("check_pressure", flow, liveness, conflicts);
+        if (const auto failure = checkVRegPressure(table_, conflicts, budget))
+            fail("check_pressure", "pressure_lower_bound_exceeds_budget: " + failure->text);
     }
 
     void inFlight(int64_t id, int64_t offset, int64_t count, const nb::list& ranges) {
@@ -298,14 +433,29 @@ class PyVRegTable {
     }
 
    private:
+    /// The analyses up to analyzeVRegConflicts; raises ValueError for `method` when one fails.
+    void analyzeConflicts(const std::string& method, VRegControlFlow& flow, VRegLiveness& liveness,
+                          VRegConflicts& conflicts) const {
+        if (const auto error = buildVRegControlFlow(table_, flow)) fail(method, *error);
+        if (const auto error = analyzeVRegLiveness(table_, flow, liveness)) fail(method, *error);
+        if (const auto error = analyzeVRegConflicts(table_, flow, liveness, conflicts))
+            fail(method, *error);
+    }
+
     VRegSpan makeSpan(const char* method, int64_t id, int64_t offset, int64_t count) const {
         if (id < 0 || static_cast<size_t>(id) >= table_.entries.size())
             fail(method, "no virtual register " + std::to_string(id) + " was declared");
         const VRegEntry& entry = table_.entries[static_cast<size_t>(id)];
-        if (offset < 0 || count < 1 || offset + count > entry.size)
-            fail(method, "[" + std::to_string(offset) + ", " + std::to_string(offset + count) +
+        const int64_t size = entry.size;
+        // Compared without forming offset + count, which can overflow; the end in the message
+        // wraps around instead.
+        if (offset < 0 || count < 1 || offset > size || count > size - offset) {
+            const auto end =
+                static_cast<int64_t>(static_cast<uint64_t>(offset) + static_cast<uint64_t>(count));
+            fail(method, "[" + std::to_string(offset) + ", " + std::to_string(end) +
                              ") is not a range of '" + entry.name + "' (" +
                              std::to_string(entry.size) + " registers)");
+        }
         return VRegSpan{static_cast<uint32_t>(id), static_cast<uint32_t>(offset),
                         static_cast<uint32_t>(count)};
     }
@@ -396,6 +546,82 @@ instructions [first, first + count), and an instruction's position in the list i
 
 Raises ValueError when the table lists no blocks, a point or successor names a block that does
 not exist, or the points are not in block order.
+)doc")
+        .def("liveness", &PyVRegTable::liveness,
+             R"doc(Which registers hold values, as a register allocator derives it from the table, for tests and
+comparison with the producer: {"blocks": [{"live_in", "live_out", "defined_in", "defined_out"}],
+"instructions": [{"ordinal", "live_before", "live_after", "live_during", "in_flight",
+"defined_before", "defined_after"}], "coexistence": [(block, index in block, ordinal, id, offset,
+count, id, offset, count)]}.
+
+A register set is a list of (id, lo, hi), registers [lo, hi) of virtual register `id`, ordered by
+id and lo, with touching ranges merged. A register is live where some path from there reads it
+before writing it, and defined where every path from block 0 has written it or it is preloaded.
+"blocks" has one row per block; the sets of a block control cannot reach are empty.
+"instructions" lists the analyzed instructions of reachable blocks only, by ordinal; in_flight
+holds the in_flight() parts whose ranges contain the ordinal, and live_during is live_before,
+live_after, the operand_spans and in_flight together. "coexistence" pairs two distinct operand
+spans of one instruction that belong to different virtual registers, the lesser
+(id, offset, count) first, sorted.
+
+Raises ValueError when control_flow() would, or when an analyzed instruction of a reachable
+block reads a register that is not defined on every path from block 0 to it.
+)doc")
+        .def("constraints", &PyVRegTable::constraints,
+             R"doc(The constraint on the start of each virtual register that a placement has to satisfy, as a
+register allocator derives it from the table, for tests and comparison with the producer:
+{"authored_and_width": [constraint], "merged": [constraint]}, one per virtual register in id
+order, each a dict with the constraint keys of to_dict()'s entries.
+
+"authored_and_width" combines the declared constraint with the alignment the width of each of
+the virtual register's operand_spans of every point() requires, unreachable blocks included: 2
+registers at offset k require (start + k) % 2 == 0, 3 or more registers of an 's' virtual
+register (start + k) % 4 == 0. "merged" combines that with every require() constraint, in
+require() order; such a constraint holds for the start of the whole virtual register whatever the
+part it names. Combining keeps the fixed start, intersects the congruences, keeps the smaller
+end_exclusive and keeps preloaded, single_segment and nonspillable when either side has them.
+The control flow is not used.
+
+Raises ValueError, naming the virtual register, at the first operand or require() constraint
+(operands in point order first) that contradicts the constraint combined so far: a different
+fixed start, a congruence no start satisfies together with it, a fixed start the combined
+congruence rejects or that is not below end_exclusive, or a combined alignment above 2**32 - 1.
+Otherwise raises ValueError for the first virtual register whose fixed start does not satisfy
+its merged congruence or whose registers from it reach beyond end_exclusive.
+)doc")
+        .def("conflicts", &PyVRegTable::conflicts,
+             R"doc(Which parts of virtual registers may not share registers, as a register allocator derives it
+from the table, for tests and comparison with the producer: {"groups": [{"source", "position",
+"block", "index", "registers", "widths"}], "pressure": {"v": peak, "s": peak}, "edges": [(id,
+offset, count, id, offset, count)], "edges_from_groups", "degree_edges", "degree_neighbours"}.
+
+A group is a register set of liveness() (same form) whose registers hold values at one time:
+the live_during set of each instruction of "instructions" (source "instruction live_during",
+position = its ordinal, block and index in block), then for each block its live_in and its
+live_out set (sources "block live_in" and "block live_out", index None, position = the number of
+analyzed instructions of all blocks + 2 * block + 0 or 1). "widths" = (registers of 'v', of 's').
+A peak is {"width", "group", "active_spans"}: the most registers of the kind that a group
+holds, the index of the first group that holds that many (None when no group holds any), and
+that group's ranges of the kind as (id, offset, count). An edge pairs two (id, offset, count)
+parts of different virtual registers of one kind, the lesser first, that are both ranges of one
+group or both operand_spans (as written) of one instruction ("coexistence" of liveness());
+"edges" lists each once, sorted, and "edges_from_groups" is the number the groups alone give.
+"degree_edges" and "degree_neighbours" give, per virtual register in id order, the number of
+edges and of other virtual registers it shares an edge with.
+
+Raises ValueError when liveness() would.
+)doc")
+        .def("check_pressure", &PyVRegTable::checkPressure, nb::kw_only(),
+             nb::arg("vgpr_budget") = nb::none(), nb::arg("sgpr_budget") = nb::none(),
+             R"doc(Check the pressure peaks of conflicts() against exclusive bounds on the 'v' and 's' registers,
+'v' first, as a register allocator does, for tests and comparison with the producer. A bound
+that is None is the one configure() set; a table that set neither has the gfx1250 limits, 1024
+and 106, in 'manual' mode. Raises ValueError "VRegTable.check_pressure:
+pressure_lower_bound_exceeds_budget: ..." naming the kind, the peak, the bound, the first group
+with the peak (position, block, label, index in block, source) and its ranges of the kind, when
+a peak is above its bound. Raises ValueError before that when a bound is needed from the table
+and the table sets neither in 'auto' mode, sets only one, or sets one above the gfx1250 limit;
+and when conflicts() would raise.
 )doc")
         .def("in_flight", &PyVRegTable::inFlight, nb::arg("id"), nb::arg("offset"),
              nb::arg("count"), nb::arg("ranges"),
