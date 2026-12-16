@@ -8,6 +8,8 @@
 #   edgeM  M=40  (not a multiple of 32)
 #   edgeN  N=80  (not a multiple of 64)
 #   tail   K=224 (not a multiple of DepthU 256; still a multiple of the MX block)
+# Two sizes run one full DepthU tile first and then the K tail (K=384 = 256 + 128), so the
+# tail reset rebuilds the scale descriptors after a main-loop tile: tail alone, and with edgeM+edgeN.
 # Two more sizes are smaller than the macro tile in one dimension:
 #   smallM M=16  (under MacroTile0 32): the MXSA descriptor's stride M*4 is below its tile width
 #   smallN N=16  (under MacroTile1 64): the same for MXSB
@@ -105,5 +107,7 @@ BenchmarkProblems:
       - Exact: [32, 64, 1, 224]
       - Exact: [16, 64, 1, 512]
       - Exact: [32, 16, 1, 512]
+      - Exact: [32, 64, 1, 384]
+      - Exact: [40, 80, 1, 384]
     - ActivationArgs:
       - - Enum: none

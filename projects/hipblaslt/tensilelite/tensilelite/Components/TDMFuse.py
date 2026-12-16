@@ -645,9 +645,12 @@ def tdmWaveComponents(ks, tc):
     if kGroups and numComp > kGroups and numComp % kGroups == 0:
         stride = waves[1] - waves[0]
         repeat = numComp // kGroups
-        # A strided run carries MXSA/MXSB on every other wave under TDMFuse=0. It needs at least
-        # two K-groups: with one there is no K-group axis for the row split to misplace.
-        if (stride > 0 and stride & (stride - 1) == 0 and (stride == 1 or kGroups >= 2)
+        # A strided run carries MXSA/MXSB on every other wave under TDMFuse 0 and 1 (the two
+        # groupings checked on hardware); TDMFuse 2/3 keep the row split, which
+        # _validateMXScaleKGroupSplit rejects. It needs at least two K-groups: with one there is
+        # no K-group axis for the row split to misplace.
+        if (stride > 0 and stride & (stride - 1) == 0
+                and (stride == 1 or (kGroups >= 2 and ks.get("TDMFuse", 0) in (0, 1)))
                 and waves == tuple(range(waves[0], waves[0] + stride * numComp, stride))
                 and repeat & (repeat - 1) == 0):
             # The writer's row split of a scale tile (numMxKGroups < numComp) is wrong wherever the

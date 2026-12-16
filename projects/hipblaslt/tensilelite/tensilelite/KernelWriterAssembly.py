@@ -30553,12 +30553,18 @@ class KernelWriterAssembly(KernelWriter):
         mod.add((SCBranchSCC1 if secondIsOdd else SCBranchSCC0)(
             lbls[1].getLabelName(),
             "Jump to %s if wId is %s" % (names[1], "odd" if secondIsOdd else "even")))
-        _arm(0, tdmWaveComponents(kernel, names[0])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        def _compSlice(name):
+          # The same component id the descriptor setup uses: (wId - offset) >> shift, which is
+          # wId // 2 for a plain parity run and folds in the repeat of a strided scale.
+          _numComp, _shift, _offset = tdmWaveComponents(kernel, name)
+          return _numComp, lambda: mod.add(self.tdmEmitWaveCompId(
+              waveOfstSgprIdx, _shift, waveIdSgprIdx, f"wOffset={name} compId", _offset))
+        _numComp0, _slice0 = _compSlice(names[0])
+        _arm(0, _numComp0, _slice0)
         mod.add(SBranch(end.getLabelName()))
         mod.add(lbls[1])
-        _arm(1, tdmWaveComponents(kernel, names[1])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        _numComp1, _slice1 = _compSlice(names[1])
+        _arm(1, _numComp1, _slice1)
         mod.add(end)
         return mod
 

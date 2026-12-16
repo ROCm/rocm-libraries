@@ -50,6 +50,7 @@ from tensilelite.Components.NonTemporal import tdmAbsentHints, tdmCacheModifiers
 from tensilelite.Components.TDMFuse import (TDM_FUSE_GROUPING, tdmBothTensors,
                                         tdmFusePaired, tdmGrouping,
                                         tdmWaveComponents, tdmWavePartition)
+from tensilelite.SolutionStructs.Solution import _validateMXScaleKGroupSplit
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmEmitWaveCarriesSCC
 
 pytestmark = pytest.mark.unit
@@ -131,6 +132,59 @@ def test_strided_scale_waves_repeat_k_groups(numWaves, depthU, tc, waves, expect
         # Every K-group is carried by the same number of waves.
         assert sorted(set(comps)) == list(range(kGroups))
         assert all(comps.count(c) == len(waves) // kGroups for c in range(kGroups))
+
+
+@pytest.mark.parametrize(
+    "fuse, tc, waves, expected",
+    [
+        # TDMFuse=1 swaps the parities: MXSA rides the odd waves. Checked on hardware.
+        (1, "MXSA", (1, 3, 5, 7), (2, 2, 1)),
+        (1, "MXSB", (0, 2, 4, 6), (2, 2, 0)),
+    ],
+)
+def test_strided_scale_waves_repeat_k_groups_tdmfuse1(fuse, tc, waves, expected):
+    ks = _ks(fuse=fuse, NumWaves=8, DepthU=256, MatrixInstK=128)
+    assert tdmWavePartition(ks, tc)[1] == waves
+    assert tdmWaveComponents(ks, tc) == expected
+
+
+@pytest.mark.parametrize("fuse, tc", [(2, "MXSA"), (2, "MXSB"), (3, "MXSA"), (3, "MXSB")])
+def test_strided_repeat_is_limited_to_tdmfuse_0_and_1(fuse, tc):
+    """TDMFuse 2/3 were not checked on hardware, so a strided scale there keeps the row split
+    (4 components for 2 K-groups) instead of taking the repeat mapping, and validation rejects it."""
+    ks = _ks(fuse=fuse, NumWaves=8, DepthU=256, MatrixInstK=128)
+    assert tdmWaveComponents(ks, tc) == (4, 1, 0)
+    ks["Valid"] = True
+    assert _validateMXScaleKGroupSplit(ks, False) is False
+
+
+def _kgroup_split_state(fuse, numWaves, depthU, **extra):
+    state = _ks(fuse=fuse, NumWaves=numWaves, DepthU=depthU, MatrixInstK=128,
+                ProblemType={"MXBlockA": 32, "MXBlockB": 32})
+    state.update(extra)
+    return state
+
+
+@pytest.mark.parametrize(
+    "fuse, numWaves, depthU, ok",
+    [
+        (0, 8, 256, True),    # strided repeat: 4 components -> 2 K-groups
+        (1, 8, 256, True),
+        (0, 4, 256, True),    # components == K-groups
+        (0, 8, 128, True),    # one K-group: no K-group axis to misplace
+        (0, 8, 384, False),   # 3 K-groups cannot be spread over 4 components
+        (0, 16, 384, False),
+    ],
+)
+def test_validate_mx_scale_kgroup_split(fuse, numWaves, depthU, ok, capsys):
+    state = _kgroup_split_state(fuse, numWaves, depthU)
+    assert _validateMXScaleKGroupSplit(state, True) is ok
+    out = capsys.readouterr().out
+    if ok:
+        assert out == ""
+    else:
+        assert state["Valid"] is False
+        assert "row split would misplace scale rows" in out
 
 
 @pytest.mark.parametrize(
