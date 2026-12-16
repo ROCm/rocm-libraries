@@ -449,13 +449,16 @@ other binary in the table is 512 threads/WG.
 | gfx942_dense default | 220 | 0 | 45 | 0 / 0 | 0 B | 33792 | 2 | 64 | 32 | 8 | 8 | 3 | 31 | 1125 | 437 |
 | `qk_lookahead` | 244 | 0 | 95 | 0 / 0 | 0 B | 65536 | 2 | 192 | 120 | 48 | 24 | 6 | 102 | 1865 | 700 |
 
-Both arms are spill-free with 0 B scratch on all twelve shapes. `qk_lookahead`
-uses the whole 64 KiB CU LDS budget (CDNA3 ISA §2.2.1, §3.6.1): two K slots and
-two V^T slots (1a, 1d). Each tile loop keeps one LDS barrier per tile, which a
-test asserts.
+In that `llvm23` benchmark build, both arms were spill-free with 0 B scratch on
+all twelve shapes. `qk_lookahead` uses the whole 64 KiB CU LDS budget (CDNA3 ISA
+§2.2.1, §3.6.1): two K slots and two V^T slots (1a, 1d). Each tile loop keeps
+one LDS barrier per tile, which a test asserts.
 
-Code-object `.note` fields compiled on the current tree (`compile_kernel`,
-persistent 304, BF16 causal, B1 S4096 Hq32 Hkv8):
+Code-object `.note` fields compiled on the current tree with this host's default
+`compile_kernel` toolchain (persistent 304, BF16 causal, B1 S4096 Hq32 Hkv8;
+register counts and SGPR spills differ from the earlier `llvm23` benchmark table
+above because of the compiler build, with 4 SGPR spills and 0 B scratch on
+`qk_lookahead`):
 
 | Variant | `.vgpr_count` | `.sgpr_count` | VGPR / SGPR spills | `.private_segment_fixed_size` | `.group_segment_fixed_size` |
 |---|---:|---:|---:|---:|---:|
@@ -464,7 +467,6 @@ persistent 304, BF16 causal, B1 S4096 Hq32 Hkv8):
 | D128 `qk_lookahead` (`xcd_local`, wpe=2) | 247 | 106 | 0 / 4 | 0 B | 65,536 B |
 | D64 default (`bt_hkv_minor`, wpe=4) | 112 | 70 | 0 / 0 | 0 B | 16,896 B |
 | D64 `xcd_local` (default body, wpe=4) | 112 | 72 | 0 / 0 | 0 B | 16,896 B |
-
 ## Results
 
 All workloads are BF16, Hq=32, D=128, causal, Sq = Skv = S, on gfx942 (304 CUs).
@@ -711,8 +713,9 @@ The optimization-specific eligibility conditions:
   `use_additive_bias`, sliding window, `window_wave_skip`, or attention sinks):
   - *Algorithm prerequisites:* `lds_num_buffers=2`, `v_reg_prefetch=True`,
     CFVST with its V swizzle, and `causal_diag_split=True`.
-  - *64 KiB LDS hardware limit:* `lds_row_pad=0` and `v_row_pad=0` (two K and
-    two V^T slots fill exactly 64 KiB).
+  - *64 KiB LDS hardware limit:* `lds_row_pad=0`, `v_row_pad=0` (two K and two
+    V^T slots fill exactly 64 KiB), and `waves_per_eu <= 2` (8 waves in 64 KiB
+    LDS cap gfx942 occupancy at 2 waves/SIMD).
   - *Algorithm-exclusive schedule:* rejects `iglp`, `pv_priority`, and
     `pv_sched_fence_mask` because `qk_lookahead` places every MFMA and VALU op
     itself.

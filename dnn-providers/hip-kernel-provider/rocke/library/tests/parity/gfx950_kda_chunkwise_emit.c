@@ -276,6 +276,7 @@ static int make_case(long idx, kda_case_t* c)
              p->has_dt_bias = true);
         PREP(107, p->raw_inputs = true; p->fuse_qk_l2norm = true; p->fuse_gate = true;
              p->fuse_beta_sigmoid = true);
+        PREP(108, p->raw_inputs = true; p->fuse_gate = true; p->lower_bound = 0.1);
 
     default:
         return -1;
@@ -292,7 +293,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..107> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..108> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

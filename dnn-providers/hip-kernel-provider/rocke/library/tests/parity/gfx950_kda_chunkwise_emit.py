@@ -593,6 +593,12 @@ _CONFIGS = (
         ),
         _ARCH,
     ),
+    # Config 108: non-negative decimal lower_bound refusal (pins shortest float repr).
+    (
+        "prep",
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=0.1),
+        _ARCH,
+    ),
 )
 
 

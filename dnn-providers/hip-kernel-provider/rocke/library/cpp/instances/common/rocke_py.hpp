@@ -36,6 +36,7 @@
 #include <stdlib.h>
 
 #include "rocke/error.hpp"
+#include "rocke/float_format.h"
 #include "rocke/helper_rocke.helpers.spec.h"
 #include "rocke/intexpr.h"
 #include "rocke/ir.h"
@@ -359,18 +360,15 @@ inline std::string str(bool v)
 }
 inline std::string str(double v)
 {
-    if(std::isnan(v))
-        return "nan";
-    if(std::isinf(v))
-        return std::signbit(v) ? "-inf" : "inf";
-    char buf[64];
-    int n = std::snprintf(buf, sizeof(buf), "%.17g", v);
-    if(n < 0 || n >= static_cast<int>(sizeof(buf)))
-        throw ckc::ValueError("str(double): buffer overflow");
-    std::string out(buf, static_cast<size_t>(n));
-    if(out.find('.') == std::string::npos && out.find('e') == std::string::npos
-       && out.find('E') == std::string::npos)
-        out += ".0";
+    rocke_strbuf_t buf{};
+    rocke_append_python_float_repr(&buf, v);
+    if(buf.oom)
+    {
+        rocke_strbuf_free(&buf);
+        throw std::bad_alloc();
+    }
+    std::string out(rocke_strbuf_cstr(&buf));
+    rocke_strbuf_free(&buf);
     return out;
 }
 inline std::string str(const char* s)
