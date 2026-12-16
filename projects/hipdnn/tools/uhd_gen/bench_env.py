@@ -45,7 +45,8 @@ def bench_environment(
 ) -> dict[str, str]:
     """`base` (default: this process's environment) for one bench run: reading only
     `descriptor_dir` (or the build's own tree when None), caching in `cache_dir`, never
-    benchmarking, MIOpen in FAST find mode, logging to stderr."""
+    benchmarking, MIOpen in its default find mode (5, DYNAMIC_HYBRID), logging to stderr.
+    """
     env = {
         key: value
         for key, value in (os.environ if base is None else base).items()
