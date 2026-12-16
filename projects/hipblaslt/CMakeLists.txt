@@ -1194,15 +1194,14 @@ if(HIPBLASLT_ENABLE_COVERAGE)
         "$<$<COMPILE_LANGUAGE:C>:-fprofile-instr-generate>"
         "$<$<COMPILE_LANGUAGE:C>:-fcoverage-mapping>"
     )
-    # Only consumers of the static archive link its instrumented objects.
-    # The shared library links its own runtime; do not add it to consumers.
+    # The shared library links its own profiling runtime. Static archive
+    # consumers must link the runtime when they link the instrumented code.
     if(HIPBLASLT_BUILD_SHARED_LIBS)
         target_link_options(hipblaslt PRIVATE "SHELL:-Xarch_host -fprofile-instr-generate")
     else()
         target_link_options(hipblaslt INTERFACE "SHELL:-Xarch_host -fprofile-instr-generate")
     endif()
-    # The LLVM profile runtime needs libdl and pthread on glibc 2.28.
-    # hipblaslt already links ${CMAKE_DL_LIBS} for its loader.
+    # The profiling runtime also needs pthread on glibc 2.28.
     target_link_libraries(hipblaslt PRIVATE Threads::Threads)
 
     target_compile_options(hipblaslt-clients-common PRIVATE
