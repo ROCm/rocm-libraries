@@ -32,6 +32,7 @@
 // rocsparse_ILP64.
 
 #include "unit_test_device_level2_common.hpp"
+#include "unit_test_grid_clamp.hpp"
 #include "unit_test_internal_level2_bsrsv_test_matrix.hpp"
 
 #include "rocsparse_bsrsv.hpp"
@@ -1336,6 +1337,143 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_reports_structural_zero_in_ba
               donor_slot(donor_t::bsric0));
     expect_public_zero_pivot(4);
     ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
+}
+
+// The structural zeros are rebuilt by a grid-stride loop. With the grid clamped
+// to one block of 256 threads, the missing diagonal block of block row 256 is
+// only visited on the second stride, by the reuse and by the solve. Base one,
+// at (i64, i32).
+TEST_F(internal_level2_bsrsv_analysis_reuse, rebuild_strides_over_clamped_grid)
+{
+    constexpr int32_t mb          = 300;
+    constexpr int32_t missing_row = 256;
+    constexpr int32_t base        = 1;
+    constexpr int32_t no_pivot    = std::numeric_limits<int32_t>::max();
+
+    // Block lower bidiagonal, without the diagonal block of missing_row.
+    std::vector<int64_t> row_ptr(1, base);
+    std::vector<int32_t> col_ind;
+    std::vector<test_T>  val;
+    for(int32_t row = 0; row < mb; ++row)
+    {
+        if(row > 0)
+        {
+            col_ind.push_back(row - 1 + base);
+            append_block(val, kOffDiag, rocsparse_direction_row);
+        }
+        if(row != missing_row)
+        {
+            col_ind.push_back(row + base);
+            append_diag_block(val, true, false, rocsparse_direction_row);
+        }
+        row_ptr.push_back(static_cast<int64_t>(col_ind.size()) + base);
+    }
+    const int64_t nnzb = static_cast<int64_t>(col_ind.size());
+
+    rocsparse_ut::device_vector<int64_t> d_row(row_ptr);
+    rocsparse_ut::device_vector<int32_t> d_col(col_ind);
+    rocsparse_ut::device_vector<test_T>  d_v(val);
+    rocsparse_ut::device_vector<test_T>  d_xs(
+        std::vector<test_T>(static_cast<size_t>(mb) * kBlockDim, static_cast<test_T>(1)));
+    rocsparse_ut::device_vector<test_T> d_ys(
+        std::vector<test_T>(static_cast<size_t>(mb) * kBlockDim, static_cast<test_T>(0)));
+    ASSERT_NE(d_row.ptr, nullptr);
+    ASSERT_NE(d_col.ptr, nullptr);
+    ASSERT_NE(d_v.ptr, nullptr);
+    ASSERT_NE(d_xs.ptr, nullptr);
+    ASSERT_NE(d_ys.ptr, nullptr);
+
+    ASSERT_EQ(rocsparse_set_mat_index_base(descr.d, rocsparse_index_base_one),
+              rocsparse_status_success);
+    ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower),
+              rocsparse_status_success);
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+
+    size_t bytes = 0;
+    ASSERT_EQ(
+        (rocsparse::bsrsv_buffer_size_template<test_T, int64_t, int32_t>(handle,
+                                                                         rocsparse_direction_row,
+                                                                         rocsparse_operation_none,
+                                                                         mb,
+                                                                         nnzb,
+                                                                         descr.d,
+                                                                         d_v.ptr,
+                                                                         d_row.ptr,
+                                                                         d_col.ptr,
+                                                                         kBlockDim,
+                                                                         info.d,
+                                                                         &bytes)),
+        rocsparse_status_success);
+    rocsparse_ut::device_vector<char> d_buf(std::vector<char>(bytes + 1, 0));
+    ASSERT_NE(d_buf.ptr, nullptr);
+
+    const auto analyze = [&](rocsparse_analysis_policy policy) {
+        return rocsparse::bsrsv_analysis_template<test_T, int64_t, int32_t>(
+            handle,
+            rocsparse_direction_row,
+            rocsparse_operation_none,
+            mb,
+            nnzb,
+            descr.d,
+            d_v.ptr,
+            d_row.ptr,
+            d_col.ptr,
+            kBlockDim,
+            info.d,
+            info.d->get_bsrsv_info(),
+            policy,
+            rocsparse_solve_policy_auto,
+            d_buf.ptr);
+    };
+    const auto solve = [&]() {
+        const test_T alpha     = 1;
+        auto*        container = info.d->get_bsrsv_info();
+        return rocsparse::bsrsv_solve_core<test_T, int64_t, int32_t>(
+            handle,
+            rocsparse_direction_row,
+            rocsparse_operation_none,
+            mb,
+            nnzb,
+            &alpha,
+            descr.d,
+            d_v.ptr,
+            d_row.ptr,
+            d_col.ptr,
+            kBlockDim,
+            container->get(rocsparse_operation_none, rocsparse_fill_mode_lower),
+            container->get_indextype(),
+            static_cast<int32_t*>(container->get_position()),
+            d_xs.ptr,
+            d_ys.ptr,
+            rocsparse_solve_policy_auto,
+            d_buf.ptr);
+    };
+
+    ASSERT_EQ(analyze(rocsparse_analysis_policy_force), rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int32_t>(), missing_row + base);
+
+    rocsparse_ut::ScopedMaxGridSizeX clamp(handle, 1);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(analyze(rocsparse_analysis_policy_reuse), rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int32_t>(), no_pivot);
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(analyze(rocsparse_analysis_policy_reuse), rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int32_t>(), missing_row + base);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(solve(), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(stored_pivot<int32_t>(), no_pivot);
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(solve(), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(stored_pivot<int32_t>(), missing_row + base);
 }
 
 // The analysis is blocking with respect to the host, on a non-blocking stream
