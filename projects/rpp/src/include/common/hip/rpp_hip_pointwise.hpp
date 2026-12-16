@@ -58,6 +58,9 @@ __device__ __forceinline__ float4 vmin(float4 x, float hi) {
 __device__ __forceinline__ float4 vmax(float4 x, float lo) {
     return make_float4(fmaxf(x.x, lo), fmaxf(x.y, lo), fmaxf(x.z, lo), fmaxf(x.w, lo));
 }
+__device__ __forceinline__ float4 vfma(float4 x, float a, float b) {
+    return make_float4(fmaf(x.x, a, b), fmaf(x.y, a, b), fmaf(x.z, a, b), fmaf(x.w, a, b));
+}
 // x^g for x >= 0.
 __device__ __forceinline__ float4 vpow(float4 x, float g) {
     return make_float4(powf(x.x, g), powf(x.y, g), powf(x.z, g), powf(x.w, g));
@@ -88,10 +91,11 @@ __device__ __forceinline__ float to_working1(T v) {
     return static_cast<float>(v) + PixelTraits<T>::kOffset;
 }
 
-// Clamps to T's working range, rounds integer types to nearest and shifts back to storage.
-template <typename T>
+// Clamps to T's working range (floats only when Clamp is set), rounds integer types to nearest and
+// shifts back to storage.
+template <typename T, bool Clamp = true>
 __device__ __forceinline__ T from_working1(float x) {
-    x = fminf(fmaxf(x, 0.0f), PixelTraits<T>::kMax);
+    if (Clamp || std::is_integral_v<T>) x = fminf(fmaxf(x, 0.0f), PixelTraits<T>::kMax);
     if constexpr (std::is_integral_v<T>)
         return static_cast<T>(rintf(x) - PixelTraits<T>::kOffset);
     else

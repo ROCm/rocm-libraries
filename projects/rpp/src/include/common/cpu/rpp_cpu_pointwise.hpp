@@ -122,6 +122,9 @@ inline float vmax(float x, float lo) {
 inline vfloat8 vmax(vfloat8 x, float lo) {
     return {_mm256_max_ps(x.v, _mm256_set1_ps(lo))};
 }
+inline vfloat8 vfma(vfloat8 x, float a, float b) {
+    return {_mm256_fmadd_ps(x.v, _mm256_set1_ps(a), _mm256_set1_ps(b))};
+}
 // x^g for x >= 0, lane by lane through std::pow.
 inline float vpow(float x, float g) {
     return std::pow(x, g);
@@ -144,6 +147,7 @@ inline vfloat8 vselect_ge(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
 // to [0, 1] unless Clamp is false.
 //   kStep3 : elements per PKD3 <-> PLN3 step (3 channels), kStep : elements per same-layout step
 //   kOverread3 : elements load_pkd3 reads past its kStep3; every other load and store is exact
+// The _mirror loads return a step's pixels in reverse order and read no further than the others.
 template <typename T>
 struct HostPixelIO;
 
@@ -166,6 +170,12 @@ struct HostPixelIO<Rpp8u> {
     }
     static void load(Rpp8u* s, __m256* p) {
         rpp_load16_u8_to_f32_avx(s, p);
+    }
+    static void load_pkd3_mirror(Rpp8u* s, __m256* p) {
+        rpp_load48_u8pkd3_to_f32pln3_mirror_avx(s, p);
+    }
+    static void load_mirror(Rpp8u* s, __m256* p) {
+        rpp_load16_u8_to_f32_mirror_avx(s, p);
     }
     template <bool Clamp = true>
     static void store(Rpp8u* d, __m256* p) {
@@ -199,6 +209,12 @@ struct HostPixelIO<Rpp8s> {
     }
     static void load(Rpp8s* s, __m256* p) {
         rpp_load16_i8_to_f32_avx(s, p);
+    }
+    static void load_pkd3_mirror(Rpp8s* s, __m256* p) {
+        rpp_load48_i8pkd3_to_f32pln3_mirror_avx(s, p);
+    }
+    static void load_mirror(Rpp8s* s, __m256* p) {
+        rpp_load16_i8_to_f32_mirror_avx(s, p);
     }
     template <bool Clamp = true>
     static void store(Rpp8s* d, __m256* p) {
@@ -236,6 +252,12 @@ struct HostPixelIO<Rpp32f> {
     static void load(Rpp32f* s, __m256* p) {
         rpp_load8_f32_to_f32_avx(s, p);
     }
+    static void load_pkd3_mirror(Rpp32f* s, __m256* p) {
+        rpp_load24_f32pkd3_to_f32pln3_mirror_avx(s, p);
+    }
+    static void load_mirror(Rpp32f* s, __m256* p) {
+        rpp_load8_f32_to_f32_mirror_avx(s, p);
+    }
     template <bool Clamp = true>
     static void store(Rpp32f* d, __m256* p) {
         if constexpr (Clamp) rpp_pixel_check_0to1(p, 1);
@@ -271,6 +293,12 @@ struct HostPixelIO<Rpp16f> {
     }
     static void load(Rpp16f* s, __m256* p) {
         rpp_load8_f16_to_f32_avx(s, p);
+    }
+    static void load_pkd3_mirror(Rpp16f* s, __m256* p) {
+        rpp_load24_f16pkd3_to_f32pln3_mirror_avx(s, p);
+    }
+    static void load_mirror(Rpp16f* s, __m256* p) {
+        rpp_load8_f16_to_f32_mirror_avx(s, p);
     }
     template <bool Clamp = true>
     static void store(Rpp16f* d, __m256* p) {

@@ -49,6 +49,10 @@ RPP_HOST_DEVICE inline double wmin(double a, double b) {
 RPP_HOST_DEVICE inline double wmax(double a, double b) {
     return a > b ? a : b;
 }
+// x * a + b, fused; vfloat8 and float4 overloads live with their drivers.
+RPP_HOST_DEVICE inline float vfma(float x, float a, float b) {
+    return fmaf(x, a, b);
+}
 RPP_HOST_DEVICE inline float wfloor(float x) {
     return floorf(x);
 }
