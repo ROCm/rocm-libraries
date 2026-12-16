@@ -193,3 +193,46 @@ def test_a_sweep_slower_than_the_untuned_pick_never_adds_regret(monkeypatch, tmp
     code, rows = _run(monkeypatch, tmp_path, predictions, measured, "--tuned", sweep)
     assert code == 0
     assert rows[0]["config_regret"] == 0 and rows[0]["total_regret"] == 0
+
+
+def test_an_engine_without_a_model_shows_what_the_heuristic_loses_for_want_of_one(
+    monkeypatch, tmp_path
+):
+    """C is measured but never predicted, so the heuristic can never pick it.
+
+    g1: A (picked, 100) beats B (80) but C ran 200, and tunes to 250. g2: only A is modelled,
+    so nothing is contested, but C (50) is slower: no loss. g3 has no engine without a model
+    and stays an ordinary contested graph.
+    """
+    measured = [
+        _measured(
+            tmp_path / "a.csv",
+            "A",
+            "tflops",
+            [("g1", 100, 1.0), ("g2", 100, 1.0), ("g3", 90, 1.0)],
+        ),
+        _measured(
+            tmp_path / "b.csv", "B", "tflops", [("g1", 80, 1.25), ("g3", 60, 1.5)]
+        ),
+        _measured(
+            tmp_path / "c.csv", "C", "tflops", [("g1", 200, 0.5), ("g2", 50, 2.0)]
+        ),
+    ]
+    predictions = _predict("A", "tflops", {"g1": 90, "g2": 90, "g3": 90}) + _predict(
+        "B", "tflops", {"g1": 70, "g3": 70}
+    )
+    sweep = "C=" + str(_swept(tmp_path / "c2.csv", [("g1", "k1", True, 250, 0.4)]))
+    code, rows = _run(monkeypatch, tmp_path, predictions, measured, "--tuned", sweep)
+    assert code == 0
+    by_graph = {row["graph"]: row for row in rows}
+    g1, g2, g3 = by_graph["g1"], by_graph["g2"], by_graph["g3"]
+    assert g1["contested"] and g1["agree"] and g1["regret"] == 0
+    assert g1["unmodelled"] == "C" and g1["fastest_any"] == "C"
+    assert g1["unmodelled_regret"] == pytest.approx(0.5), "100 TFLOPS where C ran 200"
+    assert g1["total_regret"] == 0, "among modelled engines, A untuned is the best"
+    assert g1["unmodelled_total_regret"] == pytest.approx(
+        0.6
+    ), "100 where C tunes to 250"
+    assert not g2["contested"] and g2["predicted_winner"] == "A"
+    assert g2["unmodelled_regret"] == 0, "C was slower"
+    assert g3["contested"] and g3["unmodelled"] == ""

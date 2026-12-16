@@ -12,6 +12,12 @@ picked (its untuned pick against its best configuration) and the total regret (t
 against the best configuration of any engine). An engine without a sweep enters at its
 untuned value, and the report counts the graphs where every engine was tuned.
 
+An engine measured (--measured; its sweep under --tuned) but never predicted has no model,
+so the heuristic can never pick it. Its graphs are scored against the fastest of every
+measured engine as well, untuned and tuned: the difference is what the heuristic loses for
+want of a model. A graph with one modelled engine and an engine without a model counts
+there, never in the agreement and regret above.
+
 Usage:
     python score_predictions.py --manifest corpus/manifest.json --predictions predictions.json \
         --measured out-miopen/l1/corpus_tflops.csv --measured out-miopen/l1/corpus_time.csv \
@@ -159,6 +165,45 @@ def _report(metric, rows) -> None:
         print(f"{engines:<48} {len(group):>7} {100 * group['agree'].mean():>6.0f}%")
 
 
+def _report_unmodelled(metric, rows, engines) -> None:
+    """What the heuristic loses on graphs an engine without a model was measured on: it can
+    never pick that engine, so its pick is compared with the fastest of every measured one.
+    """
+    frame = pd.DataFrame(rows)
+    frame = frame[frame["unmodelled"] != ""]
+    print(f"\n=== {metric.name}: engines without a model ({', '.join(engines)}) ===")
+    if frame.empty:
+        print("  measured on no graph a modelled engine also ran")
+        return
+    alone = int((~frame["contested"]).sum())
+    print(
+        f"graphs they were measured on: {len(frame)} "
+        f"({alone} with a single modelled engine, so no choice among modelled engines)"
+    )
+    lost = frame["unmodelled_regret"].mean() - frame["regret"].mean()
+    print(
+        f"  untuned: fastest on {int(frame['fastest_any'].isin(engines).sum())} graphs"
+        f"; mean regret {100 * frame['regret'].mean():.2f}% among modelled engines, "
+        f"{100 * frame['unmodelled_regret'].mean():.2f}% against every engine "
+        f"(lost for want of a model: {100 * lost:.2f} points)"
+    )
+    if "unmodelled_total_regret" in frame:
+        lost = frame["unmodelled_total_regret"].mean() - frame["total_regret"].mean()
+        print(
+            f"  tuned  : fastest on {int(frame['tuned_fastest_any'].isin(engines).sum())} graphs"
+            f"; mean total regret {100 * frame['total_regret'].mean():.2f}% among modelled "
+            f"engines, {100 * frame['unmodelled_total_regret'].mean():.2f}% against every "
+            f"engine (lost for want of a model: {100 * lost:.2f} points)"
+        )
+    for engine in engines:
+        won = frame[frame["fastest_any"] == engine]
+        if not won.empty:
+            print(
+                f"  {engine:<44} fastest untuned on {len(won)}; "
+                f"mean shortfall of the pick there {100 * won['unmodelled_regret'].mean():.1f}%"
+            )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -171,7 +216,8 @@ def main() -> int:
         required=True,
         type=pathlib.Path,
         help="An L1 corpus.csv (repeatable); rows are attributed by engine_name "
-        "and by the metric their binding was collected under",
+        "and by the metric their binding was collected under. An engine with no "
+        "prediction is reported as one without a model",
     )
     parser.add_argument(
         "--metric",
@@ -216,11 +262,18 @@ def main() -> int:
     for name in metrics:
         metric = RANKING_METRICS[name]
         better = max if metric.objective == "max" else min
+        # Measured but never predicted: an engine the heuristic cannot pick, because it has
+        # no model. Its rows show what the heuristic loses for want of one.
+        unmodelled = sorted(
+            {engine for scores in measured[name].values() for engine in scores}
+            - {engine for guesses in predicted[name].values() for engine in guesses}
+        )
         rows = []
         for graph, scores in measured[name].items():
             guesses = predicted[name].get(graph, {})
             shared = set(scores) & set(guesses)
-            if len(shared) < 2:
+            absent = sorted(engine for engine in unmodelled if engine in scores)
+            if len(shared) < 2 and not (shared and absent):
                 continue
             measured_best = better(sorted(shared), key=lambda engine: scores[engine])
             predicted_best = better(sorted(shared), key=lambda engine: guesses[engine])
@@ -229,6 +282,7 @@ def main() -> int:
                 "graph": graph,
                 "regime": regime.get(graph, "?"),
                 "engines": len(shared),
+                "contested": len(shared) >= 2,
                 "measured_winner": measured_best,
                 "predicted_winner": predicted_best,
                 "agree": measured_best == predicted_best,
@@ -242,7 +296,7 @@ def main() -> int:
                 swept = tuned[name].get(graph, {})
                 reach = {
                     engine: better(scores[engine], swept.get(engine, scores[engine]))
-                    for engine in shared
+                    for engine in scores
                 }
                 tuned_best = better(sorted(shared), key=lambda engine: reach[engine])
                 row.update(
@@ -255,14 +309,37 @@ def main() -> int:
                         metric, reach[tuned_best], scores[predicted_best]
                     ),
                 )
+            if unmodelled:
+                fastest = better(sorted(scores), key=lambda engine: scores[engine])
+                row.update(
+                    unmodelled=",".join(absent),
+                    fastest_any=fastest,
+                    unmodelled_regret=_regret(
+                        metric, scores[fastest], scores[predicted_best]
+                    ),
+                )
+                if tuned is not None:
+                    tuned_fastest = better(
+                        sorted(scores), key=lambda engine: reach[engine]
+                    )
+                    row.update(
+                        tuned_fastest_any=tuned_fastest,
+                        unmodelled_total_regret=_regret(
+                            metric, reach[tuned_fastest], scores[predicted_best]
+                        ),
+                    )
             rows.append(row)
-        if not rows:
+        contested = [row for row in rows if row["contested"]]
+        if not contested:
             print(
                 f"\n=== {name} ===\nno graph has two engines with both a prediction and a measurement"
             )
-            continue
-        _report(metric, rows)
-        scored.extend(rows)
+        else:
+            _report(metric, contested)
+        if unmodelled:
+            _report_unmodelled(metric, rows, unmodelled)
+        if contested or unmodelled:
+            scored.extend(rows)
 
     if not scored:
         return 1
