@@ -346,11 +346,13 @@ def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
     """The taken bypass edge owns synchronization that the linear walk cannot rebuild."""
     toPGR1 = Label("toPGR1", "")
     edgeBarrier = SBarrier(comment="single-loop PGR bypass sync")
+    escape = Module("pgrEscapeBarrier")
+    escape.add(edgeBarrier)
     authored = SBarrier(comment="ordinary writer barrier")
     root = Module("kernelBody")
     loop = Module("main loop")
     loop.add(_fill())
-    loop.add(edgeBarrier)
+    loop.add(escape)
     loop.add(_branchTo(toPGR1, "single-loop bypass"))
     loop.add(_fill())
     loop.add(authored)
@@ -365,6 +367,18 @@ def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
     assert edgeBarrier in barriers, "the planner removed the path-local bypass barrier"
     assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
     assert len(barriers) > 1, "the preserved edge barrier disabled normal planning"
+
+
+def test_the_pass_preserves_the_sdma_handshake_barrier():
+    handshake = SBarrier(comment="fused-A2A SDMA handshake sync: all waves done before counter election")
+    authored = SBarrier(comment="ordinary writer barrier")
+    root = _seq(_fill(), authored, _read(), handshake)
+
+    _runPass(_waveParityKernel(), root)
+
+    barriers = _barriers(root)
+    assert handshake in barriers, "the planner removed the SDMA handshake barrier"
+    assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
 
 
 def test_the_pass_preserves_pgr1_tdm_synchronization():

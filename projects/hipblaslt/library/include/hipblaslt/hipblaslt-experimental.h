@@ -51,10 +51,12 @@
  *  Experimental enumerators for stable enums (for example, new epilogues or
  *  descriptor attributes) are declared in the feature headers as
  *  ``(EnumType)(HIPBLASLT_EXPERIMENTAL_ENUM_BIT | n)``, so they can be passed to
- *  the existing stable entry points (such as hipblasLtMatmulDescSetAttribute)
- *  without adding enumerators to hipblaslt.h. Stable enums must never use this
- *  bit. When an experimental value graduates it receives a new value in the
- *  stable enum.
+ *  the existing stable entry points (such as hipblasLtMatmulDescSetAttribute).
+ *  No stable value uses this bit. A stable enum that takes experimental values
+ *  declares one reserved enumerator equal to this bit, such as
+ *  HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED; without it, in C++ these values
+ *  lie outside the enum's range, which is undefined behavior. When an
+ *  experimental value graduates it receives a new value in the stable enum.
  */
 #define HIPBLASLT_EXPERIMENTAL_ENUM_BIT 0x40000000
 
@@ -68,7 +70,7 @@
  *  the mark is raised to match. It never goes down.
  *  tools/scripts/check_experimental_api.py enforces this.
  */
-#define HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER 2
+#define HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER 19
 
 #ifdef __cplusplus
 extern "C" {

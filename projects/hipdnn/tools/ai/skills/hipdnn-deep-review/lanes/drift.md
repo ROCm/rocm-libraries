@@ -36,3 +36,7 @@ read them as a cross-check, not as the answer.
 
 A conflict that resolves mechanically and builds and passes is no finding: list it under **Checked, no finding** with
 its resolution. A selection that cannot run here (no build host, a GPU device) stays `UNVERIFIED`, as in `RUN`.
+
+A conflict in a `version.json` stays here: the author must choose a number above the target tip, so it is the conflict
+whose resolution needs an author decision (`IMPORTANT`), never one that resolves mechanically. A same-value collision that
+merges silently belongs to `API` step 7 ([public-api.md](public-api.md)).

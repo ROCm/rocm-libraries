@@ -6,7 +6,10 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
+import re
+
 import pytest
+from rocke.tests.arch_marks import arch_specific
 
 
 @pytest.fixture
@@ -19,25 +22,39 @@ def helper():
     return module
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="the helper under test drives the gfx950 scaled numerics harness; scaled MFMA exists on gfx950 only",
+)
 @pytest.mark.parametrize(
     "route,missing",
-    [("comgr", "llvm-objdump"), ("hip", "llvm-objdump"), ("hip", "hipcc")],
+    [("comgr", "llvm-objdump"), ("hip", "llvm-objdump"), ("hip", "amdclang++")],
 )
 def test_missing_tools_skip(helper, monkeypatch, route, missing):
     monkeypatch.setattr(helper, "require_gpu", lambda: None)
     monkeypatch.setattr(
         helper.shutil, "which", lambda name: None if name == missing else name
     )
-    with pytest.raises(pytest.skip.Exception, match=f"{missing} is required"):
+    with pytest.raises(
+        pytest.skip.Exception, match=re.escape(f"{missing} is required")
+    ):
         helper.run_numeric(monkeypatch, "fp8", "bf8", "bf16", route, 32, 64, 128)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="the helper under test drives the gfx950 scaled numerics harness; scaled MFMA exists on gfx950 only",
+)
 def test_check_isa_missing_objdump(helper, monkeypatch):
     monkeypatch.setattr(helper.shutil, "which", lambda name: None)
     with pytest.raises(pytest.skip.Exception, match="llvm-objdump is required"):
         helper.check_isa(None, None)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="the helper under test drives the gfx950 scaled numerics harness; scaled MFMA exists on gfx950 only",
+)
 @pytest.mark.parametrize("route", ["comgr", "hip"])
 def test_available_tools_reach_harness_and_preserve_failures(
     helper, monkeypatch, route
@@ -45,8 +62,8 @@ def test_available_tools_reach_harness_and_preserve_failures(
     from rocke.examples.gfx950.gemm import block_scaled_gemm_verify as verifier
 
     monkeypatch.setattr(helper, "require_gpu", lambda: None)
-    # COMGR must remain usable without hipcc.
-    available = {"llvm-objdump", "hipcc"} if route == "hip" else {"llvm-objdump"}
+    # COMGR must remain usable without amdclang++.
+    available = {"llvm-objdump", "amdclang++"} if route == "hip" else {"llvm-objdump"}
     monkeypatch.setattr(
         helper.shutil, "which", lambda name: name if name in available else None
     )
@@ -59,6 +76,10 @@ def test_available_tools_reach_harness_and_preserve_failures(
         helper.run_numeric(monkeypatch, "fp8", "bf8", "bf16", route, 32, 64, 128)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="the helper under test drives the gfx950 scaled numerics harness; scaled MFMA exists on gfx950 only",
+)
 def test_objdump_failure_is_not_skipped(helper, monkeypatch):
     monkeypatch.setattr(helper.shutil, "which", lambda name: name)
     monkeypatch.setattr(

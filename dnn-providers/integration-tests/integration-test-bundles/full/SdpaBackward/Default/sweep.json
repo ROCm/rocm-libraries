@@ -25601,7 +25601,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_2048x2048_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, tencent/Youtu-Parsing-Omni"
+        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_2048x2048_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, AtomicChat/Ling-3.0-flash-GGUF"
       }
     },
     {
@@ -67105,7 +67105,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090F_b1h32k8_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090F_b1h32k8_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -136079,7 +136079,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g049F_b1h64k8_1024x1024_d128_causal_bfp16_bshd: 54 models, e.g. tencent/Hy3, Qwen/Qwen3-32B, xai-org/grok-2"
+        "notes": "probe: heads; HF census g049F_b1h64k8_1024x1024_d128_causal_bfp16_bshd: 54 models, e.g. Qwen/Qwen3-32B, xai-org/grok-2, Qwen/Qwen2.5-72B"
       }
     },
     {
@@ -136309,7 +136309,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g049P_b1h64k8_1024x1024_d128_causal_bfp16_qkvpk: 54 models, e.g. tencent/Hy3, Qwen/Qwen3-32B, xai-org/grok-2"
+        "notes": "probe: heads; HF census g049P_b1h64k8_1024x1024_d128_causal_bfp16_qkvpk: 54 models, e.g. Qwen/Qwen3-32B, xai-org/grok-2, Qwen/Qwen2.5-72B"
       }
     },
     {
@@ -141609,7 +141609,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090B_b4h4k1_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090B_b4h4k1_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -141840,7 +141840,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090D_b1h4k1_4096x4096_d128_swa8192_fp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090D_b1h4k1_4096x4096_d128_swa8192_fp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -142071,7 +142071,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090H_b1h4k1_4096x4096_d128_swa8192_bfp16_bhsd_tolu: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090H_b1h4k1_4096x4096_d128_swa8192_bfp16_bhsd_tolu: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -142303,7 +142303,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_4097x4097_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_4097x4097_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -142534,7 +142534,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090U_b1h4k1_4096x4096_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090U_b1h4k1_4096x4096_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -147611,7 +147611,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_4095x4095_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_4095x4095_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -149223,7 +149223,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g049F_b1h64k8_1023x1023_d128_causal_bfp16_bshd: 54 models, e.g. tencent/Hy3, Qwen/Qwen3-32B, xai-org/grok-2"
+        "notes": "probe: heads; HF census g049F_b1h64k8_1023x1023_d128_causal_bfp16_bshd: 54 models, e.g. Qwen/Qwen3-32B, xai-org/grok-2, Qwen/Qwen2.5-72B"
       }
     },
     {
@@ -159116,7 +159116,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217F_b1h16k16_2048x2048_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217F_b1h16k16_2048x2048_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -167430,7 +167430,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_1024x1024_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, tencent/Youtu-Parsing-Omni"
+        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_1024x1024_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, AtomicChat/Ling-3.0-flash-GGUF"
       }
     },
     {
@@ -172982,7 +172982,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_1023x1023_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, tencent/Youtu-Parsing-Omni"
+        "notes": "probe: dqk!=dv; HF census g126F_b1h32k32_1023x1023_d192v128_causal_bfp16_bshd: 6 models, e.g. inclusionAI/Ling-2.6-flash, inclusionAI/Ling-3.0-flash, AtomicChat/Ling-3.0-flash-GGUF"
       }
     },
     {
@@ -228314,7 +228314,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090F_b1h32k8_1024x1024_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090F_b1h32k8_1024x1024_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -238245,7 +238245,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090F_b1h32k8_1023x1023_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090F_b1h32k8_1023x1023_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -252326,7 +252326,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217D_b1h2k2_4096x4096_d88_none_fp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217D_b1h2k2_4096x4096_d88_none_fp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -252555,7 +252555,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217H_b1h2k2_4096x4096_d88_none_bfp16_bhsd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217H_b1h2k2_4096x4096_d88_none_bfp16_bhsd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -252784,7 +252784,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217U_b1h2k2_4096x4096_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217U_b1h2k2_4096x4096_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -253013,7 +253013,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355B_b4h2k2_2048x2048_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355B_b4h2k2_2048x2048_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -291290,7 +291290,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_2177x2177_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_2177x2177_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -312752,7 +312752,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090D_b1h4k1_2048x2048_d128_swa8192_fp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090D_b1h4k1_2048x2048_d128_swa8192_fp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -312982,7 +312982,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090H_b1h4k1_2048x2048_d128_swa8192_bfp16_bhsd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090H_b1h4k1_2048x2048_d128_swa8192_bfp16_bhsd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -313213,7 +313213,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090P_b1h4k1_2048x2048_d128_swa8192_bfp16_qkvpk: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090P_b1h4k1_2048x2048_d128_swa8192_bfp16_qkvpk: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -325184,7 +325184,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355P_b1h16k16_1024x1024_d88_none_bfp16_qkvpk: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355P_b1h16k16_1024x1024_d88_none_bfp16_qkvpk: 1 models"
       }
     },
     {
@@ -345486,7 +345486,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090B_b3h4k1_1025x1025_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090B_b3h4k1_1025x1025_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -347561,7 +347561,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090M_b1h4k1_1024x2048_d128_swa8192br_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090M_b1h4k1_1024x2048_d128_swa8192br_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -356784,7 +356784,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217B_b16h2k2_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217B_b16h2k2_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -387913,7 +387913,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355D_b1h2k2_2048x2048_d88_none_fp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355D_b1h2k2_2048x2048_d88_none_fp16_bshd: 1 models"
       }
     },
     {
@@ -388141,7 +388141,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355H_b1h2k2_2048x2048_d88_none_bfp16_bhsd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355H_b1h2k2_2048x2048_d88_none_bfp16_bhsd: 1 models"
       }
     },
     {
@@ -388370,7 +388370,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355P_b1h2k2_2048x2048_d88_none_bfp16_qkvpk: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355P_b1h2k2_2048x2048_d88_none_bfp16_qkvpk: 1 models"
       }
     },
     {
@@ -388599,7 +388599,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355V_b1h2k2_2048x2048_d88_none_bfp16_bshd_vneox: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355V_b1h2k2_2048x2048_d88_none_bfp16_bshd_vneox: 1 models"
       }
     },
     {
@@ -409124,7 +409124,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217P_b1h16k16_577x577_d88_none_bfp16_qkvpk: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217P_b1h16k16_577x577_d88_none_bfp16_qkvpk: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -463051,7 +463051,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217B_b3h2k2_578x578_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217B_b3h2k2_578x578_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -491097,7 +491097,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_706x706_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_706x706_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -497067,7 +497067,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_642x642_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_642x642_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -502354,7 +502354,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217D_b1h2k2_577x577_d88_none_fp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217D_b1h2k2_577x577_d88_none_fp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -502582,7 +502582,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217H_b1h2k2_577x577_d88_none_bfp16_bhsd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217H_b1h2k2_577x577_d88_none_bfp16_bhsd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -502811,7 +502811,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217P_b1h2k2_577x577_d88_none_bfp16_qkvpk: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217P_b1h2k2_577x577_d88_none_bfp16_qkvpk: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -503040,7 +503040,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_578x578_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_578x578_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -503269,7 +503269,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217V_b1h2k2_577x577_d88_none_bfp16_bshd_vneox: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217V_b1h2k2_577x577_d88_none_bfp16_bshd_vneox: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -503499,6 +503499,236 @@
           }
         },
         "notes": "probe: hdim; HF census g288T_b1h2k2_897x897_d56_none_bfp16_bshd: 1 models, e.g. opendatalab/MinerU2.5-2509-1.2B"
+      }
+    },
+    {
+      "id": "hf324t6_b1h2k2v2_2177x2177_d32_bfp16_tlcausal_bshd_tolp",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "compute_data_type": "float",
+          "parameters__alibi_mask": false,
+          "parameters__attn_scale_value": 0.17677669529663687,
+          "parameters__causal_mask": false,
+          "parameters__causal_mask_bottom_right": false,
+          "parameters__diagonal_alignment": "TOP_LEFT",
+          "parameters__dropout_probability": null,
+          "parameters__left_bound": null,
+          "parameters__right_bound": 0
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 6,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 7,
+            "dims": [
+              1,
+              2,
+              2177,
+              32
+            ],
+            "strides": [
+              139328,
+              32,
+              64,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 8,
+            "dims": [
+              1,
+              2,
+              2177,
+              1
+            ],
+            "strides": [
+              4354,
+              2177,
+              1,
+              1
+            ],
+            "data_type": "float",
+            "alignment": 16
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_sdpa_bwd_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU); O and Stats derived from the forward by the fill (#14312)",
+        "operation": "SdpaBackward",
+        "plan_items": [
+          "A11",
+          "A3",
+          "DT1",
+          "DT3",
+          "G7",
+          "G8",
+          "HF",
+          "HF324T6",
+          "T1",
+          "T18",
+          "T2",
+          "T22",
+          "T3",
+          "T4",
+          "T5",
+          "T6",
+          "T7",
+          "T8",
+          "T9",
+          "V10",
+          "V2",
+          "V7"
+        ],
+        "purpose": "probe",
+        "size_class": "M",
+        "seed": 0,
+        "tol_class": "P",
+        "inputs": {
+          "0": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "6": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "7": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          }
+        },
+        "notes": "probe: hdim; HF census g324T_b1h2k2_2177x2177_d32_causal_bfp16_bshd: 1 models, e.g. EleutherAI/pythia-14m"
       }
     },
     {
@@ -545501,6 +545731,235 @@
           }
         },
         "notes": "probe: hdim; HF census g333H_b1h2k2_1026x1026_d24_none_bfp16_bhsd: 1 models, e.g. facebook/esm2_t12_35M_UR50D"
+      }
+    },
+    {
+      "id": "hf333t2_b1h2k2v2_1027x1027_d24_bfp16_none_bshd_toldl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "compute_data_type": "float",
+          "parameters__alibi_mask": false,
+          "parameters__attn_scale_value": 0.20412414523193154,
+          "parameters__causal_mask": false,
+          "parameters__causal_mask_bottom_right": false,
+          "parameters__diagonal_alignment": "TOP_LEFT",
+          "parameters__dropout_probability": null,
+          "parameters__left_bound": null,
+          "parameters__right_bound": null
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 6,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 7,
+            "dims": [
+              1,
+              2,
+              1027,
+              24
+            ],
+            "strides": [
+              49296,
+              24,
+              48,
+              1
+            ],
+            "data_type": "bfloat16",
+            "alignment": 16
+          },
+          {
+            "uid": 8,
+            "dims": [
+              1,
+              2,
+              1027,
+              1
+            ],
+            "strides": [
+              2054,
+              1027,
+              1,
+              1
+            ],
+            "data_type": "float",
+            "alignment": 16
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_sdpa_bwd_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU); O and Stats derived from the forward by the fill (#14312)",
+        "operation": "SdpaBackward",
+        "plan_items": [
+          "A11",
+          "DT1",
+          "DT3",
+          "G7",
+          "G8",
+          "HF",
+          "HF333T2",
+          "T1",
+          "T18",
+          "T2",
+          "T22",
+          "T3",
+          "T4",
+          "T5",
+          "T6",
+          "T7",
+          "T8",
+          "T9",
+          "V10",
+          "V2",
+          "V7"
+        ],
+        "purpose": "probe",
+        "size_class": "M",
+        "seed": 0,
+        "tol_class": "DL",
+        "inputs": {
+          "0": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "6": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "7": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          }
+        },
+        "notes": "probe: hdim; HF census g333T_b1h2k2_1027x1027_d24_none_bfp16_bshd: 1 models, e.g. facebook/esm2_t12_35M_UR50D"
       }
     },
     {
@@ -613497,6 +613956,236 @@
           }
         },
         "notes": "probe: hdim; HF census g318T_b1h2k2_577x577_d16_none_bfp16_bshd: 1 models, e.g. facebook/esm2_t6_8M_UR50D"
+      }
+    },
+    {
+      "id": "hf325d1_b1h2k2v2_64x64_d72_fp16_tlcausal_bshd_tolp",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "compute_data_type": "float",
+          "parameters__alibi_mask": false,
+          "parameters__attn_scale_value": 0.11785113019775793,
+          "parameters__causal_mask": false,
+          "parameters__causal_mask_bottom_right": false,
+          "parameters__diagonal_alignment": "TOP_LEFT",
+          "parameters__dropout_probability": null,
+          "parameters__left_bound": null,
+          "parameters__right_bound": 0
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 6,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 7,
+            "dims": [
+              1,
+              2,
+              64,
+              72
+            ],
+            "strides": [
+              9216,
+              72,
+              144,
+              1
+            ],
+            "data_type": "half",
+            "alignment": 16
+          },
+          {
+            "uid": 8,
+            "dims": [
+              1,
+              2,
+              64,
+              1
+            ],
+            "strides": [
+              128,
+              64,
+              1,
+              1
+            ],
+            "data_type": "float",
+            "alignment": 16
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_sdpa_bwd_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU); O and Stats derived from the forward by the fill (#14312)",
+        "operation": "SdpaBackward",
+        "plan_items": [
+          "A11",
+          "A3",
+          "DT1",
+          "DT3",
+          "G7",
+          "G8",
+          "HF",
+          "HF325D1",
+          "T1",
+          "T18",
+          "T2",
+          "T22",
+          "T3",
+          "T4",
+          "T5",
+          "T6",
+          "T7",
+          "T8",
+          "T9",
+          "V10",
+          "V2",
+          "V7"
+        ],
+        "purpose": "probe",
+        "size_class": "M",
+        "seed": 0,
+        "tol_class": "P",
+        "inputs": {
+          "0": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "6": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          },
+          "7": {
+            "kind": "free",
+            "lo": -1,
+            "hi": 1
+          }
+        },
+        "notes": "probe: hdim; HF census g325D_b1h2k2_64x64_d72_causal_fp16_bshd: 1 models, e.g. google/tipsv2-so400m14"
       }
     },
     {

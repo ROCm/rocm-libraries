@@ -166,11 +166,23 @@ bool flydslSdpaRdnaKernelMatches(const MatchContext& context,
  * the specialized object for that head_dim, and the generic tiers' lower priorities put the
  * specialized one first. Autotune measures every survivor; this order is the fallback.
  */
-double flydslSdpaRdnaScore(const MatchContext& /*context*/,
+double flydslSdpaRdnaScore(const MatchContext& context,
                            const BoundTokens& /*bound*/,
                            const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    auto score = static_cast<double>(kernel.priority);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return score;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    if(q != nullptr && k != nullptr && isPreferredFor(problemFor(*q, *k), kernel))
+    {
+        score += PREFERRED_BONUS;
+    }
+    return score;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +221,8 @@ const std::vector<KernelArgument>& flydslSdpaRdnaKernelSignature()
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_pointer, s_i64,     s_i64,
         s_i64,     s_i64,     s_i32,     s_i32,     s_pointer, s_i64,     s_pointer, s_pointer,
-        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32};
+        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32,     s_pointer,
+        s_pointer, s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i64};
     return s_signature;
 }
 
@@ -444,23 +457,15 @@ public:
             biasStrides = ZERO_BIAS_STRIDES;
         }
 
-        // Packed (THD) sequences (kernel modification 29): a batch's base is its first
-        // token's row times the batch stride, so each operand's batch stride is its sequence
-        // stride (the LSE is packed through Q's table alike, as the graph match requires).
-        std::array<OperandStrides, 5> strides{
+        // Each operand keeps its own strides; launch() passes explicit mul_* arguments
+        // (ragged_offset_multiplier when packed, strides[i].batch when dense).
+        const std::array<OperandStrides, 5> strides{
             stridesOf(q),
             stridesOf(k),
             stridesOf(v),
             stridesOf(o),
             binding.stats == NO_STATS ? OperandStrides{}
                                       : stridesOf(requireTensor(context, binding.stats))};
-        if(binding.packed())
-        {
-            for(auto& operand : strides)
-            {
-                operand.batch = operand.sequence;
-            }
-        }
 
         // The RNG dump's writer (FlydslSdpaRngDump.hpp), when the graph names a dump.
         auto dropoutMask = prepareDropoutMask(_kpackLoader,
@@ -525,20 +530,24 @@ public:
                                  "flydsl_sdpa_rdna");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
         // Each batch's lengths under padding; null (the launch's lengths) for a dense graph.
         // seq_len_kv alone over packed sequences: the query lengths are Q's table one entry on
         // (queryLengthsArgument).
         void* seqLenQ
             = queryLengthsArgument(optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers),
                                    binding.seqLenQ,
-                                   binding.raggedOffsetQ);
+                                   binding.raggedOffsetQ,
+                                   binding.queryCumulative);
         void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-        // Each packed sequence's token range (kernel modification 29); null when not packed.
+        // Each packed sequence's token range; null when not packed.
         void* rowOffQ = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        void* rowOffKv = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);
+        void* rowOffK = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        void* rowOffV = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
+        void* rowOffO = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        void* rowOffLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
         // Read by a has_dropout object only (kernel modification 27).
         const auto dropout = philoxLaunchArgs(binding,
                                               preparedSdpa.philox(),
@@ -549,6 +558,11 @@ public:
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
+        const int64_t mulQ = binding.packed() ? binding.mulQ : s[0].batch;
+        const int64_t mulK = binding.packed() ? binding.mulK : s[1].batch;
+        const int64_t mulV = binding.packed() ? binding.mulV : s[2].batch;
+        const int64_t mulO = binding.packed() ? binding.mulO : s[3].batch;
+        const int64_t mulLse = binding.packed() ? binding.mulStats : s[4].batch;
 
         // Changing this argument list means changing flydslSdpaRdnaKernelSignature() with it.
         preparedSdpa.kernelForStream(handle.getStream())
@@ -594,12 +608,20 @@ public:
                     seqLenQ,
                     seqLenKv,
                     rowOffQ,
-                    rowOffKv,
+                    rowOffK,
                     dropout.seed,
                     dropout.offset1,
                     dropout.offset2,
                     dropout.threshold,
-                    dropout.scale);
+                    dropout.scale,
+                    rowOffV,
+                    rowOffO,
+                    rowOffLse,
+                    mulQ,
+                    mulK,
+                    mulV,
+                    mulO,
+                    mulLse);
         // The keep mask the launch above applied, on its stream after it.
         if(preparedSdpa.dropoutMask().has_value())
         {
