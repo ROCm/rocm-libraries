@@ -1,3 +1,5 @@
+Current compact-scale reproduction and final evidence are documented in [fmtall-20261215/README.md](fmtall-20261215/README.md). Use its frozen complete configs and current timer for the new chain. The instructions below are preserved historical v20 workflows and hardware assignments are superseded.
+
 # Retained develop measurement evidence
 
 Run `python3 drivers/verify_artifacts.py` from this case-study directory to check source hashes, literal tag links, both PLSIN modes, row order, all numeric fields against the retained paired orders, and validation gates. This requires only the Python standard library and uses no GPU.

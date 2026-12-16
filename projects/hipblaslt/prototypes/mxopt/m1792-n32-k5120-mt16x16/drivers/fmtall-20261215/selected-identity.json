@@ -1,0 +1,13 @@
+{
+  "pass_": true,
+  "rows": 20,
+  "distinct_configs": 178,
+  "source_revision": "42452f8afb0a207639fa10eb11f65962802a0dd3",
+  "checks": [
+    "full frozen Solution config SHA256",
+    "assembly SHA256 matches selected plain files",
+    "gfx950 assembly success",
+    "both PLSIN modes"
+  ],
+  "case": "m1792-n32-k5120-mt16x16"
+}

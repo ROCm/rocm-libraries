@@ -1,0 +1,469 @@
+{
+  "rc": 0,
+  "foreign_vram_max": 0,
+  "foreign_gfx_growth": 0,
+  "pass_": true,
+  "samples": [
+    {
+      "t": 1797377072.0709221,
+      "busy": 0,
+      "vram": 297754624,
+      "procs": [],
+      "root_free": 146290032640
+    },
+    {
+      "t": 1797377072.3528364,
+      "busy": 0,
+      "vram": 297754624,
+      "procs": [],
+      "root_free": 146290032640
+    },
+    {
+      "t": 1797377073.1326988,
+      "busy": 0,
+      "vram": 297754624,
+      "procs": [],
+      "root_free": 146290032640
+    },
+    {
+      "t": 1797377073.9273102,
+      "busy": 1,
+      "vram": 297799680,
+      "procs": [
+        {
+          "pid": 925960,
+          "ours": false,
+          "vram": 0,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146107555840
+    },
+    {
+      "t": 1797377074.7074554,
+      "busy": 0,
+      "vram": 297828352,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 0,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377075.4888463,
+      "busy": 0,
+      "vram": 1197998080,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 899928064,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377076.2696571,
+      "busy": 1,
+      "vram": 3306139648,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 3007217664,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377077.053602,
+      "busy": 3,
+      "vram": 4093554688,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 3793461248,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377077.832256,
+      "busy": 10,
+      "vram": 4362412032,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4062302208,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377078.6113884,
+      "busy": 8,
+      "vram": 4362878976,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4062765056,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377079.3903358,
+      "busy": 14,
+      "vram": 4363415552,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4063297536,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377080.1683576,
+      "busy": 81,
+      "vram": 4702498816,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4392185856,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377080.9506269,
+      "busy": 96,
+      "vram": 4977090560,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4669009920,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290024448
+    },
+    {
+      "t": 1797377081.7288907,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290016256
+    },
+    {
+      "t": 1797377082.5115583,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290012160
+    },
+    {
+      "t": 1797377083.293271,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290012160
+    },
+    {
+      "t": 1797377084.081201,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290008064
+    },
+    {
+      "t": 1797377084.8669274,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290008064
+    },
+    {
+      "t": 1797377085.6490495,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290008064
+    },
+    {
+      "t": 1797377086.4256563,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146290008064
+    },
+    {
+      "t": 1797377087.2096412,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377087.988156,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377088.7713351,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377089.556391,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377090.3367019,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377091.126244,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289995776
+    },
+    {
+      "t": 1797377091.9073563,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289983488
+    },
+    {
+      "t": 1797377092.687122,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289983488
+    },
+    {
+      "t": 1797377093.4645398,
+      "busy": 100,
+      "vram": 4983382016,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4683689984,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289983488
+    },
+    {
+      "t": 1797377094.2458398,
+      "busy": 76,
+      "vram": 4979187712,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4679495680,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289979392
+    },
+    {
+      "t": 1797377095.021877,
+      "busy": 0,
+      "vram": 4979171328,
+      "procs": [
+        {
+          "pid": 925618,
+          "ours": true,
+          "vram": 4679479296,
+          "gfx_ns": 0
+        }
+      ],
+      "root_free": 146289979392
+    },
+    {
+      "t": 1797377095.7990437,
+      "busy": 3,
+      "vram": 1661231104,
+      "procs": [],
+      "root_free": 146289979392
+    },
+    {
+      "t": 1797377096.5756052,
+      "busy": 0,
+      "vram": 297754624,
+      "procs": [],
+      "root_free": 146289979392
+    }
+  ],
+  "all_kernel_drift": {
+    "sacL": 0,
+    "prod": 0,
+    "sacR": 0,
+    "old--tuned_p1": 0,
+    "old--tuned_p0": 0,
+    "old--base_p1": 0,
+    "old--base_p0": 0,
+    "old--custom_store_epilogue_p1": 0,
+    "old--custom_store_epilogue_p0": 0,
+    "old--specialized_prologue_p1": 0,
+    "old--specialized_prologue_p0": 0,
+    "old--aihpblas5998_preshuffle_p1": 0,
+    "old--aihpblas5998_preshuffle_p0": 0,
+    "old--preshuffle_to_registers_p1": 0,
+    "old--preshuffle_to_registers_p0": 0,
+    "old--output_store_hint_p1": 0,
+    "old--output_store_hint_p0": 0,
+    "old--kernarg_preload_loads_p1": 0,
+    "old--kernarg_preload_loads_p0": 0,
+    "old--copy_issue_order_p1": 0,
+    "old--copy_issue_order_p0": 0,
+    "early--preshuffle_to_registers_p1": 0,
+    "early--output_store_hint_p1": 0,
+    "early--kernarg_preload_loads_p1": 0,
+    "early--copy_issue_order_p1": 0,
+    "end--copy_issue_order_p1": 0,
+    "early--preshuffle_to_registers_p0": 0,
+    "early--output_store_hint_p0": 0,
+    "early--kernarg_preload_loads_p0": 0,
+    "early--copy_issue_order_p0": 0,
+    "end--copy_issue_order_p0": 0,
+    "flydsl": 0
+  }
+}
