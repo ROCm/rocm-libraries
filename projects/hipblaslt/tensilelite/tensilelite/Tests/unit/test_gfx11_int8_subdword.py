@@ -3,7 +3,9 @@
 """gfx11 (WMMA_V1, no ECC-half) 8-bit GEMM kernels whose A/B are read with a dimension other than K contiguous (NT):
 
 - sub-dword global reads (GlobalReadVectorWidth 1 or 2 for int8) must stage every load in its own register, as on
-  gfx12: before, the 4 byte loads of a dword shared one register and 3 of every 4 bytes were lost (wrong results).
+  gfx12: before, the 4 byte loads of a dword shared one register and 3 of every 4 bytes were lost (wrong results);
+- the pack buffer that rebuilds int8 WMMA operands from M/N-major LDS needs one region per block on gfx11 (bytes 1 and 3
+  share one temp), not 4/bpe - 1 = 3: the 128x128x16 4-wave int8 NT tile overflowed 256 VGPRs (277) before.
 
 CPU-only: the kernels are emitted, not run.
 """
@@ -76,3 +78,31 @@ def test_gfx11_int8_subdword_global_reads_use_distinct_registers(gp_gfx1151, gfx
     dests = re.findall(r"buffer_load_(?:d16_(?:hi_)?u8|d16_(?:hi_)?b16|u8|u16)\s+([^,]+),", loop)
     assert dests, "no sub-dword global loads in the main loop"
     assert len(set(dests)) == len(dests), f"sub-dword loads share destination registers: {dests}"
+
+
+def test_gfx11_int8_nt_128x128_tile_fits_vgprs(gp_gfx1151, gfx1151_iim, assembler, capsys):
+    """The 128x128x16 4-wave int8 NT tile (rocBLAS Tensile's shape for this layout) fits in 256 VGPRs."""
+    from emit_test_helpers import emit_asm
+
+    params = _int8NTParams(gfx1151_iim, [4, 4], [2, 2], [32, 4, 1], 16, (16, 16), PrefetchGlobalRead=1,
+                           ScheduleIterAlg=1, LdsPadA=0, LdsPadB=0, **{"1LDSBuffer": 0})
+    sol, asm = emit_asm(gfx1151_iim, assembler, params)
+    out = capsys.readouterr().out
+    assert sol.get("Valid"), out
+    assert "overflowed max VGPRS" not in out, out
+    nextFree = int(re.search(r"\.amdhsa_next_free_vgpr\s+(\d+)", asm).group(1))
+    assert nextFree <= 256
+
+
+@pytest.mark.parametrize("hasWmmaV1, hasEccHalf, bpeDS, expected", [
+    (True, False, 1, 1),   # gfx11 int8: bytes 1 and 3 share one temp region
+    (True, False, 2, 1),   # gfx11 16-bit: unchanged
+    (False, False, 1, 3),  # gfx12 int8: unchanged
+    (True, True, 1, 3),    # ECC-half pack path: unchanged
+])
+def test_num_pack_data_regs(hasWmmaV1, hasEccHalf, bpeDS, expected):
+    from types import SimpleNamespace
+    from tensilelite.KernelWriter import KernelWriter
+
+    writer = SimpleNamespace(states=SimpleNamespace(asmCaps={"HasWMMA_V1": hasWmmaV1}, archCaps={"HasEccHalf": hasEccHalf}))
+    assert KernelWriter._numPackDataRegs(writer, {"bpeDS": bpeDS}) == expected

@@ -9983,7 +9983,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           elif (kernel["UsePLRPack"] and self.states.numItersPLR):
             numVgprValuPackA //= 2
         else:
-          numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * (int(4/tensorParametersA["bpeDS"]) - 1)
+          numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * self._numPackDataRegs(tensorParametersA)
       vgprIdx += numVgprValuPackA
       self.states.a.startVgprG2L = None
       if (not kernel["DirectToLdsA"] or self.do["KeepDirectToLdsAlloc"]) and not kernel["enableTDMA"]:
@@ -10023,7 +10023,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           elif (kernel["UsePLRPack"] and self.states.numItersPLR):
             numVgprValuPackB //= 2
         else:
-          numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * (int(4/tensorParametersB["bpeDS"]) - 1)
+          numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * self._numPackDataRegs(tensorParametersB)
       vgprIdx += numVgprValuPackB
       self.states.b.startVgprG2L = None
       if (not kernel["DirectToLdsB"] or self.do["KeepDirectToLdsAlloc"]) and not kernel["enableTDMB"]:
@@ -12112,6 +12112,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Local Read: Do It A/B
   ##############################################################################
+  def _numPackDataRegs(self, tP) -> int:
+    """Pack-buffer regions per ValuA/B block for sub-dword operands read from M/N-major LDS: one per extra element of a
+    dword (int8: 3). gfx11 (WMMA_V1, no ECC-half) packs int8 with a single temp region (bytes 1 and 3 in the low and high
+    half of one register, bytes 0 and 2 straight into the destination, one v_lshl_or), so it needs one."""
+    if tP["bpeDS"] == 1 and self.states.asmCaps["HasWMMA_V1"] and not self.states.archCaps["HasEccHalf"]:
+      return 1
+    return int(4/tP["bpeDS"]) - 1
+
   @abc.abstractmethod
   def localReadDo(self, kernel, bufferIdx, innerUnrollIndex, epsi, tP):
     return ""

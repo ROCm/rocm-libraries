@@ -8675,7 +8675,7 @@ class KernelWriterAssembly(KernelWriter):
           elif (kernel["UsePLRPack"] and self.states.numItersPLR):
             numVgprValuPackA //= 2
         else:
-          numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * (int(4/tensorParametersA["bpeDS"]) - 1)
+          numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * self._numPackDataRegs(tensorParametersA)
       vgprBaseA = self.vgprPool.checkOutAligned(numValuA + numVgprValuPackA, 2, tag="tailLoopAllocValuVgpr_vgprBaseA")
       imodA.add(RegSet("v", "vgprValuA_X0_I0_BASE", vgprBaseA))
       imodA.add(self.moduleVgprMacroValuA)
@@ -8699,7 +8699,7 @@ class KernelWriterAssembly(KernelWriter):
           elif (kernel["UsePLRPack"] and self.states.numItersPLR):
             numVgprValuPackB //= 2
         else:
-          numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * (int(4/tensorParametersB["bpeDS"]) - 1)
+          numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * self._numPackDataRegs(tensorParametersB)
       vgprBaseB = self.vgprPool.checkOutAligned(numValuB + numVgprValuPackB, 2, tag="tailLoopAllocValuVgpr_vgprBaseB")
       imodB.add(RegSet("v", "vgprValuB_X0_I0_BASE", vgprBaseB))
       imodB.add(self.moduleVgprMacroValuB)
@@ -8873,7 +8873,7 @@ class KernelWriterAssembly(KernelWriter):
               # pack DTV case, double the number
               numVgprValuPackA *= 2
           else:
-            numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * (int(4/tensorParametersA["bpeDS"]) - 1)
+            numVgprValuPackA = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackA * self._numPackDataRegs(tensorParametersA)
 
         vgprBaseA = self.vgprPool.checkOutAligned(numValuA + numVgprValuPackA, 2, tag="tailLoopAllocDTVVgprA_vgprBaseA")
         imodA.add(RegSet("v", "vgprValuA_X0_I0_BASE", vgprBaseA))
@@ -8911,7 +8911,7 @@ class KernelWriterAssembly(KernelWriter):
               # pack DTV case, double the number
               numVgprValuPackB *= 2
           else:
-            numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * (int(4/tensorParametersB["bpeDS"]) - 1)
+            numVgprValuPackB = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"] * self.states.numVgprBufferPackB * self._numPackDataRegs(tensorParametersB)
 
         vgprBaseB = self.vgprPool.checkOutAligned(numValuB + numVgprValuPackB, 2, tag="tailLoopAllocDTVVgpr_vgprBaseB")
         imodB.add(RegSet("v", "vgprValuB_X0_I0_BASE", vgprBaseB))
