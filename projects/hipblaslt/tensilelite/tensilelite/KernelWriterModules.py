@@ -142,7 +142,10 @@ def workgroupNeedsBarrier(kernel):
 
 def subtileNeedsBarrier(kernel):
     # The TDM tensorcnt ordering of a single wave is not audited, so those kernels keep every barrier.
-    return workgroupNeedsBarrier(kernel) or bool(kernel.get("enableTDMA") or kernel.get("enableTDMB"))
+    # The half-disjoint dual-period schedule anchors its halves, its scale refreshes and the LDS
+    # overwrite checks on the barriers, so it keeps them too.
+    return (workgroupNeedsBarrier(kernel) or bool(kernel.get("enableTDMA") or kernel.get("enableTDMB"))
+            or bool(kernel.get("_DualPeriodMXFP8")))
 
 def subtileBarrier(kernel, comment="", memoryToken=None):
     """Workgroup barrier of the subtile path, dropped for a single-wave workgroup.
