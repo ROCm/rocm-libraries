@@ -508,8 +508,15 @@ public:
                               ret.push_back(&b);
                   return ret;
               };
+        // in-place, includes the padding of the last row of real-domain bricks spanning the
+        // innermost length, which receives Hermitian data too
         auto brick_byte_size = [this](const fft_params::fft_brick& b, fft_array_type array_type) {
-            return var_size<size_t>(precision, array_type) * compute_ptrdiff(b.length(), b.stride);
+            auto brick_length = b.length();
+            if(placement == fft_placement_inplace && array_type == fft_array_type_real
+               && b.lower.back() == 0 && b.upper.back() == length.back())
+                brick_length.back() = 2 * (length.back() / 2 + 1);
+            return var_size<size_t>(precision, array_type)
+                   * compute_ptrdiff(brick_length, b.stride);
         };
         auto alloc_on_device = [](std::vector<gpubuf>& buffers, int device, size_t byte_size) {
             rocfft_scoped_device dev(device);
