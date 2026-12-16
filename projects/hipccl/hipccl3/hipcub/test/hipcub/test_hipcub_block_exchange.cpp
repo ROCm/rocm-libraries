@@ -639,7 +639,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToBlocked)
         std::iota(block_ranks, block_ranks + items_per_block, 0);
         std::shuffle(block_ranks,
                      block_ranks + items_per_block,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<fundemental_type> values(size);
     std::iota(values.begin(), values.end(), 0);
@@ -768,7 +768,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStriped)
         std::iota(block_ranks, block_ranks + items_per_block, 0);
         std::shuffle(block_ranks,
                      block_ranks + items_per_block,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<fundemental_type> values(size);
     std::iota(values.begin(), values.end(), 0);
@@ -890,7 +890,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStripedGuarded)
         std::iota(host_ranks + offset, host_ranks + offset + items_per_block - 1, 0);
         std::shuffle(host_ranks + offset,
                      host_ranks + offset + items_per_block - 1,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     for(size_t i = items_per_block - 1; i < size; i += items_per_block)
     {
@@ -1006,7 +1006,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStripedFlagged)
         std::iota(host_ranks + offset, host_ranks + offset + items_per_block - 1, 0);
         std::shuffle(host_ranks + offset,
                      host_ranks + offset + items_per_block - 1,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
 
     for(size_t i = items_per_block - 1; i < size; i += items_per_block)
@@ -1568,7 +1568,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToBlockedNoOutputParam)
         std::iota(block_ranks, block_ranks + items_per_block, 0);
         std::shuffle(block_ranks,
                      block_ranks + items_per_block,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<type> values(size);
     std::iota(values.begin(), values.end(), 0);
@@ -1685,7 +1685,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStripedNoOutputParam)
         std::iota(block_ranks, block_ranks + items_per_block, 0);
         std::shuffle(block_ranks,
                      block_ranks + items_per_block,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     std::vector<type> values(size);
     std::iota(values.begin(), values.end(), 0);
@@ -1800,7 +1800,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStripedGuardedNoOutputParam)
         std::iota(host_ranks + offset, host_ranks + offset + items_per_block - 1, 0);
         std::shuffle(host_ranks + offset,
                      host_ranks + offset + items_per_block - 1,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
     for(size_t i = items_per_block - 1; i < size; i += items_per_block)
     {
@@ -1911,7 +1911,7 @@ TYPED_TEST(HipcubBlockExchangeTests, ScatterToStripedFlaggedNoOutputParam)
         std::iota(host_ranks + offset, host_ranks + offset + items_per_block - 1, 0);
         std::shuffle(host_ranks + offset,
                      host_ranks + offset + items_per_block - 1,
-                     std::mt19937{std::random_device{}()});
+                     std::mt19937{get_random_device_seed()});
     }
 
     for(size_t i = items_per_block - 1; i < size; i += items_per_block)

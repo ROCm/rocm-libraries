@@ -550,8 +550,7 @@ TYPED_TEST(RocprimDeviceHistogramRange, Range)
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<unsigned int> bin_length_dis(
         TestFixture::params::min_bin_length,
@@ -1011,8 +1010,7 @@ TYPED_TEST(RocprimDeviceHistogramMultiRange, MultiRange)
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     unsigned int                                   bins[active_channels];
     unsigned int                                   num_levels[active_channels];

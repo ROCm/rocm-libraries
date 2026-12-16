@@ -187,13 +187,13 @@ struct random_data_generator
         seed_type seed;
         int       duplicates;
 
-        std::mt19937  engine{std::random_device{}()};
+        std::mt19937  engine;
         val_dist_type val_dist{dist_value_type{1}, dist_value_type{increment}};
         dup_dist_type dup_dist{1, max_duplicates};
 
         dist_value_type value = dist_value_type{0};
 
-        random_monotonic(seed_type seed) : seed(seed) {}
+        random_monotonic(seed_type seed) : seed(seed), engine(seed) {}
 
         int operator*() const
         {

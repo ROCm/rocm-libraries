@@ -139,8 +139,7 @@ inline void sort_keys()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -934,8 +933,7 @@ inline void sort_keys_unspecified_ranges()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1088,8 +1086,7 @@ inline void sort_pairs()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1240,8 +1237,7 @@ inline void sort_pairs_unspecified_ranges()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1405,8 +1401,7 @@ inline void sort_keys_double_buffer()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
@@ -1535,8 +1530,7 @@ inline void sort_pairs_double_buffer()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(get_random_device_seed());
 
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,

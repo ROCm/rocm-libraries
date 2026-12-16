@@ -23,13 +23,14 @@
 
 #include <random>
 
+#include "../test_common.hpp"
+
 #include <rng/distribution/normal.hpp>
 using namespace rocrand_impl::host;
 
 TEST(normal_distribution_tests, float_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t               size = 4000;
@@ -65,8 +66,7 @@ TEST(normal_distribution_tests, float_test)
 
 TEST(normal_distribution_tests, double_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t                size = 4000;
@@ -104,8 +104,7 @@ TEST(normal_distribution_tests, double_test)
 
 TEST(normal_distribution_tests, half_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t              size = 4000;
@@ -161,8 +160,7 @@ TYPED_TEST_SUITE(mrg_normal_distribution_tests, mrg_normal_distribution_test_typ
 
 TYPED_TEST(mrg_normal_distribution_tests, float_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis(1, TestFixture::mrg_m1);
 
     const size_t                                                          size = 4000;
@@ -198,8 +196,7 @@ TYPED_TEST(mrg_normal_distribution_tests, float_test)
 
 TYPED_TEST(mrg_normal_distribution_tests, double_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis(1, TestFixture::mrg_m1);
 
     const size_t                                                           size = 4000;
@@ -235,8 +232,7 @@ TYPED_TEST(mrg_normal_distribution_tests, double_test)
 
 TYPED_TEST(mrg_normal_distribution_tests, half_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis(1, TestFixture::mrg_m1);
 
     const size_t                                                         size = 4000;
@@ -272,8 +268,7 @@ TYPED_TEST(mrg_normal_distribution_tests, half_test)
 
 TEST(sobol_normal_distribution_tests, float_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t                     size = 4000;
@@ -307,8 +302,7 @@ TEST(sobol_normal_distribution_tests, float_test)
 
 TEST(sobol_normal_distribution_tests, double_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t                      size = 4000;
@@ -342,8 +336,7 @@ TEST(sobol_normal_distribution_tests, double_test)
 
 TEST(sobol_normal_distribution_tests, half_test)
 {
-    std::random_device                          rd;
-    std::mt19937                                gen(rd());
+    std::mt19937                                gen(get_random_device_seed());
     std::uniform_int_distribution<unsigned int> dis;
 
     const size_t                    size = 4000;

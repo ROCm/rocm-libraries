@@ -623,8 +623,7 @@ TYPED_TEST(RocprimDeviceSegmentedTopkTests, DeviceSegmentedTopk)
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
-    std::random_device                             rd;
-    const size_t                                   seed = rd();
+    const size_t                                   seed = get_random_device_seed();
     std::default_random_engine                     gen(seed);
     common::uniform_int_distribution<offsets_type> segment_length_dis(
         TestFixture::min_segment_length,
