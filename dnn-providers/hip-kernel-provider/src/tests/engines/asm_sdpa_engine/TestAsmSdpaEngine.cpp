@@ -1003,19 +1003,19 @@ TEST_F(TestAsmSdpaEngine, AFailedL1ReadLeavesNoEstimateAndIsNotRetried)
 
 #ifdef HIPKERNELPROVIDER_ASM_SDPA_DESCRIPTOR_RELDIR
 /// A device as the shipped models' training rows recorded it: an MI300X for gfx942, an
-/// MI355X for gfx950, in the properties UHD device features read.
+/// MI355X for gfx950, in the properties UHD device features read. Starts from hostDevice(),
+/// the MI300X.
 hipdnn_plugin_sdk::PredictionDevice trainingDevice(const std::string& arch)
 {
-    hipdnn_plugin_sdk::PredictionDevice device{};
-    std::snprintf(
-        device.properties.gcnArchName, sizeof(device.properties.gcnArchName), "%s", arch.c_str());
-    device.properties.warpSize = 64;
-    device.properties.memoryBusWidth = 8192;
+    auto device = hostDevice(arch);
     const bool mi300x = arch == "gfx942";
-    device.properties.multiProcessorCount = mi300x ? 304 : 256;
-    device.properties.memoryClockRate = mi300x ? 1300000 : 2000000;
-    device.properties.sharedMemPerBlock = mi300x ? 65536 : 163840;
-    device.properties.totalGlobalMem = mi300x ? 206141652992 : 309220868096;
+    if(!mi300x)
+    {
+        device.properties.multiProcessorCount = 256;
+        device.properties.memoryClockRate = 2000000;
+        device.properties.sharedMemPerBlock = 163840;
+        device.properties.totalGlobalMem = 309220868096;
+    }
     device.properties.clockRate = mi300x ? 2100000 : 2200000;
     device.properties.l2CacheSize = 4194304;
     device.properties.regsPerBlock = 65536;
