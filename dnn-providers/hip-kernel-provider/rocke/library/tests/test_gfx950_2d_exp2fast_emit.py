@@ -29,6 +29,7 @@ from kernels.gfx950.attention_tiled_2d import (
 from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
     build_unified_attention_2d_fastkv_register_p,
     make_fastkv_register_p_spec,
+    supports_fastkv_register_p_2d_spec,
 )
 from rocke.core.ir_print import print_ir
 
@@ -132,8 +133,10 @@ def _exp_counts(ir_kernel) -> tuple[int, int]:
 
 
 def _spec(problem, overrides, **extra):
+    """The factory spec with the knob forced off (the selection layer may turn it
+    on for a cohort; these tests pin the emitter, so they pick the arm)."""
     return au._tiled_spec_from_problem(
-        problem, "gfx950", overrides={**overrides, **extra}
+        problem, "gfx950", overrides={"use_exp2_fast": False, **overrides, **extra}
     )
 
 
@@ -159,7 +162,10 @@ def test_knob_swaps_every_softmax_exponential(problem, overrides, softcap):
         assert on_guarded == 0
 
 
-def test_knob_swaps_the_fastkv_register_p_kernel():
+def test_fastkv_register_p_refuses_the_knob():
+    """The fastKV register-P wrapper is built natively through the shared narrow
+    driver, which has no single-instruction exponential, so both engines refuse the
+    knob there (the pack-time predicate agrees); knob off still builds."""
     spec = make_fastkv_register_p_spec(
         _spec(_problem(head_size=64, block_size=32, num_query_heads=64), {})
     )
@@ -167,11 +173,12 @@ def test_knob_swaps_the_fastkv_register_p_kernel():
     off_fast, off_guarded = _exp_counts(
         build_unified_attention_2d_fastkv_register_p(spec, arch="gfx950")
     )
-    on_fast, on_guarded = _exp_counts(
+    assert off_fast == 0 and off_guarded > 0
+    with pytest.raises(ValueError, match="does not support use_exp2_fast"):
         build_unified_attention_2d_fastkv_register_p(on, arch="gfx950")
-    )
-    assert (off_fast, on_guarded) == (0, 0)
-    assert on_fast == off_guarded > 0
+    ok, why = supports_fastkv_register_p_2d_spec(on)
+    assert not ok and "does not support use_exp2_fast" in why
+    assert supports_fastkv_register_p_2d_spec(spec) == (True, "supported")
 
 
 def test_knob_is_a_keyword_only_default_off_bool():
