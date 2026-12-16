@@ -41,7 +41,10 @@ _HARNESS_NUM_CUS = 120
 # The runner's automatic choice compiles some long prefills with hipcc, which
 # the CI test environment does not have; these cases check the kernels, not
 # the route. The additive-bias lane covers its hipcc side where hipcc is
-# installed; in CI those launches wait in rocke.tests.pending_lanes.
+# installed; in CI those launches wait in rocke.tests.pending_lanes. A test whose
+# subject is the hipcc route sets this to "hipcc" (after
+# ``rocke.tests.compiler_tools.require_hip_compiler``), which ``run_case`` honors
+# on both its ``"2d"`` path and the runner paths.
 _COMPILE_BACKEND = "llvm"
 
 
@@ -196,9 +199,10 @@ def run_case(
     launches it directly, as the parity harness's 2D lane does (so a patched
     ``_tiled_spec_from_problem`` takes effect on every call); any other value is
     the ``backend`` of ``run_unified_attention_torch``. ``problem`` replaces
-    :func:`case_problem`'s. Either way the launch compiles through COMGR: the
-    problem's ``compile_backend`` is set to ``"llvm"``. The output starts as
-    NaN, so an element no kernel writes fails the caller's checks.
+    :func:`case_problem`'s. Either way the launch compiles through the route of
+    ``_COMPILE_BACKEND`` (COMGR unless a test sets it): the problem's
+    ``compile_backend`` is set to it. The output starts as NaN, so an element no
+    kernel writes fails the caller's checks.
     """
     problem = replace(
         problem or case_problem(case, inputs), compile_backend=_COMPILE_BACKEND
@@ -248,15 +252,20 @@ def run_case(
 
 
 def _launch_production_2d(problem, arrays, qq_stride: int, softcap: float) -> None:
-    """Build, compile (through COMGR) and launch the production tiled 2D spec
-    of ``problem``, outside the runner's launcher caches."""
+    """Build, compile and launch the production tiled 2D spec of ``problem``,
+    outside the runner's launcher caches. The compile route is the problem's
+    ``compile_backend``, as the runner's ``_get_2d_launcher`` takes it: through
+    ``compile_kernel_via_hip`` for ``"hipcc"``, COMGR otherwise."""
     from kernels import build_unified_attention_2d_tiled
-    from rocke.helpers.compile import compile_kernel
+    from rocke.helpers.compile import compile_kernel, compile_kernel_via_hip
     from rocke.runtime import KernelLauncher, LaunchConfig
 
     spec = au._tiled_spec_from_problem(problem, _ARCH)
     kernel = build_unified_attention_2d_tiled(spec, arch=_ARCH)
-    artifact = compile_kernel(kernel, arch=_ARCH, capture_ir_text=False)
+    if problem.compile_backend == "hipcc":
+        artifact = compile_kernel_via_hip(kernel, arch=_ARCH)
+    else:
+        artifact = compile_kernel(kernel, arch=_ARCH, capture_ir_text=False)
     launcher = KernelLauncher(
         hsaco=artifact.hsaco,
         kernel_name=artifact.kernel_name,
