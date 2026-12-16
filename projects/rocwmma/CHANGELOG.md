@@ -25,6 +25,7 @@ Documentation for rocWMMA is available at
 * Fixed a compilation error when `rocwmma_transforms.hpp` is included before `rocwmma.hpp`, or on its own.
 * Fixed compilation with `HIP_NO_HALF` defined. The MFMA backend referred to `hfloat16_t`, which is not available in that configuration.
 * Fixed a `-Wc++11-narrowing` compilation error in `fill_fragment` when the value type differs from the fragment data type, for example an `int` value for a `float32_t` fragment. This error appeared with hipRTC and when the rocWMMA headers are not system headers.
+* Fixed a compilation error in the host pass for `mma_sync` with mixed `float8_t` and `bfloat8_t` inputs on gfx12 when the kernel is not guarded by an architecture check.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 
