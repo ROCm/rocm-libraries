@@ -162,6 +162,10 @@ def main():
     ap.add_argument("--finals-minutes", type=float, default=20)
     ap.add_argument("--no-4096", action="store_true")
     ap.add_argument(
+        "--keep", default="", help="'|'-separated label substrings: finals arms to keep"
+    )
+    ap.add_argument("--rounds", type=int, default=7)
+    ap.add_argument(
         "--smoke",
         type=int,
         default=0,
@@ -320,10 +324,14 @@ def main():
         },
         {"label": "FlyDSL", "kind": "flydsl", "spec_id": "", "knobs": {}, "layout": ""},
     ]
+    if a.keep:
+        arms = [x for x in arms if any(k in x["label"] for k in a.keep.split("|"))]
     C.emit({"stage": "finalists", "arms": [x["label"] for x in arms]})
-    finals(arms, 8192, 7, time.time() + a.finals_minutes * 60)
+    finals(arms, 8192, a.rounds, time.time() + a.finals_minutes * 60)
     if not a.no_4096:
-        finals(arms, 4096, 5, time.time() + a.finals_minutes * 60 / 2)
+        finals(
+            arms, 4096, max(3, a.rounds - 2), time.time() + a.finals_minutes * 60 / 2
+        )
 
 
 if __name__ == "__main__":
