@@ -182,6 +182,40 @@ __global__ void gemm_rocwmma_d(uint32_t         m,
 )";
 
 
+// OCP fp8 operators and numeric_limits. They were dropped under hipRTC, so
+// comparisons were ambiguous and numeric_limits<float8_t> failed to link.
+static const char* ocpFp8OperatorsSource = R"(
+
+// FIXME: Remove once ROCM-864 is resolved.
+typedef signed char int8_t;
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+// FIXME
+
+#include <rocwmma/rocwmma.hpp>
+
+using rocwmma::bfloat8_t;
+using rocwmma::float32_t;
+using rocwmma::float8_t;
+
+extern "C"
+__global__ void ocpFp8Operators(float8_t const* a, bfloat8_t const* b, float32_t* out)
+{
+    out[0] = (a[0] == a[1]) ? 1.0f : 0.0f;
+    out[1] = (a[0] < a[1]) ? 1.0f : 0.0f;
+    out[2] = (a[0] <= a[1]) ? 1.0f : 0.0f;
+    out[3] = (b[0] != b[1]) ? 1.0f : 0.0f;
+    out[4] = (b[0] > b[1]) ? 1.0f : 0.0f;
+    out[5] = (b[0] >= b[1]) ? 1.0f : 0.0f;
+    out[6] = 2 * a[0] + 2 / b[0];
+    out[7] = float32_t(rocwmma::numeric_limits<float8_t>::max());
+    out[8] = float32_t(rocwmma::numeric_limits<bfloat8_t>::lowest());
+    out[9] = float32_t(rocwmma::numeric_limits<float8_t>::epsilon());
+}
+)";
+
+
 // ============================================================================
 // Test Suite
 // ============================================================================
@@ -568,6 +602,36 @@ TEST_F(HipRTC_rocWMMA, RocwmmaGemmTest)
     ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
 
     ASSERT_EQ(result, true) << "Result: " << result << "(expecting 1); Error: " << error << " (expecting ~0)\n";
+}
+
+// ============================================================================
+// Test 3: OCP fp8 operators and numeric_limits
+// ============================================================================
+// Compiles for targets with OCP fp8 types. Only the compiler is needed, so
+// this test does not require a device.
+
+TEST(HipRTC_rocWMMA_Fp8, OcpOperatorsAndLimits)
+{
+    for(auto const* arch : {"gfx950", "gfx1201"})
+    {
+        SCOPED_TRACE(arch);
+
+        hiprtcProgram prog;
+        ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(
+            &prog, ocpFp8OperatorsSource, "ocp_fp8_operators.cpp", 0, nullptr, nullptr));
+
+        auto includeDirArg = getIncludeDirArg(binary_name);
+        auto archArg       = std::string("--offload-arch=") + arch;
+        auto options       = buildCompileOptions();
+        if(!includeDirArg.empty())
+            options.push_back(includeDirArg.c_str());
+        options.push_back(archArg.c_str());
+
+        EXPECT_HIPRTC_SUCCESS_COMPILE(
+            prog, hiprtcCompileProgram(prog, static_cast<int>(options.size()), options.data()));
+
+        ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
+    }
 }
 
 int main(int argc, char **argv) {

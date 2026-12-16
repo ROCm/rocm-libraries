@@ -159,7 +159,7 @@ namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 #define ROCWMMA_ENABLE_FNUZ_HIPRTC 0
 #endif
 
-#if ROCWMMA_FP8_OCP
+#if ROCWMMA_FP8
 #define ROCWMMA_ENABLE_OCP_HIPRTC 1
 #else
 #define ROCWMMA_ENABLE_OCP_HIPRTC 0
@@ -336,7 +336,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e4m3 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a * float(b));
 }
@@ -361,7 +361,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e5m2 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a * float(b));
 }
@@ -398,7 +398,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e4m3 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a / float(b));
 }
@@ -423,7 +423,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e5m2 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a / float(b));
 }
