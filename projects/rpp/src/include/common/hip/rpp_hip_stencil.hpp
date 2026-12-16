@@ -30,7 +30,7 @@ SOFTWARE.
 #include <type_traits>
 
 #include "handle.hpp"
-#include "rpp_hip_pointwise.hpp"
+#include "rpp_hip_pixel_io.hpp"
 #include "rpp_stencil_ops.hpp"
 
 namespace rpp {

@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_HIP_PIXELWISE_HPP
 #define RPP_HIP_PIXELWISE_HPP
 
-#include "rpp_hip_pointwise.hpp"
+#include "rpp_hip_pixel_io.hpp"
 
 namespace rpp {
 

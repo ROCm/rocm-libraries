@@ -32,7 +32,7 @@ SOFTWARE.
 #include "handle.hpp"
 #include "rpp_copy_ops.hpp"
 #include "rpp_hip_load_store.hpp"
-#include "rpp_hip_pointwise.hpp"
+#include "rpp_hip_pixel_io.hpp"
 
 namespace rpp {
 

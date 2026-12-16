@@ -24,6 +24,7 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_pixelwise.hpp"
+#include "rpp_hip_pointwise.hpp"
 
 namespace {
 

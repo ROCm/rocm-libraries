@@ -22,31 +22,20 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_pointwise.hpp
+ * @brief HIP driver for position-independent operations on one or two sources.
+ *
+ * Selects and launches kernels for each layout pair, applies the value
+ * operation to eight elements per thread and supports per-image byte lookups.
+ */
+
 #ifndef RPP_HIP_POINTWISE_HPP
 #define RPP_HIP_POINTWISE_HPP
 
-#include <hip/hip_runtime.h>
-
-#include <type_traits>
-
-#include "handle.hpp"
-#include "rpp_hip_load_store.hpp"
-#include "rpp_pixel_traits.hpp"
+#include "rpp_hip_pixel_io.hpp"
 
 namespace rpp {
-
-// Image n's ROI {width, height}; kernels read the origin only after the bounds check.
-__device__ __forceinline__ int2 roi_size(const RpptROI* roi, int n, RpptRoiType type) {
-    const RpptROI& r = roi[n];
-    if (type == RpptRoiType::LTRB)
-        return {r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1, r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1};
-    return {r.xywhROI.roiWidth, r.xywhROI.roiHeight};
-}
-
-// Image n's ROI origin; ltrbROI.lt and xywhROI.xy share storage.
-__device__ __forceinline__ int2 roi_origin(const RpptROI* roi, int n) {
-    return {roi[n].xywhROI.xy.x, roi[n].xywhROI.xy.y};
-}
 
 // Math beyond + - * for op functors, lane by lane.
 __device__ __forceinline__ float4 vfloor(float4 x) {
@@ -69,47 +58,6 @@ __device__ __forceinline__ float4 vpow(float4 x, float g) {
 __device__ __forceinline__ float4 vselect_ge(float4 x, float t, float4 a, float4 b) {
     return make_float4(x.x >= t ? a.x : b.x, x.y >= t ? a.y : b.y, x.z >= t ? a.z : b.z,
                        x.w >= t ? a.w : b.w);
-}
-
-// Clamps a working-range result to T's range (unless Clamp is false) and shifts it back to T's
-// storage range.
-template <typename T, bool Clamp = true>
-__device__ __forceinline__ float4 from_working(float4 x) {
-    constexpr float kOffset = PixelTraits<T>::kOffset, kMax = PixelTraits<T>::kMax;
-    if constexpr (Clamp)
-        x = make_float4(fminf(fmaxf(x.x, 0.0f), kMax), fminf(fmaxf(x.y, 0.0f), kMax),
-                        fminf(fmaxf(x.z, 0.0f), kMax), fminf(fmaxf(x.w, 0.0f), kMax));
-    // The I8 store truncates toward zero; round here so I8 matches U8 and HOST.
-    if constexpr (std::is_same_v<T, schar>)
-        x = make_float4(rintf(x.x), rintf(x.y), rintf(x.z), rintf(x.w));
-    return x - kOffset;
-}
-
-// One element in T's working range.
-template <typename T>
-__device__ __forceinline__ float to_working1(T v) {
-    return static_cast<float>(v) + PixelTraits<T>::kOffset;
-}
-
-// Clamps to T's working range (floats only when Clamp is set), rounds integer types to nearest and
-// shifts back to storage.
-template <typename T, bool Clamp = true>
-__device__ __forceinline__ T from_working1(float x) {
-    if (Clamp || std::is_integral_v<T>) x = fminf(fmaxf(x, 0.0f), PixelTraits<T>::kMax);
-    if constexpr (std::is_integral_v<T>)
-        return static_cast<T>(rintf(x) - PixelTraits<T>::kOffset);
-    else
-        return static_cast<T>(x);
-}
-
-// Element offsets of a step along n, y, x and channel for a descriptor's layout.
-struct HipPlaneSteps {
-    uint n, h, w, c;
-};
-
-inline HipPlaneSteps hip_plane_steps(RpptDescPtr d) {
-    const bool pkd = d->layout == RpptLayout::NHWC;
-    return {d->strides.nStride, d->strides.hStride, pkd ? d->c : 1, pkd ? 1 : d->strides.cStride};
 }
 
 // Applies op to 8 elements: shift into S's working range, apply, clamp to D's, shift out. a holds

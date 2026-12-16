@@ -29,7 +29,7 @@ SOFTWARE.
 
 #include <algorithm>
 
-#include "rpp_hip_pointwise.hpp"
+#include "rpp_hip_pixel_io.hpp"
 #include "rpp_reduce_ops.hpp"
 
 namespace rpp {

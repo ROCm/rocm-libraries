@@ -28,7 +28,7 @@ SOFTWARE.
 #include <hip/hip_runtime.h>
 
 #include "handle.hpp"
-#include "rpp_hip_pointwise.hpp"
+#include "rpp_hip_pixel_io.hpp"
 #include "rpp_sampler_ops.hpp"
 
 namespace rpp {
