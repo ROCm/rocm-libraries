@@ -469,30 +469,21 @@ RppStatus rppt_ricap(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::RicapSpec>(views, handle.GetBatchSize(), srcDescPtr,
-                                                      roiPtrInputCropRegion, roiType));
+                                                      permutationTensor, roiPtrInputCropRegion,
+                                                      roiType));
     return rpp::dispatch_dtypes<rpp::RicapSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return ricap_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, permutationTensor, roiPtrInputCropRegion,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return ricap_host_tensor(src, srcDescPtr, dst, dstDescPtr, permutationTensor,
+                                         roiPtrInputCropRegion, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                Rpp32u* permutationHipTensor = reinterpret_cast<Rpp32u*>(
-                    handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem);
-                RPP_HIP_RETURN_IF_ERROR(hipMemcpy(permutationHipTensor, permutationTensor,
-                                                  sizeof(Rpp32u) * 4 * dstDescPtr->n,
-                                                  hipMemcpyHostToDevice));
-                return hip_exec_ricap_tensor(rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst),
-                                             dstDescPtr, permutationHipTensor,
-                                             roiPtrInputCropRegion, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_ricap_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, permutationTensor,
+                    roiPtrInputCropRegion, roiType, handle));
             });
     });
 }

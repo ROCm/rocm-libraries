@@ -87,6 +87,7 @@ void run_ricap(const TestConfig& cfg, const RicapParams& op) {
     DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, bytes);
     src.write(in.data(), bytes);
 
+    const std::vector<RpptROI> cropBefore(cropRegion.data(), cropRegion.data() + 4);
     RppHandle handle(cfg.backend, cfg.size.n);
     ASSERT_EQ(rppt_ricap(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, permutation.data(),
                          cropRegion.data(), XYWH, handle.get(), cfg.backend),
@@ -95,6 +96,7 @@ void run_ricap(const TestConfig& cfg, const RicapParams& op) {
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
+    EXPECT_TRUE(rois_unchanged(cropRegion.data(), cropBefore));
     // ricap writes the entire destination frame as a verbatim copy.
     PinnedArray<RpptROI> fullRoi(cfg.backend, cfg.size.n);
     const std::vector<RpptROI> fullVec = make_roi(dstDesc, Roi::Full);

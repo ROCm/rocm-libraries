@@ -614,25 +614,11 @@ RppStatus water_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
 
 // -------------------- ricap --------------------
 
-RppStatus ricap_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus ricap_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus ricap_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus ricap_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus ricap_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                            Rpp32u* permutedIndices, RpptROIPtr roiPtrInputCropRegion,
+                            RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- vignette --------------------
 

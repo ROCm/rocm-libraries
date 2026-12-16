@@ -34,10 +34,13 @@ struct RicapSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
-    // Needs a batch of at least 2 and four in-bounds crop regions.
-    static RppStatus check(const DescView* d, RpptDescPtr srcDescPtr, RpptROIPtr cropRegions,
-                           RpptRoiType roiType) {
+    // Needs a batch of at least 2, permutation entries naming images of the batch and four
+    // in-bounds crop regions.
+    static RppStatus check(const DescView* d, RpptDescPtr srcDescPtr, const Rpp32u* permutation,
+                           RpptROIPtr cropRegions, RpptRoiType roiType) {
         if (d[0].n == 1) return RPP_ERROR;
+        for (Rpp32u i = 0; i < 4 * d[0].n; i++)
+            if (permutation[i] >= d[0].n) return RPP_ERROR_INVALID_ARGUMENTS;
         for (int i = 0; i < 4; i++)
             if (check_roi_out_of_bounds(&cropRegions[i], srcDescPtr, roiType) == -1)
                 return RPP_ERROR_OUT_OF_BOUND_SRC_ROI;
