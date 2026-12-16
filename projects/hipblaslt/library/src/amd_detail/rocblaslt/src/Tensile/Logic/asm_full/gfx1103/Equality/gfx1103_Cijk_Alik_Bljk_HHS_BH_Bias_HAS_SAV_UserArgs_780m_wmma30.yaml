@@ -153,7 +153,6 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 3
     ScheduleLocalWrite: 1
-    Valid: true
     SolutionIndex: 0
     SolutionUID: 0ubPTGtsc3Mt
     SourceSwap: false
@@ -171,6 +170,7 @@
     Use64bShadowLimit: true
     UseInstOffsetForGRO: 0
     UseSgprForGRO: -1
+    Valid: true
     VectorStore: -1
     VectorWidthA: 1
     VectorWidthB: 1
@@ -185,7 +185,13 @@
 - [2, 3, 0, 1]
 - - - [384, 384, 1, 768]
     - [0, 0.0]
+  - - [768, 224, 1, 1024]
+    - [0, 0.0]
   - - [768, 256, 1, 768]
+    - [0, 0.0]
+  - - [768, 288, 1, 768]
+    - [0, 0.0]
+  - - [768, 320, 1, 1024]
     - [0, 0.0]
 - null
 - null
