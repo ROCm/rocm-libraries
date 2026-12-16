@@ -3964,7 +3964,8 @@ class KernelWriterAssembly(KernelWriter):
       module.add(padNoExitLabel)
     return module
 
-  def computeMulticastMaskReduction(self, kernel, module, sgprWgX, sgprWgY, maskColSgpr, maskRowSgpr):
+  def computeMulticastMaskReduction(self, kernel, module, sgprWgX, sgprWgY, sgprNWgX, sgprNWgY,
+                                    maskColSgpr, maskRowSgpr):
     """Emit the per-cluster reduced broadcast-bit masks for the padded edge-size path.
 
     A boundary cluster (grid rounded up to ClusterDim) contains padded WGs that
@@ -3980,10 +3981,11 @@ class KernelWriterAssembly(KernelWriter):
     Persistent kernels keep the full mask: their launch has no padded peers, and a
     DataParallel cluster peer past the tile edge still issues its multicast loads
     (see DataParallel.tileIndexToWorkGroup).
+
+    The cluster extents come from the launched shape (sgprNWgX/sgprNWgY, read
+    from TTMP6), so a runtime ClusterDim reduces like a fixed one.
     """
-    cx = kernel["ClusterDim"][0]
-    cy = kernel["ClusterDim"][1]
-    if not ((cx > 1 or cy > 1) and not isPersistent(kernel)):
+    if not (clusterEnabled(kernel["ClusterDim"]) and not isPersistent(kernel)):
       return False
 
     module.addComment0("reduce multicast mask to real WGs in cluster")
@@ -4000,7 +4002,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(scalarStaticCeilDivide(qReg=sgpr(tiles), dReg=sgpr("SizeI"), divisor=kernel["MacroTile0"], tmpSgprRes=regStateRes))
       module.add(SSubU32(dst=sgpr(maskColSgpr), src0=sgpr("WorkGroup0"), src1=sgpr(sgprWgX), comment="clusterBaseX"))
       module.add(SSubU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(maskColSgpr), comment="tilesM - clusterBaseX"))
-      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cx, comment="validX = min(.., cx)"))
+      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(sgprNWgX), comment="validX = min(.., nwg_x)"))
       module.add(SBfmB32(dst=sgpr(maskRowSgpr), src0=sgpr(tiles), src1=0, comment="maskRow bits = (1<<validX)-1"))
       # validY = clamp(tilesN*GSU - (WorkGroup1 - wg_y), 0..cy). WorkGroup1 is the
       # raw y grid index (grid.y = tilesN*GSU before rounding), so the Y extent
@@ -4011,9 +4013,9 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMulI32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(gsuTmp), comment="tilesN * GSU (raw y extent)"))
       module.add(SSubU32(dst=sgpr(maskColSgpr), src0=sgpr("WorkGroup1"), src1=sgpr(sgprWgY), comment="clusterBaseY"))
       module.add(SSubU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(maskColSgpr), comment="tilesN*GSU - clusterBaseY"))
-      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cy, comment="validY = min(.., cy)"))
-      module.add(SMulI32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cx, comment="validY*cx"))
-      module.add(SBfmB32(dst=sgpr(maskColSgpr), src0=sgpr(tiles), src1=0, comment="maskCol bits = (1<<(validY*cx))-1"))
+      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(sgprNWgY), comment="validY = min(.., nwg_y)"))
+      module.add(SMulI32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(sgprNWgX), comment="validY*nwg_x"))
+      module.add(SBfmB32(dst=sgpr(maskColSgpr), src0=sgpr(tiles), src1=0, comment="maskCol bits = (1<<(validY*nwg_x))-1"))
     return True
 
   def remapWgSerial(self, kernel, earlyStop=True):
@@ -4836,7 +4838,7 @@ class KernelWriterAssembly(KernelWriter):
           moduleRegInit.add(SLShiftRightB32(dst=sgpr("WorkGroup2"), shiftHex=hex(0x10), src="ttmp7"))
         else:
           module.addComment1("Init workgroup id from ttmp with cluster remap")
-          with self.allocTmpSgpr(5, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
+          with self.allocTmpSgpr(6, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
             sTmp = tmpSgprInfo.idx
             label_enable_cluster = Label(label="EnableCluster", comment="")
             label_calculate_workgroup_done = Label(label="RemapWorkGroupDone", comment="")
@@ -4859,12 +4861,12 @@ class KernelWriterAssembly(KernelWriter):
 
             moduleRegInit.add(SBfeU32(dst=sgpr(sTmp+2), src0=sgpr(sTmp+0), src1=((4 << 16) | 4), \
                        comment="Etract wg_y."))
-            moduleRegInit.add(SBfeU32(dst=sgpr(sTmp+3), src0=sgpr(sTmp+0), src1=((4 << 16) | 16), \
+            moduleRegInit.add(SBfeU32(dst=sgpr(sTmp+5), src0=sgpr(sTmp+0), src1=((4 << 16) | 16), \
                                comment="Etract nwg_y. Value is nwg_y - 1"))
-            moduleRegInit.add(SAddU32(dst=sgpr(sTmp+3), src0=sgpr(sTmp+3), src1=1, comment=""))
+            moduleRegInit.add(SAddU32(dst=sgpr(sTmp+5), src0=sgpr(sTmp+5), src1=1, comment=""))
             moduleRegInit.add(SAndB32(dst=sgpr(sTmp+4), src0=sgpr(sTmp+1), src1=hex(0xFFFF), \
                                comment="Etract cluster_y."))
-            moduleRegInit.add(SMulI32(dst=sgpr("WorkGroup1"), src0=sgpr(sTmp+4), src1=sgpr(sTmp+3),\
+            moduleRegInit.add(SMulI32(dst=sgpr("WorkGroup1"), src0=sgpr(sTmp+4), src1=sgpr(sTmp+5),\
                                comment="cluster_y * nwg_y"))
             moduleRegInit.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), \
                                src1=sgpr(sTmp+2), \
@@ -4902,12 +4904,14 @@ class KernelWriterAssembly(KernelWriter):
             clusterComp = ClusterLoadTDM.find(self)
             if kernel["Multicast"] and clusterComp:
               # Same SGPR operands allocated above (wg_x=sTmp+1, wg_y=sTmp+2,
-              # nwg_x=sTmp+3, scratch=sTmp+4) are passed through. Must run inside
-              # the tmpSgprInfo scope: computeMasks allocates its own scratch, which
-              # would otherwise be handed the freed sTmp slots and clobber wg_x
-              # (e.g. the magic-number ceil-divide by a non-power-of-2 MacroTile1).
+              # nwg_x=sTmp+3, nwg_y=sTmp+5, scratch=sTmp+0/sTmp+4) are passed
+              # through. Must run inside the tmpSgprInfo scope: computeMasks
+              # allocates its own scratch, which would otherwise be handed the
+              # freed sTmp slots and clobber wg_x (e.g. the magic-number
+              # ceil-divide by a non-power-of-2 MacroTile1).
               moduleRegInit.add(clusterComp.computeMasks(
-                  self, kernel, sgprWgX=sTmp+1, sgprWgY=sTmp+2, sgprNWgX=sTmp+3, sTmp=sTmp))
+                  self, kernel, sgprWgX=sTmp+1, sgprWgY=sTmp+2, sgprNWgX=sTmp+3,
+                  sgprNWgY=sTmp+5, sTmp=sTmp))
       # SrdD can be used as temp sgprs for a bit
       if self.states.doShadowInit and kernel["BufferStore"]:
         self.addSgprVarToPool("SrdD")

@@ -39,6 +39,7 @@ import os
 import re
 
 import pytest
+from multicast_mask_sim import kernel_multicast_masks
 
 from config_harness import (
     assert_assembles,
@@ -141,9 +142,10 @@ def test_streamk_cluster_multicast_gfx1250_emits_assembly(pgr, cluster_dim):
         )
         if cluster_dim[1] > 1:
             assert_split_multicast_masks(src, base)
-        mask_a = _MASK_A[cluster_dim]
-        assert f"s[sgprMulticastMaskA], {mask_a}" in src, (
-            f"Kernel {base!r} A mask is not {mask_a} for ClusterDim={list(cluster_dim)}"
+        mask_a = int(_MASK_A[cluster_dim], 16)
+        masks = kernel_multicast_masks(src, cluster_dim)
+        assert masks["MulticastMaskA"] == mask_a, (
+            f"Kernel {base!r} A mask is not {mask_a:#x} for ClusterDim={list(cluster_dim)}"
         )
         # The multicast tensor_load_to_lds is wrapped by the cluster-scope barrier
         # handshake that keeps the peers in lockstep on the multicast loads.
