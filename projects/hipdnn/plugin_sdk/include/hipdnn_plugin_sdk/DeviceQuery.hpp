@@ -74,6 +74,7 @@ inline int queryDeviceXcdCount(hipDevice_t deviceId) noexcept
         return value > 0 ? value : 0;
     }
     static_cast<void>(hipGetLastError());
+    static_cast<void>(hipExtGetLastError());
 #else
     static_cast<void>(deviceId);
 #endif
@@ -82,8 +83,9 @@ inline int queryDeviceXcdCount(hipDevice_t deviceId) noexcept
 
 /// @brief Physical compute-unit count of @p deviceId, or 0 if unsupported.
 ///
-/// Distinct from `hipDeviceProp_t::multiProcessorCount`, which reports WGPs on RDNA and the
-/// partition CU count on partitioned multi-XCC devices.
+/// Queries the device's physical multiprocessor count, which can differ from
+/// `hipDeviceProp_t::multiProcessorCount` when cooperative-launch limits or CU masking
+/// (`ROC_GLOBAL_CU_MASK`) restrict `multiProcessorCount`.
 inline int queryDevicePhysicalCuCount(hipDevice_t deviceId) noexcept
 {
 #if defined(HIP_VERSION_MAJOR) && HIP_VERSION_MAJOR >= 6
@@ -95,6 +97,7 @@ inline int queryDevicePhysicalCuCount(hipDevice_t deviceId) noexcept
         return value > 0 ? value : 0;
     }
     static_cast<void>(hipGetLastError());
+    static_cast<void>(hipExtGetLastError());
 #else
     static_cast<void>(deviceId);
 #endif
@@ -120,6 +123,7 @@ inline PredictionDevice queryPredictionDevice(hipDevice_t deviceId)
     if(hipGetDeviceProperties(&queried.properties, deviceId) != hipSuccess)
     {
         static_cast<void>(hipGetLastError());
+        static_cast<void>(hipExtGetLastError());
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                     "Cannot query prediction device properties");
     }

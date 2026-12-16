@@ -99,23 +99,50 @@ TEST_F(TestGpuDeviceQuery, ConcreteStreamKeepsOwningDevice)
     EXPECT_EQ(otherDevice, currentDevice);
 }
 
+bool hasHipDevice()
+{
+    int count = 0;
+    const bool ok = hipGetDeviceCount(&count) == hipSuccess && count > 0;
+    static_cast<void>(hipGetLastError());
+    static_cast<void>(hipExtGetLastError());
+    return ok;
+}
+
+void expectNoStaleHipError(bool hasDevice)
+{
+    const hipError_t lastError = hipGetLastError();
+    const hipError_t extLastError = hipExtGetLastError();
+    if(hasDevice)
+    {
+        EXPECT_EQ(lastError, hipSuccess);
+        EXPECT_EQ(extLastError, hipSuccess);
+    }
+    else
+    {
+        EXPECT_TRUE(lastError == hipSuccess || lastError == hipErrorNoDevice)
+            << "unexpected hipGetLastError(): " << lastError;
+        EXPECT_TRUE(extLastError == hipSuccess || extLastError == hipErrorNoDevice)
+            << "unexpected hipExtGetLastError(): " << extLastError;
+    }
+}
+
 TEST(TestDeviceQueryHost, QueryDeviceXcdCountReturnsZeroAndClearsLastErrorOnInvalidDevice)
 {
-    static_cast<void>(hipGetLastError());
+    const bool hasDevice = hasHipDevice();
     EXPECT_EQ(hipdnn_plugin_sdk::queryDeviceXcdCount(-1), 0);
-    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    expectNoStaleHipError(hasDevice);
 }
 
 TEST(TestDeviceQueryHost, QueryDevicePhysicalCuCountReturnsZeroAndClearsLastErrorOnInvalidDevice)
 {
-    static_cast<void>(hipGetLastError());
+    const bool hasDevice = hasHipDevice();
     EXPECT_EQ(hipdnn_plugin_sdk::queryDevicePhysicalCuCount(-1), 0);
-    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    expectNoStaleHipError(hasDevice);
 }
 
 TEST(TestDeviceQueryHost, QueryPredictionDeviceThrowsOnInvalidDevice)
 {
-    static_cast<void>(hipGetLastError());
+    const bool hasDevice = hasHipDevice();
     try
     {
         static_cast<void>(hipdnn_plugin_sdk::queryPredictionDevice(-1));
@@ -125,17 +152,18 @@ TEST(TestDeviceQueryHost, QueryPredictionDeviceThrowsOnInvalidDevice)
     {
         EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
     }
-    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    expectNoStaleHipError(hasDevice);
 }
 
 TEST_F(TestGpuDeviceQuery, QueryPredictionDeviceMatchesDirectHipQueries)
 {
+    static_cast<void>(hipGetLastError());
+    static_cast<void>(hipExtGetLastError());
     for(int step = 0; step < _deviceCount; ++step)
     {
         const int currentDevice = (_originalDevice + step) % _deviceCount;
         hipDeviceProp_t expected{};
         ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&expected, currentDevice));
-
         int expectedXcd = 0;
 #if defined(HIP_VERSION_MAJOR) && HIP_VERSION_MAJOR >= 7
         int rawXcd = 0;
@@ -148,6 +176,7 @@ TEST_F(TestGpuDeviceQuery, QueryPredictionDeviceMatchesDirectHipQueries)
         else
         {
             static_cast<void>(hipGetLastError());
+            static_cast<void>(hipExtGetLastError());
         }
 #endif
 
@@ -164,6 +193,7 @@ TEST_F(TestGpuDeviceQuery, QueryPredictionDeviceMatchesDirectHipQueries)
         else
         {
             static_cast<void>(hipGetLastError());
+            static_cast<void>(hipExtGetLastError());
         }
 #endif
 
@@ -180,6 +210,7 @@ TEST_F(TestGpuDeviceQuery, QueryPredictionDeviceMatchesDirectHipQueries)
         EXPECT_EQ(hipdnn_plugin_sdk::queryDeviceXcdCount(currentDevice), expectedXcd);
         EXPECT_EQ(hipdnn_plugin_sdk::queryDevicePhysicalCuCount(currentDevice), expectedPhysicalCu);
         EXPECT_EQ(hipGetLastError(), hipSuccess);
+        EXPECT_EQ(hipExtGetLastError(), hipSuccess);
     }
 }
 

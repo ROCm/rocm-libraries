@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cassert>
 #include <cfloat>
@@ -290,8 +291,9 @@ namespace DGen
             return getScalePayload<scaleInfo>(scale) == getScalePayloadMask<scaleInfo>();
     }
 
+    // Decodes a scale byte with the format's formula. getScaleValue reads a table built from it.
     template <typename scaleInfo>
-    inline double getScaleValue(uint8_t scale)
+    inline double computeScaleValue(uint8_t scale)
     {
         if(isScaleNaN<scaleInfo>(scale))
             return std::numeric_limits<double>::quiet_NaN();
@@ -320,6 +322,27 @@ namespace DGen
             = getMantissaValue<uint8_t>(payload, scaleInfo::mantissaBits, scaleInfo::exponentBits);
 
         return mantissa * std::pow(2.0, static_cast<double>(unbiasedExponent));
+    }
+
+    // computeScaleValue for every byte, built once per scale format. Per-block and per-element
+    // decoding called std::pow for each scale lookup, which dominated host data generation for
+    // UE4M3/UE5M3-scaled FP4 (one lookup per candidate per block in scale_block_mean).
+    template <typename scaleInfo>
+    inline std::array<double, 256> const& scaleValueTable()
+    {
+        static std::array<double, 256> const table = [] {
+            std::array<double, 256> values{};
+            for(uint32_t raw = 0; raw < values.size(); raw++)
+                values[raw] = computeScaleValue<scaleInfo>(static_cast<uint8_t>(raw));
+            return values;
+        }();
+        return table;
+    }
+
+    template <typename scaleInfo>
+    inline double getScaleValue(uint8_t scale)
+    {
+        return scaleValueTable<scaleInfo>()[scale];
     }
 
     template <typename scaleInfo>
@@ -372,6 +395,16 @@ namespace DGen
             if(getScaleValue<scaleInfo>(scale) != 0.0)
                 candidates.push_back(scale);
         }
+        return candidates;
+    }
+
+    // enumerateFiniteNonzeroScaleBytes<scaleInfo>() over the full range, built once per scale
+    // format, for callers that need it per block.
+    template <typename scaleInfo>
+    inline std::vector<uint8_t> const& finiteNonzeroScaleBytes()
+    {
+        static std::vector<uint8_t> const candidates
+            = enumerateFiniteNonzeroScaleBytes<scaleInfo>();
         return candidates;
     }
 

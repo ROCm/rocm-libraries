@@ -17,7 +17,6 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlanBuilder.hpp>
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-#include <hipdnn_plugin_sdk/heuristics/HipEngineFeatures.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/EnginePredictor.hpp>
 #endif
 

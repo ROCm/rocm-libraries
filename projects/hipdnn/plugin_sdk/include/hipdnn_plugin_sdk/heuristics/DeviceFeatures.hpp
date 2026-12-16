@@ -91,6 +91,11 @@ inline int64_t physicalMultiProcessorCountOf(const TProperties& properties) noex
 } // namespace detail
 
 /// @brief The common device vocabulary for HIP and descriptor device properties.
+///
+/// Accepts `ingestor::DeviceProperties`, composed `PredictionDevice`-like structs (carrying a
+/// `.properties` member plus supplemental `xcdCount`/`physicalMultiProcessorCount`), and plain
+/// `hipDeviceProp_t`-like structs (which fall back to `0` for `xcd_count` and
+/// `physical_cu_count`).
 template <typename TProperties>
 inline std::vector<std::pair<std::string, std::variant<int64_t, double>>>
     deviceFeatureValues(const TProperties& properties)
