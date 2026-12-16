@@ -179,7 +179,10 @@ DENSE_ARCH_PROBLEM_FIELDS: Mapping[str, frozenset] = {
     "gfx942": frozenset({"use_additive_bias", "use_bias_x4"}),
 }
 DENSE_VARIANT_FIELDS: Mapping[str, frozenset] = {
-    "gfx950": frozenset({"persistent", "wide_lds_dma"}),
+    # dual_wave_groups*: the AICK-2733 spike prototype (branch only), never swept.
+    "gfx950": frozenset(
+        {"persistent", "wide_lds_dma", "dual_wave_groups", "dual_wave_group_offset2"}
+    ),
     "gfx942": frozenset(),
 }
 # Optional extra outputs each dense kernel implements. Set from the request, like

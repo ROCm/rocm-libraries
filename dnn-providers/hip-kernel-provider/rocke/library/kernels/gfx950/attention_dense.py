@@ -368,6 +368,12 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # do_mask / do_kbound_mask, folding only the per-lane half offset once
     # into the query threshold. Default-off.
     scalar_mask_key: bool = field(default=False, kw_only=True)
+    # AICK-2733 spike (branch only): split the 8 waves of the persistent non-wide
+    # body into two 4-wave groups with private K/V LDS, phase-locked by
+    # full-workgroup barriers (one extra barrier per KV step, after the row max).
+    dual_wave_groups: bool = field(default=False, kw_only=True)
+    # Phase offset between the groups: False = one barrier, True = two.
+    dual_wave_group_offset2: bool = field(default=False, kw_only=True)
 
     def resolved_exp_per_pv_step(self) -> int:
         if self.exp_per_pv_step is not None:
@@ -428,6 +434,26 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"elements (16 bytes), got {self.lds_v_row_pad}"
             )
         self._validate_codegen_knobs()
+        if self.dual_wave_group_offset2 and not self.dual_wave_groups:
+            raise ValueError("dual_wave_group_offset2 requires dual_wave_groups")
+        if self.dual_wave_groups:
+            why = [
+                c
+                for c, ok in (
+                    ("persistent", self.persistent),
+                    ("not wide_lds_dma", not self.wide_lds_dma),
+                    ("num_waves == 8", self.num_waves == 8),
+                    ("block_m == 256", self.block_m == 256),
+                    ("block_n == 64", self.block_n == 64),
+                    ("head_size == 128", self.head_size == 128),
+                    ("causal", self.causal),
+                    ("iglp off", self.resolved_iglp_mode() == _IGLP_OFF),
+                    ("lds_num_buffers == 2", self.lds_num_buffers == 2),
+                )
+                if not ok
+            ]
+            if why:
+                raise ValueError(f"dual_wave_groups requires {', '.join(why)}")
         if self.right_bound < 0:
             raise ValueError(
                 f"right_bound must be >= 0 (causal=False is the unbounded side), "
@@ -741,6 +767,8 @@ _CODEGEN_KNOB_DEFAULTS = MappingProxyType(
             "o_store_width",
             "scalar_dma_offset",
             "scalar_mask_key",
+            "dual_wave_groups",
+            "dual_wave_group_offset2",
         )
     }
 )
@@ -3024,6 +3052,22 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     # ----- CTA-invariant scalar setup (paid ONCE per persistent CTA) -----
     tid = b.thread_id_x()
     wave = b.div(tid, b.const_i32(64))
+    # The wave's query rows. Under dual_wave_groups ``wave`` below becomes the DMA
+    # index inside the wave's 4-wave group, which loads its own private K/V copy.
+    wave_q = wave
+    DUAL = spec.dual_wave_groups
+    WAVES_DMA = 4 if DUAL else WAVES
+    NBUF_ALLOC = 2 * NBUF if DUAL else NBUF
+    if DUAL:
+        assert not use_sinks and SW == 0, "dual_wave_groups: no sinks, no window"
+        group = b.div(b.to_sgpr_u32(wave), b.const_i32(4))
+        group_nbuf = b.mul(group, b.const_i32(NBUF))
+        wave = b.mod(wave, b.const_i32(4))
+
+    def gbuf(buf):
+        """The buffer index in this wave group's private K/V slabs."""
+        return b.add(buf, group_nbuf) if DUAL else buf
+
     lane = b.mod(tid, b.const_i32(64))
     lane_m = b.mod(lane, b.const_i32(32))
     lane_h = b.div(lane, b.const_i32(32))
@@ -3068,7 +3112,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         K_ROWS_LDS = BN // K_GROUP
         LDROW = K_GROUP * D + spec.lds_k_group_pad
     if not WIDE_DMA:
-        K_lds = b.smem_alloc(dtype, [NBUF, K_ROWS_LDS, LDROW], name_hint="Klds")
+        K_lds = b.smem_alloc(dtype, [NBUF_ALLOC, K_ROWS_LDS, LDROW], name_hint="Klds")
         if K_GROUP > 1:
             k_lane_grp = b.div(lane_m, b.const_i32(K_GROUP))
             k_sub_col = b.mul(b.mod(lane_m, b.const_i32(K_GROUP)), b.const_i32(D))
@@ -3077,7 +3121,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             k_sub_col = None
     if not WIDE_DMA:
         VROW = (D + spec.lds_v_row_pad) if ROWS_PER_INSTR == 1 else D
-        V_lds = b.smem_alloc(dtype, [NBUF, BN, VROW], name_hint="Vlds")
+        V_lds = b.smem_alloc(dtype, [NBUF_ALLOC, BN, VROW], name_hint="Vlds")
 
     if WIDE_DMA:
         K_BYTES_PER_BUF = K_D_RPT * K_N_RPT * K_LINE_STRIDE * 2
@@ -3093,12 +3137,12 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         # Not a padded pitch -- see the default builder: the DMA writes contiguous
         # rows, so padding V needs a pad-aware transposed read, not a wider stride.
         V_GROUP_BYTES = ROWS_PER_INSTR * VROW * 2
-    ROWS_PER_WAVE = BN // WAVES
+    ROWS_PER_WAVE = BN // WAVES_DMA
     assert BN % K_GROUP == 0 and ROWS_PER_WAVE % ROWS_PER_INSTR == 0, (
         f"K row-group split must divide evenly: BN={BN} K_GROUP={K_GROUP} "
         f"ROWS_PER_WAVE={ROWS_PER_WAVE} ROWS_PER_INSTR={ROWS_PER_INSTR}"
     )
-    V_DMA_PASSES = (BN * D) // (WAVES * 64 * 8)
+    V_DMA_PASSES = (BN * D) // (WAVES_DMA * 64 * 8)
     LOOP_VMCNT = V_DMA_PASSES if spec.partial_vmcnt_prefetch else 0
     zero_soff = b.const_i32(0)
     K_lds_addr = b.smem_addr_of(K_lds)
@@ -3197,6 +3241,13 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         return work_shape if RT else DecodeShape(b, spec)
 
     # ----- persistent grid-stride loop over the flattened work-item space -----
+    OFFSET = 2 if spec.dual_wave_group_offset2 else 1
+    if DUAL:
+        # Group 1 runs OFFSET barriers behind group 0; group 0 pairs them after the
+        # loop, so every wave issues the same number of s_barrier.
+        with b.scf_if(b.cmp_eq(group, b.const_i32(1))):
+            for _ in range(OFFSET):
+                b.s_barrier_bare()
     cta_id = b.block_id_x()
     outer = b.scf_for(
         cta_id, w_p if RT else b.const_i32(W), b.const_i32(NP), iv_name="wi"
@@ -3216,7 +3267,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             # the gqa fast-division pair on the runtime path).
             hkv = work_shape.div(hq, "gqa") if RT else b.div(hq, b.const_i32(gqa))
 
-        q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
+        q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave_q, b.const_i32(32)))
         if STRIDED:
             # This work item's slabs: Q from its slab with its own token stride, K and V
             # buffer resources over their slabs (O's slab is rebuilt in the epilogue from
@@ -3232,7 +3283,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             # (the loop-invariant part LLVM would otherwise hoist as one VGPR pair per
             # access); the query tile start is the one scalar term.
             q_lane = _dense_row_offset(
-                b, s_q, lane_m, qb=qb, block_m=BLOCK_M, wave=wave
+                b, s_q, lane_m, qb=qb, block_m=BLOCK_M, wave=wave_q
             )
             q_packs = [
                 b.global_load_vN(
@@ -4037,9 +4088,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             l_i = carry[1]
             o_acc = list(carry[2 : 2 + D_TILES])
             p_prev = list(carry[2 + D_TILES : 2 + D_TILES + KK_STEPS])
-            pbuf = b.mod(b.add(j, b.const_i32(1)), b.const_i32(NBUF))
-            kbuf = b.mod(j, b.const_i32(NBUF))
-            vbuf_prev = b.mod(b.add(j, b.const_i32(NBUF - 1)), b.const_i32(NBUF))
+            pbuf = gbuf(b.mod(b.add(j, b.const_i32(1)), b.const_i32(NBUF)))
+            kbuf = gbuf(b.mod(j, b.const_i32(NBUF)))
+            vbuf_prev = gbuf(b.mod(b.add(j, b.const_i32(NBUF - 1)), b.const_i32(NBUF)))
 
             # PF (partial-vmcnt prefetch): keep the freshest V(j) DMA in flight
             # (drain only V(j-1)+K(j), both older) so DMA overlaps compute instead
@@ -4059,6 +4110,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             if mask_kbound:
                 do_kbound_mask(s, j)
             m_new, alpha, skip = softmax_max(s, m_i)
+            if DUAL:
+                # Phase barrier: QK + row max | PV + rescale.
+                b.s_barrier_bare()
             if PV_FENCE:
                 b.sched_barrier(PV_FENCE_MASK)
             # PV-only s_setprio: the PV MFMA cluster wins issue slots; paired with
@@ -4134,8 +4188,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 )
         else:
             start_tile = b.const_i32(0)
-        start_buf = b.mod(start_tile, b.const_i32(NBUF))
-        start_buf1 = b.mod(b.add(start_tile, b.const_i32(1)), b.const_i32(NBUF))
+        start_buf = gbuf(b.mod(start_tile, b.const_i32(NBUF)))
+        start_buf1 = gbuf(b.mod(b.add(start_tile, b.const_i32(1)), b.const_i32(NBUF)))
 
         load_tile(start_buf, start_tile)
         load_tile(start_buf1, b.add(start_tile, b.const_i32(1)))
@@ -4264,7 +4318,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         # PF: drain the last iter's in-flight V prefetch before the epilogue do_pv.
         b.s_waitcnt(vmcnt=0)
         b.s_barrier_bare()
-        last_vbuf = b.mod(b.add(n_upper, b.const_i32(NBUF - 1)), b.const_i32(NBUF))
+        last_vbuf = gbuf(
+            b.mod(b.add(n_upper, b.const_i32(NBUF - 1)), b.const_i32(NBUF))
+        )
         o_acc = do_pv(o_acc, p_prev, last_vbuf)
 
         # Epilogue: recompute (bt, hq) from the live loop IV so they need not cross
@@ -4295,7 +4351,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             o_row = _mfma_32x32_c_col(b, lane, 0)
             qtok = b.add(q_tok0, o_row)
             q_row_byte = _dense_row_offset(
-                b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave
+                b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave_q
             )
         else:
             o_base = b.add(
@@ -4360,6 +4416,10 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 row_has_key=row_has_key,
             )
 
+    if DUAL:
+        with b.scf_if(b.cmp_eq(group, b.const_i32(0))):
+            for _ in range(OFFSET):
+                b.s_barrier_bare()
     b.ret()
     return b.kernel
 

@@ -852,7 +852,12 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
 
 # Default-off dense codegen flags omitted from cache keys and tuning defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
-DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key")
+DEFAULT_OFF_DENSE_OPTIONS = (
+    "scalar_dma_offset",
+    "scalar_mask_key",
+    "dual_wave_groups",
+    "dual_wave_group_offset2",
+)
 
 
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:

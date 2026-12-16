@@ -1574,7 +1574,13 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         from kernels.common.attention_dense_spec import attention_dense_cache_key
 
         self.assertEqual(
-            DEFAULT_OFF_DENSE_OPTIONS, ("scalar_dma_offset", "scalar_mask_key")
+            DEFAULT_OFF_DENSE_OPTIONS,
+            (
+                "scalar_dma_offset",
+                "scalar_mask_key",
+                "dual_wave_groups",
+                "dual_wave_group_offset2",
+            ),
         )
         pre_pr_pins = (
             (
