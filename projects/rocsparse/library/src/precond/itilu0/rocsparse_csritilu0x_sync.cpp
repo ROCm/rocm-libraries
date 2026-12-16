@@ -291,7 +291,7 @@ namespace rocsparse
                         //
                         auto       ss     = std::abs(s);
                         const bool finite = !std::isinf(ss) && !std::isnan(ss);
-                        if(!finite)
+                        if(!finite && rejected_ != nullptr)
                         {
                             rocsparse::atomic_store(
                                 rejected_, J{1}, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
@@ -760,7 +760,8 @@ public:
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
             floating_data_t<T>* p_nrm_corr = (compute_nrm_corr) ? setup.info.nrm_corr : nullptr;
             J*                  p_iter     = setup.info.iter;
-            J*                  p_rejected = setup.info.rejected;
+            // Rejections are only tracked on the sweeps that evaluate the stopping criteria.
+            J*                  p_rejected = (stopping_criteria) ? setup.info.rejected : nullptr;
             floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
@@ -815,7 +816,7 @@ public:
                         ubase_,
                         dval_,
                         layout_x_next.dval,
-                        p_rejected);
+                        static_cast<J*>(nullptr));
                     //
                     // Copy (before stopping criteria).
                     //
@@ -882,7 +883,10 @@ public:
                 //
                 // CALCULATE CORRECTION.
                 //
-                RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_rejected, 0, sizeof(J), stream));
+                if(p_rejected != nullptr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_rejected, 0, sizeof(J), stream));
+                }
                 rocsparse::kernel_correction_dispatch<BLOCKSIZE, T, I, J>(m_,
                                                                           mean,
                                                                           handle_->wavefront_size,
@@ -957,7 +961,10 @@ public:
                 J                  rejected = 0;
                 if(stopping_criteria || verbose)
                 {
-                    RETURN_IF_HIP_ERROR(rocsparse::on_host(&rejected, p_rejected, stream));
+                    if(stopping_criteria)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse::on_host(&rejected, p_rejected, stream));
+                    }
                     if(compute_nrm_corr)
                     {
                         //
