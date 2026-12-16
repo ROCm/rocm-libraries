@@ -115,10 +115,11 @@ struct ArtifactFacts
     std::string knobKey;
 };
 
-/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getEnv).
+/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getSecureEnv: ignored in secure
+/// execution, since it names the program the compiler runs).
 std::string currentWorkerPathEnv()
 {
-    return hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH");
+    return hipdnn_data_sdk::utilities::getSecureEnv("JITKC_WORKER_PATH");
 }
 
 /// Process-lifetime compiler state: contexts keyed by JITKC_WORKER_PATH, memoized worker

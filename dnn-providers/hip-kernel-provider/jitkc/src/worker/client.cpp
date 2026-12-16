@@ -4,6 +4,7 @@
 
 #include "core/env.h"
 #include "core/input_limits.h"
+#include "core/secure_env.h"
 #include "worker/process.h"
 
 #include <algorithm>
@@ -182,7 +183,7 @@ uint64_t envU64(const char* name, uint64_t fallback)
 
 Config withEnvironment(Config c)
 {
-    if(const auto v = jitkc::getEnv("JITKC_WORKER_PATH"); v && !v->empty())
+    if(const auto v = jitkc::getSecureEnv("JITKC_WORKER_PATH"); v && !v->empty())
     {
         c.workerPath = *v;
     }

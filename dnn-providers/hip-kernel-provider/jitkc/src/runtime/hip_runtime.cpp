@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "runtime/hip_runtime.h"
 #include "core/env.h"
+#include "core/secure_env.h"
 
 #include <array>
 #include <cstdlib>
@@ -100,7 +101,7 @@ void loadOnce()
 {
     std::vector<std::string> names;
     // JITKC_HIP_RUNTIME names the one library to use; otherwise the standard names, newest first.
-    if(const auto env = jitkc::getEnv("JITKC_HIP_RUNTIME"); env && !env->empty())
+    if(const auto env = jitkc::getSecureEnv("JITKC_HIP_RUNTIME"); env && !env->empty())
     {
         names.emplace_back(*env);
     }

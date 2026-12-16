@@ -81,7 +81,9 @@ Install `jitkc-worker` next to `libjitkc` (the build and `install` targets alrea
 
 The library uses the first of these that exists (**finding the worker**):
 
-1. `JITKC_WORKER_PATH`, else the context's `workerPath`. When either is set, nothing else is searched.
+1. `JITKC_WORKER_PATH`, else the context's `workerPath`. When either is set, nothing else is searched. On Linux,
+   `JITKC_WORKER_PATH` is ignored in secure execution (a set-user-ID or set-group-ID process, or one that gained
+   capabilities), so the invoker's environment cannot choose the program the library starts.
 2. The directory of the module that contains the library code: `libjitkc` itself, or the program or plugin that
    links jitkc's client library statically (the hipDNN kernel provider plugin).
 3. The directory of the running executable: a test binary built beside `jitkc-worker` finds it here.
@@ -323,8 +325,9 @@ streams and does not synchronize: it returns once the launch is enqueued, and yo
   A launch during capture of an artifact not prepared for the device returns a diagnostic saying so.
 - **The HIP runtime** is loaded on the first `jitkcLaunch` or `jitkcArtifactPrepare`: the copy your process
   already has, else `libamdhip64.so` (`amdhip64_N.dll` on Windows) by its standard names. `JITKC_HIP_RUNTIME`
-  names the one library to use. If it cannot be loaded, or a HIP call fails, the status is
-  `JITKC_STATUS_RUNTIME_ERROR` and the diagnostic names the call and HIP's message.
+  names the one library to use (ignored in secure execution on Linux, like `JITKC_WORKER_PATH`). If it cannot be
+  loaded, or a HIP call fails, the status is `JITKC_STATUS_RUNTIME_ERROR` and the diagnostic names the call and
+  HIP's message.
 
 To launch with your own HIP calls instead, use the helpers above:
 
