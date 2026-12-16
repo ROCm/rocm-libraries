@@ -727,13 +727,10 @@ BenchmarkProblems:
 """
 
 
-def _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys):
+def _deriveMxFp8SwizzleB(depthU, tmp_path, capsys):
     """Solutions and reject lines from deriving a gfx950 MX fp8 swizzled-B subtile solution."""
-    import tensilelite.BenchmarkProblems as benchmarkProblems
     from config_harness import solutions_from_config
 
-    monkeypatch.setattr(benchmarkProblems, "ParallelMap2",
-                        lambda function, objects, *_args, **_kwargs: [function(*args) for args in objects])
     config = tmp_path / "mxfp8_swizzleb.yaml"
     config.write_text(_MX_FP8_SWIZZLE_B_CONFIG % {"depthU": depthU})
     solutions = solutions_from_config(str(config), arch="gfx950")
@@ -742,12 +739,12 @@ def _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("depthU", [256, 512, 1024])
-def test_r9_mx_fp8_swizzle_has_no_depthu_ceiling_at_derivation(depthU, tmp_path, monkeypatch, capsys):
+def test_r9_mx_fp8_swizzle_has_no_depthu_ceiling_at_derivation(depthU, tmp_path, capsys):
     """Derivation accepts a swizzled MX fp8 operand at every DepthU.
 
     A K step past the 12-bit MUBUF immediate rides soffset, so nothing in
     DepthU is rejected on account of the pre-shuffled read.
     """
-    solutions, rejects = _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys)
+    solutions, rejects = _deriveMxFp8SwizzleB(depthU, tmp_path, capsys)
     assert not [line for line in rejects if "doesn't support DepthU" in line]
     assert len(solutions) == 1

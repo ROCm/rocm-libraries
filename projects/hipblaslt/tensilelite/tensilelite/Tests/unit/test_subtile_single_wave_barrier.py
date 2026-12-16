@@ -60,7 +60,7 @@ _MULTI_WAVE = {
     ("mxf8_subtile_beta_off.yaml", 0): (256, 103),
     ("mxf8_subtile_beta_off.yaml", 1): (256, 103),
     ("mxf8_swizzle_subtile.yaml", 0): (256, 9),
-    ("mxf8_swizzle_subtile.yaml", 3): (256, 19),
+    ("mxf8_swizzle_subtile.yaml", 3): (256, 11),   # dual-period: the half-disjoint schedule has two barriers per body
 }
 
 

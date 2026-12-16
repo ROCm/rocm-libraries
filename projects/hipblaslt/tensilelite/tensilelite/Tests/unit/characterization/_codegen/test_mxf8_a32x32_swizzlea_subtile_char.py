@@ -168,14 +168,8 @@ def test_swizzled_kernel_keeps_the_2d_a_scale_geometry(family):
     assert "scaleA: lrOffset = laneId * " not in swizzled_1020
 
 
-def _derive(problem_index, monkeypatch, capsys):
-    """Derive one group serially, returning its surviving solutions and rejection messages."""
-    import tensilelite.BenchmarkProblems as benchmark_problems
-
-    monkeypatch.setattr(
-        benchmark_problems, "ParallelMap2",
-        lambda function, objects, *_args, **_kwargs: [function(*args) for args in objects],
-    )
+def _derive(problem_index, capsys):
+    """Derive one group, returning its surviving solutions and rejection messages."""
     solutions = solutions_from_config(_CONFIG, arch=_ARCH, problem_index=problem_index)
     rejections = {
         line.strip() for line in capsys.readouterr().out.splitlines() if line.startswith("reject:")
@@ -184,33 +178,33 @@ def _derive(problem_index, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("group", (_DU512_LSU1, _DU512_LSU2), ids=("lsu1", "lsu2"))
-def test_swizzle_accepts_depthu_512(group, monkeypatch, capsys):
+def test_swizzle_accepts_depthu_512(group, capsys):
     """The pre-shuffled K step rides soffset past offset12, so DepthU 512 is valid."""
-    solutions, rejections = _derive(group, monkeypatch, capsys)
+    solutions, rejections = _derive(group, capsys)
 
     assert len(solutions) == 1
     assert not rejections
 
 
-def test_local_split_u_needs_a_depthu_multiple(monkeypatch, capsys):
+def test_local_split_u_needs_a_depthu_multiple(capsys):
     """LocalSplitU 2 needs DepthU 512, whatever the swizzle."""
-    solutions, rejections = _derive(_DU256_LSU2, monkeypatch, capsys)
+    solutions, rejections = _derive(_DU256_LSU2, capsys)
 
     assert not solutions
     assert rejections == {_LSU_DEPTHU}
 
 
-def test_local_split_u_depthu_512_is_valid_without_the_swizzle(monkeypatch, capsys):
+def test_local_split_u_depthu_512_is_valid_without_the_swizzle(capsys):
     """The same LocalSplitU 2, DepthU 512 solution without the swizzle is valid."""
-    solutions, rejections = _derive(_DU512_LSU2_UNSWIZZLED, monkeypatch, capsys)
+    solutions, rejections = _derive(_DU512_LSU2_UNSWIZZLED, capsys)
 
     assert len(solutions) == 1
     assert not rejections
 
 
-def test_prefetch_local_read_3_is_rejected(monkeypatch, capsys):
+def test_prefetch_local_read_3_is_rejected(capsys):
     """DepthU 256 has too few LoopIters to prefetch three iterations."""
-    solutions, rejections = _derive(_PLR3, monkeypatch, capsys)
+    solutions, rejections = _derive(_PLR3, capsys)
 
     assert not solutions
     assert rejections
