@@ -270,9 +270,15 @@ gfx950 additive bias and the fastKV register-P wrapper; the gfx942 4-wave GQA
 builders refuse it too (they name their kernels from this spec and keep their own
 masked / interior / masked peel).  The spec-selection layer
 (`_enable_2d_boundary_tile_mask`) owns the per-cohort decision and its result is
-part of `_tiled_cache_key`; no body is adopted yet, so it resolves off everywhere.
-While it is False the field stays out of the tuning cache key and the config
-defaults fingerprint.  The native engines do not carry the field yet.
+part of `_tiled_cache_key`; it turns the knob on only for the gfx942 bodies a paired
+A/B on silicon put ahead as a whole cohort (the wide transposed K-ring bodies of
+head size 64 and, in fp16, head size 128 for causal prefill, and the fp16 head size
+256 sliding-window body at the measured window widths), by resolved spec body, group
+size and window width, and never for gfx950.  While it is False the field stays out of
+the tuning cache key and the config defaults fingerprint.  Both native engines carry
+the field and emit the same IR as the Python builders.  The measured scope and the
+bodies that did not qualify are in
+[gfx942_boundary_tile_mask_tiled_2d_ab_results.md](../gfx942/attention/prefill/gfx942_boundary_tile_mask_tiled_2d_ab_results.md).
 
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
