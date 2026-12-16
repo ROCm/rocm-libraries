@@ -619,6 +619,7 @@ static rocke_status_t
             s->use_iglp_opt ? "iglp1" : "",
             s->use_causal_mask_phase_split ? "cmps" : "",
             s->use_k_single_buffer ? "k1buf" : "",
+            s->use_exp2_fast ? "e2f" : "",
             s->emit_lse ? "lse" : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);

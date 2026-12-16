@@ -53,6 +53,13 @@
  *  These mirror lines 1892-1910 + 2014-2017 of the Python prologue 1:1.
  * ===================================================================== */
 
+/* Python's ``_exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2``: the
+ * exponential of P and alpha. The softcap helper keeps its own guarded pair. */
+static rocke_value_t* fh_exp2(rocke_gfx942_attn2d_build_ctx_t* ctx, rocke_value_t* x)
+{
+    return ctx->spec->use_exp2_fast ? rocke_b_exp2_fast(ctx->b, x) : rocke_b_exp2(ctx->b, x);
+}
+
 static rocke_value_t* fh_neg_inf(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
     /* b.const_f32(float("-inf")) -- created once in the prologue (line 1892)
@@ -879,7 +886,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 {
                     rocke_value_t* score
                         = (group_idx == 0) ? st_scores0[n][reg] : st_scores1[n][reg];
-                    rocke_value_t* p_t = rocke_b_exp2(b, rocke_b_fsub(b, score, st_m_new));
+                    rocke_value_t* p_t = fh_exp2(ctx, rocke_b_fsub(b, score, st_m_new));
                     pt32[n * 16 + reg] = p_t;
                     st_l_local = rocke_b_fadd(b, st_l_local, p_t);
                 }
@@ -965,7 +972,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
          *  transposed path threads broadcast m_new/l_local. Two-pass order.
          * ============================================================ */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
@@ -1159,7 +1166,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             rocke_value_t* sum_p = zero_f;
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p = fh_exp2(ctx, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
                 rocke_value_t* col = rocke__mfma_32x32_c_col(b, ctx->lane, n);
                 rocke_value_t* idx[2] = {row, col};
                 rocke_value_t* p_d = rocke_b_cast_f32_to(b, p, ctx->dtype);
@@ -1171,7 +1178,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
 
         /* ---- alpha + running-L update (Python 4491-4498), two-pass order. ---- */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
@@ -1403,7 +1410,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             rocke_value_t* sum_p = zero_f;
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p = fh_exp2(ctx, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
                 /* Python stores p_regs_f32[reg][n] = p ALWAYS (line 4474), then
                  * only writes P_lds when not REGISTER_PV. The register-P PV bucket
                  * consumes p_regs_f32 flattened [reg*QK_N_TILES + n]. */
@@ -1452,7 +1459,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
         /* Python emits ALL alpha_regs first (one comprehension), THEN all
          * new_l_vals (a second comprehension); keep that two-pass order. */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
