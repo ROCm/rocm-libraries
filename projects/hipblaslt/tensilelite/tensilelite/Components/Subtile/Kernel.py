@@ -388,14 +388,16 @@ def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   raise NotImplementedError(f"selectMXScaleGeometry: unsupported dtype {dtype} for tc={tc}")
 
 
-def partitionPrefetchGranularity(scaleGeometry: Optional[MXScaleTilePair]) -> int:
+def partitionPrefetchGranularity(scaleGeometry: Optional[MXScaleTilePair], oddTileScale: bool) -> int:
   """MFMA tiles a dual-period prefetch partition must be a multiple of, per dim.
 
   A partition narrower than one MX scale local read would emit under-sized
-  scale LRs.  Takes the geometry, not a TileInfo, so Solution validation can
+  scale LRs.  An odd per-wave tile count places its scale reads per tile (a
+  lone scale tile, see _scaleLRGran), so its partitions need not be whole
+  pairs.  Takes the geometry, not a TileInfo, so Solution validation can
   share it with mainLoop before any scale TileInfo exists.
   """
-  if scaleGeometry is None:
+  if scaleGeometry is None or oddTileScale:
     return 1
   return max(1, int(scaleGeometry.lr.subtileShape[0]))
 
@@ -1548,7 +1550,7 @@ def mainLoop(writer, kernel):
     # An odd dimension places its scale reads per tile (its pieces need not be
     # whole pairs; registers go per pair, LogicalScheduler._reg_tile), an even
     # one per M-adjacent pair.
-    return ReadGranularity(mn=1 if ti.oddTileScale else ti.lrSubtileShape[0], k=ti.lrSubtileShape[1])
+    return ReadGranularity(mn=partitionPrefetchGranularity(ti.geometry, ti.oddTileScale), k=ti.lrSubtileShape[1])
   lrSAGran = _scaleLRGran(scaleTiA) if scaleTiA else None
   lrSBGran = _scaleLRGran(scaleTiB) if scaleTiB else None
   grSAGran = ReadGranularity(mn=scaleTiA.localMMATileGrid[0], k=scaleTiA.localMMATileGrid[1]) if scaleTiA else None
@@ -1605,8 +1607,10 @@ def mainLoop(writer, kernel):
       # is 2-coloured by partition-index parity and an odd cycle would make the
       # last partition prefetch into the set it is still reading.  See
       # MFMASchedulerConfig._even_split_size.
-      mnM = partitionPrefetchGranularity(scaleTiA.geometry if scaleTiA else None)
-      mnN = partitionPrefetchGranularity(scaleTiB.geometry if scaleTiB else None)
+      mnM = partitionPrefetchGranularity(scaleTiA.geometry if scaleTiA else None,
+                                         bool(scaleTiA and scaleTiA.oddTileScale))
+      mnN = partitionPrefetchGranularity(scaleTiB.geometry if scaleTiB else None,
+                                         bool(scaleTiB and scaleTiB.oddTileScale))
       forcedPartition = (MFMASchedulerConfig._even_split_size(M, mnM),
                          MFMASchedulerConfig._even_split_size(N, mnN))
 

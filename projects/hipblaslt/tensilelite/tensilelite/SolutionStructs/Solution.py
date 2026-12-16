@@ -6011,40 +6011,11 @@ class Solution(collections.abc.Mapping):
 
       # PrefetchLocalRead is not a gate. The dual-period schedule pins its own
       # plr=0 base and applies for both PLR0 and PLR1, matching the baseline.
-      # The partition constraint belongs after the scale period has confirmed
-      # this is truly dual-period. The provisional gate above also covers
-      # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
-      # retain its existing partition eligibility.
-      if dualPeriodMXFP8:
-        # The dual-period main loop is scheduled half-disjoint, and that
-        # schedule does not place the scale fix-ups of an odd MIWaveTile
-        # dimension (the kernel would fail its scale order check): an odd tile
-        # is a single-period kernel.
-        if any(tiles % 2 for tiles in state["MIWaveTile"]):
-          reject(state, printRejectionReason,
-                 "UseSubtileImpl=1 mxfp8 odd MIWaveTile=[%d, %d] is not supported on the dual-period path "
-                 "(DepthU=%d): its half-disjoint schedule does not place the scale fix-ups of an odd "
-                 "dimension; use a DepthU multiple of 256"
-                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], state["DepthU"]))
-          state["_DualPeriodMXFP8"] = False
-          return
-        # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
-        # granularity (2 MFMA tiles) with the scheduler's own rule, so count
-        # the partitions with that rule.  Partition-directed prefetch needs
-        # at least two partitions to have a distinct next partition.
-        from ..Components.Subtile.LogicalScheduler import SchedulerConfig
-        SCALE_LR_TILES = 2
-        numPartitions = 1
-        for axis, tiles in zip("MN", state["MIWaveTile"]):
-          numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
-              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
-              tiles, axis, SCALE_LR_TILES))
-        if numPartitions < 2:
-          reject(state, printRejectionReason,
-                 "dual-period MXFP8 requires at least two normalized partitions")
-          state["_DualPeriodMXFP8"] = False
-          return
-
+      # The partition constraint (validateDualPeriodPartitionPrefetch) belongs
+      # after the scale period has confirmed this is truly dual-period. The
+      # provisional gate above also covers DU256 while selecting geometry, but
+      # DU256 has ScaleReuse=1 and must retain its existing partition
+      # eligibility.
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
       # Dual-period turns on the scheduler's partition-directed prefetch, which

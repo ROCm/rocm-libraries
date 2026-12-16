@@ -223,22 +223,24 @@ def validateSubtileGRKPartition(state, printRejectionReason):
 def validateDualPeriodPartitionPrefetch(state, printRejectionReason):
   # Dual-period MXFP8 always schedules partition-directed prefetch, which needs
   # at least two partitions.  The scheduler halves each per-wave MFMA tile dim in
-  # multiples of the scale LR granularity (mainLoop's forced split), so a tile
-  # where neither dim splits asserts at codegen; reject it here instead.
+  # multiples of the scale LR granularity (mainLoop's forced split; 1 for an odd
+  # scale dimension, which reads a lone scale tile), so a tile where neither dim
+  # splits asserts at codegen; reject it here instead.
   if not state.get("_DualPeriodMXFP8"):
     return True
   # Lazy import for the same reason as validateSubtileGRKPartition.
   from ...Components.Subtile.Kernel import (TileInfo, partitionPrefetchGranularity,
                                             selectABGeometry, selectMXScaleGeometry)
   from ...Components.Subtile.LogicalScheduler import SchedulerConfig
+  from ...Components.Subtile.SubtileScaleEmit import isOddScaleDim
   numTiles = []
   granularity = []
   numPartitions = 1
-  for tc in ("A", "B"):
+  for dim, tc in enumerate("AB"):
     tiles = int(TileInfo(selectABGeometry(state, tc), tc, None, state).localMMATileGrid[0])
     scaleGeometry = (selectMXScaleGeometry(state, "MXS" + tc)
                      if state["ProblemType"]["MXBlock" + tc] else None)
-    mn = partitionPrefetchGranularity(scaleGeometry)
+    mn = partitionPrefetchGranularity(scaleGeometry, isOddScaleDim(state, dim))
     numPartitions *= SchedulerConfig.evenSplitPartitionCount(tiles, mn)
     numTiles.append(tiles)
     granularity.append(mn)
