@@ -233,7 +233,7 @@ inline void compute_roi3D_boundary_check_host(RpptROI3DPtr roiPtrImage, RpptROI3
 inline void compute_roi_validation_host(RpptROIPtr roiPtrInput, RpptROIPtr roiPtr,
                                         RpptROIPtr roiPtrDefault, RpptRoiType roiType) {
     if (roiPtrInput == NULL) {
-        roiPtr = roiPtrDefault;
+        *roiPtr = *roiPtrDefault;
     } else {
         RpptROI roiImage;
         RpptROIPtr roiPtrImage = &roiImage;
@@ -248,7 +248,7 @@ inline void compute_roi_validation_host(RpptROIPtr roiPtrInput, RpptROIPtr roiPt
 inline void compute_roi3D_validation_host(RpptROI3DPtr roiPtrInput, RpptROI3DPtr roiPtr,
                                           RpptROI3DPtr roiPtrDefault, RpptRoi3DType roiType) {
     if (roiPtrInput == NULL) {
-        roiPtr = roiPtrDefault;
+        *roiPtr = *roiPtrDefault;
     } else {
         RpptROI3D roiImage;
         RpptROI3DPtr roiPtrImage = &roiImage;
