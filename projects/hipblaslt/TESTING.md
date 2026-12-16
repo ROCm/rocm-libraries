@@ -384,7 +384,6 @@ emulator categories leave them out. The list is the `&hardware_only` anchor in
 | --- | --- |
 | `*TuningCache*`, `*TuningOnline*`, `*TuningScratch*`, `*TuningTune*`, `*OnlineTuner*` | These tune on the device: they pick kernels by measured speed, which an emulator does not reproduce, and `TuningTune` and `TuningOnline` each take over 3 h emulated. `TuningStore` stays: it tests the tuning file's format and store on the host only, without a device |
 | `*fast_check*` | Multi-GiB buffers: cases that take 0.3 to 48 s on hardware take over 300 s each emulated |
-| `AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace` | 15 to 17 min emulated, about half of the 30 min an emulated job may take, so a standard shard that drew it would run over. The quick tier keeps it. Remove this entry once the test runs in a few minutes under emulation (ROCM-36305) |
 | `MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses`, `MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check` | They measure the test process's resident memory, which the emulator, running in the same process, inflates |
 | `RowUniformity_pre_checkin.Control_*` | About 5 min emulated, then skip on their precondition |
 
