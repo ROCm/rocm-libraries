@@ -57,9 +57,12 @@ question that this section returns to below. It matters more than the headline c
 `gfx1250-strict`, not the reverse. `TENSILE_GPU_TARGET` overrides the device, written as `gfx942` or
 `gfx942:sramecc+:xnack-`; a value that is not an arch fails every `gpu` test. This covers
 `Tests/unit` only: elsewhere (e.g. `rocisa/test`) `gpu` just selects, and its arch arguments do
-nothing. The device is read in a short-lived child process: HIP ignores `HIP_VISIBLE_DEVICES` once a
-process has initialised it, and [`Tests/conftest.py`](tensilelite/Tests/conftest.py) sets that
-variable later to give each pytest-xdist worker its own GPU. When HIP reports no device
+nothing. Before collection, [`Tests/conftest.py`](tensilelite/Tests/conftest.py)'s
+`pytest_configure` pins each pytest-xdist worker to one GPU, round-robin over the GPUs allowed
+(workers share one when there are more workers than GPUs), or gives it its own emulator memfile.
+A `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` that is set but lists no GPU, such as `""`,
+hides every GPU, so no worker gets one. The device is read in a short-lived child process, so a
+hung or crashing driver fails the probe, not the run. When HIP reports no device
 (`hipErrorNoDevice`), the `gpu` tests skip; any other error while reading the device fails each of
 them with the error. One `gpu` mark per test, counting its param, function, class and module, with
 positional arch strings only, like `gfx950` or `gfx1250-strict` (no `:sramecc+` features); anything

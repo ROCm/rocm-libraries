@@ -86,15 +86,44 @@ def pytest_addoption(parser):
              "every gpu-marked unit test (TheRock's standard, comprehensive and full tiers set it)")
 
 
-def pytest_configure(config):
-    """``--require-gpu``: fail the run up front when hip-python or a GPU is missing.
+def _pin_worker(worker_id):
+    """Give pytest-xdist worker ``worker_id`` (``gw0``, ``gw1``, ...) its own GPU or emulator.
 
-    Registered here, in the conftest every run under ``Tests`` loads, so the flag works
-    with any path argument (``Tests``, ``Tests/unit`` or one file). Checked only in the
-    controller: a usage error raised on a pytest-xdist worker becomes an INTERNALERROR
-    that hides the message.
+    Under the FFM emulator each worker gets its own memfile, ``<HSA_MODEL_MEMFILE>_gw1``.
+    Otherwise ``HIP_VISIBLE_DEVICES`` is set to the device ``gpu_detection.pinned_gpu``
+    picks, modulo the devices already allowed: with 4 GPUs, workers 0-3 get GPUs 0-3 and
+    worker 4 shares GPU 0. A caller that hid every GPU (``HIP_VISIBLE_DEVICES=""``) gets no
+    pin, so its GPU tests skip.
     """
-    if hasattr(config, "workerinput") or not config.getoption("--require-gpu"):
+    base_memfile = os.environ.get("HSA_MODEL_MEMFILE", "")
+    if base_memfile:
+        os.environ["HSA_MODEL_MEMFILE"] = f"{base_memfile}_{worker_id}"
+        return
+
+    from gpu_detection import pinned_gpu
+
+    pin = pinned_gpu(worker_id)
+    if pin is not None:
+        os.environ["HIP_VISIBLE_DEVICES"] = pin
+
+
+def pytest_configure(config):
+    """Pin a pytest-xdist worker to its GPU, and check ``--require-gpu`` in the controller.
+
+    A worker is pinned here, not in a session fixture, so that collection already sees its
+    ``HIP_VISIBLE_DEVICES`` or emulator memfile: the unit conftest probes the GPU while
+    collecting, and HIP reads ``HIP_VISIBLE_DEVICES`` only once.
+
+    ``--require-gpu`` fails the run up front when hip-python or a GPU is missing. It is
+    registered here, in the conftest every run under ``Tests`` loads, so the flag works with
+    any path argument (``Tests``, ``Tests/unit`` or one file). It is checked only in the
+    controller: a usage error raised on a worker becomes an INTERNALERROR that hides the
+    message.
+    """
+    if hasattr(config, "workerinput"):
+        _pin_worker(config.workerinput["workerid"])
+        return
+    if not config.getoption("--require-gpu"):
         return
     from gpu_detection import detect_gpu_target, hip_available
 
@@ -161,7 +190,7 @@ def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id, pytestconfig):
     from client_lock import client_lock_path
 
     # On real hardware, workers avoid GPU contention only when
-    # assign_gpu_to_worker() gave them distinct GPUs; with more workers than
+    # pytest_configure gave them distinct GPUs; with more workers than
     # GPUs (e.g. one GPU pinned via ROCR_VISIBLE_DEVICES) several workers share
     # one, so the lock is keyed by GPU id.
     return client_lock_path(
@@ -170,33 +199,6 @@ def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id, pytestconfig):
         worker_gpu_id,
         pytestconfig.getoption("--client-lock-scope"),
     )
-
-@pytest.fixture(scope="session", autouse=True)
-def assign_gpu_to_worker(worker_id, worker_gpu_id):
-    """
-    Assigns a GPU to each pytest-xdist worker using modulo arithmetic.
-    Worker IDs are in format 'gw0', 'gw1', 'gw2', etc.
-    Sets HIP_VISIBLE_DEVICES to isolate GPU access per worker.
-
-    If you have N GPUs and M workers:
-    - Worker 0 -> GPU 0, Worker 1 -> GPU 1, ..., Worker N-1 -> GPU N-1
-    - Worker N -> GPU 0, Worker N+1 -> GPU 1, etc. (wraps around)
-    """
-    if not worker_id or worker_id == "master":
-        # Single worker or master process - use all GPUs
-        return
-
-    base_memfile = os.environ.get("HSA_MODEL_MEMFILE", "")
-    if base_memfile:
-        os.environ["HSA_MODEL_MEMFILE"] = f"{base_memfile}_{worker_id}"
-        print(f"Worker {worker_id}: HSA_MODEL_MEMFILE={os.environ['HSA_MODEL_MEMFILE']}")
-        return
-
-    if worker_gpu_id is not None:
-        os.environ['HIP_VISIBLE_DEVICES'] = str(worker_gpu_id)
-        print(f"Worker {worker_id} assigned to GPU {worker_gpu_id}")
-    else:
-        print(f"Warning: Could not parse worker_id '{worker_id}' for GPU assignment")
 
 @pytest.fixture(autouse=True)
 def _restore_valid_parameters_isa():
@@ -285,7 +287,7 @@ def commSkipMark(config, devices):
 
     if hasattr(config, "workerinput"):
         return pytest.mark.skip(
-            reason=f"comm tests need {devices} devices; assign_gpu_to_worker pins each "
+            reason=f"comm tests need {devices} devices; pytest_configure pins each "
                    "xdist worker to one")
 
     count = visibleDeviceCount()
@@ -307,7 +309,7 @@ def dpxSkipMark(config):
 
     if hasattr(config, "workerinput"):
         return pytest.mark.skip(
-            reason="dpx tests need two partitions of one GPU; assign_gpu_to_worker pins each "
+            reason="dpx tests need two partitions of one GPU; pytest_configure pins each "
                    "xdist worker to one")
 
     from gpu_detection import has_dpx

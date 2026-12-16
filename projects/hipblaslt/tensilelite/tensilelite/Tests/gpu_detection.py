@@ -125,11 +125,10 @@ def hip_available() -> bool:
     return _hip() is not None
 
 
-# Runs in a child process. Tests/unit/conftest.py calls detect_gpu_target() at collection,
-# before the autouse assign_gpu_to_worker fixture (Tests/conftest.py) sets
-# HIP_VISIBLE_DEVICES, and HIP ignores that variable once it is initialised, so an
-# in-process probe put every pytest-xdist worker on GPU 0. Prints device 0's arch, or
-# nothing when HIP reports no device; any other HIP error exits non-zero with its name.
+# Runs in a child process, so that a driver that hangs or crashes while answering fails the probe
+# (with a timeout) instead of the pytest process, and HIP is never initialised in the process
+# that collects. Prints device 0's arch, or nothing when HIP reports no device; any other HIP
+# error exits non-zero with its name.
 _PROBE = """
 import sys
 
@@ -169,12 +168,16 @@ _PROBE_LINE = re.compile(rf"^GPU_ARCH=({_ARCH})(?::\S*)?$")
 
 
 def pinned_gpu(worker_id):
-    """The device token ``assign_gpu_to_worker`` (Tests/conftest.py) sets as this pytest-xdist
-    worker's ``HIP_VISIBLE_DEVICES``, or None outside a worker and under the FFM emulator.
+    """The device token Tests/conftest.py's ``pytest_configure`` sets as this pytest-xdist
+    worker's ``HIP_VISIBLE_DEVICES``, or None outside a worker, under the FFM emulator, and
+    when the caller hid every GPU.
 
     Modulo over the devices already allowed: ``HIP_VISIBLE_DEVICES`` ids are kept as ids,
     ``ROCR_VISIBLE_DEVICES`` survivors are re-indexed from 0 by HIP, and with neither set
-    every GPU amd-smi lists is used (amd-smi ignores both variables).
+    every GPU amd-smi lists is used (amd-smi ignores both variables). A variable that is set
+    but lists no device, such as ``HIP_VISIBLE_DEVICES=""``, hides every GPU from HIP
+    (``hipGetDeviceCount`` returns ``hipErrorNoDevice`` on ROCm 7.2.1), so the worker gets no
+    pin and keeps seeing none, instead of one picked from amd-smi's count.
     """
     if not worker_id or worker_id == "master" or os.environ.get("HSA_MODEL_MEMFILE"):
         return None
@@ -184,14 +187,18 @@ def pinned_gpu(worker_id):
     worker = int(match.group())
 
     def listed(var):
-        return [d.strip() for d in os.environ.get(var, "").split(",") if d.strip()]
+        """The devices ``var`` lists, or None when it is unset."""
+        value = os.environ.get(var)
+        if value is None:
+            return None
+        return [d.strip() for d in value.split(",") if d.strip()]
 
     hip_devices = listed("HIP_VISIBLE_DEVICES")
-    if hip_devices:
-        return hip_devices[worker % len(hip_devices)]
+    if hip_devices is not None:
+        return hip_devices[worker % len(hip_devices)] if hip_devices else None
     rocr_devices = listed("ROCR_VISIBLE_DEVICES")
-    if rocr_devices:
-        return str(worker % len(rocr_devices))
+    if rocr_devices is not None:
+        return str(worker % len(rocr_devices)) if rocr_devices else None
     from tensilelite.ParallelExecution import detectAvailableGpus
 
     # detectAvailableGpus() is 0 when amd-smi fails and hipInfo prints "Number of devices: 0".
@@ -224,17 +231,14 @@ def detect_gpu_target() -> str | None:
         return arch
     if _hip() is None:
         return None
-    # Collection runs before assign_gpu_to_worker pins this worker, so give the probe the pin
-    # it will get: on a node with mixed GPUs the gate must see the worker's GPU, not GPU 0.
-    env = dict(os.environ)
-    pin = pinned_gpu(os.environ.get("PYTEST_XDIST_WORKER"))
-    if pin is not None:
-        env["HIP_VISIBLE_DEVICES"] = pin
+    # A pytest-xdist worker is already pinned (Tests/conftest.py's pytest_configure runs before
+    # collection), so the child inherits the worker's GPU: on a node with mixed GPUs the gate
+    # sees that GPU, not GPU 0.
     # The probe takes under a second on a multi-GPU gfx942 node; the timeout only stops a hung
     # driver from stalling collection.
     try:
         probe = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, text=True,
-                               timeout=120, check=False, env=env)
+                               timeout=120, check=False)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"GPU probe ({sys.executable}) did not finish in 120 s") from None
     answers = [m.group(1) for m in map(_PROBE_LINE.match, probe.stdout.splitlines()) if m]
