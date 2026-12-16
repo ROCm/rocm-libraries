@@ -1476,16 +1476,16 @@ struct PointwiseGraphSpec
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
         std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> secondInputDataType
         = std::nullopt,
+        bool virtualInput = false,
+        bool virtualOutput = false,
+        bool virtualSecondInput = false,
+        bool overrideShapeEnabled = false,
         std::optional<float> reluLowerClip = std::nullopt,
         std::optional<float> reluUpperClip = std::nullopt,
         std::optional<float> reluLowerClipSlope = std::nullopt,
         std::optional<float> swishBeta = std::nullopt,
         std::optional<float> eluAlpha = std::nullopt,
-        std::optional<float> softplusBeta = std::nullopt,
-        bool virtualInput = false,
-        bool virtualOutput = false,
-        bool virtualSecondInput = false,
-        bool overrideShapeEnabled = false)
+        std::optional<float> softplusBeta = std::nullopt)
     {
         PointwiseGraphSpec spec;
         spec.mode = mode;
