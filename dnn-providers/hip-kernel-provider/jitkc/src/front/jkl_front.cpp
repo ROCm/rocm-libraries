@@ -2923,7 +2923,7 @@ int bLlvmOption(jkl_State* l)
     };
     // Aggregate-initialized in place, so each row's initializer_list array lives as long as the row.
     static const std::array<Allowed, 6> s_allowed = {{
-        // Per-kernel backend options that DSL kernels set (attention prefill / decode, backward dQ / dK/dV).
+        // Per-kernel backend options that DSL-built kernels set (scheduling and loop-strength reduction).
         {.name = "enable-post-misched", .values = {"true", "false"}},
         {.name = "lsr-drop-solution", .values = {"true", "false"}},
         {.name = "amdgpu-use-amdgpu-trackers", .values = {"true", "false"}},

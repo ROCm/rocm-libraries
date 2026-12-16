@@ -712,11 +712,11 @@ private:
     // s_load_dwordx2 .. x16, behind one wait. Arguments keep their attributes (noalias, align, range).
     // Not used for the arguments kernarg preloading puts in SGPRs (they are there at wave start).
     // Only for a kernel whose arguments take at most MAX_ENTRY_FETCH_DWORDS SGPRs: the statement keeps
-    // them all live from the entry, and a kernel with many arguments then runs short of SGPRs. The
-    // attention prefill kernel (over 100 argument dwords) failed register allocation on the statement;
-    // a 3-D direct conv tile at about 30 dwords spilled 29 SGPRs instead of 19. The depthwise row-tile
-    // kernels this is for take 27. Above the cap the backend's placement stays, and each outermost loop
-    // reads the arguments its body uses before it starts (fetchKernargsBeforeLoop).
+    // them all live from the entry, and a kernel with many arguments then runs short of SGPRs: a kernel
+    // of over 100 argument dwords fails register allocation on the statement, and a 3-D direct conv
+    // tile at about 30 dwords spills 29 SGPRs instead of 19. The depthwise row-tile kernels this is for
+    // take 27. Above the cap the backend's placement stays, and each outermost loop reads the arguments
+    // its body uses before it starts (fetchKernargsBeforeLoop).
     static constexpr unsigned MAX_ENTRY_FETCH_DWORDS = 28;
 
     // The kernel arguments an SGPR-operand statement can take, in parameter order (by-value struct fields
