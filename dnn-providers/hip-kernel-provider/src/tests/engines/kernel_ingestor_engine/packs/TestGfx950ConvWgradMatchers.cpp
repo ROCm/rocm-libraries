@@ -64,7 +64,8 @@ struct GraphSpec
     std::array<TensorSpec, 3> tensors{nhwc(2, 32, 14, 14), nhwc(2, 32, 14, 14), nhwc(32, 32, 3, 3)};
     std::vector<int64_t> stride{1, 1};
     std::vector<int64_t> dilation{1, 1};
-    std::vector<int64_t> padding{1, 1};
+    std::vector<int64_t> prePadding{1, 1};
+    std::vector<int64_t> postPadding{1, 1};
 };
 
 flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
@@ -90,8 +91,8 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                 /*x_tensor_uid=*/2,
                                 /*dy_tensor_uid=*/1,
                                 /*dw_tensor_uid=*/3,
-                                &spec.padding,
-                                &spec.padding,
+                                &spec.prePadding,
+                                &spec.postPadding,
                                 &spec.stride,
                                 &spec.dilation,
                                 data_objects::ConvMode::CROSS_CORRELATION)
@@ -186,6 +187,13 @@ TEST(TestGfx950ConvWgradGraphMatcher, RefusesTensorsThatDisagreeWithTheProblem)
         {"dW channels do not divide X channels",
          [](auto& s) { s.tensors[2] = nhwc(32, 12, 3, 3); }},
         {"virtual dW", [](auto& s) { s.tensors[2].isVirtual = true; }},
+        // Pre- and post-padding must agree per axis (the kernels take one padding each).
+        {"post padding wider on H", [](auto& s) { s.postPadding = {2, 1}; }},
+        {"post padding narrower on W", [](auto& s) { s.postPadding = {1, 0}; }},
+        {"pre padding wider on W", [](auto& s) { s.prePadding = {1, 2}; }},
+        // Two spatial axes only.
+        {"3-D stride", [](auto& s) { s.stride = {1, 1, 1}; }},
+        {"1-D dilation", [](auto& s) { s.dilation = {1}; }},
     };
     {
         const GraphFixture accepted(buildGraph(GraphSpec{}), gfx950Properties());
