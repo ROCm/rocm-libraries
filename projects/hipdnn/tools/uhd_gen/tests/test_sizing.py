@@ -50,6 +50,20 @@ def test_an_unknown_ceiling_is_estimated_and_says_so():
     assert fit["floor"] == pytest.approx(floor, abs=0.02)
 
 
+def test_an_unknown_ceiling_recovers_a_high_floor_on_a_flattening_curve():
+    """Comparing candidate floors in log space collapses noisy flattening curves to
+    floor=0; comparing in miss space recovers the asymptote."""
+    floor, a, b = 0.62, 4.0, 0.45
+    sizes = (3000, 6000, 12000, 24000, 48000, 60000)
+    noise = (0.002, -0.002, 0.001, -0.001, 0.002, -0.001)
+    points = [(n, floor + a * n**-b + e) for n, e in zip(sizes, noise)]
+    fit = fit_curve(points, None)
+    assert fit is not None
+    assert fit["floor_source"] == "estimated"
+    assert fit["floor"] == pytest.approx(floor, abs=0.05)
+    assert fit["b"] > 0.2
+
+
 def test_a_target_at_or_past_the_ceiling_is_unreachable():
     fit = {"floor": 0.13, "a": 3.0, "b": 0.5}
     assert size_for(fit, 0.87) is None, "the ceiling itself is only approached"
@@ -477,3 +491,284 @@ def test_without_a_pinned_test_set_nothing_is_sized(store, evaluator, caplog):
     code, output = _size(store, evaluator, "unpinned")
     assert code == 1 and not output.exists()
     assert "--create-test-set" in caplog.text
+
+
+def _write_predict_engine_dataset(tmp_path, name, rows):
+    """Build a real Parquet predict_engine dataset without running hipdnn_bench."""
+    from uhd_gen.dataset import store as datasets
+
+    entry = {
+        "collected_at": "2026-10-01T00:00:00+00:00",
+        "label": name,
+        "role": "predict_engine",
+        "engine": "provider:engine7",
+        "engine_id": 7,
+        "engine_name": "provider:engine7",
+        "sources": ["tflops"],
+        "trained_against": {"ued": {"id": UED}},
+        "selector_revision": "provider-1",
+        "arches": ["gfx942"],
+        "devices": ["kind-1"],
+        "graph_count": len(rows),
+        "row_counts": {"tflops": len(rows)},
+        "published": ["graph.flops"],
+        "kernel_fields": [],
+        "knob_encodings": {},
+        "shipping_knobs": [],
+        "collection_knobs": [],
+        "graphs": [],
+        "commands": [],
+        "failed_graphs": [],
+        "origin": {"kind": "test"},
+        "purpose": "training",
+    }
+    dataset = tmp_path / f"{name}.dataset"
+    datasets.add(dataset, entry, {"tflops": rows})
+    return dataset
+
+
+def _stub_size_subcommands(monkeypatch, error_for):
+    """Stub only `generate` and `evaluate` inside `uhd_gen.__main__.main`, so `run_size`
+    runs end-to-end without requiring LightGBM or the C++ hipdnn_uhd_features binary."""
+    import uhd_gen.__main__ as cli
+
+    real_main = cli.main
+    sizes_by_model: dict[str, int] = {}
+
+    def fake_main(argv=None):
+        if argv and argv[0] == "generate":
+            subset_dir = Path(argv[argv.index("--dataset") + 1])
+            model_dir = Path(argv[argv.index("--output-dir") + 1])
+            (model_dir / "model").mkdir(parents=True, exist_ok=True)
+            from uhd_gen.dataset import store as datasets
+
+            sizes_by_model[str(model_dir / "model")] = len(
+                datasets.read_rows(subset_dir)
+            )
+            return 0
+        if argv and argv[0] == "evaluate":
+            test_corpus = json.loads(
+                Path(argv[argv.index("--input") + 1]).read_text(encoding="utf-8")
+            )
+            model_dir = argv[argv.index("--model-dir") + 1]
+            report_path = Path(argv[argv.index("--output") + 1])
+            n = sizes_by_model[model_dir]
+            per_row = [
+                {
+                    "key": [row["benchmark"], row["device"]],
+                    "engine": 7,
+                    "signed_relative_error": error_for(row, n),
+                }
+                for row in test_corpus
+            ]
+            report_path.write_text(json.dumps({"per_row": per_row}), encoding="utf-8")
+            return 0
+        return real_main(argv)
+
+    monkeypatch.setattr(cli, "main", fake_main)
+    return real_main
+
+
+def test_operations_sharing_regime_labels_are_sized_and_quoted_apart(
+    tmp_path, monkeypatch
+):
+    """Operations in one family share regime names (e.g. conv_fwd and conv_bwd_weights
+    both spell dense/depthwise). Sizing must stratify, score, floor, inflate per-op
+    yield, and emit regime_quotas.json per (operation, regime) rather than collapsing
+    all quotas onto whichever operation appeared first."""
+    pytest.importorskip("pyarrow")
+    tree = tmp_path / "descriptors"
+    tree.mkdir()
+
+    def make_row(op, regime, idx, tflops=10.0):
+        return {
+            "benchmark": f"{op}-{regime}-{idx}",
+            "device": "kind-1",
+            "arch": "gfx942",
+            "engine": 7,
+            "avgTimeMs": 1.0,
+            "tflops": tflops,
+            "graph.flops": 2e9 * (idx + 1),
+            "regime": regime,
+            "regime.operation": op,
+        }
+
+    # Two measured operations sharing regime names `dense` and `depthwise`:
+    # - conv_fwd: 60 dense + 60 depthwise, all usable (100% yield)
+    # - conv_bwd_weights: 60 dense + 10 depthwise usable (< floor 30!), plus 30 untimed
+    #   rows (70 / 100 = 70% yield) to check per-operation yield inflation.
+    rows = (
+        [make_row("conv_fwd", "dense", i) for i in range(60)]
+        + [make_row("conv_fwd", "depthwise", i) for i in range(60)]
+        + [make_row("conv_bwd_weights", "dense", i) for i in range(60)]
+        + [make_row("conv_bwd_weights", "depthwise", i) for i in range(10)]
+        + [
+            make_row("conv_bwd_weights", "dense", 100 + i, tflops=0.0)
+            for i in range(30)
+        ]
+    )
+    dataset = _write_predict_engine_dataset(tmp_path, "multi_op", rows)
+
+    # A third operation declared only via --corpus-manifest (0 measured shapes): shares
+    # the exact same regime names and must get its own floor under conv_bwd_data.
+    unmeasured = tmp_path / "conv_bwd_data_manifest.csv"
+    with unmeasured.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["benchmark", "name", "regime", "kernel", "source", "op"])
+        writer.writerow(
+            ["bwd-data-0", "bd0", "dense", "dense", "sweep", "conv_bwd_data"]
+        )
+        writer.writerow(
+            ["bwd-data-1", "bd1", "depthwise", "depthwise", "sweep", "conv_bwd_data"]
+        )
+
+    # Error decreases with training size n; conv_bwd_weights/dense always misses (0.25)
+    # at full pool while conv_fwd/dense hits (0.02) for 80% of shapes.
+    def error_for(row, n):
+        idx = int(row["benchmark"].rsplit("-", 1)[-1])
+        if n < 120:
+            return 0.25 if (idx % 5) < (4 if n < 50 else 3 if n < 90 else 2) else 0.02
+        if row["regime.operation"] == "conv_bwd_weights" and row["regime"] == "dense":
+            return 0.25
+        return 0.25 if idx % 5 == 0 else 0.02
+
+    real_main = _stub_size_subcommands(monkeypatch, error_for)
+    output = tmp_path / "sizing"
+    assert (
+        real_main(
+            [
+                "size",
+                "--dataset",
+                str(dataset),
+                "--corpus-manifest",
+                str(unmeasured),
+                "--test-set",
+                str(tmp_path / "test_set.json"),
+                "--create-test-set",
+                "--descriptor-tree",
+                str(tree),
+                "--engine-id",
+                "7",
+                "--arch",
+                "gfx942",
+                "--sizes",
+                "30",
+                "60",
+                "100",
+                "--draws",
+                "1",
+                "--floor",
+                "30",
+                "--output-dir",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+    report = json.loads((output / "sizing_report.json").read_text(encoding="utf-8"))
+    quotas = json.loads((output / "regime_quotas.json").read_text(encoding="utf-8"))
+    rec_quotas = report["recommendation"]["regime_quotas"]
+
+    assert set(quotas) == {"conv_fwd", "conv_bwd_weights", "conv_bwd_data"}
+    for op in ("conv_fwd", "conv_bwd_weights", "conv_bwd_data"):
+        assert set(quotas[op]) == {"dense", "depthwise"}
+
+    # Report keys are qualified by operation when multiple operations exist, and every
+    # measured (operation, regime) was stratified into the test set.
+    expected_keys = {
+        f"{op}/{regime}"
+        for op in ("conv_fwd", "conv_bwd_weights", "conv_bwd_data")
+        for regime in ("dense", "depthwise")
+    }
+    assert set(report["per_regime"]) == expected_keys
+    assert set(rec_quotas) == expected_keys
+    for op in ("conv_fwd", "conv_bwd_weights"):
+        for regime in ("dense", "depthwise"):
+            assert report["per_regime"][f"{op}/{regime}"]["test"] > 0
+
+    # conv_bwd_weights/depthwise (10 usable -> 8 train, 2 test) gets at least its floor
+    # deficit (22) even though conv_fwd/depthwise has 48 train shapes.
+    bwd_dw_train = report["per_regime"]["conv_bwd_weights/depthwise"]["train"]
+    assert bwd_dw_train == 8
+    assert rec_quotas["conv_bwd_weights/depthwise"] >= 30 - bwd_dw_train
+
+    # Equal-sized shared regime `dense`: conv_bwd_weights misses 100% vs conv_fwd's 20%
+    # and gets a strictly larger quota.
+    assert report["per_regime"]["conv_bwd_weights/dense"]["within"] == pytest.approx(
+        0.0
+    )
+    assert report["per_regime"]["conv_fwd/dense"]["within"] > 0.5
+    assert rec_quotas["conv_bwd_weights/dense"] > rec_quotas["conv_fwd/dense"]
+
+    # Per-operation usable-row rate inflation: conv_fwd (100% usable) is uninflated,
+    # conv_bwd_weights (70% usable) is inflated by 1 / 0.7, and unmeasured conv_bwd_data
+    # falls back to the global usable-row rate (190 / 220).
+    assert quotas["conv_fwd"]["dense"] == rec_quotas["conv_fwd/dense"]
+    assert quotas["conv_bwd_weights"]["dense"] == math.ceil(
+        rec_quotas["conv_bwd_weights/dense"] / 0.7
+    )
+    assert quotas["conv_bwd_data"]["dense"] == math.ceil(30 / (190 / 220))
+
+
+def test_single_operation_keeps_bare_report_keys_and_warns_when_op_missing(
+    tmp_path, monkeypatch, caplog
+):
+    """Single-operation datasets keep bare regime keys in sizing_report.json for
+    backwards compatibility; missing regime.operation warns before writing 'unknown'."""
+    pytest.importorskip("pyarrow")
+    tree = tmp_path / "descriptors"
+    tree.mkdir()
+
+    rows = [
+        {
+            "benchmark": f"g-{i}",
+            "device": "kind-1",
+            "arch": "gfx942",
+            "engine": 7,
+            "avgTimeMs": 1.0,
+            "tflops": 10.0,
+            "graph.flops": 2e9 * (i + 1),
+            "regime": "decode" if i % 2 == 0 else "append",
+        }
+        for i in range(60)
+    ]
+    dataset = _write_predict_engine_dataset(tmp_path, "no_op", rows)
+    real_main = _stub_size_subcommands(
+        monkeypatch, lambda row, n: 0.25 if n < 40 else 0.02
+    )
+    output = tmp_path / "sizing"
+    with caplog.at_level("WARNING"):
+        assert (
+            real_main(
+                [
+                    "size",
+                    "--dataset",
+                    str(dataset),
+                    "--test-set",
+                    str(tmp_path / "test_set.json"),
+                    "--create-test-set",
+                    "--descriptor-tree",
+                    str(tree),
+                    "--engine-id",
+                    "7",
+                    "--arch",
+                    "gfx942",
+                    "--sizes",
+                    "15",
+                    "30",
+                    "48",
+                    "--draws",
+                    "1",
+                    "--output-dir",
+                    str(output),
+                ]
+            )
+            == 0
+        )
+
+    report = json.loads((output / "sizing_report.json").read_text(encoding="utf-8"))
+    quotas = json.loads((output / "regime_quotas.json").read_text(encoding="utf-8"))
+    assert set(report["per_regime"]) == {"decode", "append"}
+    assert set(quotas) == {"unknown"}
+    assert "unknown" in caplog.text
