@@ -1205,7 +1205,11 @@ TEST_F(PrecondItilu0, stopping_criterion_with_unreachable_tolerance)
 // correction norm alone, the asynchronous algorithms still stop on the residual.
 TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
 {
-    for(const auto alg : algorithms)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    const rocsparse_itilu0_alg fusion = rocsparse_itilu0_alg_sync_split_fusion;
+#pragma clang diagnostic pop
+    for(const auto alg : {algorithms[0], algorithms[1], algorithms[2], algorithms[3], fusion})
     {
         for_all_types([&](auto tag) {
             using T = decltype(tag);
