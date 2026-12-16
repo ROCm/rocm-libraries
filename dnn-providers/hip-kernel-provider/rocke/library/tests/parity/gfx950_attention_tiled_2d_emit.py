@@ -1995,6 +1995,33 @@ _CONFIGS[123] = {
     "use_v_double_buffer": True,
 }
 
+# --- idx124-140: use_exp2_fast on. Each row is an existing config with the knob
+# on, so every score layout (16x16, register-P, non-transposed and transposed
+# 32x32, grouped KV2, the D256 mask phase split) and every feature the softmax
+# carries into the score (sinks, window, softcap, ALiBi, QQ bias, additive bias,
+# LSE) reaches both engines' exponential sites.
+_EXP2_FAST_BASES = (
+    0,  # 16x16, plain
+    29,  # 16x16, register-P
+    83,  # non-transposed 32x32
+    38,  # transposed 32x32
+    43,  # transposed 32x32, mask limit
+    48,  # transposed, grouped KV2
+    55,  # transposed, sinks
+    53,  # D128 softmax-MFMA interleave
+    85,  # D256 mask phase split
+    78,  # transposed, ALiBi
+    15,  # QQ bias
+    109,  # transposed, additive bias
+    94,  # softcap, sinks, sliding window
+    64,  # sinks, LSE
+    62,  # sinks, sliding window, block size 64
+    60,  # fp16 sinks, sliding window, interleave
+    67,  # ALiBi, LSE
+)
+for _i, _base in enumerate(_EXP2_FAST_BASES):
+    _CONFIGS[124 + _i] = {**_CONFIGS[_base], "use_exp2_fast": True}
+
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:
     if idx not in _CONFIGS:

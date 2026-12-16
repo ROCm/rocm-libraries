@@ -59,6 +59,9 @@ _CONFIGS = {
     # mask-once, which would otherwise reject first and leave the fastKV
     # reject untested.
     10: dict(_BASE, use_transposed_mask_once=False, use_additive_bias=True),
+    # idx11: use_exp2_fast; the wrapper has no single-instruction exponential
+    # site, so both engines refuse it (see _EXPECTED_REJECTIONS).
+    11: dict(_BASE, use_exp2_fast=True),
 }
 
 # Configs both engines must reject, with the reason each one pins: run_diff
@@ -66,6 +69,7 @@ _CONFIGS = {
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
     10: r"fastKV register-P experiment does not support additive bias",
+    11: r"fastKV register-P experiment does not support use_exp2_fast",
 }
 
 
