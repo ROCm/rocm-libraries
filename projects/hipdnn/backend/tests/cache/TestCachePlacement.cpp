@@ -134,6 +134,22 @@ protected:
         return path;
     }
 
+    /// Creates `_dir / "tmp"` with owner-only permissions on POSIX so `isSafeRelocatedParent()`
+    /// accepts it regardless of process umask or effective UID (e.g. root with umask 0002).
+    std::filesystem::path makeTmpDir() const
+    {
+        auto path = _dir / "tmp";
+        std::filesystem::create_directories(path);
+#if !defined(_WIN32)
+        std::error_code ignored;
+        std::filesystem::permissions(path,
+                                     std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace,
+                                     ignored);
+#endif
+        return path;
+    }
+
     /// Creates a directory symlink; false where the process may not, as on Windows without
     /// Developer Mode or SeCreateSymbolicLinkPrivilege.
     static bool makeDirectorySymlink(const std::filesystem::path& target,
@@ -436,8 +452,7 @@ TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
 {
     const auto root = makeDir("shared");
     const auto target = makeDir("target");
-    std::filesystem::create_directories(_dir / "tmp");
-    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    const auto candidate = makeTmpDir() / detail::relocatedDirectoryName();
     if(!makeDirectorySymlink(target, candidate))
     {
         GTEST_SKIP() << "cannot create a directory symlink";
@@ -447,6 +462,7 @@ TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
     EXPECT_FALSE(placement.l1Root.has_value());
     EXPECT_FALSE(placement.relocated);
     EXPECT_TRUE(containsText(placement.warnings, candidate.u8string()));
+    EXPECT_TRUE(containsText(placement.warnings, "symlink"));
     // Creating it on first write refuses the symlink too, and leaves its target alone.
     EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::NOT_A_DIRECTORY);
@@ -488,7 +504,7 @@ TEST_F(TestCachePlacement, MissingRelocationDirectoryIsCreatedOwnerOnly)
 TEST_F(TestCachePlacement, PrivateRelocationDirectoryIsUsed)
 {
     const auto root = makeDir("shared");
-    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    const auto candidate = makeTmpDir() / detail::relocatedDirectoryName();
     std::filesystem::create_directories(candidate);
     // Owned by us and writable by no one else; read and search by others are harmless.
     for(const auto mode : {static_cast<mode_t>(0700), static_cast<mode_t>(0755)})
@@ -506,7 +522,7 @@ TEST_F(TestCachePlacement, PrivateRelocationDirectoryIsUsed)
 TEST_F(TestCachePlacement, GroupOrOtherWritableRelocationDirectoryDisablesPersistence)
 {
     const auto root = makeDir("shared");
-    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    const auto candidate = makeTmpDir() / detail::relocatedDirectoryName();
     std::filesystem::create_directories(candidate);
     for(const auto mode :
         {static_cast<mode_t>(0770), static_cast<mode_t>(0707), static_cast<mode_t>(01777)})
