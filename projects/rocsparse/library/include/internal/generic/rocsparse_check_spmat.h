@@ -102,16 +102,25 @@ extern "C" {
 *              call with a nullptr \p temp_buffer does not query the buffer size, and returns
 *              \ref rocsparse_status_invalid_pointer for CSR, CSC, ELL and BSR matrices, and for
 *              COO matrices with at least one entry. \p buffer_size and \p temp_buffer cannot
-*              both be nullptr in either stage.
+*              both be nullptr in either stage. The buffer size can be 0, for example for an
+*              empty matrix. The compute stage still requires a non-null \p temp_buffer for
+*              CSR, CSC, ELL and BSR matrices; any valid device pointer works.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_pointer \p mat, \p buffer_size, \p temp_buffer, or \p data_status pointer
 *              is invalid.
-*  \retval     rocsparse_status_invalid_value the value of \p stage is incorrect.
+*  \retval     rocsparse_status_invalid_value the value of \p stage is incorrect, or \p mat is an ELL
+*              matrix whose \ref rocsparse_spmat_matrix_type is not \ref rocsparse_matrix_type_general.
+*  \retval     rocsparse_status_invalid_size \p mat is a COO, CSR or CSC matrix that is not square,
+*              or a BSR matrix with different numbers of block rows and block columns (compute
+*              stage), and its \ref rocsparse_spmat_matrix_type is not
+*              \ref rocsparse_matrix_type_general.
+*  \retval     rocsparse_status_not_initialized \p mat is not initialized.
 *  \retval     rocsparse_status_not_implemented the format, index types, or data type of \p mat are not
 *              supported, \p mat is batched, or \p mat is an ELL matrix with
-*              \ref rocsparse_storage_mode_unsorted and an ELL width above 2^32 - 1. Both stages return it.
+*              \ref rocsparse_storage_mode_unsorted, at least one row, and an ELL width above
+*              2^32 - 4096 or above the largest value of its index type. Both stages return it.
 *
 *  \par Example
 *  This example checks whether a matrix is upper triangular. The matrix passed to

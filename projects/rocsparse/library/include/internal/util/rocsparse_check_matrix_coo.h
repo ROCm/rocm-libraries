@@ -43,11 +43,11 @@ extern "C" {
 *  @param[in]
 *  handle      handle to the rocSPARSE library context queue.
 *  @param[in]
-*  m           number of rows of the sparse CSR matrix.
+*  m           number of rows of the sparse COO matrix.
 *  @param[in]
-*  n           number of columns of the sparse CSR matrix.
+*  n           number of columns of the sparse COO matrix.
 *  @param[in]
-*  nnz         number of non-zero entries of the sparse CSR matrix.
+*  nnz         number of non-zero entries of the sparse COO matrix.
 *  @param[in]
 *  coo_val     array of \p nnz elements of the sparse COO matrix.
 *  @param[in]

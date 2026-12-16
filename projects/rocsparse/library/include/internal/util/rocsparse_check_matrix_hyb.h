@@ -60,12 +60,17 @@ extern "C" {
 *              rocsparse_check_matrix_hyb().
 *              The size depends on \p storage and can be larger for
 *              \ref rocsparse_storage_mode_unsorted, so query it with the storage mode
-*              that is passed to the check.
+*              that is passed to the check. The size can be 0, for example for an empty
+*              matrix; rocsparse_check_matrix_hyb() still requires a non-null
+*              \p temp_buffer, and any valid device pointer works.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_value \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid.
 *  \retval rocsparse_status_invalid_pointer \p hyb or \p buffer_size pointer is invalid.
+*  \retval rocsparse_status_not_implemented \p storage is \ref rocsparse_storage_mode_unsorted,
+*          the ELL part of \p hyb has at least one row, and its ELL width is above
+*          2^32 - 4096, which needs a 64-bit \c rocsparse_int.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_check_matrix_hyb_buffer_size(rocsparse_handle        handle,
@@ -113,12 +118,18 @@ rocsparse_status rocsparse_check_matrix_hyb_buffer_size(rocsparse_handle        
 *  @param[out]
 *  data_status modified to indicate the status of the data.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user.
+*  temp_buffer temporary storage buffer allocated by the user, of the size returned by
+*              rocsparse_check_matrix_hyb_buffer_size(). It must not be nullptr, even when
+*              that size is 0; any valid device pointer works then.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_value \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid.
-*  \retval rocsparse_status_invalid_pointer \p hyb or \p data_status pointer is invalid.
+*  \retval rocsparse_status_invalid_pointer \p hyb, \p data_status, or \p temp_buffer pointer is
+*          invalid.
+*  \retval rocsparse_status_not_implemented \p storage is \ref rocsparse_storage_mode_unsorted,
+*          the ELL part of \p hyb has at least one row, and its ELL width is above
+*          2^32 - 4096, which needs a 64-bit \c rocsparse_int.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_check_matrix_hyb(rocsparse_handle        handle,
