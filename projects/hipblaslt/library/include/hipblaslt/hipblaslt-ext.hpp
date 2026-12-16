@@ -1210,6 +1210,28 @@ namespace hipblaslt_ext
                                                          hipblasLtMatmulAlgo_t& algo);
 
     /*! \ingroup library_module
+     *  \brief Retrieve the solution UID.
+     *
+     *  @param[in]
+     *  handle  Pointer to the allocated hipBLASLt handle for the
+     * hipBLASLt context. See \ref hipblasLtHandle_t .
+     *  @param[in]
+     *  algo    The algorithm.
+     *
+     *  \retval uint64_t The solution UID of a solution in the installed library,
+     * or 0 when there is none. 0 is returned for a non-TensileLite algorithm,
+     * for prebuilt metadata with no UID, for an index this library does not have,
+     * for a JIT kernel or a kernel registered with hipblasLtLocalKernelRegister
+     * (neither is in the library's UID map), and when the Tensile host failed to
+     * initialise; a caller cannot tell these apart.
+     * Logic YAML without a persisted UID receives a build-specific UID during
+     * generation. Only UIDs persisted in logic YAML stay stable across rebuilds.
+     * A UID is "0u" followed by base62 digits, for example "0uR2wCMAxx2r".
+     */
+    HIPBLASLT_EXPORT uint64_t getUidFromAlgo(hipblasLtHandle_t            handle,
+                                             const hipblasLtMatmulAlgo_t& algo);
+
+    /*! \ingroup library_module
      *  \brief Retrieve the kernel name
      *
      *  @param[in]

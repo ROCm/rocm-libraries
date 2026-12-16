@@ -350,7 +350,13 @@ only rebuilds the bytes: it moves `sha256` and keeps `identity`, which the selec
 of a trained model hashes in its place. An LLVM-major bump that changes the IR flavor rocKE
 emits moves `identity` too (RFC 0019 §8.1). With `ROCKE_DEBUG_LOC` set the IR embeds absolute
 source paths, so `identity`, and an L1 trained on such a build, depends on the checkout path;
-CI never sets it. HIP and hsaco kernels carry none. A UKD whose kernel source (or any
+CI never sets it. A HIP kernel carries one too, digesting what its `--offload-device-only`
+compile was given: the compile options (arch, optimisation level, defines and authored
+flags, but not `--hip-path` or `--hip-device-lib-path`), the source's bytes and the bytes of
+every user header it includes, which clang lists in a dependency file during that same
+compile. The toolchain's own headers are system headers and are left out, so a compiler or
+HIP update keeps it while moving `sha256`; editing the source or a header it includes moves
+it. hsaco kernels carry none: their authored bytes are the kernel. A UKD whose kernel source (or any
 `sources` entry) carries `identity` reads at version 1.2: the packer raises an earlier
 version to 1.2, the packer and the loader refuse `identity` under an earlier one, and a
 runtime that predates the key skips a 1.2 file at its version gate.

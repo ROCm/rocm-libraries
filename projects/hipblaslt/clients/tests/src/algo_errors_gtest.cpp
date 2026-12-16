@@ -346,6 +346,184 @@ namespace
         EXPECT_EQ(algosFor(past, kSize, kSize, past), 0);
     }
 
+    // The kernels would read a negative M, N, K or leading dimension as a huge unsigned value,
+    // so problem creation refuses one (ROCM-34592). None of these calls launches a kernel.
+    TEST_F(AlgoErrors, smoke_SetProblemRefusesNegativeSizes)
+    {
+        struct Sizes
+        {
+            const char*     name;
+            hipblasStatus_t expected;
+            int64_t         m, n, k, lda, ldb, ldc, ldd;
+        };
+        constexpr int64_t s       = kSize;
+        constexpr auto    ok      = HIPBLAS_STATUS_SUCCESS;
+        constexpr auto    refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Sizes       cases[] = {{"control", ok, s, s, s, s, s, s, s},
+                                     {"negative M", refused, -s, s, s, s, s, s, s},
+                                     {"negative N", refused, s, -s, s, s, s, s, s},
+                                     {"negative K", refused, s, s, -64, s, s, s, s},
+                                     {"negative M and K", refused, -s, s, -64, s, s, s, s},
+                                     {"negative lda", refused, s, s, s, -1, s, s, s},
+                                     {"negative ldb", refused, s, s, s, s, -1, s, s},
+                                     {"negative ldc", refused, s, s, s, s, s, -1, s},
+                                     {"negative ldd", refused, s, s, s, s, s, s, -1}};
+        const int64_t     stride  = s * s;
+        for(const Sizes& sizes : cases)
+        {
+            hipblaslt_ext::Gemm            gemm(handle,
+                                     HIPBLAS_OP_N,
+                                     HIPBLAS_OP_N,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmProblemType type = gemm.getProblemTypes();
+            hipblaslt_ext::GemmEpilogue    epilogue;
+            hipblaslt_ext::GemmInputs      in = inputs();
+            EXPECT_EQ(gemm.setProblem(sizes.m,
+                                      sizes.n,
+                                      sizes.k,
+                                      1,
+                                      sizes.lda,
+                                      sizes.ldb,
+                                      sizes.ldc,
+                                      sizes.ldd,
+                                      stride,
+                                      stride,
+                                      stride,
+                                      stride,
+                                      epilogue,
+                                      in,
+                                      type),
+                      sizes.expected)
+                << "Gemm, " << sizes.name;
+
+            // The bad values go in the second of two problems.
+            hipblaslt_ext::GroupedGemm     grouped(handle,
+                                               HIPBLAS_OP_N,
+                                               HIPBLAS_OP_N,
+                                               kType,
+                                               kType,
+                                               kType,
+                                               kType,
+                                               HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmProblemType groupedType = grouped.getProblemTypes()[0];
+            std::vector<int64_t>           m{s, sizes.m}, n{s, sizes.n}, k{s, sizes.k}, batch(2, 1);
+            std::vector<int64_t>           lda{s, sizes.lda}, ldb{s, sizes.ldb};
+            std::vector<int64_t>           ldc{s, sizes.ldc}, ldd{s, sizes.ldd}, strides(2, stride);
+            std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
+            std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
+            EXPECT_EQ(grouped.setProblem(m,
+                                         n,
+                                         k,
+                                         batch,
+                                         lda,
+                                         ldb,
+                                         ldc,
+                                         ldd,
+                                         strides,
+                                         strides,
+                                         strides,
+                                         strides,
+                                         epilogues,
+                                         ins,
+                                         groupedType),
+                      sizes.expected)
+                << "GroupedGemm, " << sizes.name;
+        }
+
+        // A layout carries M and N unsigned, but its leading dimension is signed. The
+        // heuristic reports no algorithms for it, as it does for sizes past 32 bits.
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              returned = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, &returned),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(returned, 0) << "control";
+        hipblasLtMatrixLayout_t negative = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&negative, kType, kSize, kSize, -1),
+                  HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr negativeOwner(negative, &hipblasLtMatrixLayoutDestroy);
+        for(int index = 0; index < 4; index++)
+        {
+            hipblasLtMatrixLayout_t mats[4] = {layout, layout, layout, layout};
+            mats[index]                     = negative;
+            hipblaslt_ext::Gemm gemm(handle,
+                                     HIPBLAS_OP_N,
+                                     HIPBLAS_OP_N,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     HIPBLAS_COMPUTE_32F);
+            EXPECT_EQ(gemm.setProblem(
+                          desc, &alpha, a, mats[0], b, mats[1], &beta, c, mats[2], d, mats[3]),
+                      HIPBLAS_STATUS_INVALID_VALUE)
+                << "layout with a negative ld as " << "ABCD"[index];
+
+            returned = -1;
+            EXPECT_EQ(
+                hipblasLtMatmulAlgoGetHeuristic(
+                    handle, desc, mats[0], mats[1], mats[2], mats[3], pref, 1, &result, &returned),
+                HIPBLAS_STATUS_SUCCESS)
+                << "heuristic, negative ld as " << "ABCD"[index];
+            EXPECT_EQ(returned, 0) << "heuristic, negative ld as " << "ABCD"[index];
+        }
+    }
+
+    // An empty problem (M = 0) returns before a kernel is chosen, so hipblasLtMatmul refuses
+    // a negative leading dimension without a launch, which shows the check comes first
+    // (ROCM-34592).
+    TEST_F(AlgoErrors, smoke_EmptyMatmulRefusesNegativeLeadingDimension)
+    {
+        // With both operations N, A is M x K, B is K x N, and C and D are M x N.
+        auto make = [](uint64_t rows, uint64_t cols, int64_t ld) {
+            hipblasLtMatrixLayout_t l = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, kType, rows, cols, ld),
+                      HIPBLAS_STATUS_SUCCESS);
+            return LayoutPtr(l, &hipblasLtMatrixLayoutDestroy);
+        };
+        const LayoutPtr la = make(0, kSize, 1), lb = make(kSize, kSize, kSize);
+        const LayoutPtr lcd  = make(0, kSize, 1);
+        const LayoutPtr negA = make(0, kSize, -1), negB = make(kSize, kSize, -1);
+        const LayoutPtr negCD = make(0, kSize, -1);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Case     cases[]
+            = {{"control", HIPBLAS_STATUS_SUCCESS, la.get(), lb.get(), lcd.get(), lcd.get()},
+               {"A ld -1", refused, negA.get(), lb.get(), lcd.get(), lcd.get()},
+               {"B ld -1", refused, la.get(), negB.get(), lcd.get(), lcd.get()},
+               {"C ld -1", refused, la.get(), lb.get(), negCD.get(), lcd.get()},
+               {"D ld -1", refused, la.get(), lb.get(), lcd.get(), negCD.get()}};
+        for(const Case& call : cases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      a,
+                                      call.a,
+                                      b,
+                                      call.b,
+                                      &beta,
+                                      c,
+                                      call.c,
+                                      d,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "M = 0, " << call.name;
+    }
+
     // Before the fix the search ran on these anyway: minutes on gfx942, SIGFPE on gfx950.
     TEST_F(AlgoErrors, smoke_HeuristicReportsNoAlgosForEmptyOrInvalidProblems)
     {
@@ -399,6 +577,31 @@ namespace
             },
             ::testing::ExitedWithCode(0),
             "");
+    }
+
+    TEST_F(AlgoErrors, smoke_IsSolutionSupportedChecksIndexZero)
+    {
+        hipblasLtMatmulHeuristicResult_t result    = {};
+        size_t                           workspace = 0;
+        int                              count     = 0;
+        const hipblasStatus_t            status    = hipblaslt_ext::isSolutionSupported(&result,
+                                                                          handle,
+                                                                          desc,
+                                                                          &alpha,
+                                                                          layout,
+                                                                          layout,
+                                                                          &beta,
+                                                                          layout,
+                                                                          layout,
+                                                                          &workspace,
+                                                                          &count);
+        EXPECT_EQ(count, status == HIPBLAS_STATUS_SUCCESS ? 1 : 0);
+
+        hipblasLtMatmulAlgo_t algo          = {};
+        size_t                algoWorkspace = 0;
+        const hipblasStatus_t direct        = hipblaslt_ext::matmulIsAlgoSupported(
+            handle, desc, &alpha, layout, layout, &beta, layout, layout, algo, algoWorkspace);
+        EXPECT_EQ(status == HIPBLAS_STATUS_SUCCESS, direct == HIPBLAS_STATUS_SUCCESS);
     }
 
 #ifdef HIPBLASLT_USE_ROCROLLER

@@ -464,14 +464,11 @@ TEST(TestWorkloadSampling, AMalformedDeclarationIsRefusedRatherThanQuietlyWeaken
 TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
 {
     // head_dim has no scale neighbourhood: an interpolated 100 or 144 is not a shipped model.
-    // The forward's widths include absorbed MLA's 576.
+    // Both directions reach the shared-KV 512 and absorbed MLA's 576: without them an anchor's
+    // neighbours never land on a pair the backward declares.
+    const std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 512, 576};
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
-        std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256};
-        if(operation == "sdpa_fwd")
-        {
-            widths.insert(576);
-        }
         const auto metadata = test::shippedOperation(operation);
         std::mt19937_64 rng(8);
         const ProblemPoint anchor{{"batch", int64_t{4}},
@@ -489,6 +486,9 @@ TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
             seen.insert(width);
         }
         EXPECT_GE(seen.size(), 8U) << operation << " barely moves head_dim";
+        EXPECT_EQ(seen.count(576), 1U)
+            << operation << " never moves head_dim to absorbed MLA's 576";
+        EXPECT_EQ(seen.count(512), 1U) << operation << " never moves head_dim to the shared-KV 512";
     }
 }
 

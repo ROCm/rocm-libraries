@@ -702,7 +702,7 @@ try
 
         ("print_kernel_info",
          value<bool>(&arg.print_kernel_info)->default_value(false),
-         "Print solution, kernel name and solution index.")
+         "Print solution, kernel name, solution index and SolutionUID.")
 
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),

@@ -22,8 +22,9 @@ from .SubtileScaleEmit import (
 from rocisa.code import Module
 from rocisa.instruction import (
     SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
-    SCBranchSCC0, SCBranchSCC1, SMovB32, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
+    SCBranchSCC0, SCBranchSCC1, SMovB32, SNop, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VSubI32,
+    LocalReadInstruction,
 )
 from rocisa.instruction import SWaitTensorcnt
 from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister
@@ -80,6 +81,23 @@ def _zigzag_order(rows, cols):
                 result.append((r, c))
     return result
 
+def mfmaTilePairs(aTiles, bTiles, zigzag=False):
+    """(A tile, B tile) of each MFMA one partition issues, in issue order.
+
+    ``zigzag`` (WMMA source cache) traverses the AxB tile grid in snake
+    order so every consecutive pair shares exactly one operand (A or B),
+    guaranteeing a VGPR source-cache hit at every step.  It always sweeps
+    along the longer tile dimension for maximum reuse.
+    """
+    if zigzag and len(aTiles) > 1 and len(bTiles) > 1:
+        if len(aTiles) >= len(bTiles):
+            return [(aTiles[c], bTiles[r])
+                    for r, c in _zigzag_order(len(bTiles), len(aTiles))]
+        return [(aTiles[r], bTiles[c])
+                for r, c in _zigzag_order(len(aTiles), len(bTiles))]
+    return [(a, b) for a in aTiles for b in bTiles]
+
+
 class InstructionEmitter:
     """Emits GPU instructions for each opType in the LogicalScheduler output.
 
@@ -130,8 +148,8 @@ class InstructionEmitter:
         # Dispatch table — unroll_iter is passed for mfma/lr
         self._dispatch = {
             'mfma':         lambda em, ui: self.emit_mfma(em.source, ui),
-            'lr':           lambda em, ui: self.emit_lr(em.source, ui),
-            'gr':           lambda em, ui: self.emit_gr(em.source, ui),
+            'lr':           lambda em, ui: self.emit_lr(em.source, ui, em),
+            'gr':           lambda em, ui: self.emit_gr(em.source, ui, em),
             'wait_gr':      lambda em, ui: self.emit_wait_gr(em.source, ui),
             'wait_lr':      lambda em, ui: self.emit_wait_lr(),
             'sync':         lambda em, ui: self.emit_sync(),
@@ -147,6 +165,74 @@ class InstructionEmitter:
         # Sentinel for the long-lived per-lane diff vgpr. Set by
         # emit_mask_k_init, consumed by every emit_mask_k call in the tail body.
         self._tail_vDiff = None
+
+    def _first_consumer_rank(self, placement, tile_id):
+        """Return an LR or GR atom's next MFMA-use ordinal.
+
+        Partition-prefetch local reads execute after the current partition's
+        MFMA block.  Rank their destination tile by scanning the configured
+        partition traversal from that point.  A rank is relative to the end of
+        the producer partition, so it is comparable for every LR in the same
+        scheduling cell without baking in a macrotile, tile id, or partition
+        count.
+
+        The current partition-prefetch implementation requires numSubIterK=1,
+        which makes a partition the scheduling cell.  Return None outside that
+        path so unrelated kernels keep their issue order.
+        """
+        cfg = self.config
+        if not getattr(cfg, "prefetchNextPartition", False) \
+                or cfg.numSubIterK != 1:
+            return None
+
+        tensor = placement.tensor
+        if tensor not in ("A", "B", "SA", "SB"):
+            return None
+        gran = {
+            "A": cfg.lrA, "B": cfg.lrB,
+            "SA": cfg.lrSA, "SB": cfg.lrSB,
+        }[tensor]
+        if gran is None:
+            return None
+
+        target_epoch = placement.mtIteration
+        rank = 0
+        num_partitions = cfg.numPartitions
+        has_wmma_source_cache = self.writer.states.asmCaps.get(
+            "HasWMMA_V3", False)
+
+        # LR prefetch normally targets the next partition or next MT. PGR2
+        # requests may target two MTs ahead, so scan as many complete
+        # partition traversals as the semantic target epoch requires.
+        max_steps = max(
+            num_partitions,
+            (max(0, target_epoch) + 1) * num_partitions,
+        )
+        for step in range(1, max_steps + 1):
+            linear_partition = placement.partition + step
+            epoch = linear_partition // num_partitions
+            pi = linear_partition % num_partitions
+            pm, pn = cfg.partition_coords(pi)
+            a_tiles = list(range(cfg._prefixM[pm], cfg._prefixM[pm + 1]))
+            b_tiles = list(range(cfg._prefixN[pn], cfg._prefixN[pn + 1]))
+            ab_pairs = mfmaTilePairs(a_tiles, b_tiles, has_wmma_source_cache)
+
+            if epoch == target_epoch:
+                tile_end = tile_id + gran.mn
+                for local_rank, (a, b) in enumerate(ab_pairs):
+                    consumed_tile = a if tensor in ("A", "SA") else b
+                    if tile_id <= consumed_tile < tile_end:
+                        return rank + local_rank
+            rank += len(ab_pairs)
+
+        return None
+
+    def _local_read_group_metadata(self, instructions, placement, tile_id):
+        """Return scheduler metadata aligned with one atomic LR group."""
+        instructions = list(instructions)
+        first_consumer = self._first_consumer_rank(placement, tile_id)
+        group_span = len(instructions)
+        return [(first_consumer, group_span)] * group_span
 
     def emit_mfma(self, placement, unroll_iter=0):
         """Emit MFMA instructions from MFMAPlacement."""
@@ -166,17 +252,7 @@ class InstructionEmitter:
         bTiles = placement.tileB.tileId_list
 
         hasWmmaSourceCache = self.writer.states.asmCaps.get("HasWMMA_V3", False)
-        if hasWmmaSourceCache and len(aTiles) > 1 and len(bTiles) > 1:
-            # Zigzag ordering: traverse the AxB tile grid in snake order so
-            # every consecutive WMMA pair shares exactly one operand (A or B),
-            # guaranteeing a VGPR source-cache hit at every step.
-            # Always sweep along the longer tile dimension for maximum reuse.
-            if len(aTiles) >= len(bTiles):
-                abPairs = [(aTiles[c], bTiles[r]) for r, c in _zigzag_order(len(bTiles), len(aTiles))]
-            else:
-                abPairs = [(aTiles[r], bTiles[c]) for r, c in _zigzag_order(len(aTiles), len(bTiles))]
-        else:
-            abPairs = [(a, b) for a in aTiles for b in bTiles]
+        abPairs = mfmaTilePairs(aTiles, bTiles, hasWmmaSourceCache)
 
         for a, b in abPairs:
             groupA = (a // self.config.lrA.mn) * self.config.lrA.mn
@@ -209,9 +285,19 @@ class InstructionEmitter:
                 comment=f"MFMA C[{a},{b}] += A[{a},K={scalePhase}] * B[{b},K={scalePhase}]"))
         return list(module.flatitems())
 
-    def emit_lr(self, placement, unroll_iter=0):
+    def _commentMt(self, placement):
+        """The MT iteration named in dual-period LR/GR comments, for readers of
+        the asm and its tests; None keeps every other kernel's comments."""
+        if getattr(self.config, 'dualPeriodScale', False):
+            return placement.mtIteration
+        return None
+
+    def emit_lr(self, placement, unroll_iter=0, emitted_module=None):
         """Emit LR (ds_read) instructions from LRPlacement."""
         module = Module()
+        instruction_metadata = []
+        if emitted_module is not None:
+            emitted_module.instructionMetadata = instruction_metadata
         tensor = placement.tensor
         tile_map = placement.vgpr_tile_map[unroll_iter] if placement.vgpr_tile_map else {}
 
@@ -233,6 +319,7 @@ class InstructionEmitter:
             # dim (K extent 1) while TLU=0 stacks along K, and NN / TT pair one
             # of each in the same kernel.
             subtileShapeK = int(ti.subtileShape[1])
+            mt = self._commentMt(placement)
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, lrGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, lrGran.k):
                     local_k = (k % per_uid_k) if per_uid_k is not None else k
@@ -240,18 +327,31 @@ class InstructionEmitter:
                     subIterK_within = local_k % subtileShapeK
                     dstTile = vgprTiles[tile_map[tileId]]
                     swizzled = self.writer.states.subtileLdsSwizzle
-                    module.add(emitSingleDsRead(
-                        ti, tileId, subtileK, subIterK_within, dstTile, swizzled=swizzled))
+                    reads = emitSingleDsRead(
+                        ti, tileId, subtileK, subIterK_within, dstTile, swizzled=swizzled,
+                        mt=mt, k_index=None if mt is None else k)
+                    # Asm annotation only. The scheduler finds these reads through
+                    # placement.balancedCurrentCell, not through this comment.
+                    if placement.balancedCurrentCell:
+                        for inst in reads.flatitems():
+                            if isinstance(inst, LocalReadInstruction):
+                                inst.comment = f"{inst.comment}; balanced current-cell"
+                    instruction_metadata.extend(
+                        self._local_read_group_metadata(
+                            reads.flatitems(), placement, tileId))
+                    module.add(reads)
         elif tensor in ('SA', 'SB'):
             # Dual-period MXFP8: one scale dword covers both K phases of the
             # epoch and lives in a globally-colored VGPR that survives across
-            # the scaleReuse-unrolled data iterations.  Read it once per epoch
-            # (unroll_iter 0); later data iterations reuse the resident dword
-            # (the MFMA selects the K-phase byte via op_sel_hi).  This keeps the
-            # steady-state epoch at exactly six scale ds_reads.
-            if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
+            # the scaleReuse-unrolled data iterations.  Read it once per epoch,
+            # in the one unroll body its placement names (body 0 unless the
+            # logical schedule moved it, see _place_scale_LRs_epoch); the other
+            # data iterations reuse the resident dword (the MFMA selects the
+            # K-phase byte via op_sel_hi).  This keeps the steady-state epoch
+            # at exactly six scale ds_reads.
+            if getattr(self.config, 'dualPeriodScale', False) \
+                    and unroll_iter != (placement.unrollBody or 0):
                 return []
-            tc = 'MXSA' if tensor == 'SA' else 'MXSB'
             ti = self.tileInfoMap[tensor]
             lrGran = self.config.lrSA if tensor == 'SA' else self.config.lrSB
             vgprTilesScale = self.vgprTilesSA if tensor == 'SA' else self.vgprTilesSB
@@ -262,6 +362,7 @@ class InstructionEmitter:
             # past its end. Multi-DU proper leaves the scales at numUnroll == 1
             # — there the region really does span every k — so only the
             # four-deep tail takes this branch.
+            mt = self._commentMt(placement)
             nUnroll = self.config.numUnroll.get(tensor, 1)
             k_start = placement.tiles.subIterK_start
             if nUnroll > 1:
@@ -273,16 +374,33 @@ class InstructionEmitter:
                 numKGroups = ti.lrLocalSubtileGrid[1]
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
-                module.add(DSLoadB32(
+                if mt is None:
+                    comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (
+                        'MXSA' if tensor == 'SA' else 'MXSB', scaleGroupIdx,
+                        placement.tiles.subIterK_start)
+                else:
+                    comment = "%s MT=%s tile=%u K=%u" % (
+                        tensor, "n" if mt == 0 else "n+%d" % mt,
+                        tileId, placement.tiles.subIterK_start)
+                read = DSLoadB32(
                     dst=vgpr(vdst),
                     src=vgpr(ti.sharedVgprLROffset[0]),
                     ds=DSModifiers(offset=dsOffset),
-                    comment=f"scale{tc}[group{scaleGroupIdx},K={placement.tiles.subIterK_start}]: load 4B from LDS"))
-        return list(module.flatitems())
+                    comment=comment)
+                instruction_metadata.extend(
+                    self._local_read_group_metadata(
+                        [read], placement, tileId))
+                module.add(read)
+        instructions = list(module.flatitems())
+        assert len(instruction_metadata) == len(instructions)
+        return instructions
 
-    def emit_gr(self, placement, unroll_iter=0):
+    def emit_gr(self, placement, unroll_iter=0, emitted_module=None):
         """Emit GR (buffer_load) instructions from GRPlacement."""
         module = Module()
+        instruction_metadata = []
+        if emitted_module is not None:
+            emitted_module.instructionMetadata = instruction_metadata
         tensor = placement.tensor
         if tensor in ('A', 'B'):
             ti = self.tileInfoMap[tensor]
@@ -292,8 +410,16 @@ class InstructionEmitter:
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
                     subtileK = (k - uid_k_base) // subtileShapeK
-                    module.add(emitSingleBufferLoad(ti, self.kernel, tileId, subtileK,
-                                                    writer=self.writer))
+                    request = emitSingleBufferLoad(
+                        ti, self.kernel, tileId, subtileK,
+                        writer=self.writer, mt=self._commentMt(placement))
+                    request_instructions = list(request.flatitems())
+                    first_consumer = self._first_consumer_rank(
+                        placement, tileId)
+                    instruction_metadata.extend(
+                        [(first_consumer, len(request_instructions))]
+                        * len(request_instructions))
+                    module.add(request)
         elif tensor in ('SA', 'SB'):
             # Dual-period MXFP8: one scale epoch (256 K) feeds scaleReuse data
             # iterations.  Prefetch the next epoch's scales (SRD advance + DTL
@@ -302,7 +428,15 @@ class InstructionEmitter:
             if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
                 return []
             tc = 'MXSA' if tensor == 'SA' else 'MXSB'
-            module.add(globalReadDoScaleSubtile(tc, self.writer, self.kernel))
+            request = globalReadDoScaleSubtile(
+                tc, self.writer, self.kernel, mt=self._commentMt(placement))
+            request_instructions = list(request.flatitems())
+            first_consumer = self._first_consumer_rank(
+                placement, placement.tiles.tileId_start)
+            instruction_metadata.extend(
+                [(first_consumer, len(request_instructions))]
+                * len(request_instructions))
+            module.add(request)
         return list(module.flatitems())
 
     def emit_wait_gr(self, source, unroll_iter=0):
@@ -805,6 +939,16 @@ class InstructionEmitter:
                             src=vgpr(v),
                             comment="odd count: advance scale dword to phase 1"))
                     module.add(aligned)
+
+                # The first MFMA of this step reads these vgprs as its scale
+                # operands, and a VALU write needs two wait states before any
+                # MFMA source read. The mask/shift order does not track MFMA
+                # order, so pad here rather than rely on the instructions
+                # between the last write and its reader.
+                if scaleVgprs and _data_is_8bit_float:
+                    module.add(SNop(
+                        waitState=1,
+                        comment="VALU scale write -> MFMA scale read: 2 wait states"))
 
         for m in set(maskVgprs):
             writer.vgprPool.checkIn(m)

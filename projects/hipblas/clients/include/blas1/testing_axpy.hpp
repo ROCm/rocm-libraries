@@ -201,16 +201,25 @@ void testing_axpy(const Arguments& arg)
         CHECK_HIPBLAS_ERROR(hipblasGetStream(handle, &stream));
         CHECK_HIPBLAS_ERROR(hipblasSetPointerMode(handle, HIPBLAS_POINTER_MODE_DEVICE));
 
+        size_t                    flush_batch_count = hipblas_flush_batch_count(arg, dx, dy_device);
+        device_rotating_buffer<T> dx_rot(dx, dx.nmemb(), flush_batch_count);
+        device_rotating_buffer<T> dy_device_rot(dy_device, dy_device.nmemb(), flush_batch_count);
+        CHECK_DEVICE_ALLOCATION(dx_rot.memcheck());
+        CHECK_DEVICE_ALLOCATION(dy_device_rot.memcheck());
+
         int runs = arg.cold_iters + arg.iters;
         for(int iter = 0; iter < runs; iter++)
         {
+            size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
             {
                 getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
             }
 
-            DAPI_CHECK(hipblasAxpyFn, (handle, N, d_alpha, dx, incx, dy_device, incy));
+            DAPI_CHECK(
+                hipblasAxpyFn,
+                (handle, N, d_alpha, dx_rot[flush_index], incx, dy_device_rot[flush_index], incy));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
         getFrequencyMonitor().stop();

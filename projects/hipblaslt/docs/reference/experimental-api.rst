@@ -77,6 +77,13 @@ either doesn't match:
 Code that cannot work without a feature can report an error instead of falling back. Framework
 code, which is built both with and without the switch, must keep the fallback.
 
+The runtime check helps only once the program has loaded. A program references every
+experimental function it calls, so against a library that lacks one, such as a hipBLASLt from
+before the feature or a revision that renamed the function, it fails with a dynamic-loader error:
+at startup if its symbols are bound when it loads, otherwise at the first call. A binary that must
+run on such libraries has to look the functions up itself; RFC0016 defers a library-provided
+lookup.
+
 Experimental enumerators
 ========================
 
@@ -84,6 +91,15 @@ Experimental values of stable enum types, such as new epilogues or matmul descri
 are declared in their feature's header with ``HIPBLASLT_EXPERIMENTAL_ENUM_BIT`` set. They are
 passed to the existing stable functions, for example ``hipblasLtMatmulDescSetAttribute``. When an
 experimental enumerator graduates, it is assigned a new value in the stable enum.
+
+A stable enum that takes experimental values declares one reserved enumerator equal to
+``HIPBLASLT_EXPERIMENTAL_ENUM_BIT``, for example ``HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED``.
+In C++, an enum without a fixed underlying type holds only the values that fit the bits of its
+largest enumerator, and converting any other value to it is undefined behavior. The reserved
+enumerator extends that range over the experimental values, so they can be stored, compared and
+declared ``constexpr`` like stable ones. They are also valid ``case`` labels in a ``switch`` over the
+enum, but GCC and Clang warn about them (``-Wswitch``) because they are not enumerators of it. The
+reserved enumerator is not itself a valid value for any function.
 
 Experimental enumerator values are never renumbered or reused, even after the enumerator is
 removed. ``HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER`` records the highest value ever assigned and
@@ -240,3 +256,74 @@ rules.
     :private-members:
 
 .. doxygenenum:: hipblaslt_experimental::SplitDim
+
+Experimental feature GEMM_A2A
+-----------------------------
+
+``GEMM_A2A`` fuses an all-to-all across the ranks of a device communicator into a GEMM, so the
+collective needs no kernel or staging buffer of its own. Its epilogue,
+``HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX``, sends a leading run of D's feature
+positions to the ranks' receive buffers from the GEMM's store path. Its prologue,
+``HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX``, gathers this rank's block of B from every
+peer before the main loop. The data moves on copy-engine (SDMA) queues that the caller creates
+and passes in. The device library carries fused kernels for gfx950 with BF16 data; for any other
+fused matmul, ``hipblasLtMatmulAlgoGetHeuristic`` finds no algorithm.
+
+Every rank of a group does the following on its own handle:
+
+#. Allocate its flag region, of ``hipblasLtExperimentalDeviceCommFlagBytes`` bytes, make the
+   regions of all ranks addressable from every rank (HIP IPC, RCCL symmetric windows or rocSHMEM),
+   and register them once with ``hipblasLtExperimentalSetDeviceComm_v2``.
+#. Create a fusion descriptor with ``hipblasLtExperimentalFusionCreate``, add the epilogue or
+   prologue stage, and set its attributes with ``hipblasLtExperimentalFusionSetAttribute``.
+#. Attach the descriptor to the matmul descriptor through
+   ``HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE`` or
+   ``HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE``, then call
+   ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` as usual. Every rank of the group
+   launches the same matmul.
+
+The two attributes are experimental values of ``hipblasLtMatmulDescAttributes_t`` (see
+`Experimental enumerators`_). ``clients/samples/30_hipblaslt_a2a_sdma`` runs the whole sequence
+with real SDMA queues across processes, including the revision checks, and
+``hipblaslt-bench-a2a`` benchmarks it. Both create their queues through ``hsakmt``, so they build
+only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
+``-DHIPBLASLT_ENABLE_A2A_SDMA_SAMPLE=ON``).
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_GEMM_A2A
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE
+
+.. doxygenenum:: hipblasLtExperimentalFuseableEpilogue_t
+
+.. doxygenenum:: hipblasLtExperimentalFuseablePrologue_t
+
+.. doxygenenum:: hipblasLtExperimentalFusionAttribute_t
+
+.. doxygenenum:: hipblasLtExperimentalA2ACompletionMode_t
+
+.. doxygenstruct:: hipblasLtExperimentalSdmaQueue_t
+    :members:
+
+.. doxygenenum:: hipblasLtExperimentalPeerRelation_t
+
+.. doxygentypedef:: hipblasLtExperimentalFusionDescriptor_t
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_FLAG_ALIGNMENT
+
+.. doxygenfunction:: hipblasLtExperimentalDeviceCommFlagBytes
+
+.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm_v2
+
+.. doxygenfunction:: hipblasLtExperimentalFusionCreate
+
+.. doxygenfunction:: hipblasLtExperimentalFusionAddEpilogue
+
+.. doxygenfunction:: hipblasLtExperimentalFusionAddPrologue
+
+.. doxygenfunction:: hipblasLtExperimentalFusionSetAttribute
+
+.. doxygenfunction:: hipblasLtExperimentalFusionDestroy
