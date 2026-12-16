@@ -9,6 +9,10 @@ is ``select(true, s, -inf) == s`` and can be skipped. The test is made once per
 tile from workgroup-uniform bounds, so it is a scalar branch around the mask and
 never a per-lane condition.
 
+An interior tile also skips the row-validity term of the mask, so a padding row of the
+q-block carries finite, unmasked softmax state through the loop; as with the mask
+phase split, only the epilogue's row-guarded stores keep it out of the output.
+
 * :func:`boundary_tile_bounds` -- the half-open range ``[lo, hi)`` of interior
   tile indices (``lo`` only with a sliding window).
 * :func:`boundary_tile_is_interior` -- the per-tile test against that range.

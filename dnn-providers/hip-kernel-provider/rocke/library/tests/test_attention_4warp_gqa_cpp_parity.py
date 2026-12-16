@@ -220,7 +220,7 @@ def test_spec_wrappers_match_python(engine, arch):
 
 @pytest.mark.parametrize("arch", [_ARCH, "gfx90a"])
 def test_spec_wrappers_judge_the_boundary_tile_mask_like_python(engine, arch):
-    """The 4-warp predicate refuses a knob-on spec in both engines with Python's text,
+    """The 4-wave predicate refuses a knob-on spec in both engines with Python's text,
     where the 2D predicate does not read the knob and still admits it."""
     compared = 0
     for spec in _routed_specs():

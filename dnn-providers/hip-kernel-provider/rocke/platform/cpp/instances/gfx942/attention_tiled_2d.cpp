@@ -527,9 +527,9 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* use_mfma32_skip_legacy_qreg, then the transposed-softmax VALU opts (rules
-     * both tiled-2D specs share), then the fast descriptor's K/V read refusal:
-     * the Python relative order. */
+    /* use_mfma32_skip_legacy_qreg, then the transposed-softmax VALU opts, then the
+     * boundary tile mask rules (all three shared by both tiled-2D specs), then the
+     * fast descriptor's K/V read refusal: the Python relative order. */
     {
         char reason[ROCKE_ERR_MSG_CAP];
         const rocke_attention_tiled_2d_refusal_t btm_extra[] = {

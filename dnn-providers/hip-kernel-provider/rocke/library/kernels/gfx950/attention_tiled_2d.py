@@ -3481,7 +3481,9 @@ def build_unified_attention_2d_tiled(
     # loops cost more in I-cache / code size than the masking VALU it saved.
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
-    # change makes the kernel throughput-bound.
+    # change makes the kernel throughput-bound. The ``use_boundary_tile_mask``
+    # knob is the one-body variant of this experiment: a branch around the mask
+    # inside the same loop body, no second loop.
     def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
         m_vals = [carry[2 * r] for r in range(SOFTMAX_STATE_SLOTS)]
         l_vals = [carry[2 * r + 1] for r in range(SOFTMAX_STATE_SLOTS)]

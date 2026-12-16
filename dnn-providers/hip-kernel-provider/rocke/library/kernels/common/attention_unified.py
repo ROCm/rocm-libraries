@@ -3247,6 +3247,11 @@ _GFX942_2D_BOUNDARY_TILE_MASK_BODIES = {
     ("fp16", 256, 16, 1, 32, 16, False, False, True, ""): (1, 8),
 }
 
+# The K-ring bodies above were measured with ``use_exp2_fast`` on in both arms, and the
+# knob reuses ``_GFX942_2D_EXP2_FAST_WAVES_PER_EU`` as its waves-per-EU pin: a change to
+# either exp2_fast default moves this knob onto kernels nobody measured (a test holds
+# every knob-on K-ring spec to ``use_exp2_fast``).
+
 # Sliding-window widths the windowed body of ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES``
 # was measured at: a narrow window (at most 256 keys) and a wide one (at least 512).
 # A width in between was not measured, so it keeps the always-masked softmax.

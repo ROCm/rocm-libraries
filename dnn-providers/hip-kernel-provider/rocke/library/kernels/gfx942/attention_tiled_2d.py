@@ -4289,7 +4289,9 @@ def build_unified_attention_2d_tiled(
     # loops cost more in I-cache / code size than the masking VALU it saved.
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
-    # change makes the kernel throughput-bound.
+    # change makes the kernel throughput-bound. The ``use_boundary_tile_mask``
+    # knob is the one-body variant of this experiment: a branch around the mask
+    # inside the same loop body, no second loop.
     def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
         _cur_kv_tile[0] = kv_tile_iv
         if USE_IGLP_OPT:
@@ -6272,11 +6274,11 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
-# The 4-warp GQA builders name their kernels from the 2D spec but have their own
+# The 4-wave GQA builders name their kernels from the 2D spec but have their own
 # mask structure (the general body already peels masked / interior / masked), so a
 # spec with the knob on would carry the ``btm`` name token without its branch.
 _4WGQA_BOUNDARY_TILE_MASK_REFUSAL = (
-    "the gfx942 4-warp GQA builders do not support use_boundary_tile_mask"
+    "the gfx942 4-wave GQA builders do not support use_boundary_tile_mask"
 )
 
 

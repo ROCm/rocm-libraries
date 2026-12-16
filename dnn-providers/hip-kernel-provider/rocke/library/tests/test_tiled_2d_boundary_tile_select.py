@@ -140,6 +140,10 @@ def test_adopted_body_resolves_knob_on(name):
     assert spec.use_causal_mask_phase_split is False
     # The table key is what the factory built, not only what the predicate computed.
     assert _spec_body(spec) == au._gfx942_2d_body(problem, _ARCH)
+    # The K-ring bodies were measured only as exp2_fast kernels (both arms had it on),
+    # so the knob must never resolve on for one that has lost that default.
+    if spec.use_k_sliced_ring:
+        assert spec.use_exp2_fast is True
 
 
 def test_the_adopted_problems_cover_every_table_body():

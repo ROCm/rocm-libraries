@@ -29,11 +29,11 @@
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 
-/* Python _4WGQA_BOUNDARY_TILE_MASK_REFUSAL: the 4-warp GQA builders name their
+/* Python _4WGQA_BOUNDARY_TILE_MASK_REFUSAL: the 4-wave GQA builders name their
  * kernels from the 2D spec but keep their own mask structure, so a spec with the
  * use_boundary_tile_mask knob on would carry the "btm" token without its branch. */
 #define FWG_BOUNDARY_TILE_MASK_REFUSAL \
-    "the gfx942 4-warp GQA builders do not support use_boundary_tile_mask"
+    "the gfx942 4-wave GQA builders do not support use_boundary_tile_mask"
 
 #define FWG_LOG2E 1.4426950408889634
 /* Query heads sharing the 128-row M-tile under the head-fold (tile geometry). */
