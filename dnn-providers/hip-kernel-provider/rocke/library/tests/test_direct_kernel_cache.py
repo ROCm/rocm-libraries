@@ -2764,8 +2764,8 @@ def test_sweep_helper_identities_carry_the_launching_flavor():
     ``current_llvm_flavor()``, a module-level name or any other expression
     fails here. Blind spot: the guard reads syntax only, so a parameter or an
     identity that itself carries the wrong flavor passes it;
-    :func:`test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor` checks
-    the values."""
+    :func:`test_sweep_helpers_are_built_at_the_launching_identitys_flavor`
+    checks the values."""
     import ast
     from pathlib import Path
 
@@ -2806,12 +2806,12 @@ def test_sweep_helper_identities_carry_the_launching_flavor():
     assert not bad, f"helper identities not at the launching flavor: {bad}"
 
 
-def test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor(monkeypatch):
+def test_sweep_helpers_are_built_at_the_launching_identitys_flavor(monkeypatch):
     """Behavioural twin of the AST guard above: plan every gfx950 direct
-    instance (at llvm24, with the process default at llvm22) through the
-    sweep's ``direct_plans``/``plan_for`` against a cache that holds every
-    helper, record each helper identity the four constructors build, and
-    require all of them at llvm24. The fp32-partial ``slab`` tiled kernel and
+    instance, relabelled to a flavor that is not the process default,
+    through the sweep's ``direct_plans``/``plan_for`` against a cache that
+    holds every helper, record each helper identity the four constructors
+    build, and require all of them at the launching identity's flavor. The fp32-partial ``slab`` tiled kernel and
     the replicated ``direct_wgrad`` kernel (the only callers of the slab fold
     and the wgrad reduce) are planned from crafted identities, so every
     constructor is reached."""
@@ -2819,7 +2819,12 @@ def test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor(monkeypatch):
 
     from dispatch import grouped_convolution as gc
 
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm22")
+    from kernels.conv.kernel_identity import current_llvm_flavor
+
+    # Any label but the process default: a helper keyed at the default
+    # flavor shows up as a mismatch.
+    launching = "launching-flavor"
+    assert current_llvm_flavor() != launching
     built = {name: [] for name in _SWEEP_HELPER_CONSTRUCTORS}
     for name in _SWEEP_HELPER_CONSTRUCTORS:
 
@@ -2848,7 +2853,7 @@ def test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor(monkeypatch):
         dict(N=2, C=32, K=32, G=4, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
     )
     registered = [
-        replace(e.identity, llvm_flavor="llvm24")
+        replace(e.identity, llvm_flavor=launching)
         for direction in ("fwd", "dgrad", "wgrad")
         for e in gc.registered_conv_grouped_instances("gfx950", direction=direction)
         if e.identity.is_direct
@@ -2888,7 +2893,7 @@ def test_sweep_helpers_are_built_at_an_llvm24_identitys_flavor(monkeypatch):
     assert plan is not None, why
 
     assert all(built.values()), {k: len(v) for k, v in built.items()}
-    assert {f for flavors in built.values() for f in flavors} == {"llvm24"}
+    assert {f for flavors in built.values() for f in flavors} == {launching}
 
 
 @pytest.mark.parametrize("cached", ("llvm22", "llvm24"))
