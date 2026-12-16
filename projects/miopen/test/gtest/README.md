@@ -19,10 +19,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
-`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It builds rocjitsu with
-Ninja, matching the MIOpen component CI naming check. Missing build tools,
-including `ninja-build`, are installed through `sudo apt-get`; the environment
-needs passwordless sudo and network access to the package repositories and GitHub.
+`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It launches tests with
+`mirage --in-process`, using the interposer and configs supplied by TheRock's
+`--rocjitsu --mirage` artifacts. It does not build rocjitsu or install packages.
 
 With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
@@ -44,7 +43,7 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx94X-dcgpu` | `gfx942` | 228 | `gfx942_228` | `gfx942e4` |
 | `gfx950-dcgpu` | `gfx950` | 256 | `gfx950_256` | `gfx950100` |
 | `gfx90a` | `gfx90a` | 104 | `gfx90a_104` | `gfx90a68` |
-| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_0` | `gfx110060` |
+| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_48` | `gfx110060` |
 | `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
 | `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
 | `gfx1150` | `gfx1150` | 16 | `gfx1150_8` | `gfx115010` |
@@ -53,8 +52,8 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
 
 The CU column is the physical CU count that the SystemDB name encodes. HIP reports
-WGPs on gfx11 and gfx12, so the gfx1101, gfx1150 and gfx1201 params carry half of it. The
-`gfx1100_0`, `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
+WGPs on gfx11 and gfx12, so the gfx1100, gfx1101, gfx1150 and gfx1201 params carry half of it. The
+`gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
 why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
 
 One shipped Navi SystemDB is left out on purpose, and the runner prints

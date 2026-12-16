@@ -513,6 +513,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
         {"hipkernel:ResampleFwd", "1.4.0"},
         {"hipkernel:ResampleBwd", "1.4.0"},
+        {"hipkernel:PRelu", "1.4.0"},
         {"hipkernel:LayernormFwd", "1.4.0"},
         {"hipkernel:LayernormBwd", "1.4.0"},
         {"hipkernel:RmsNormFwd", "1.4.0"},

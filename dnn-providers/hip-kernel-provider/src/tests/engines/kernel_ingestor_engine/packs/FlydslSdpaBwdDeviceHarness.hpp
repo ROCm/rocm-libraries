@@ -298,10 +298,12 @@ struct BwdCase
     bool perRowTolerance = false;
     /// The workspace size the plan must report, when set.
     std::optional<size_t> expectedWorkspaceBytes;
-    /// The graph has a sink and a dSink, both [1, Hq, 1, 1] in the dtype of Q (16-bit only): O and
-    /// the log-sum-exp carry the sink, and dSink is compared with the reference. The split
-    /// engine serves it through the prep sink twin and the dsink_reduce kernel.
+    /// The graph has a sink and a dSink, both [1, Hq, 1, 1] in `sinkDtype()`: O and the
+    /// log-sum-exp carry the sink, and dSink is compared with the reference. The split engine
+    /// serves it through the prep sink twin and the dsink_reduce kernel.
     bool dsink = false;
+    /// Unset uses Q's dtype; FLOAT uses 32-bit sink and dSink beside a 16-bit Q.
+    std::optional<DataType> sinkType;
 
     bool padded() const
     {
@@ -326,6 +328,11 @@ struct BwdCase
     DataType biasDtype() const
     {
         return biasType.value_or(dtype);
+    }
+
+    DataType sinkDtype() const
+    {
+        return sinkType.value_or(dtype);
     }
 
     int64_t valueHeadCount() const
@@ -761,7 +768,7 @@ inline SdpaBwdSpec specOf(const BwdCase& c)
     }
     if(c.dsink)
     {
-        const auto sinkType = c.dtype;
+        const auto sinkType = c.sinkDtype();
         spec = spec.withEdit([=](SdpaBwdGraph& g) {
             addSink(g, sinkType);
             addDsink(g, sinkType);
@@ -1863,13 +1870,13 @@ Inputs makeBwdInputs(const BwdCase& c)
     }
     if(c.dsink)
     {
-        // [0, 4] in steps of 1/16: exact in f16 and bf16, and a real share of every softmax row.
+        // [0, 4] in steps of 1/16: exact in f16, bf16 and fp32, and a real share of every softmax row.
         auto raw = fillValues(static_cast<size_t>(c.heads), 6U);
         for(auto& value : raw)
         {
             value = 2.0 + 2.0 * value;
         }
-        in.sink = widened(roundedTo<T>(raw));
+        in.sink = c.sinkDtype() == DataType::FLOAT ? raw : widened(roundedTo<T>(raw));
     }
     // A padded graph's rows past its lengths carry no data: the gradient's input is zero
     // there, as a packed batch's padding is.
@@ -2139,14 +2146,28 @@ void expectPlanMatchesReference(const BwdCase& c,
     const auto sinkElements = static_cast<size_t>((c.heads + 7) / 8 * 8);
     if(c.dsink)
     {
-        std::vector<T> sinkHost(sinkElements, T(0.0F));
-        for(size_t h = 0; h < in.sink.size(); ++h)
+        if(c.sinkDtype() == DataType::FLOAT)
         {
-            sinkHost[h] = T(static_cast<float>(in.sink[h]));
+            std::vector<float> sinkHost(sinkElements, 0.0F);
+            for(size_t h = 0; h < in.sink.size(); ++h)
+            {
+                sinkHost[h] = static_cast<float>(in.sink[h]);
+            }
+            sink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(float));
+            sink->upload(sinkHost);
+            dsink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(float));
         }
-        sink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
-        sink->upload(sinkHost);
-        dsink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+        else
+        {
+            std::vector<T> sinkHost(sinkElements, T(0.0F));
+            for(size_t h = 0; h < in.sink.size(); ++h)
+            {
+                sinkHost[h] = T(static_cast<float>(in.sink[h]));
+            }
+            sink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+            sink->upload(sinkHost);
+            dsink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+        }
         buffers.push_back({uid::SINK, sink->get()});
         buffers.push_back({uid::DSINK, dsink->get()});
     }
@@ -2438,7 +2459,9 @@ void expectPlanMatchesReference(const BwdCase& c,
     }
     if(c.dsink)
     {
-        auto dsinkGot = widened(dsink->template download<T>());
+        auto dsinkGot = c.sinkDtype() == DataType::FLOAT
+                            ? widened(dsink->template download<float>())
+                            : widened(dsink->template download<T>());
         dsinkGot.resize(expected.dsink.size());
         expectGradient("dSink",
                        dsinkGot,
@@ -2606,6 +2629,28 @@ inline void expectDeclined(std::string_view engine, const SdpaBwdSpec& spec)
     Context context;
     EXPECT_THROW(manager.initializeExecutionContext(handle, graph, config, context),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+/// Whether this device's staged merged catalog contains at least one kernel with integer metadata
+/// @p field equal to 1 (e.g. "has_bias" or "has_dropout").
+inline bool flydslMergedShipsFeature(std::string_view field)
+{
+    const auto kernels = stagedKernels(MERGED_ENGINE);
+    return std::any_of(kernels.begin(), kernels.end(), [field](const auto& kernel) {
+        const auto it = kernel.metadata.find(std::string(field));
+        return it != kernel.metadata.end() && std::holds_alternative<int64_t>(it->second)
+               && std::get<int64_t>(it->second) == 1;
+    });
+}
+
+inline bool flydslMergedShipsBias()
+{
+    return flydslMergedShipsFeature("has_bias");
+}
+
+inline bool flydslMergedShipsDropout()
+{
+    return flydslMergedShipsFeature("has_dropout");
 }
 
 /// Skips the case unless this install ships every op of an engine for the current device,
@@ -3305,6 +3350,10 @@ public:
             bytes.push_back(*group != nullptr ? (*group)->template download<uint8_t>()
                                               : std::vector<uint8_t>{});
         }
+        if(_dsink != nullptr)
+        {
+            bytes.push_back(_dsink->download<uint8_t>());
+        }
         return bytes;
     }
 
@@ -3312,7 +3361,7 @@ public:
     /// wrote is never mistaken for a result.
     void poisonOutputs()
     {
-        for(const auto* group : {&_dq, &_dk, &_dv, &_dbias})
+        for(const auto* group : {&_dq, &_dk, &_dv, &_dbias, &_dsink})
         {
             if(*group != nullptr)
             {
@@ -3370,6 +3419,36 @@ private:
                 _dbias = _dbiasOwner.get();
             }
         }
+        if(c.dsink)
+        {
+            const auto elements = static_cast<size_t>((c.heads + 7) / 8 * 8);
+            if(c.sinkDtype() == DataType::FLOAT)
+            {
+                std::vector<float> sinkHost(elements, 0.0F);
+                for(size_t head = 0; head < host.in.sink.size(); ++head)
+                {
+                    sinkHost[head] = static_cast<float>(host.in.sink[head]);
+                }
+                _sink = std::make_unique<DeviceBuffer>(elements * sizeof(float));
+                _sink->upload(sinkHost);
+                _dsinkOwner = std::make_unique<DeviceBuffer>(elements * sizeof(float));
+            }
+            else
+            {
+                std::vector<T> sinkHost(elements, T(0.0F));
+                for(size_t head = 0; head < host.in.sink.size(); ++head)
+                {
+                    sinkHost[head] = T(static_cast<float>(host.in.sink[head]));
+                }
+                _sink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+                _sink->upload(sinkHost);
+                _dsinkOwner = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+            }
+            _dsinkOwner->poison();
+            _dsink = _dsinkOwner.get();
+            _buffers.push_back({uid::SINK, _sink->get()});
+            _buffers.push_back({uid::DSINK, _dsink->get()});
+        }
     }
 
     /// A device copy of @p values, which this object owns.
@@ -3385,10 +3464,13 @@ private:
     std::vector<std::unique_ptr<DeviceBuffer>> _int32Buffers;
     std::unique_ptr<DeviceBuffer> _bias;
     std::unique_ptr<DeviceBuffer> _dbiasOwner;
+    std::unique_ptr<DeviceBuffer> _sink;
+    std::unique_ptr<DeviceBuffer> _dsinkOwner;
     DeviceBuffer* _dq = nullptr;
     DeviceBuffer* _dk = nullptr;
     DeviceBuffer* _dv = nullptr;
     DeviceBuffer* _dbias = nullptr;
+    DeviceBuffer* _dsink = nullptr;
     std::vector<hipdnnPluginDeviceBuffer_t> _buffers;
 };
 
