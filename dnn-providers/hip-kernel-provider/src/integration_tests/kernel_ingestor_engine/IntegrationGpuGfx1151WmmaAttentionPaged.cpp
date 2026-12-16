@@ -139,6 +139,8 @@ struct PagedCase
     // leading axes are full (the others broadcast, extent 1).
     Bias bias = Bias::NONE;
     std::array<bool, 3> biasFull{true, true, true};
+    // When > 0, the bias key extent and inferred max_seq_len_kv (< M * page_size).
+    int64_t biasKeys = -1;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -191,14 +193,19 @@ Geometry geometryOf(const PagedCase& paged)
     return g;
 }
 
-/// The bias's dims: [B|1, Hq|1, Sq|1, max_seq_len_kv] (the graph's max_seq_len_kv is the
-/// keys one table row maps).
+/// The bias's dims: [B|1, Hq|1, Sq|1, max_seq_len_kv] (the graph's max_seq_len_kv, or
+/// the page-table width when unset).
+int64_t maxSeqLenKvOf(const PagedCase& paged, const Geometry& g)
+{
+    return paged.biasKeys > 0 ? paged.biasKeys : g.maxBlocksPerSeq * paged.pageSize;
+}
+
 std::vector<int64_t> biasDimsOf(const PagedCase& paged, const Geometry& g)
 {
     return {paged.biasFull[0] ? g.batch : 1,
             paged.biasFull[1] ? paged.queryHeads : 1,
             paged.biasFull[2] ? g.queryRows : 1,
-            g.maxBlocksPerSeq * paged.pageSize};
+            maxSeqLenKvOf(paged, g)};
 }
 
 int64_t elementsOf(const std::vector<int64_t>& dims)
@@ -464,7 +471,7 @@ private:
                                                                  : batch.pageTable.data(),
                                             tableDims,
                                             tableStrides);
-        const int64_t maxSeqKv = _g.maxBlocksPerSeq * _case.pageSize;
+        const int64_t maxSeqKv = maxSeqLenKvOf(_case, _g);
         const auto k = CpuFpReferenceSdpa::gatherPagedKv(kCache, table, seqLenKv, maxSeqKv);
         const auto v = CpuFpReferenceSdpa::gatherPagedKv(vCache, tableV, seqLenKv, maxSeqKv);
 
@@ -604,11 +611,13 @@ std::shared_ptr<TensorAttributes> lengthVector(int64_t uid, const std::string& n
 /// The paged SDPA graph of @p paged: vLLM's view of the TRITON_ATTN cache when
 /// interleaved (K / V the two halves of [num_blocks, Hkv, page, 2D]). A sink case's
 /// sink_token is in @p sinkType (the I/O data type when unset); a bias case's attn_mask
-/// declares @p biasAlignment bytes (the tensor default when unset).
+/// declares @p biasAlignment bytes (the tensor default when unset). When @p omitMaxSeqLenKv
+/// is true, max_seq_len_kv is left unset for the matcher to infer from attn_mask.
 std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
                                        const Geometry& g,
                                        std::optional<DataType> sinkType = std::nullopt,
-                                       std::optional<int64_t> biasAlignment = std::nullopt)
+                                       std::optional<int64_t> biasAlignment = std::nullopt,
+                                       bool omitMaxSeqLenKv = false)
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name(paged.name)
@@ -652,10 +661,13 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
         .set_paged_attention_v_table(tableV)
         .set_seq_len_q(lengthVector(SEQ_LEN_Q_UID, "seq_len_q", g.batch))
         .set_seq_len_kv(lengthVector(SEQ_LEN_KV_UID, "seq_len_kv", g.batch))
-        .set_paged_attention_max_seq_len_kv(
-            static_cast<int32_t>(g.maxBlocksPerSeq * paged.pageSize))
         .set_padding_mask(true)
         .set_generate_stats(paged.stats);
+    if(!omitMaxSeqLenKv)
+    {
+        attributes.set_paged_attention_max_seq_len_kv(
+            static_cast<int32_t>(maxSeqLenKvOf(paged, g)));
+    }
     if(paged.sinks)
     {
         attributes.set_sink_token(
@@ -1449,6 +1461,134 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          ::testing::ValuesIn(pagedBiasCases()),
                          [](const auto& info) { return std::string(info.param.name); });
 
+/// Cases where max_seq_len_kv is left unset so it is inferred from attn_mask (strictly
+/// narrower than M * page_size), and runtime seq_len_kv[0] / seq_len_q[0] exceed those
+/// validated extents.
+std::vector<PagedCase> pagedBiasClampCases()
+{
+    PagedCase denseQ{"clamp_bias_f32_denseq_bf16_d128_p16",
+                     DataType::BFLOAT16,
+                     QueryForm::DENSE_SEQ_LEN_Q,
+                     8,
+                     2,
+                     128,
+                     16,
+                     {70, 33},
+                     {2, 1},
+                     {0, 1},
+                     -1,
+                     true};
+    denseQ.bias = Bias::F32;
+    denseQ.biasFull = {true, true, true};
+    denseQ.biasKeys = 70;
+
+    PagedCase ragged{"clamp_bias_q_ragged_fp16_d64_p32",
+                     DataType::HALF,
+                     QueryForm::RAGGED,
+                     4,
+                     2,
+                     64,
+                     32,
+                     {90, 40},
+                     {5, 3},
+                     {0, 2}};
+    ragged.bias = Bias::Q;
+    ragged.biasFull = {true, false, true};
+    ragged.biasKeys = 90;
+
+    return {denseQ, ragged};
+}
+
+class IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp
+    : public IntegrationGpuGfx1151WmmaAttentionPaged
+{
+};
+
+/// When runtime seq_len_kv[b] exceeds attn_mask's key extent (with max_seq_len_kv unset
+/// and strictly narrower than M * page_size) or seq_len_q[b] exceeds Sq, the kernel clamps
+/// both on the device so neither the bias row nor the output buffer overflows: O / LSE
+/// match the clamped reference and neighbouring device memory stays intact.
+TEST_P(IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp,
+       ClampsRuntimeLengthsPastBiasExtentAndKeepsNeighborsIntact)
+{
+    const auto& paged = GetParam();
+    const auto g = geometryOf(paged);
+    ASSERT_LT(maxSeqLenKvOf(paged, g), g.maxBlocksPerSeq * paged.pageSize);
+    const PagedProblem problem(paged, g);
+    const auto graph = buildPagedGraph(paged, g, std::nullopt, std::nullopt, true);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(*graph));
+
+    const auto clamped = problem.makeBatch(paged.seqLenKv, paged.seqLenQ, paged.gaps, 11);
+    Batch runtime = clamped;
+    runtime.seqLenKv[0] = static_cast<int32_t>(maxSeqLenKvOf(paged, g) + 64);
+    runtime.seqLenQ[0] = static_cast<int32_t>(g.queryRows + 5);
+
+    // Allocate canary guard tails after O and after attn_mask so any out-of-bounds bias
+    // read hits NaN and any out-of-bounds O store corrupts the canary.
+    constexpr size_t CANARY_ELEMENTS = 256;
+    constexpr uint16_t CANARY_BITS = 0xBEEF;
+    const size_t oElements = static_cast<size_t>(g.totalRows * problem.tokenStride());
+    DeviceInputs device(paged, g, problem);
+    DeviceBuffer guardedO((oElements + CANARY_ELEMENTS) * sizeof(uint16_t));
+    const size_t biasBytes = static_cast<size_t>(elementsOf(biasDimsOf(paged, g)))
+                             * (paged.bias == Bias::F32 ? sizeof(float) : sizeof(uint16_t));
+    constexpr size_t BIAS_GUARD_BYTES = 4096;
+    DeviceBuffer guardedBias(biasBytes + BIAS_GUARD_BYTES);
+
+    ASSERT_NO_FATAL_FAILURE(device.upload(paged, runtime));
+    const std::vector<uint16_t> oInit(oElements, NAN_BITS);
+    const std::vector<uint16_t> oCanary(CANARY_ELEMENTS, CANARY_BITS);
+    guardedO.upload(oInit);
+    ASSERT_EQ(hipMemcpy(static_cast<uint16_t*>(guardedO.get()) + oElements,
+                        oCanary.data(),
+                        CANARY_ELEMENTS * sizeof(uint16_t),
+                        hipMemcpyHostToDevice),
+              hipSuccess);
+    if(paged.bias == Bias::F32)
+    {
+        ASSERT_EQ(
+            hipMemcpy(
+                guardedBias.get(), runtime.floatBias.data(), biasBytes, hipMemcpyHostToDevice),
+            hipSuccess);
+    }
+    else
+    {
+        ASSERT_EQ(
+            hipMemcpy(guardedBias.get(), runtime.bias.data(), biasBytes, hipMemcpyHostToDevice),
+            hipSuccess);
+    }
+    ASSERT_EQ(hipMemset(static_cast<char*>(guardedBias.get()) + biasBytes, 0xFF, BIAS_GUARD_BYTES),
+              hipSuccess);
+
+    auto variantPack = device.variantPack;
+    variantPack[O_UID] = guardedO.get();
+    variantPack[BIAS_UID] = guardedBias.get();
+    auto result = graph->execute(_handle, variantPack, nullptr);
+    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+
+    // Copy guardedO's live O region back into device.o so expectMatchesReference checks it,
+    // and verify the canary tail past O is untouched.
+    ASSERT_EQ(hipMemcpy(device.o.buffer.get(),
+                        guardedO.get(),
+                        oElements * sizeof(uint16_t),
+                        hipMemcpyDeviceToDevice),
+              hipSuccess);
+    expectMatchesReference(paged, g, problem, clamped, device, "clamped runtime extents");
+
+    std::vector<uint16_t> gotCanary(CANARY_ELEMENTS, 0);
+    ASSERT_EQ(hipMemcpy(gotCanary.data(),
+                        static_cast<const uint16_t*>(guardedO.get()) + oElements,
+                        CANARY_ELEMENTS * sizeof(uint16_t),
+                        hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(gotCanary, oCanary) << "output store overwrote neighbouring device memory";
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp,
+                         ::testing::ValuesIn(pagedBiasClampCases()),
+                         [](const auto& info) { return std::string(info.param.name); });
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration
 

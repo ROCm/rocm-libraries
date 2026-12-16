@@ -811,8 +811,8 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.bias = true;
             s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
         });
-    // A key-broadcast bias does not set an unset max_seq_len_kv (it would clamp every
-    // sequence to one key): the table's 128 keys stay the bound, and the bias is declined.
+    // A key-broadcast or zero-key bias does not set an unset max_seq_len_kv (it would clamp
+    // every sequence): the table's 128 keys stay the bound, and the bias is declined.
     add("a key-broadcast additive bias with max_seq_len_kv unset",
         "attn_mask",
         "with Sk = 128 at unit stride",
@@ -821,13 +821,37 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.maxSeqLenKv.reset();
             s.biasDims = std::vector<int64_t>{4, 8, 1, 1};
         });
+    add("a zero-key additive bias with max_seq_len_kv unset",
+        "attn_mask",
+        "with Sk = 128 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv.reset();
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 0};
+        });
     add("an additive bias wider than the table with max_seq_len_kv unset",
-        "page_table",
+        "attn_mask",
         "the key bound 129 from the attn_mask key extent",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
             s.biasDims = std::vector<int64_t>{4, 8, 1, 129};
+        });
+    add("an additive bias narrower than an explicit max_seq_len_kv",
+        "attn_mask",
+        "with Sk = 100 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv = 100;
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
+        });
+    add("an additive bias wider than an explicit smaller max_seq_len_kv",
+        "attn_mask",
+        "with Sk = 100 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv = 100;
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 128};
         });
     add("a max_seq_len_kv past the keys one table row maps",
         "page_table",
@@ -1254,6 +1278,8 @@ TEST(TestGfx1151WmmaAttentionPaged, BindsAnAdditiveBiasInEveryQueryForm)
 
 // cuDNN infers an unset max_seq_len_kv from the attn_mask's key extent before the table
 // width (SEM-009); the bias then fixes the bound on seq_len_kv, which must fit the table.
+// A bound smaller than M * page (inferred or explicit) is legal: the kernel clamps
+// seqused_k[b] to max_seq_len_kv, so sequences in the gap never read past Sk.
 TEST(TestGfx1151WmmaAttentionPaged, InfersAnUnsetMaxSeqLenKvFromTheBias)
 {
     PagedSpec spec = withBias(PagedSpec{});
@@ -1264,8 +1290,17 @@ TEST(TestGfx1151WmmaAttentionPaged, InfersAnUnsetMaxSeqLenKvFromTheBias)
     EXPECT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 100);
     EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), BIAS_F32);
 
-    // Wider than the keys one table row maps (8 pages of 16).
+    // An explicit set-but-smaller max_seq_len_kv with a matching Sk is also legal.
+    spec.maxSeqLenKv = 100;
+    const auto explicitSmaller = fixtureFor(spec).bound();
+    ASSERT_TRUE(explicitSmaller.has_value());
+    EXPECT_EQ(boundInt(*explicitSmaller, MAX_SEQ_LEN_KV_TOKEN), 100);
+
+    // Wider than the keys one table row maps (8 pages of 16), or key-broadcast (Sk = 1).
+    spec.maxSeqLenKv.reset();
     spec.biasDims = std::vector<int64_t>{4, 8, 1, 129};
+    EXPECT_FALSE(matches(spec));
+    spec.biasDims = std::vector<int64_t>{4, 8, 1, 1};
     EXPECT_FALSE(matches(spec));
 }
 

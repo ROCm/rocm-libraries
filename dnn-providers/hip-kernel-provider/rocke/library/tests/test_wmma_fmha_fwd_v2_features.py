@@ -301,6 +301,20 @@ CASES = {
         layout="paged", ps=16, lens_q=(40, 9), lens_k=(64, 80), dq=64, flags="u",
         bias=("f32", (0, 0, 0, 1)), ninf=(32, "inf"),
     ),
+    # Stale seqused_k / seqused_q past seqlen_k (max_seq_len_kv, the bias's key
+    # extent) / seqlen_q with a bias: the keys, page lookups, query rows and bias
+    # slice stop at (seqlen_q, seqlen_k), never reading the NaN-poisoned tail past
+    # the bias rows/columns or the table padding, and matching the reference.
+    "bias_f32_denseq_used_paged16_seqused_k_past_seqlen_k": dict(
+        layout="paged", ps=16, lens_q=(2, 1), gaps=(1, 2), lens_k=(150, 60),
+        kover=(100, 0), Hq=4, Hkv=2, dq=128, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_used_paged32_seqused_k_past_seqlen_k": dict(
+        layout="paged", ps=32, lens_q=(9, 4), lens_k=(150, 60), qover=(5, 0),
+        kover=(100, 0), dq=64, mask="causal", br=1, wr=0, flags="u",
+        bias=("q", (1, 0, 1, 1)),
+    ),
     # The d96 page-16 objects keep block_m 128; the gfx11 FP32-bias one sits one VGPR
     # under the limit (and spills when built for gfx1151 rather than gfx11-generic),
     # so it runs in both query forms, beside its Q-dtype sibling.
@@ -456,7 +470,7 @@ def test_prefill_feature_matches_reference(case, dtype):
     opt = dict(
         layout="dense", Hq=4, Hkv=2, Hv=None, dv=None, mask="none", br=0, wl=-1,
         wr=-1, flags="", cap=None, scale=None, ps=0, bias=None, qq=None, bn=32,
-        unsplit=False, ninf=None, gaps=None, kover=None, bm=0,
+        unsplit=False, ninf=None, gaps=None, kover=None, qover=None, bm=0,
     )  # fmt: skip
     opt.update(CASES[case])
     if opt["unsplit"] and _ARCH != "gfx12-generic":
@@ -635,7 +649,10 @@ def test_prefill_feature_matches_reference(case, dtype):
                 for q, s in zip(qs, spans)
             ]
             if used:
-                values["seqused_q"] = dev.put(np.array(lens_q, np.int32))
+                used_q = np.array(lens_q, np.int32) + np.array(
+                    opt["qover"] or (0,) * B, np.int32
+                )
+                values["seqused_q"] = dev.put(used_q)
             if dense_q:
                 sq = spans[0]
                 values["seqlen_q"] = sq
@@ -739,12 +756,27 @@ def test_prefill_feature_matches_reference(case, dtype):
         if fp8:
             values.update(k_scale=_K_SCALE, v_scale=_V_SCALE)
         if bias is not None:
+            # With kover / qover, pad the bias rows / columns with NaN past the
+            # declared extent so an unclamped seqused_k / seqused_q reads NaN.
+            kover_pad = max(opt["kover"] or (0,))
+            qover_pad = max(opt["qover"] or (0,)) if bias.shape[-2] > 1 else 0
+            if kover_pad > 0 or qover_pad > 0:
+                padded = np.full(
+                    bias.shape[:-2]
+                    + (bias.shape[-2] + qover_pad, bias.shape[-1] + kover_pad),
+                    np.nan,
+                    dtype=bias.dtype,
+                )
+                padded[..., : bias.shape[-2], : bias.shape[-1]] = bias
+                bias_dev = padded
+            else:
+                bias_dev = bias
             bs = [
-                s // bias.itemsize if n > 1 else 0
-                for s, n in zip(bias.strides, bias.shape)
+                s // bias_dev.itemsize if n > 1 else 0
+                for s, n in zip(bias_dev.strides, bias_dev.shape)
             ]
             values.update(
-                attn_bias_ptr=dev.put(bias),
+                attn_bias_ptr=dev.put(bias_dev),
                 bias_stride_b=bs[0],
                 bias_stride_h=bs[1],
                 bias_stride_q=bs[2],

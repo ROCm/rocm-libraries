@@ -1360,12 +1360,15 @@ std::optional<BoundTokens>
     }
     // The keys one table row maps. An unset max_seq_len_kv is inferred as cuDNN does
     // (SEM-009): from the attn_mask's key extent when the graph has one, else from the table
-    // width. The kernels use it only as the bound on seq_len_kv; it is also the bias's Sk.
-    // A key extent of 1 is a key-broadcast mask, not a key count: inferring 1 would clamp
-    // every sequence to its first key, so the table width stays the bound and biasFor
-    // declines the mask (the kernels read the bias at unit key stride).
+    // width. A smaller max_seq_len_kv (set or inferred from attn_mask) is legal: the kernel
+    // clamps seqused_k[b] to max_seq_len_kv, so sequences whose runtime length is past
+    // max_seq_len_kv never read bias columns past Sk or pages past max_seq_len_kv. A key
+    // extent of 1 is a key-broadcast mask, not a key count: inferring 1 would clamp every
+    // sequence to its first key, so the table width stays the bound and biasFor declines
+    // the mask (the kernels read the bias at unit key stride).
     const int64_t tableKeys = table->dims()->Get(2) * page;
     int64_t maxSeqLenKv = tableKeys;
+    std::string_view boundCause = "page_table";
     std::string_view boundSource = "the page table width";
     if(attributes.max_seq_len_kv().has_value())
     {
@@ -1379,12 +1382,13 @@ std::optional<BoundTokens>
            && mask->dims()->Get(HEAD_SIZE_AXIS) > 1)
         {
             maxSeqLenKv = mask->dims()->Get(HEAD_SIZE_AXIS);
+            boundCause = "attn_mask";
             boundSource = "the attn_mask key extent (max_seq_len_kv unset)";
         }
     }
     if(maxSeqLenKv <= 0 || maxSeqLenKv > tableKeys || !fitsI32(maxSeqLenKv))
     {
-        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "page_table"})
+        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, boundCause})
                                << "the key bound " << maxSeqLenKv << " from " << boundSource
                                << " must be in [1, " << tableKeys
                                << "], the keys one page table row maps, and fit in INT32");
@@ -1463,7 +1467,10 @@ std::optional<BoundTokens>
         return std::nullopt;
     }
     // The bias is [B|1, Hq|1, Sq|1, max_seq_len_kv], each sequence reading its own live rows
-    // and keys (a ragged Q's rows are sequence-local).
+    // and keys (a ragged Q's rows are sequence-local). The kernel clamps seqused_q[b] to Sq
+    // and seqused_k[b] to max_seq_len_kv (and bounds bias_rsrc to those clamped extents),
+    // while batch is the host-fixed problem.batch, so runtime extents never read past the
+    // validated bias allocation.
     const auto bias = biasFor(engine, context, attributes, p, maxSeqLenKv);
     if(!bias.has_value())
     {
