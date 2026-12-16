@@ -134,14 +134,12 @@
         "rocke_ctest_shard_pytest",
         "rocke_gfx942_attention_4warp_gqa_lower_to_llvm",
         "rocke_golden_static",
-        "rocke_hip_source_identity",
         "rocke_library_attention_bwd_gpu_pytest",
         "rocke_library_attention_dense_bias_gpu_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_mla_pytest",
         "rocke_native_golden_ll",
         "rocke_optimization_barrier_hip_pair",
-        "rocke_pytest_instances_dispatch",
         "rocke_pytest_runtime_tools",
         "rocke_reference_common_pytest"
       ],
@@ -159,9 +157,6 @@
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_sdpa_pytest"
-      ],
-      "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
-        "rocke_pytest_other"
       ],
       "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
@@ -185,9 +180,13 @@
         "rocke_library_conv_pytest",
         "rocke_library_gpu_pytest"
       ],
-      "Linux gfx94X TheRock Multi-Arch CI run 49427147560 at 5937c0e36ac, 2026-12-15, hipkernelprovider shards 1/4 and 4/4": [
+      "CI run 49805204955, head 7820bd55e42, 2026-12-16": [
+        "rocke_conv_direct_nchw_host",
         "rocke_differential_golden_canonical",
-        "rocke_differential_golden_ll"
+        "rocke_differential_golden_ll",
+        "rocke_hip_source_identity",
+        "rocke_pytest_instances_dispatch",
+        "rocke_pytest_other"
       ]
     },
     "seconds": {
@@ -217,6 +216,7 @@
       "rocke_conv_direct_fwd_pp_mfma_host": 0.0,
       "rocke_conv_direct_fwd_rr_mfma_host": 0.0,
       "rocke_conv_direct_fwd_tap1d_mfma_host": 0.0,
+      "rocke_conv_direct_nchw_host": 0.0,
       "rocke_conv_direct_pp_mfma_host": 0.0,
       "rocke_conv_direct_wgrad_refusals_host": 0.01,
       "rocke_conv_gpu_gfx942_pytest": 17.7,
@@ -226,8 +226,8 @@
       "rocke_conv_reference_unit_pytest": 5.65,
       "rocke_ctest_shard_pytest": 7.63,
       "rocke_dense_fp8_k128_hip": 0.0,
-      "rocke_differential_golden_canonical": 37.4,
-      "rocke_differential_golden_ll": 63.82,
+      "rocke_differential_golden_canonical": 41.97,
+      "rocke_differential_golden_ll": 68.79,
       "rocke_dtypes": 0.0,
       "rocke_engine_modules_check": 0.22,
       "rocke_entry_time_check": 22.27,
@@ -252,7 +252,7 @@
       "rocke_golden_static": 23.06,
       "rocke_gpu_checked_value": 0.0,
       "rocke_hip_lowering_parity": 8.75,
-      "rocke_hip_source_identity": 56.82,
+      "rocke_hip_source_identity": 43.44,
       "rocke_intexpr": 0.0,
       "rocke_ir_serialize_roundtrip": 0.04,
       "rocke_ir_types": 0.0,
@@ -306,8 +306,8 @@
       "rocke_portable_ir_dom_decoders": 0.0,
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
-      "rocke_pytest_instances_dispatch": 25.34,
-      "rocke_pytest_other": 49.92,
+      "rocke_pytest_instances_dispatch": 27.96,
+      "rocke_pytest_other": 57.7,
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
@@ -900,11 +900,10 @@
       "rocke_conv_gpu_gfx942_pytest": 35,
       "rocke_conv_reference_unit_pytest": 151,
       "rocke_ctest_shard_pytest": 103,
-      "rocke_differential_golden_canonical": 4708,
-      "rocke_differential_golden_ll": 19126,
+      "rocke_differential_golden_canonical": 5072,
+      "rocke_differential_golden_ll": 20542,
       "rocke_golden_static": 238,
       "rocke_hip_lowering_parity": 832,
-      "rocke_hip_source_identity": 143,
       "rocke_library_attention_bias_gpu_pytest": 270,
       "rocke_library_attention_builds_pytest": 132,
       "rocke_library_attention_bwd_cpu_pytest": 5725,
@@ -933,8 +932,8 @@
       "rocke_oracle_free_pytest": 4,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
-      "rocke_pytest_instances_dispatch": 880,
-      "rocke_pytest_other": 1779,
+      "rocke_pytest_instances_dispatch": 953,
+      "rocke_pytest_other": 1785,
       "rocke_pytest_runtime_tools": 1155,
       "rocke_reference_common_pytest": 483,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
@@ -1107,6 +1106,9 @@
       ],
       "Windows gfx110X CI test jobs (Test hipkernelprovider, shards 1/4, 2/4 and 4/4) of rocm-libraries PR 16875 at 8d7171abc4b (TheRock Multi-Arch CI run 46425097415), standard tier, 2026-11-30": [
         "rocke_conv_implicit_gemm_dgrad_spec_guards"
+      ],
+      "CI run 49805204955, head 7820bd55e42, 2026-12-16": [
+        "rocke_conv_direct_nchw_host"
       ]
     },
     "seconds": {
@@ -1126,6 +1128,7 @@
       "rocke_conv_direct_fwd_pp_mfma_host": 0.12,
       "rocke_conv_direct_fwd_rr_mfma_host": 0.18,
       "rocke_conv_direct_fwd_tap1d_mfma_host": 0.18,
+      "rocke_conv_direct_nchw_host": 0.01,
       "rocke_conv_direct_pp_mfma_host": 0.08,
       "rocke_conv_direct_wgrad_refusals_host": 0.12,
       "rocke_conv_gpu_gfx942_pytest": 0.66,
