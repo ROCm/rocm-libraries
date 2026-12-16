@@ -530,3 +530,24 @@ def test_compare_raises_when_unlisted_result_column_breaks_merge(
 
     with pytest.raises(ValueError, match=r"UNIQ_COLS.*new_metric"):
         _compare_with_runs(monkeypatch, tmp_path, make_df)
+
+
+# ---------------------------------------------------------------------------
+# Local kernel env variable stripping
+# ---------------------------------------------------------------------------
+
+
+def test_clean_bench_env_strips_local_kernel_variable(monkeypatch) -> None:
+    """Benchmarks must not inherit HIPBLASLT_LOCAL_KERNEL_LIBRARY."""
+    monkeypatch.setenv("HIPBLASLT_LOCAL_KERNEL_LIBRARY", "/some/deploy")
+    # Reset the warn-once flag so the warning fires in this test
+    monkeypatch.setattr(bcore, "_LOCAL_KERNEL_ENV_WARNED", False)
+    env = bcore._clean_bench_env()
+    assert "HIPBLASLT_LOCAL_KERNEL_LIBRARY" not in env
+
+
+def test_clean_bench_env_is_harmless_when_unset(monkeypatch) -> None:
+    """When the variable is not set, the env is returned unchanged."""
+    monkeypatch.delenv("HIPBLASLT_LOCAL_KERNEL_LIBRARY", raising=False)
+    env = bcore._clean_bench_env()
+    assert "HIPBLASLT_LOCAL_KERNEL_LIBRARY" not in env

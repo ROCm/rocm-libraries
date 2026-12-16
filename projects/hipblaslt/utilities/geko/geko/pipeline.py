@@ -15,6 +15,7 @@ Public entry points:
     run_search: Dense search workflow (summarize + search + analyze + final libs).
     run_configure: Summarize a workload and emit per-GEMM tuning YAMLs.
     run_optimize: Run optim, merge libs, analyze, and emit final libs.
+    run_deploy: Build library logic and deploy it as hipBLASLt local kernels.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from typing import Any, List, Mapping, Sequence
 
 import pandas as pd
 
-from geko import bench, library, logger, optim, search, _set_log_level
+from geko import bench, deploy, library, logger, optim, search, _set_log_level
 from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataframe, validate_mx_arch_support
 from geko.bench.utils import update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
@@ -679,3 +680,51 @@ def run_optimize(
 
     state.optimized = True
     state.dump(state_path)
+
+
+def run_deploy(
+    hipblaslt_path: str | Path,
+    lib_logic: str | Path,
+    deploy_dir: str | Path,
+    device: int = 0,
+    verbose: int = 1,
+) -> int:
+    """Build library logic and deploy it as hipBLASLt local kernels.
+
+    Runs deploy.deploy, which builds lib_logic with TensileCreateLibrary,
+    registers the kernels with hipBLASLt and maps every ExactLogic size to
+    its kernel, saving all of it in deploy_dir. On success prints the
+    HIPBLASLT_LOCAL_KERNEL_LIBRARY setting that makes later processes load
+    the kernels.
+
+    Args:
+        hipblaslt_path: hipBLASLt checkout root, built with
+            HIPBLASLT_ENABLE_LOCAL_KERNELS=ON.
+        lib_logic: Directory of Equality library logic YAMLs, such as a
+            workdir's final_libs/ or full_libs/.
+        deploy_dir: Local kernel library directory; created if missing.
+        device: HIP device index to register through.
+        verbose: Logger level via _set_log_level.
+
+    Returns:
+        0 on success; 1 if the deployment failed (logged).
+    """
+    _set_log_level(verbose)
+
+    logger.info("Starting deploy...")
+    logger.info(f"hipBLASLt path: '{hipblaslt_path}'")
+    logger.info(f"Library logic: '{lib_logic}'")
+    logger.info(f"Deploy directory: '{deploy_dir}'")
+
+    try:
+        result = deploy.deploy(hipblaslt_path, lib_logic, deploy_dir, device=device)
+    except deploy.DeployError as e:
+        logger.error(f"Deploy failed: {e}")
+        return 1
+
+    # Printed, not logged, so it shows at any verbosity.
+    print(
+        "\nTuned kernels deployed. To use them, set:\n\n"
+        f"    export {deploy.LOCAL_KERNEL_LIBRARY_ENV}={result.deploy_dir}\n"
+    )
+    return 0
