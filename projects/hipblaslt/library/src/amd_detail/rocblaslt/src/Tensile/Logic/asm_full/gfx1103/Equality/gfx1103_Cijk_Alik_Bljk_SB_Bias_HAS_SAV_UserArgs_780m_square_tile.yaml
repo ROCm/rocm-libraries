@@ -1,9 +1,9 @@
-# Copyright Advanced Micro Devices, Inc., or its affiliates.
-# SPDX-License-Identifier: MIT
 - {MinimumRequiredVersion: 5.0.0}
 - gfx1103
 - gfx1103
 - [Device 15c8]
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
 - Activation: true
   ActivationComputeDataType: 0
   ActivationNoGuard: false
@@ -136,6 +136,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
+    Valid: true
     SolutionIndex: 0
     SolutionUID: 0ubPHBGHeIsn
     SourceSwap: false
