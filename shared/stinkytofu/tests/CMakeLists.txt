@@ -492,5 +492,6 @@ foreach(test_file ${FILECHECK_TESTS})
                 --stinkytofu-opt $<TARGET_FILE:stinkytofu-opt>
     )
 endforeach()
+set_property(TARGET unit_tests PROPERTY STINKYTOFU_FILECHECK_FIXTURES "${FILECHECK_TESTS}")
 list(LENGTH FILECHECK_TESTS FILECHECK_COUNT)
 message(STATUS "  - Registered ${FILECHECK_COUNT} FileCheck tests")

@@ -79,6 +79,7 @@ target_include_directories(rocisa-cpp
 # standalone project remains independently buildable by Python packaging.
 if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
         OR HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS
+        OR HIPBLASLT_INSTALL_STINKYTOFU_TEST_ARTIFACTS
         OR ROCISA_BUILD_PYTHON OR ROCISA_STANDALONE)
     # nanobind requires Python to be found first.
     if(ROCISA_USE_STABLE_ABI)
@@ -190,6 +191,11 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
             set(BUILD_SHARED_LIBS OFF)
             set(CMAKE_SKIP_INSTALL_RULES ON)
             set(STINKYTOFU_ENABLE_WERROR ON)
+            if(HIPBLASLT_INSTALL_STINKYTOFU_TEST_ARTIFACTS)
+                set(STINKYTOFU_BUILD_TESTS ON)
+                set(STINKYTOFU_BUILD_PYTHON ON)
+                set(STINKYTOFU_PYTHON_STABLE_ABI "${ROCISA_USE_STABLE_ABI}")
+            endif()
             add_subdirectory("${_stinkytofu_src_dir}" stinkytofu EXCLUDE_FROM_ALL)
         endblock()
         set(_stinkytofu_from_subdirectory TRUE)
@@ -333,6 +339,38 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
         install(TARGETS _rocisa DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
             DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
+    endif()
+
+    if(NOT ROCISA_STANDALONE AND HIPBLASLT_INSTALL_STINKYTOFU_TEST_ARTIFACTS)
+        # StinkyTofu is vendored statically. Install only the files needed to
+        # run its tests, not the vendored project's normal install tree.
+        add_custom_target(stinkytofu-test-artifacts ALL
+            DEPENDS unit_tests stinkytofu-opt stinkytofu-check
+                    stinkytofu_python intrinsics_compiled)
+        set(_stinkytofu_test_dir "${CMAKE_INSTALL_BINDIR}/stinkytofu")
+        set_target_properties(unit_tests stinkytofu-opt stinkytofu-check PROPERTIES
+            THEROCK_INSTALL_RPATH_ORIGIN "${_stinkytofu_test_dir}")
+        install(TARGETS unit_tests stinkytofu-opt stinkytofu-check
+            RUNTIME DESTINATION "${_stinkytofu_test_dir}" COMPONENT tests)
+        set_property(TARGET stinkytofu_python PROPERTY
+            THEROCK_INSTALL_RPATH_ORIGIN "${_stinkytofu_test_dir}/stinkytofu")
+        install(TARGETS stinkytofu_python
+            LIBRARY DESTINATION "${_stinkytofu_test_dir}/stinkytofu" COMPONENT tests)
+        install(FILES "${_stinkytofu_src_dir}/python_module/stinkytofu/__init__.py"
+            DESTINATION "${_stinkytofu_test_dir}/stinkytofu" COMPONENT tests)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu/intrinsics.st.bc"
+            DESTINATION "${_stinkytofu_test_dir}" COMPONENT tests)
+        install(DIRECTORY "${_stinkytofu_src_dir}/python_module/tests/"
+            DESTINATION "${_stinkytofu_test_dir}/python-tests" COMPONENT tests
+            FILES_MATCHING PATTERN "test_*.py")
+
+        get_target_property(_stinkytofu_fixtures unit_tests STINKYTOFU_FILECHECK_FIXTURES)
+        foreach(_fixture IN LISTS _stinkytofu_fixtures)
+            file(RELATIVE_PATH _fixture_rel "${_stinkytofu_src_dir}/tests" "${_fixture}")
+            get_filename_component(_fixture_dir "${_fixture_rel}" DIRECTORY)
+            install(FILES "${_fixture}"
+                DESTINATION "${_stinkytofu_test_dir}/${_fixture_dir}" COMPONENT tests)
+        endforeach()
     endif()
 
     # Example plugin — the target only exists when stinkytofu is configured with

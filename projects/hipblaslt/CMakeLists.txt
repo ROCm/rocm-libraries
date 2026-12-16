@@ -99,6 +99,9 @@ option(TENSILELITE_ENABLE_CLIENT "Build tensilelite client" ${TENSILELITE_BUILD_
 option(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS
        "Install TensileLite Python packages and test tools into the test artifact tree."
        OFF)
+option(HIPBLASLT_INSTALL_STINKYTOFU_TEST_ARTIFACTS
+       "Build and install the CPU-only StinkyTofu test artifacts."
+       OFF)
 
 if(HIPBLASLT_ENABLE_CLIENT)
     option(HIPBLASLT_BUILD_TESTING "Build hipblaslt client tests." ON)
@@ -526,6 +529,7 @@ block(SCOPE_FOR VARIABLES)
     unset(CPACK_RPM_DEVEL_PACKAGE_REQUIRES)
     if(HIPBLASLT_ENABLE_COVERAGE)
         set(TENSILELITE_ENABLE_COVERAGE ON)
+        set(STINKYTOFU_ENABLE_COVERAGE ON)
     endif()
     set(TENSILELITE_ENABLE_YAML "${HIPBLASLT_ENABLE_YAML}")
     set(TENSILELITE_ENABLE_MXDATAGENERATOR "${HIPBLASLT_ENABLE_MXDATAGENERATOR}")
