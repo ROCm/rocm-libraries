@@ -204,4 +204,35 @@ TEST(TestShippedConvolutionCorpus, EveryProblemCarriesALabelItsDeclarationSpells
     }
 }
 
+TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesAreAnchored)
+{
+    // A MIOpen-vs-hipkernel bake-off missed the faster engine on grouped, depthwise and 3-D
+    // graphs about twice as often as on dense 2-D ones. The engine models had been trained on
+    // corpora whose generated draws were about 80% dense: four fifths of a combination's draws
+    // follow the archetypes, and no declaration anchored a grouped 3-D or a patch 3-D layer (the
+    // forward and weight-gradient ones only two grouped 2-D layers). Every one of these
+    // populations must be drawn from a real layer, in every direction.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        std::set<std::string> anchored;
+        for(const auto& point :
+            exploreProblemSpace(metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING)
+                .anchoredPoints())
+        {
+            anchored.insert(regimeLabel(metadata, point));
+        }
+        for(const std::string regime : {"small_grouped_2d",
+                                        "small_depthwise_2d",
+                                        "large_depthwise_2d",
+                                        "small_grouped_3d",
+                                        "small_depthwise_3d",
+                                        "patch_dense_3d"})
+        {
+            EXPECT_EQ(anchored.count(regime), 1U) << operation << " anchors nothing in " << regime;
+        }
+    }
+}
+
 } // namespace hipdnn_corpus_gen
