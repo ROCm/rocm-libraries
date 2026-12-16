@@ -29,6 +29,15 @@ void add_device_grouped_conv2d_bwd_weight_wmma_nhwgc_gkyxc_nhwgk_bf16_instances_
                                                                          NHWGK,
                                                                          BF16,
                                                                          ConvBwdWeightDefault>{});
+
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_bwd_weight_v3_wmma_c_shuffle_instances_part4<2,
+                                                                         NHWGC,
+                                                                         GKYXC,
+                                                                         NHWGK,
+                                                                         BF16,
+                                                                         ConvBwdWeightDefault>{});
 }
 
 } // namespace instance
