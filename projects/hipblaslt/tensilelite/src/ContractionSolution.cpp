@@ -1090,6 +1090,16 @@ namespace TensileLite
                     staticStreamkArgs.skTiles    = launch.clusterSchedule.split.args.skTiles;
                 }
 
+                // kernarg-preload-loads.host: keep the recorded power-of-two
+                // division representation used by the accepted launch bridge.
+                const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
+                if(mxoptPreload && std::string(mxoptPreload) == "1"
+                   && (itersPerTile == 4 || itersPerTile == 8))
+                {
+                    staticStreamkArgs.magicNumber = 0x80000000u;
+                    staticStreamkArgs.magicShift = (staticStreamkArgs.magicShift & (1u << 29))
+                                                  | (itersPerTile == 4 ? 1 : 2);
+                }
                 args.template append<uint32_t>("itersPerTile", itersPerTile);
                 args.template append<uint32_t>("magicNumberItersPerTile", staticStreamkArgs.magicNumber);
                 args.template append<uint32_t>("magicShiftItersPerTile", staticStreamkArgs.magicShift);
@@ -2021,6 +2031,14 @@ namespace TensileLite
             }
         }
 
+        const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
+        if(mxoptPreload && std::string(mxoptPreload) == "1"
+           && ((sizeMapping.macroTile.x == 128 && sizeMapping.macroTile.y == 96)
+               || (sizeMapping.macroTile.x == 64
+                   && (sizeMapping.macroTile.y == 32 || sizeMapping.macroTile.y == 48)))
+           && sizeMapping.depthU == 256 && sizeMapping.workGroupMappingXCC == 8)
+            internalArg1 &= ~(1u << 30);
+
         // support gsuc and gsuwgmrr after version 2
         if(internalArgsSupport.version >= 2)
         {
@@ -2410,6 +2428,25 @@ namespace TensileLite
                 std::cout << "StaggerUMapping: " << autoStaggerUMapping
                           << ", StaggerU: " << autoStaggerU
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
+            }
+            // kernarg-preload-loads.host: exact case-study launch-word gates.
+            // Descriptor M is output features and N is tokens here.
+            const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
+            if(mxoptPreload && std::string(mxoptPreload) == "1")
+            {
+                auto m = problem.d().sizes()[0];
+                auto n = problem.d().sizes()[1];
+                auto k = problem.a().sizes()[problem.boundIndices()[0].a];
+                if(m == 25600 && n == 32 && k == 6144
+                   && sizeMapping.macroTile.x == 128 && sizeMapping.macroTile.y == 32
+                   && sizeMapping.workGroupSize.x == 64)
+                    autoWGM = 16;
+                if(m == 1152 && n == 2048 && k == 5120
+                   && sizeMapping.macroTile.x == 128 && sizeMapping.macroTile.y == 96)
+                    autoWGM = sizeMapping.depthU == 128 ? 4 : 8;
+                if(m == 1152 && n == 512 && k == 5120
+                   && sizeMapping.macroTile.x == 64 && sizeMapping.macroTile.y == 48)
+                    autoWGM = 6;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
             uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);

@@ -7273,6 +7273,14 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         if(auto st = checkGroupedGemmMatch(__func__, false, *solution);
            st != rocblaslt_status_success)
             return st;
+        // kernarg-preload-loads.host: AITER's direct matmul path also needs
+        // the accepted solution's USO selector before workspace and solve().
+        const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
+        if(mxoptPreload && std::strcmp(mxoptPreload, "1") == 0
+           && solution->customKernel.generated)
+            data->problem.setParams().setUniformSummationOrder(
+                (data->problem.d().sizes()[0] == 1152
+                     && data->problem.d().sizes()[1] == 2048) ? 1 : 0);
         if(prob.workspaceSize < solution->requiredWorkspaceSize(data->problem, *hardware))
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
@@ -7682,6 +7690,14 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             }
 #endif
             data->algoIndex = *solutionIndex;
+            // kernarg-preload-loads.host: retain the prototype's recorded
+            // MagicShiftItersPerTile selector, instead of the API's default USO.
+            const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
+            if(mxoptPreload && std::strcmp(mxoptPreload, "1") == 0
+               && solution->customKernel.generated)
+                data->problem.setParams().setUniformSummationOrder(
+                    (data->problem.d().sizes()[0] == 1152
+                     && data->problem.d().sizes()[1] == 2048) ? 1 : 0);
             if(data->problem.getParams().uniformSummationOrder() == 1)
                 warnUniformSummationOrderBypass(__func__, tuning != nullptr);
 
