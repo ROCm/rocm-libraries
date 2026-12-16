@@ -100,6 +100,16 @@ Layer normalization supports only a single normalization node, not fused
 pointwise graphs (including `IDENTITY`, ReLU, and leaky ReLU). These restrictions
 describe the HIP MLops engines, not the kernel ingestor's other descriptor engines.
 
+### jitkc kernel compiler (optional)
+
+[jitkc](jitkc/README.md) is a GPU kernel compiler for AMD GPUs. It compiles the kernels of the provider's `jitkc:` engines from
+source, ahead of time during the build and on demand when a plan is built. It is off by default; configure with
+`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to build it, its compile worker
+`jitkc-worker` beside the plugin, and the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma`,
+`jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`, whose prebuilt catalogs are compiled at build time for the
+selected architectures. Each ranks after the existing engines it overlaps. See the
+[jitkc README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md).
+
 ## Building
 
 This plugin is built as a standalone project outside of the main hipDNN build. It depends on the hipDNN SDK packages (`hipdnn_data_sdk` and `hipdnn_plugin_sdk`), which must be available on the system before building.

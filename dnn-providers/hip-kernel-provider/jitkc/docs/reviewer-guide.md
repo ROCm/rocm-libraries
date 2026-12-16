@@ -88,8 +88,10 @@ The main CTest labels:
 | `gpu` | Needs a HIP device. Use `-L '^gpu$'`: `-L` is a regular expression, and plain `gpu` also matches `nogpu` |
 | `slow` | Takes more than about 30 seconds. `-L nogpu -LE slow` is the quick loop |
 | `jitkc` | Every jitkc test, and every `jitkc_aot_verify_*` check a host registers. Selects them in a host build such as the hip kernel provider's |
+| `emulated` | A `gpu` test run on the rocjitsu emulator (`-DJITKC_TEST_EMULATOR=<profile>`) instead of a GPU |
 
-GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU.
+GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU. They take the lock
+file `JITKC_GPU_LOCK` names (default `/tmp/jitkc-gpu.lock`; the environment variable of that name overrides it).
 
 ## Known gaps
 
@@ -103,8 +105,9 @@ GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it
 - **Generic targets with artifact fields.** An artifact names one processor, so `--artifact-fields` rejects
   `-generic` targets; list the processors instead.
 - **Ranking.** A jitkc engine ranks after the shipped engines it overlaps until measurements justify otherwise.
-- **LLVM 24 resource budgets.** The recorded budgets and codegen statistics come from LLVM 23. A
-  register-allocation regression in LLVM 24 can push a kernel past its resource budget there.
+- **Recorded codegen statistics.** Each kernel's recorded statistics (`<kernel>.golden.json`) come from one
+  toolchain, a TheRock nightly with LLVM 24. jitkc also builds against LLVM 23, whose code differs; there
+  `tools/golden.py` reports the toolchain mismatch with any difference.
 - **Windows.** The compile worker and the full test suite are not validated on native Windows.
 
 What lands, what follows and in which order is in the [plan](wip/plan.md); designs beyond it are listed under
