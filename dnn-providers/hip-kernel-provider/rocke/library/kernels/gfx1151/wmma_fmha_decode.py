@@ -751,7 +751,9 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
             if spec.seqused_q:
                 Sq_b = b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
             else:
-                Sq_b = b.smin(b.sub(b.global_load_i32(cuq, b.add(batch, c1)), q_start), Sq)
+                Sq_b = b.smin(
+                    b.sub(b.global_load_i32(cuq, b.add(batch, c1)), q_start), Sq
+                )
             rows_b = b.mul(g, Sq_b)
             Sq_d = b.smax(
                 Sq_b, c1
@@ -858,7 +860,10 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         if valid is not None:
             nrec = b.select(valid, nrec, c0)
         return b.buffer_rsrc(b.global_ptr_add(slice_ptr, off), nrec)
-    page_two = paged and spec.page_block_size == 16  # 32-key tile spans two 16-row pages
+
+    page_two = (
+        paged and spec.page_block_size == 16
+    )  # 32-key tile spans two 16-row pages
     page_rows = (
         paged and spec.page_block_size < 16
     )  # sub-16 pages: per-row 32-bit lookups
@@ -2027,7 +2032,9 @@ def build_wmma_fmha_decode_merge(spec: WmmaFmhaDecodeSpec, *, arch: str) -> Kern
         if spec.seqused_q:
             Sq_b = b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
         else:
-            Sq_b = b.sub(b.global_load_i32(p["cu_seqlens_q"], b.add(batch, c1)), q_start)
+            Sq_b = b.sub(
+                b.global_load_i32(p["cu_seqlens_q"], b.add(batch, c1)), q_start
+            )
         row_ok = b.cmp_lt(qpos, Sq_b)
         o_base = rdna_attention_scaled_ptr(b, p["O"], q_start, p["stride_o_token"], 2)
         lse_seq = b.mul(q_start, p["stride_lse_token"])
