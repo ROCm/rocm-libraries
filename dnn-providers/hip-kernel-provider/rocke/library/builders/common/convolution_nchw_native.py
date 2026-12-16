@@ -369,7 +369,7 @@ def stem_geometry(identity: KernelIdentity) -> tuple[int, int]:
 
 def stem_main_spec(identity: KernelIdentity, arch: str = _ARCH):
     """``(spec, why)``: the phase kernel's spec on the first stem probe it
-    validates on (the probes of the nm3 kit's compile_stw.py; the emitted code
+    validates on (the emitted code
     reads only the baked filter, padding and knobs), or ``(None, why)``."""
     from kernels.common import conv_direct_nchw_stem_wgrad as sw
     from kernels.common.conv_direct_grouped import DirectConvProblem

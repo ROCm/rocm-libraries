@@ -620,7 +620,7 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         q = pw_s2_problem(p, flat=recipe == "pwf")
         elements = q.N * q.total_c * q.H * q.W
         xs_bytes = 2 * elements
-        zel = k * c  # dW.numel(): the subsample zeroes dW (run_ps_wgrad.py)
+        zel = k * c  # dW.numel(): the subsample zeroes dW
         if zel % 8 or zel // 8 > elements:
             return "D"
         ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)

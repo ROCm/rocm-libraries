@@ -25,7 +25,7 @@
 /// "<recipe>:<label>" for a multi-launch recipe (RECIPES in convolution_nchw_native.py),
 /// and, for direct_nchw_wgrad, the launch-time split degree in the descriptor's split_k
 /// (make_conv_nchw_native_kdp.py writes one catalog entry per (instance_id, split)).
-/// The plans restate what rocKE (and the nm3 wgrad harness run_ps_wgrad.py) launch:
+/// The plans restate what rocKE launches:
 ///
 /// * dense (direct_nchw_wgrad): dW zero-filled, then one launch whose packed 16-bit
 ///   atomics add every split's partials (direct_nchw_wgrad_launch_values,
@@ -732,7 +732,7 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         const auto elements = p.n * p.c * ho * wo;
         const auto xsBytes = ELEMENT_BYTES * elements;
         // subsample_values zeroes dW (z_elems = dW.numel): whole 8-element runs, at most
-        // one per Xs element (the nm3 harness's bound).
+        // one per Xs element.
         const auto zElements = p.k * p.c;
         if(!capsServe(s.label.caps, q) || zElements % 8 != 0 || zElements / 8 > elements)
         {
