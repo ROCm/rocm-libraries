@@ -1100,16 +1100,19 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFailsItsCandidate)
         dir.path(), "repeated_id.kmd.json", repeatedIdText(schema, testUuid('9', ROLE_SCHEMA)));
 
     LazyCatalog catalog({dir.path()});
+    const auto completed = catalog.complete(engineIdOf("lazytest:repeated_id_decline"));
 
-    expectCompletionMatchesEager(catalog, {dir.path()});
+    EXPECT_EQ(completed, nullptr) << recorder.getRecordedLogsAsString();
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_decline")),
               CompletionState::DECLINED);
     EXPECT_EQ(countDuplicateKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
+    expectCompletionMatchesEager(catalog, {dir.path()});
 }
 
 /// A repeated `id` within one root: the repeated-id file fails its candidate and resolution falls
-/// through to the next retained candidate of the same key.
+/// through to the next retained candidate of the same key, as the eager load refuses the file and
+/// keeps the valid one.
 TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughWithinItsRoot)
 {
     const ScopedSymbols symbols;
@@ -1124,16 +1127,18 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughWithinItsRo
     writeRaw(dir.path(), "b_valid.kmd.json", schema.dump(2));
 
     LazyCatalog catalog({dir.path()});
+    const auto completed = catalog.complete(engineIdOf("lazytest:repeated_id_within"));
 
-    expectCompletionMatchesEager(catalog, {dir.path()});
+    ASSERT_NE(completed, nullptr) << recorder.getRecordedLogsAsString();
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_within")),
               CompletionState::COMPLETED);
     EXPECT_EQ(countDuplicateKeyFailures(recorder, "a_repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
+    expectCompletionMatchesEager(catalog, {dir.path()});
 }
 
 /// A repeated `id` across roots: the repeated-id file in the first root fails its candidate and
-/// the second root's definition stands.
+/// the second root's definition stands, as in the eager load, which refuses the file.
 TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughToTheNextRoot)
 {
     const ScopedSymbols symbols;
@@ -1149,12 +1154,14 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughToTheNextRo
     writeDocument(second.path(), {".kmd.json", schema});
 
     LazyCatalog catalog({first.path(), second.path()});
+    const auto completed = catalog.complete(engineIdOf("lazytest:repeated_id_roots"));
 
-    expectCompletionMatchesEager(catalog, {first.path(), second.path()});
+    ASSERT_NE(completed, nullptr) << recorder.getRecordedLogsAsString();
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_roots")),
               CompletionState::COMPLETED);
     EXPECT_EQ(countDuplicateKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
+    expectCompletionMatchesEager(catalog, {first.path(), second.path()});
 }
 
 /// A repeated `version`: a KMD whose `version` repeats after the prefix with another value fails

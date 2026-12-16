@@ -283,6 +283,7 @@ TEST(TestUedFixtureParity, SchemaOperationsMatchTheOpcodeTable)
     const auto& properties = schema.at("properties");
 
     std::vector<std::string> opcodes;
+    opcodes.reserve(OPERATION_FAMILIES.size());
     for(const auto& family : OPERATION_FAMILIES)
     {
         opcodes.emplace_back(family.opcode);
