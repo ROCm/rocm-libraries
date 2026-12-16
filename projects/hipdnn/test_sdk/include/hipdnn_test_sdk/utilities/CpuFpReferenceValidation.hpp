@@ -4,9 +4,12 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
+#include <type_traits>
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedSubByteTensor.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_test_sdk/utilities/ReferenceValidationInterface.hpp>
@@ -28,6 +31,91 @@ enum class MatchingInfinities
     REJECTED,
     ACCEPTED
 };
+
+namespace validation_detail
+{
+
+template <typename T>
+struct TensorValueAccessor
+{
+    hipdnn_data_sdk::utilities::ITensor* tensor = nullptr;
+    const uint8_t* packedBytes = nullptr;
+    const std::vector<int64_t>* strides = nullptr;
+
+    explicit TensorValueAccessor(hipdnn_data_sdk::utilities::ITensor& t)
+        : tensor(&t)
+    {
+        if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
+        {
+            if(auto* packed
+               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 4>*>(&t))
+            {
+                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
+                strides = &packed->strides();
+            }
+        }
+        else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
+        {
+            if(auto* packed
+               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 6>*>(&t))
+            {
+                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
+                strides = &packed->strides();
+            }
+        }
+    }
+
+    T getHostValue(const std::vector<int64_t>& indices) const
+    {
+        if(packedBytes != nullptr)
+        {
+            int64_t elemOffset = 0;
+            for(size_t d = 0; d < indices.size(); ++d)
+            {
+                elemOffset += indices[d] * (*strides)[d];
+            }
+            if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
+            {
+                const auto byteIdx = static_cast<size_t>(elemOffset) >> 1;
+                const auto shift
+                    = static_cast<unsigned>((static_cast<size_t>(elemOffset) & 1u) << 2);
+                const auto code = static_cast<uint8_t>((packedBytes[byteIdx] >> shift) & 0x0Fu);
+                return T::from_bits(code);
+            }
+            else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
+                              || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
+            {
+                const auto bitOffset = static_cast<size_t>(elemOffset) * 6u;
+                const size_t byteIdx = bitOffset >> 3;
+                const auto bit = static_cast<unsigned>(bitOffset & 7u);
+                const unsigned int low = static_cast<unsigned int>(packedBytes[byteIdx]) >> bit;
+                const unsigned int high
+                    = (bit > 2u)
+                          ? (static_cast<unsigned int>(packedBytes[byteIdx + 1]) << (8u - bit))
+                          : 0u;
+                const auto code = static_cast<uint8_t>((low | high) & 0x3Fu);
+                return T::from_bits(code);
+            }
+        }
+        return *static_cast<const T*>(tensor->hostDataOffsetFromIndex(tensor->getIndex(indices)));
+    }
+};
+
+template <typename T>
+double toDouble(T value)
+{
+    if constexpr(std::is_same_v<T, double> || std::is_integral_v<T>)
+    {
+        return static_cast<double>(value);
+    }
+    else
+    {
+        return static_cast<double>(static_cast<float>(value));
+    }
+}
+
+} // namespace validation_detail
 
 template <class T>
 class CpuFpReferenceValidation : public IReferenceValidation
@@ -65,8 +153,8 @@ public:
         }
         const bool isRagged = raggedLayout.has_value();
 
-        hipdnn_data_sdk::utilities::TensorView<T> refView(reference);
-        hipdnn_data_sdk::utilities::TensorView<T> implView(implementation);
+        const validation_detail::TensorValueAccessor<T> refAccessor(reference);
+        const validation_detail::TensorValueAccessor<T> implAccessor(implementation);
 
         std::atomic<bool> result(true);
         std::atomic<size_t> comparedCount(0);
@@ -80,8 +168,8 @@ public:
                 return result.load(std::memory_order_relaxed);
             }
 
-            T refValue = refView.getHostValue(indices);
-            T implValue = implView.getHostValue(indices);
+            T refValue = refAccessor.getHostValue(indices);
+            T implValue = implAccessor.getHostValue(indices);
 
             // A ragged reference marks the positions it leaves undefined with NaN (RFC 0014).
             if(isRagged)
@@ -113,8 +201,8 @@ public:
                 return result.load(std::memory_order_relaxed);
             }
 
-            const auto refDouble = static_cast<double>(refValue);
-            const auto implDouble = static_cast<double>(implValue);
+            const double refDouble = validation_detail::toDouble(refValue);
+            const double implDouble = validation_detail::toDouble(implValue);
             const double absDiff = std::fabs(implDouble - refDouble);
             const double threshold
                 = static_cast<double>(_absoluteTolerance)
@@ -289,6 +377,18 @@ inline std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
     case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2_FNUZ:
         return std::make_unique<CpuFpReferenceValidation<hipdnn_data_sdk::types::fp8_e5m2_fnuz>>(
             absoluteTolerance, relativeTolerance, matchingInfinities);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0:
+        return std::make_unique<CpuFpReferenceValidation<hipdnn_data_sdk::types::fp8_e8m0>>(
+            absoluteTolerance, relativeTolerance, matchingInfinities);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1:
+        return std::make_unique<CpuFpReferenceValidation<hipdnn_data_sdk::types::fp4_e2m1>>(
+            absoluteTolerance, relativeTolerance, matchingInfinities);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E2M3:
+        return std::make_unique<CpuFpReferenceValidation<hipdnn_data_sdk::types::fp6_e2m3>>(
+            absoluteTolerance, relativeTolerance, matchingInfinities);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E3M2:
+        return std::make_unique<CpuFpReferenceValidation<hipdnn_data_sdk::types::fp6_e3m2>>(
+            absoluteTolerance, relativeTolerance, matchingInfinities);
     case hipdnn_flatbuffers_sdk::data_objects::DataType::INT8:
         rejectMatchingInfinitiesRequest(matchingInfinities);
         return std::make_unique<CpuIntReferenceValidation<int8_t>>();
@@ -298,6 +398,9 @@ inline std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
     case hipdnn_flatbuffers_sdk::data_objects::DataType::INT32:
         rejectMatchingInfinitiesRequest(matchingInfinities);
         return std::make_unique<CpuIntReferenceValidation<int32_t>>();
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::INT64:
+        rejectMatchingInfinitiesRequest(matchingInfinities);
+        return std::make_unique<CpuIntReferenceValidation<int64_t>>();
     case hipdnn_flatbuffers_sdk::data_objects::DataType::BOOLEAN:
         rejectMatchingInfinitiesRequest(matchingInfinities);
         return std::make_unique<CpuIntReferenceValidation<bool>>();

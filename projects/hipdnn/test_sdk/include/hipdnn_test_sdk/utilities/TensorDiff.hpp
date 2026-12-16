@@ -6,15 +6,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedSubByteTensor.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceValidationInterface.hpp>
 #include <hipdnn_test_sdk/utilities/VectorLoggingUtils.hpp>
@@ -22,6 +25,91 @@
 
 namespace hipdnn_test_sdk::utilities
 {
+
+namespace tensor_diff_detail
+{
+
+template <typename T>
+struct TensorValueAccessor
+{
+    hipdnn_data_sdk::utilities::ITensor* tensor = nullptr;
+    const uint8_t* packedBytes = nullptr;
+    const std::vector<int64_t>* strides = nullptr;
+
+    explicit TensorValueAccessor(hipdnn_data_sdk::utilities::ITensor& t)
+        : tensor(&t)
+    {
+        if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
+        {
+            if(auto* packed
+               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 4>*>(&t))
+            {
+                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
+                strides = &packed->strides();
+            }
+        }
+        else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
+        {
+            if(auto* packed
+               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 6>*>(&t))
+            {
+                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
+                strides = &packed->strides();
+            }
+        }
+    }
+
+    T getHostValue(const std::vector<int64_t>& indices) const
+    {
+        if(packedBytes != nullptr)
+        {
+            int64_t elemOffset = 0;
+            for(size_t d = 0; d < indices.size(); ++d)
+            {
+                elemOffset += indices[d] * (*strides)[d];
+            }
+            if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
+            {
+                const auto byteIdx = static_cast<size_t>(elemOffset) >> 1;
+                const auto shift
+                    = static_cast<unsigned>((static_cast<size_t>(elemOffset) & 1u) << 2);
+                const auto code = static_cast<uint8_t>((packedBytes[byteIdx] >> shift) & 0x0Fu);
+                return T::from_bits(code);
+            }
+            else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
+                              || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
+            {
+                const auto bitOffset = static_cast<size_t>(elemOffset) * 6u;
+                const size_t byteIdx = bitOffset >> 3;
+                const auto bit = static_cast<unsigned>(bitOffset & 7u);
+                const unsigned int low = static_cast<unsigned int>(packedBytes[byteIdx]) >> bit;
+                const unsigned int high
+                    = (bit > 2u)
+                          ? (static_cast<unsigned int>(packedBytes[byteIdx + 1]) << (8u - bit))
+                          : 0u;
+                const auto code = static_cast<uint8_t>((low | high) & 0x3Fu);
+                return T::from_bits(code);
+            }
+        }
+        return *static_cast<const T*>(tensor->hostDataOffsetFromIndex(tensor->getIndex(indices)));
+    }
+};
+
+template <typename T>
+double toDouble(T value)
+{
+    if constexpr(std::is_same_v<T, double> || std::is_integral_v<T>)
+    {
+        return static_cast<double>(value);
+    }
+    else
+    {
+        return static_cast<double>(static_cast<float>(value));
+    }
+}
+
+} // namespace tensor_diff_detail
 
 struct TensorDiffEntry
 {
@@ -63,35 +151,38 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
     }
     const bool isRagged = raggedLayout.has_value();
 
-    hipdnn_data_sdk::utilities::TensorView<T> refView(reference);
-    hipdnn_data_sdk::utilities::TensorView<T> implView(implementation);
+    const tensor_diff_detail::TensorValueAccessor<T> refAccessor(reference);
+    const tensor_diff_detail::TensorValueAccessor<T> implAccessor(implementation);
 
     double sumAbsDiff = 0.0;
     std::mutex mtx;
     std::atomic<size_t> comparedCount(0);
 
     const auto diffFunc = [&](const std::vector<int64_t>& indices) {
-        using hipdnn_data_sdk::types::isnan;
         if(isRagged && raggedLayout->isOutOfBlock(indices))
         {
             return;
         }
 
-        T refValue = refView.getHostValue(indices);
-        T implValue = implView.getHostValue(indices);
+        T refValue = refAccessor.getHostValue(indices);
+        T implValue = implAccessor.getHostValue(indices);
 
         // A ragged reference marks the positions it leaves undefined with NaN (RFC 0014).
         if(isRagged)
         {
-            if(isnan(refValue))
+            if constexpr(!std::is_integral_v<T>)
             {
-                return;
+                using hipdnn_data_sdk::types::isnan;
+                if(isnan(refValue))
+                {
+                    return;
+                }
             }
             comparedCount.fetch_add(1, std::memory_order_relaxed);
         }
 
-        const auto refDouble = static_cast<double>(refValue);
-        const auto implDouble = static_cast<double>(implValue);
+        const double refDouble = tensor_diff_detail::toDouble(refValue);
+        const double implDouble = tensor_diff_detail::toDouble(implValue);
         const double absDiff = std::fabs(implDouble - refDouble);
         const double threshold = static_cast<double>(absoluteTolerance)
                                  + static_cast<double>(relativeTolerance) * std::fabs(refDouble);

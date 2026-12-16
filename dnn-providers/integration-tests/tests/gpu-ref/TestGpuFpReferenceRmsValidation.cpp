@@ -8,6 +8,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceRmsValidation.hpp>
+#include <hipdnn-gpu-ref/GpuReferenceValidationFactory.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -126,6 +127,113 @@ TEST(TestGpuFpReferenceRmsValidationReduction, StridedPaddingIsNotCompared)
     }
 
     EXPECT_TRUE(GpuFpReferenceRmsValidation<float>(0.0f).allClose(ref, impl));
+}
+
+// ============================================================================
+// FP8 RMS parity with CPU (unrounded float tolerance)
+// ============================================================================
+
+template <typename T>
+class TestGpuFpReferenceRmsEightBitValidation : public ::testing::Test
+{
+};
+
+using RmsEightBitTypes = ::testing::Types<fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz>;
+TYPED_TEST_SUITE(TestGpuFpReferenceRmsEightBitValidation, RmsEightBitTypes, );
+
+TYPED_TEST(TestGpuFpReferenceRmsEightBitValidation, AgreesWithCpuUsingUnroundedThreshold)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto dataType = hipdnn_test_sdk::utilities::nativeTypeToDataType<TypeParam>();
+    const auto feType = hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType);
+
+    // 13 elements of 1.0, one element 1.125 -> relative RMS ~= 0.030817.
+    Tensor<TypeParam> ref({13});
+    Tensor<TypeParam> impl({13});
+    fill(ref, 1.0f);
+    fill(impl, 1.0f);
+    impl.memory().hostData()[0] = static_cast<TypeParam>(1.125f);
+
+    for(const float threshold : {0.0305f, 0.0310f})
+    {
+        const bool expected = threshold > 0.03082f;
+        const auto gpu = createGpuRmsValidator(feType, threshold);
+        const auto cpu = createRmsValidator(dataType, threshold);
+        EXPECT_EQ(gpu->allClose(ref, impl), expected) << "threshold " << threshold;
+        EXPECT_EQ(cpu->allClose(ref, impl), expected) << "threshold " << threshold;
+    }
+
+    // NaN fails on both sites
+    impl.memory().hostData()[12] = std::numeric_limits<TypeParam>::quiet_NaN();
+    EXPECT_FALSE(createGpuRmsValidator(feType, 10.0f)->allClose(ref, impl));
+    EXPECT_FALSE(createRmsValidator(dataType, 10.0f)->allClose(ref, impl));
+}
+
+// ============================================================================
+// Arbitrary strided rank > 8 RMS validation
+// ============================================================================
+
+TEST(TestGpuFpReferenceRmsValidationHighRank, RankNineAndTenStridedAgreeWithCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Rank 9 non-packed strides (outermost stride doubled to create gaps)
+    const std::vector<int64_t> dims9 = {2, 1, 2, 1, 2, 1, 2, 1, 2};
+    const std::vector<int64_t> strides9 = {32, 16, 8, 8, 4, 4, 2, 2, 1};
+    Tensor<float> ref9(dims9, strides9);
+    Tensor<float> impl9(dims9, strides9);
+    ASSERT_FALSE(ref9.isPacked());
+
+    fill(ref9, 1e30f);
+    fill(impl9, -1e30f);
+    std::vector<int64_t> idx9(9, 0);
+    for(size_t i = 0; i < ref9.elementCount(); ++i)
+    {
+        ref9(idx9) = 1.0f;
+        impl9(idx9) = 1.0f;
+        for(size_t d = 9; d-- > 0;)
+        {
+            if(++idx9[d] < dims9[d])
+            {
+                break;
+            }
+            idx9[d] = 0;
+        }
+    }
+    EXPECT_TRUE(GpuFpReferenceRmsValidation<float>(0.0f).allClose(ref9, impl9));
+    EXPECT_TRUE(CpuFpReferenceMiopenRmsValidation<float>(0.0f).allClose(ref9, impl9));
+
+    impl9(1, 0, 1, 0, 1, 0, 1, 0, 1) = 2.0f;
+    EXPECT_FALSE(GpuFpReferenceRmsValidation<float>(1e-4f).allClose(ref9, impl9));
+    EXPECT_FALSE(CpuFpReferenceMiopenRmsValidation<float>(1e-4f).allClose(ref9, impl9));
+
+    // Rank 10 non-packed strides
+    const std::vector<int64_t> dims10 = {2, 1, 2, 1, 2, 1, 2, 1, 2, 1};
+    const std::vector<int64_t> strides10 = {64, 32, 16, 16, 8, 8, 4, 4, 2, 1};
+    Tensor<float> ref10(dims10, strides10);
+    Tensor<float> impl10(dims10, strides10);
+    ASSERT_FALSE(ref10.isPacked());
+
+    fill(ref10, 1e30f);
+    fill(impl10, -1e30f);
+    std::vector<int64_t> idx10(10, 0);
+    for(size_t i = 0; i < ref10.elementCount(); ++i)
+    {
+        ref10(idx10) = 1.0f;
+        impl10(idx10) = 1.0f;
+        for(size_t d = 10; d-- > 0;)
+        {
+            if(++idx10[d] < dims10[d])
+            {
+                break;
+            }
+            idx10[d] = 0;
+        }
+    }
+    EXPECT_TRUE(GpuFpReferenceRmsValidation<float>(0.0f).allClose(ref10, impl10));
+    impl10(1, 0, 0, 0, 1, 0, 0, 0, 1, 0) = 3.0f;
+    EXPECT_FALSE(GpuFpReferenceRmsValidation<float>(1e-4f).allClose(ref10, impl10));
 }
 
 } // namespace

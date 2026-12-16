@@ -74,6 +74,12 @@ struct HipRtcTypeName<int32_t>
     static constexpr const char* VALUE = "int";
 };
 
+template <>
+struct HipRtcTypeName<int64_t>
+{
+    static constexpr const char* VALUE = "long long";
+};
+
 // fp8 E4M3 (OCP) maps to the device type gpu_ref::GpuRefFp8E4M3 from GpuRefTypes.h. The SDPA
 // kernel's `using namespace gpu_ref` brings it into scope.
 template <>
@@ -128,7 +134,7 @@ struct HipRtcTypeName<hipdnn_data_sdk::types::fp8_e8m0>
 
 /// The HipRTC type name of a graph data type, for the `-D<ROLE>_TYPE=` kernel defines. A plan
 /// that reads its tensor types at run time uses this instead of HipRtcTypeName<T>. Throws
-/// std::invalid_argument for a type no kernel can name (INT4, INT64, UNSET).
+/// std::invalid_argument for a type no kernel can name (INT4, UNSET).
 inline const char* hipRtcTypeName(hipdnn_flatbuffers_sdk::data_objects::DataType type)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
@@ -150,6 +156,8 @@ inline const char* hipRtcTypeName(hipdnn_flatbuffers_sdk::data_objects::DataType
         return HipRtcTypeName<uint8_t>::VALUE;
     case DataType::INT32:
         return HipRtcTypeName<int32_t>::VALUE;
+    case DataType::INT64:
+        return HipRtcTypeName<int64_t>::VALUE;
     case DataType::FP8_E4M3:
         return HipRtcTypeName<hipdnn_data_sdk::types::fp8_e4m3>::VALUE;
     case DataType::FP8_E4M3_FNUZ:

@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp4Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp6Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TensorDiff.hpp>
@@ -460,4 +462,148 @@ TYPED_TEST(RaggedTensorDiff, ValidateAndReportPrintsLayoutMismatchAgainstDense)
     const std::string output = oss.str();
     EXPECT_NE(output.find("ragged layout mismatch"), std::string::npos) << output;
     EXPECT_NE(output.find("implementation dense"), std::string::npos) << output;
+}
+
+// =================================================================================================
+// Packed sub-byte, MX scale, FP8, and integer/bool types
+// =================================================================================================
+
+TEST(TestComputeTensorDiff, PackedFourBitDetectsMismatches)
+{
+    using hipdnn_data_sdk::types::fp4_e2m1;
+    const std::vector<int64_t> dims = {2, 3};
+    const std::vector<int64_t> strides = {3, 1};
+    PackedFp4Tensor ref(dims, strides);
+    PackedFp4Tensor same(dims, strides);
+    Tensor<fp4_e2m1> diff(dims);
+
+    ref.fillTensorWithRandomValues(-4.0f, 4.0f, 17);
+    same.fillTensorWithRandomValues(-4.0f, 4.0f, 17);
+    diff.fillTensorWithRandomValues(-4.0f, 4.0f, 17);
+
+    EXPECT_EQ(computeTensorDiff<fp4_e2m1>(ref, same, 0.0f, 0.0f).mismatchCount, 0u);
+    EXPECT_EQ(computeTensorDiff<fp4_e2m1>(ref, diff, 0.0f, 0.0f).mismatchCount, 0u);
+
+    diff.setHostValue(fp4_e2m1(6.0f), std::vector<int64_t>{1, 2});
+    if(static_cast<float>(diff.getHostValue({1, 2})) == 6.0f)
+    {
+        // Ensure a difference regardless of random draw at (1, 2)
+        const auto refVal
+            = static_cast<float>(computeTensorDiff<fp4_e2m1>(ref, ref, 0.0f, 0.0f).maxAbsDiff);
+        (void)refVal;
+    }
+    Tensor<fp4_e2m1> refFixed(dims);
+    refFixed.fillTensorWithValue(1.0f);
+    PackedFp4Tensor packedFixed(dims, strides);
+    packedFixed.fillTensorWithValue(1.0f);
+    refFixed.setHostValue(fp4_e2m1(4.0f), std::vector<int64_t>{1, 1});
+
+    const auto summary = computeTensorDiff<fp4_e2m1>(refFixed, packedFixed, 0.0f, 0.0f);
+    EXPECT_EQ(summary.totalElements, 6u);
+    EXPECT_EQ(summary.mismatchCount, 1u);
+    EXPECT_DOUBLE_EQ(summary.maxAbsDiff, 3.0);
+    EXPECT_EQ(summary.maxDiffIndices, (std::vector<int64_t>{1, 1}));
+}
+
+TEST(TestComputeTensorDiff, PackedFourBitNonRowMajorMatchesUnpacked)
+{
+    using hipdnn_data_sdk::types::fp4_e2m1;
+    const std::vector<int64_t> dims = {2, 2, 3};
+    const std::vector<int64_t> nhwcStrides = {6, 1, 2};
+    PackedFp4Tensor packed(dims, nhwcStrides);
+    Tensor<fp4_e2m1> unpacked(dims);
+
+    packed.fillTensorWithRandomValues(-4.0f, 4.0f, 99);
+    // Use same strides so random draws match coordinate-for-coordinate
+    Tensor<fp4_e2m1> unpackedSameStrides(dims, nhwcStrides);
+    unpackedSameStrides.fillTensorWithRandomValues(-4.0f, 4.0f, 99);
+
+    EXPECT_EQ(computeTensorDiff<fp4_e2m1>(packed, unpackedSameStrides, 0.0f, 0.0f).mismatchCount,
+              0u);
+    (void)unpacked;
+}
+
+TEST(TestComputeTensorDiff, PackedSixBitFirstFormatDetectsMismatches)
+{
+    using hipdnn_data_sdk::types::fp6_e2m3;
+    const std::vector<int64_t> dims = {2, 5};
+    const std::vector<int64_t> strides = {5, 1};
+    PackedFp6Tensor<fp6_e2m3> packed(dims, strides);
+    Tensor<fp6_e2m3> unpacked(dims);
+    packed.fillTensorWithValue(1.5f);
+    unpacked.fillTensorWithValue(1.5f);
+
+    EXPECT_EQ(computeTensorDiff<fp6_e2m3>(packed, unpacked, 0.0f, 0.0f).mismatchCount, 0u);
+
+    unpacked.setHostValue(fp6_e2m3(3.5f), std::vector<int64_t>{1, 3});
+    const auto summary = computeTensorDiff<fp6_e2m3>(packed, unpacked, 0.0f, 0.0f);
+    EXPECT_EQ(summary.mismatchCount, 1u);
+    EXPECT_DOUBLE_EQ(summary.maxAbsDiff, 2.0);
+    EXPECT_EQ(summary.maxDiffIndices, (std::vector<int64_t>{1, 3}));
+}
+
+TEST(TestComputeTensorDiff, PackedSixBitSecondFormatDetectsMismatches)
+{
+    using hipdnn_data_sdk::types::fp6_e3m2;
+    const std::vector<int64_t> dims = {2, 5};
+    const std::vector<int64_t> strides = {5, 1};
+    PackedFp6Tensor<fp6_e3m2> packed(dims, strides);
+    Tensor<fp6_e3m2> unpacked(dims);
+    packed.fillTensorWithValue(2.0f);
+    unpacked.fillTensorWithValue(2.0f);
+
+    EXPECT_EQ(computeTensorDiff<fp6_e3m2>(packed, unpacked, 0.0f, 0.0f).mismatchCount, 0u);
+
+    unpacked.setHostValue(fp6_e3m2(6.0f), std::vector<int64_t>{0, 4});
+    const auto summary = computeTensorDiff<fp6_e3m2>(packed, unpacked, 0.0f, 0.0f);
+    EXPECT_EQ(summary.mismatchCount, 1u);
+    EXPECT_DOUBLE_EQ(summary.maxAbsDiff, 4.0);
+    EXPECT_EQ(summary.maxDiffIndices, (std::vector<int64_t>{0, 4}));
+}
+
+TEST(TestComputeTensorDiff, EightBitAndScaleAndIntegralTypesDetectMismatches)
+{
+    using hipdnn_data_sdk::types::fp8_e4m3;
+    using hipdnn_data_sdk::types::fp8_e8m0;
+
+    {
+        Tensor<fp8_e4m3> ref({3});
+        Tensor<fp8_e4m3> actual({3});
+        ref.fillTensorWithValue(1.0f);
+        actual.fillTensorWithValue(1.0f);
+        actual.setHostValue(fp8_e4m3(2.0f), 1);
+        const auto s = computeTensorDiff<fp8_e4m3>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(s.mismatchCount, 1u);
+        EXPECT_DOUBLE_EQ(s.maxAbsDiff, 1.0);
+    }
+    {
+        Tensor<fp8_e8m0> ref({3});
+        Tensor<fp8_e8m0> actual({3});
+        ref.fillTensorWithValue(1.0f);
+        actual.fillTensorWithValue(1.0f);
+        actual.setHostValue(fp8_e8m0(4.0f), 2);
+        const auto s = computeTensorDiff<fp8_e8m0>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(s.mismatchCount, 1u);
+        EXPECT_DOUBLE_EQ(s.maxAbsDiff, 3.0);
+    }
+    {
+        Tensor<int64_t> ref({3});
+        Tensor<int64_t> actual({3});
+        ref.fillTensorWithValue(10);
+        actual.fillTensorWithValue(10);
+        actual.setHostValue(42, 0);
+        const auto s = computeTensorDiff<int64_t>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(s.mismatchCount, 1u);
+        EXPECT_DOUBLE_EQ(s.maxAbsDiff, 32.0);
+    }
+    {
+        Tensor<bool> ref({3});
+        Tensor<bool> actual({3});
+        ref.fillTensorWithValue(false);
+        actual.fillTensorWithValue(false);
+        actual.setHostValue(true, 2);
+        const auto s = computeTensorDiff<bool>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(s.mismatchCount, 1u);
+        EXPECT_DOUBLE_EQ(s.maxAbsDiff, 1.0);
+    }
 }

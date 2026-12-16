@@ -10,6 +10,20 @@
 // NOLINTBEGIN(misc-non-private-member-variables-in-classes,
 //             readability-identifier-naming,
 //             modernize-avoid-c-arrays)
+struct MismatchRecord
+{
+    long long linearIdx;
+    double refVal;
+    double implVal;
+    double absDiff;
+    double threshold;
+    long long refInt;
+    long long implInt;
+    unsigned long long intAbsDiff;
+    int kind; // 0 = tolerance/value, 1 = nan_or_inf, 2 = sentinel
+    int pad;
+};
+
 struct ValidatorArgs
 {
     const void* reference;
@@ -26,6 +40,15 @@ struct ValidatorArgs
     long long implStrides[8];
     long long dims[8];
     int ndim;
+
+    int matchInfinities; // 0 = reject, 1 = accept same-signed infinities
+    const long long* extDims;
+    const long long* extRefStrides;
+    const long long* extImplStrides;
+    MismatchRecord* mismatchRecords;
+    unsigned long long* totalMismatchCount;
+    unsigned int* recordedCount; // [2]: [0] = direct writes, [1] = block-worst writes
+    int maxRecords;
 };
 
 // Running totals for the relative-RMS validator, zero-initialised by the host and
@@ -52,6 +75,10 @@ struct RmsValidatorArgs
     long long implStrides[8];
     long long dims[8];
     int ndim;
+
+    const long long* extDims;
+    const long long* extRefStrides;
+    const long long* extImplStrides;
 };
 // NOLINTEND(misc-non-private-member-variables-in-classes,
 //           readability-identifier-naming,

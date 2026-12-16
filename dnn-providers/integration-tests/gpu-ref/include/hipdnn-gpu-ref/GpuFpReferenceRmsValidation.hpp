@@ -39,5 +39,9 @@ extern template class GpuFpReferenceRmsValidation<float>;
 extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::half>;
 extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::bfloat16>;
 extern template class GpuFpReferenceRmsValidation<double>;
+extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e4m3>;
+extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e4m3_fnuz>;
+extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e5m2>;
+extern template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
 
 } // namespace hipdnn_gpu_ref
