@@ -61,7 +61,7 @@ void load_row_planes(const T* in, PlaneSteps s, int channels, int w, float* f,
     int x = 0;
     if (is_pkd3(s, channels)) {
         constexpr int kPx = IO::kStep3 / 3, kRegs = kPx / 8;
-        for (; x + kPx <= w; x += kPx) {
+        for (; 3 * (x + kPx) + IO::kOverread3 <= 3 * w; x += kPx) {
             __m256 v[3 * kRegs];
             IO::load_pkd3(p + 3 * x, v);
             for (int c = 0; c < 3; c++)

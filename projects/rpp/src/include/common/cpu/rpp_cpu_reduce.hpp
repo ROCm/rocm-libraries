@@ -228,8 +228,6 @@ void reduce_band_host(const Op& op, T* s, std::ptrdiff_t hStride, std::ptrdiff_t
     constexpr ReduceCombine kC = Op::kCombine;
     // HostPixelIO loads I8 shifted into the U8 range; ops fold stored values.
     constexpr float kOffset = PixelTraits<T>::kOffset;
-    // PKD3 loads read up to 5 elements past their step.
-    constexpr int kSlack = 8;
     auto stored = [&](__m256 v) {
         if constexpr (kOffset != 0.0f) v = _mm256_sub_ps(v, _mm256_set1_ps(kOffset));
         return vfloat8{v};
@@ -248,7 +246,7 @@ void reduce_band_host(const Op& op, T* s, std::ptrdiff_t hStride, std::ptrdiff_t
         if (C == 3 && pkd3) {
             constexpr int kRegs = IO::kStep3 / 24;  // registers per channel in one step
             int x = 0;
-            for (; 3 * x + IO::kStep3 + kSlack <= 3 * width; x += IO::kStep3 / 3) {
+            for (; 3 * x + IO::kStep3 + IO::kOverread3 <= 3 * width; x += IO::kStep3 / 3) {
                 __m256 p[3 * kRegs];
                 IO::load_pkd3(row + 3 * x, p);
                 for (int c = 0; c < C; c++)

@@ -143,12 +143,13 @@ inline vfloat8 vselect_ge(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
 // into the U8 range); vector stores narrow back with rounding and saturation. Float stores clamp
 // to [0, 1] unless Clamp is false.
 //   kStep3 : elements per PKD3 <-> PLN3 step (3 channels), kStep : elements per same-layout step
+//   kOverread3 : elements load_pkd3 reads past its kStep3; every other load and store is exact
 template <typename T>
 struct HostPixelIO;
 
 template <>
 struct HostPixelIO<Rpp8u> {
-    static constexpr int kStep3 = 48, kStep = 16;
+    static constexpr int kStep3 = 48, kStep = 16, kOverread3 = 4;
     static void load_pkd3(Rpp8u* s, __m256* p) {
         rpp_load48_u8pkd3_to_f32pln3_avx(s, p);
     }
@@ -181,7 +182,7 @@ struct HostPixelIO<Rpp8u> {
 
 template <>
 struct HostPixelIO<Rpp8s> {
-    static constexpr int kStep3 = 48, kStep = 16;
+    static constexpr int kStep3 = 48, kStep = 16, kOverread3 = 4;
     static void load_pkd3(Rpp8s* s, __m256* p) {
         rpp_load48_i8pkd3_to_f32pln3_avx(s, p);
     }
@@ -215,7 +216,7 @@ struct HostPixelIO<Rpp8s> {
 
 template <>
 struct HostPixelIO<Rpp32f> {
-    static constexpr int kStep3 = 24, kStep = 8;
+    static constexpr int kStep3 = 24, kStep = 8, kOverread3 = 1;
     static void load_pkd3(Rpp32f* s, __m256* p) {
         rpp_load24_f32pkd3_to_f32pln3_avx(s, p);
     }
@@ -251,7 +252,7 @@ struct HostPixelIO<Rpp32f> {
 
 template <>
 struct HostPixelIO<Rpp16f> {
-    static constexpr int kStep3 = 24, kStep = 8;
+    static constexpr int kStep3 = 24, kStep = 8, kOverread3 = 5;
     static void load_pkd3(Rpp16f* s, __m256* p) {
         rpp_load24_f16pkd3_to_f32pln3_avx(s, p);
     }
@@ -346,7 +347,7 @@ struct HostVec {
     using Ss = Srcs<S, N>;
     static constexpr bool kClamp = !NoClamp<Op>::value;
     static constexpr int kStep3 = std::max(IS::kStep3, ID::kStep3);
-    static constexpr int kStep = std::max(IS::kStep, ID::kStep), kSpill = 0;
+    static constexpr int kStep = std::max(IS::kStep, ID::kStep), kSpill = IS::kOverread3;
     // A 3-channel step is R, G and B planes of kPlaneRegs registers each.
     static constexpr int kPlaneRegs = kStep3 / 24;
     // Leaves op's result in p[0].
