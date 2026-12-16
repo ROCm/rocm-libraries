@@ -26,6 +26,7 @@ SOFTWARE.
 #include <rpp/rpp.h>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "framework/backend_memory.hpp"
@@ -41,13 +42,18 @@ using namespace rpptest;
 
 namespace {
 
-// A regular grid of half-cell holes built from each image's ROI rectangle.
-constexpr Rpp32u kGridW = 3;
-constexpr Rpp32u kGridH = 3;
-constexpr Rpp32u kBoxesInEachImage = kGridW * kGridH;  // 9
+// A cells x cells grid of half-cell holes built from each image's ROI rectangle. Dense grids put
+// many holes in one GPU tile.
+struct GridParams {
+    Rpp32u cells;
+    std::string name() const {
+        return "g" + std::to_string(cells);
+    }
+};
 
 template <typename T>
-void run_grid_dropout(const TestConfig& cfg) {
+void run_grid_dropout(const TestConfig& cfg, const GridParams& op) {
+    const Rpp32u kGridW = op.cells, kGridH = op.cells, kBoxesInEachImage = kGridW * kGridH;
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
     RpptDesc dstDesc = make_dst_descriptor(cfg);
     const std::size_t count = element_count(srcDesc);
@@ -63,6 +69,7 @@ void run_grid_dropout(const TestConfig& cfg) {
     Rpp32u maxHoleW = 0, maxHoleH = 0;
     for (Rpp32u n = 0; n < cfg.size.n; ++n) {
         roi[n] = roiVec[n];
+        if (op.cells == 0) continue;
         const RoiBounds rb = roi_bounds(roiVec[n], XYWH);
         const Rpp32u cellW = std::max(1u, rb.w / kGridW);
         const Rpp32u cellH = std::max(1u, rb.h / kGridH);
@@ -107,26 +114,45 @@ void run_grid_dropout(const TestConfig& cfg) {
         compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, kExact(cfg.dtype)));
 }
 
+std::vector<WithParams<GridParams>> grid_dropout_configs() {
+    std::vector<WithParams<GridParams>> configs = with_params<GridParams>(
+        concat_configs({
+            make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFullConv,
+                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+            make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
+                         {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kSubVectorSize}),
+        }),
+        {GridParams{3}});
+    // 576 holes in a few tiles, more than a tile keeps, and 400 holes at most 40 to a tile.
+    const std::vector<WithParams<GridParams>> dense = with_params<GridParams>(
+        make_configs({DType::U8, DType::F32}, presets::kLayoutsFull, {Roi::Full, Roi::Partial}),
+        {GridParams{24}});
+    const std::vector<WithParams<GridParams>> tall =
+        with_params<GridParams>(make_configs({DType::U8, DType::F32}, presets::kLayoutsFull,
+                                             {Roi::Full}, {Size{1, 160, 40}}),
+                                {GridParams{20}});
+    // No holes at all: a plain copy of the ROI.
+    const std::vector<WithParams<GridParams>> empty = with_params<GridParams>(
+        make_configs({DType::U8}, {Layout::PKD3, Layout::PLN1}, {Roi::Full, Roi::Partial}),
+        {GridParams{0}});
+    configs.insert(configs.end(), dense.begin(), dense.end());
+    configs.insert(configs.end(), empty.begin(), empty.end());
+    configs.insert(configs.end(), tall.begin(), tall.end());
+    return configs;
+}
+
 }  // namespace
 
 // Full name:
-// Image_Effects/GridDropoutTest.Correctness/<Backend>_<DType>to<DType>_<Layout>_<Roi>_<Size>
-class GridDropoutTest : public SkipListTest<TestConfig> {};
+// Image_Effects/GridDropoutTest.Correctness/<Backend>_<DType>to<DType>_<Layout>_<Roi>_<Size>_g<N>
+class GridDropoutTest : public SkipListTest<WithParams<GridParams>> {};
 
 TEST_P(GridDropoutTest, Correctness) {
-    const TestConfig cfg = GetParam();
+    const auto& p = GetParam();
     dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
-        cfg.dtype, [&](auto tag) { run_grid_dropout<Element<decltype(tag)>>(cfg); });
+        p.cfg.dtype, [&](auto tag) { run_grid_dropout<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// PartialRoi is red on both backends: the kernel copies the ROI but does not erase the holes. Do
-// not weaken the golden to force green.
-INSTANTIATE_TEST_SUITE_P(
-    Image_Effects, GridDropoutTest,
-    ::testing::ValuesIn(concat_configs({
-        make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFullConv,
-                     {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
-        make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
-                     {Roi::Full, Roi::Partial}, {presets::kDefaultSize, presets::kSubVectorSize}),
-    })),
-    config_param_name);
+INSTANTIATE_TEST_SUITE_P(Image_Effects, GridDropoutTest,
+                         ::testing::ValuesIn(grid_dropout_configs()), op_config_name<GridParams>);

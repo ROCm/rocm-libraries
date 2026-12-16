@@ -757,7 +757,7 @@ RppStatus grid_dropout_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                    RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
                                    Rpp32u boxesInEachImage, Rpp32u maxHoleW, Rpp32u maxHoleH,
                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle);
+                                   rpp::Handle& handle);
 
 // -------------------- random_erase --------------------
 

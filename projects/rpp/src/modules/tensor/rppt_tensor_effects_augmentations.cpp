@@ -941,10 +941,9 @@ RppStatus rppt_grid_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return grid_dropout_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, anchorBoxInfoTensor, boxesInEachImage,
-                    maxHoleW, maxHoleH, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return grid_dropout_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                anchorBoxInfoTensor, boxesInEachImage, maxHoleW,
+                                                maxHoleH, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_grid_dropout_tensor(
