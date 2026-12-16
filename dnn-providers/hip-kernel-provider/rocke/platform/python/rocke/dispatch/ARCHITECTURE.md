@@ -1076,6 +1076,12 @@ class ProblemBinding:
     check: Callable[[Runtime, tuple[int, ...]], tuple[float, int, int]]
     flop: float
     bytes_moved: float
+    # (rt, ptrs, stream) -> None; resets every output the kernel adds into,
+    # e.g. zeroes a split-K GEMM's f32 workspace. None when launches overwrite.
+    reset_outputs: Callable[[Runtime, tuple[int, ...], int], None] | None = None
+
+    def launch(self, rt, fn, args, ptrs, *, stream=0) -> None:
+        """One run check() can read: reset_outputs, then the kernel."""
 
 
 # on KernelCandidate, alongside build:
@@ -1120,6 +1126,8 @@ def sweep(req, *, warmup=5, iters=100):
             lambda: rt.launch(fn, result.grid, result.block, args),
             warmup=warmup, iters=iters,
         )
+        b.launch(rt, fn, args, ptrs)      # a run from reset outputs, for check
+        rt.sync()
         max_abs, bad, total = b.check(rt, ptrs)
 
         yield SweepRow(
@@ -2028,8 +2036,7 @@ means each candidate's `select_spec` returns the builder's actual spec type and
 `AttentionSpec` disappears.
 
 Two constraints shape how this is done. First, **target arch must become a
-request field.** `_resolve_attention_arch()`, and its C++ counterpart
-`rocke_unified_attn_set_resolved_arch`, read the running device; until selection
+request field.** `_resolve_attention_arch()` reads the running device; until selection
 keys off `req.arch`, offline and cross-arch dispatch stay impossible and the
 host-dependence in section 2 remains. Second, **the selectors are dual-engine.**
 They are mirrored in `cpp/instances/common/attention_unified_selectors.cpp`, and

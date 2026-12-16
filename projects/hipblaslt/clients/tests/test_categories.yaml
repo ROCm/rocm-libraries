@@ -47,6 +47,12 @@
 #   but it keeps them selected by test/therock/test_hipblaslt.py, which execs the
 #   binary directly with `--gtest_filter=*smoke*` on its quick tier.
 #
+#   "*FixedPointEmulation*" selects the FP64/FP32 emulation suite
+#   (clients/tests/src/fp_emulation_gtest.cpp), plain gtest suites named
+#   FixedPointEmulation*.  It takes about a minute and skips itself on devices
+#   without emulation support. It runs in the comprehensive and full tiers
+#   (nightly and weekly), not in the PR tiers.
+#
 #   "*TuningStore.*" works the same way: the tuning-store cases are a plain
 #   gtest suite, host-only and well under a second, so every tier runs all of
 #   them. They are compiled into hipblaslt-test, rather than run through the
@@ -84,7 +90,7 @@ test_categories:
 
   standard:
     description: "smoke + quick + pre_checkin (target: ~30 min)"
-    test_patterns:
+    test_patterns: &standard_patterns
       - "*smoke*"
       - "*quick*"
       - "*pre_checkin*"
@@ -106,6 +112,7 @@ test_categories:
       - "*pre_checkin*"
       - "*nightly*"
       - "*HostUnit*"
+      - "*FixedPointEmulation*"
       - "*TuningStore.*"
       - "*OnlineTuner.*"
     exclude:
@@ -124,6 +131,7 @@ test_categories:
       - "*nightly*"
       - "*HMM*"
       - "*HostUnit*"
+      - "*FixedPointEmulation*"
       - "*TuningStore.*"
       - "*OnlineTuner.*"
     exclude:
@@ -154,6 +162,28 @@ test_categories:
       - "multi_gpu"
       - "multigpu"
 
+  # Under a GPU emulator (TheRock runs hipBLASLt under rocjitsu on CPU runners): the
+  # standard tier minus the hardware-only tests listed in TESTING.md ("Hardware-only
+  # tests under emulation"). The list is the same for every emulated architecture; a
+  # later emulator category (e.g. ffm-standard) reuses it with `exclude: *hardware_only`.
+  rocjitsu-standard:
+    description: "standard, minus hardware-only tests (device tuning, multi-GiB fast_check, process-memory checks), for GPU emulators"
+    test_patterns: *standard_patterns
+    exclude: &hardware_only
+      - "*known_bug*"
+      - "*TuningCache*"
+      - "*TuningOnline*"
+      - "*TuningScratch*"
+      - "*TuningTune*"
+      - "*OnlineTuner*"
+      - "*fast_check*"
+      - "AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace"
+      - "MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses"
+      - "MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check"
+      - "RowUniformity_pre_checkin.Control_*"
+    labels:
+      - "rocjitsu-standard"
+
 # GPU-specific exclusions can be added here when needed (see shared/ctest/README.md).
 # exclude_gpu:
 #   exclude_gpu_gfxXXXX:
@@ -166,6 +196,7 @@ execution_settings:
   category_timeouts:
     quick: 600          # smoke can exceed 300s on some hosts
     standard: 3600      # 1 h
+    rocjitsu-standard: 3600  # same as standard; ROCM_TEST_TIMEOUT_MULTIPLIER stretches it under emulation
     comprehensive: 7200 # 2 h
     stress: 14400       # 4 h
     full: 86400         # 24 h

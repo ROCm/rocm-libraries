@@ -26,26 +26,26 @@ MoeGroupedMatmulAttributes createValidAttributes()
 {
     MoeGroupedMatmulAttributes attrs;
 
-    auto token = std::make_shared<TensorAttributes>();
+    const auto token = std::make_shared<TensorAttributes>();
     token->set_uid(1900)
         .set_dim({1, 8, 16})
         .set_stride({128, 16, 1})
         .set_data_type(DataType::FLOAT);
     attrs.set_token(token);
 
-    auto weight = std::make_shared<TensorAttributes>();
+    const auto weight = std::make_shared<TensorAttributes>();
     weight->set_uid(1901)
         .set_dim({2, 16, 32})
         .set_stride({512, 32, 1})
         .set_data_type(DataType::FLOAT);
     attrs.set_weight(weight);
 
-    auto firstTokenOffset = std::make_shared<TensorAttributes>();
+    const auto firstTokenOffset = std::make_shared<TensorAttributes>();
     firstTokenOffset->set_uid(1902).set_dim({2, 1, 1}).set_stride({1, 1, 1}).set_data_type(
         DataType::INT32);
     attrs.set_first_token_offset(firstTokenOffset);
 
-    auto output = std::make_shared<TensorAttributes>();
+    const auto output = std::make_shared<TensorAttributes>();
     output->set_uid(1905)
         .set_dim({1, 8, 32})
         .set_stride({256, 32, 1})
@@ -242,10 +242,32 @@ TEST(TestMoeGroupedMatmulNode, ScatterRequiresValidRoutingAndBoundedTopK)
               ErrorCode::INVALID_VALUE);
 }
 
+TEST(TestMoeGroupedMatmulNode, ScatterRoutedRowsMustMatchTokenRows)
+{
+    const GraphAttributes graphAttrs;
+
+    for(const int64_t routedTokens : {int64_t{6}, int64_t{10}})
+    {
+        auto attrs = createValidAttributes();
+        attrs.set_mode(MoeGroupedMatmulMode::SCATTER)
+            .set_token_index(makeRoutingTensor(routedTokens))
+            .set_token_ks(makeRoutingTensor(routedTokens))
+            .set_top_k(2);
+        const auto error = MoeGroupedMatmulNode(std::move(attrs), graphAttrs).pre_validate_node();
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE)
+            << "routed tokens " << routedTokens << " vs token rows 8";
+        EXPECT_NE(error.get_message().find("MoE SCATTER routed-token count ("
+                                           + std::to_string(routedTokens)
+                                           + ") must equal the token tensor row count (8)"),
+                  std::string::npos)
+            << error.get_message();
+    }
+}
+
 TEST(TestMoeGroupedMatmulNode, GatherInfersOutputDimensionsAndStrides)
 {
     auto attrs = createValidAttributes();
-    auto output = std::make_shared<TensorAttributes>();
+    const auto output = std::make_shared<TensorAttributes>();
     attrs.set_mode(MoeGroupedMatmulMode::GATHER)
         .set_token_index(makeRoutingTensor(6))
         .set_output(output);
@@ -262,11 +284,11 @@ TEST(TestMoeGroupedMatmulNode, GatherInfersOutputDimensionsAndStrides)
 TEST(TestMoeGroupedMatmulNode, ScatterInfersSourceTokenOutputDimensionsAndStrides)
 {
     auto attrs = createValidAttributes();
-    auto output = std::make_shared<TensorAttributes>();
-    auto tokenKs = makeRoutingTensor(6);
+    const auto output = std::make_shared<TensorAttributes>();
+    const auto tokenKs = makeRoutingTensor(8);
     tokenKs->set_uid(1904);
     attrs.set_mode(MoeGroupedMatmulMode::SCATTER)
-        .set_token_index(makeRoutingTensor(6))
+        .set_token_index(makeRoutingTensor(8))
         .set_token_ks(tokenKs)
         .set_top_k(2)
         .set_output(output);
@@ -283,7 +305,7 @@ TEST(TestMoeGroupedMatmulNode, ScatterInfersSourceTokenOutputDimensionsAndStride
 TEST(TestMoeGroupedMatmulNode, NoneInfersOutputDimensionsAndRejectsMismatch)
 {
     auto attrs = createValidAttributes();
-    auto output = std::make_shared<TensorAttributes>();
+    const auto output = std::make_shared<TensorAttributes>();
     attrs.set_output(output);
 
     const GraphAttributes graphAttrs;
@@ -306,7 +328,7 @@ TEST_F(TestMoeGroupedMatmulNodeCreateOperation, PropagatesBackendError)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    auto node = makeNode();
+    const auto node = makeNode();
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     std::vector<ScopedHipdnnBackendDescriptor> operations;
     const auto error = node.create_operation(tensorDescs, operations);
@@ -333,7 +355,7 @@ TEST_F(TestMoeGroupedMatmulNodeCreateOperation, SuccessCreatesFourTensorsAndOneO
         .Times(5)
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
-    auto node = makeNode();
+    const auto node = makeNode();
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     std::vector<ScopedHipdnnBackendDescriptor> operations;
     const auto error = node.create_operation(tensorDescs, operations);

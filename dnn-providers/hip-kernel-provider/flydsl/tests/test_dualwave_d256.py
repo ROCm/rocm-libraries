@@ -23,6 +23,8 @@ sys.path.insert(0, str(FLYDSL / "kernels_src"))
 from generators import _sdpa_cdna_build as build  # noqa: E402
 from generators._instances import sdpa_cdna_dualwave_instances  # noqa: E402
 
+pytestmark = pytest.mark.quick
+
 WARP = 64
 
 
@@ -45,9 +47,20 @@ def test_the_other_head_dims_keep_the_256_row_tile() -> None:
     narrow = [i for i in _dualwave() if i.knobs["head_dim"] != 256]
     assert narrow
     for instance in narrow:
-        assert instance.knobs["head_dim"] in (64, 128), instance.name
-        assert instance.knobs["block_m"] == 256, instance.name
-        assert instance.knobs["waves_per_eu"] == 0, instance.name
+        hd = instance.knobs["head_dim"]
+        assert hd in (64, 128, 192), instance.name
+        if hd == 192:
+            assert instance.knobs["block_m"] == 128, instance.name
+            assert instance.knobs["waves_per_eu"] == 1, instance.name
+        else:
+            assert instance.knobs["block_m"] in (128, 256), instance.name
+            if instance.knobs["block_m"] == 256:
+                expected_wpe = (
+                    (2 if instance.knobs["causal"] == 0 else 1)
+                    if instance.knobs.get("qk_mask", 0)
+                    else 0
+                )
+                assert instance.knobs["waves_per_eu"] == expected_wpe, instance.name
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
@@ -145,3 +158,65 @@ def test_the_kv_dma_fills_the_tile_the_reads_expect(
 @pytest.mark.parametrize("num_waves, count", [(8, 4), (4, 8)])
 def test_every_wait_counts_each_wave_s_dmas(utils, num_waves: int, count: int) -> None:
     assert utils._kv_dma_count(_traits(utils, 256, num_waves=num_waves)) == count
+
+
+def test_dualwave_sink_normalizes_with_bitwise_no_keys() -> None:
+    """Compile a gfx950 dual-wave sink=1 object and assert normalization uses bitwise _no_keys."""
+    pytest.importorskip("flydsl")
+    import os
+    import shutil
+    import subprocess
+
+    script = """
+import os, re, shutil, subprocess, tempfile
+from generators import _flydsl_env as env
+from generators import _sdpa_cdna_build as cdna_build
+from generators._instances import instances_for
+
+env.prepare("gfx950")
+
+def _find_llvm_objdump():
+    llvm_bin = os.environ.get("LLVM_BIN")
+    if llvm_bin:
+        cand = os.path.join(llvm_bin, "llvm-objdump")
+        if os.path.isfile(cand):
+            return cand
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    cand = os.path.join(rocm_path, "llvm", "bin", "llvm-objdump")
+    if os.path.isfile(cand):
+        return cand
+    return shutil.which("llvm-objdump") or "/opt/rocm/llvm/bin/llvm-objdump"
+
+objdump = _find_llvm_objdump()
+sink_insts = [
+    inst
+    for inst in instances_for("sdpa_cdna_dualwave", "gfx950")
+    if inst.knobs.get("has_sink", 0) == 1 and inst.knobs.get("num_kv_splits", 1) == 1
+]
+assert sink_insts, "expected at least one non-splitk dualwave sink instance on gfx950"
+inst = sink_insts[0]
+built = cdna_build._as_built("sdpa_cdna_dualwave", inst)
+blob = cdna_build._build_one(built, "gfx950")
+with tempfile.NamedTemporaryFile(suffix=".hsaco") as f:
+    f.write(blob)
+    f.flush()
+    dis = subprocess.check_output([objdump, "-d", f.name], text=True)
+
+rcp_matches = list(re.finditer(r"v_rcp_f32(?:_e32|_e64)?\\s+(v\\d+),\\s*(v\\d+)", dis))
+assert rcp_matches, f"{inst.name}: expected v_rcp_f32 in disassembly"
+for m in rcp_matches:
+    window = dis[max(0, m.start() - 400) : min(len(dis), m.end() + 400)]
+    assert not re.search(r"v_cmp_lt_f32|v_cmp_gt_f32", window), (
+        f"{inst.name}: ordered float compare near v_rcp_f32 zeros NaN O:\\n{window}"
+    )
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(FLYDSL),
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    assert (
+        res.returncode == 0
+    ), f"dualwave sink bitwise _no_keys ISA check failed:\n{res.stderr}\n{res.stdout}"

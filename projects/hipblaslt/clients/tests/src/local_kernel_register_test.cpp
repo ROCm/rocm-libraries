@@ -226,6 +226,8 @@ TEST(LocalKernelRegister, DISABLED_Worker)
 
     ASSERT_EQ(hipblasLtMatmulAlgoIsLocalKernel(&r.result.algo, &isLocal), HIPBLAS_STATUS_SUCCESS);
     EXPECT_EQ(isLocal, 1) << "the registered kernel is reported as a local kernel";
+    EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, r.result.algo), 0u)
+        << "a local kernel is not in the UID map, so it reports no UID";
     EXPECT_EQ(algoIndex(r.result.algo), r.index) << "the algo round-trips its assigned index";
     runAndCheck(handle, p, r.result.algo, r.workspace);
 

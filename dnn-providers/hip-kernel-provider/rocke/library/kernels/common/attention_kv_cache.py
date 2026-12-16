@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from operator import index
 
+from ._strided_view_overlap import sorted_strides_prove_disjoint
+
 
 @dataclass(frozen=True)
 class KvTensorLayout:
@@ -37,12 +39,9 @@ class KvTensorLayout:
             raise ValueError("strided KV outer strides must preserve 16-byte alignment")
         # Sufficient non-overlap check for dense axis permutations and padding.
         # Reject unusual interleavings instead of claiming arbitrary-view support.
-        span = 1
-        for stride, extent in sorted((s, n) for n, s in zip(shape, strides) if n > 1):
-            if stride < span:
-                raise ValueError("strided KV view may overlap")
-            span += (extent - 1) * stride
-        if span * 2 > (1 << 63) - 1:
+        if not sorted_strides_prove_disjoint(shape, strides):
+            raise ValueError("strided KV view may overlap")
+        if self.storage_span_bytes > (1 << 63) - 1:
             raise ValueError("strided KV address span exceeds signed 64-bit bytes")
         if self.head_span_bytes > 0x7FFF0000 or strides[2] * 2 > 0x7FFF0000:
             raise ValueError("strided KV per-head span exceeds the buffer-offset limit")
@@ -67,13 +66,17 @@ class KvTensorLayout:
 
     @classmethod
     def from_tensor(cls, tensor) -> KvTensorLayout:
-        if str(tensor.dtype) not in ("torch.float16", "torch.bfloat16"):
-            raise ValueError("strided KV supports fp16/bf16 tensors")
-        layout = cls(tuple(tensor.shape), tuple(tensor.stride()))
-        if int(tensor.data_ptr()) % 16:
+        """The layout of a K or V array: anything
+        :func:`rocke.runtime.device_array.array_info` describes."""
+        from rocke.runtime.device_array import array_info
+
+        info = array_info(tensor)
+        if info.dtype not in ("fp16", "bf16"):
+            raise ValueError("strided KV supports fp16/bf16 arrays")
+        layout = cls(info.shape, info.strides)
+        if info.data_ptr % 16:
             raise ValueError("strided KV base pointer must be 16-byte aligned")
-        available = tensor.untyped_storage().nbytes() - tensor.storage_offset() * 2
-        if layout.storage_span_bytes > available:
+        if layout.storage_span_bytes > info.backed_elements * info.element_size:
             raise ValueError("strided KV view exceeds its backing storage")
         return layout
 
@@ -92,6 +95,9 @@ class StridedKvCacheLayout:
 
     @classmethod
     def from_tensors(cls, key, value) -> StridedKvCacheLayout:
-        if key.dtype != value.dtype or key.device != value.device:
+        from rocke.runtime.device_array import array_info
+
+        key_info, value_info = array_info(key), array_info(value)
+        if (key_info.dtype, key_info.device) != (value_info.dtype, value_info.device):
             raise ValueError("K and V must have matching dtype and device")
         return cls(KvTensorLayout.from_tensor(key), KvTensorLayout.from_tensor(value))

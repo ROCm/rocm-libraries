@@ -95,8 +95,8 @@ class _Writer(PersistentKernelState):
 def _kernel(assignment="StaticGrid"):
     return {"TileProcessingStrategy": "DataParallel" if assignment == "StaticGrid" else "StreamK",
             "WorkAssignment": assignment, "ClusterDim": [1, 1], "SpaceFillingAlgo": [],
-            "WavefrontSize": 64, "PrefetchGlobalRead": 0, "ReuseAcrossPersistent": 0,
-            "enableTDMA": False, "enableTDMB": False, "HalfPLR": False,
+            "NumThreads": 64, "WavefrontSize": 64, "PrefetchGlobalRead": 0, "ReuseAcrossPersistent": 0,
+            "enableTDMA": False, "enableTDMB": False, "HalfPLR": False, "_HalfPLR": False,
             "ProblemType": {"NumIndicesC": 3, "NumIndicesFree": 2}}
 
 

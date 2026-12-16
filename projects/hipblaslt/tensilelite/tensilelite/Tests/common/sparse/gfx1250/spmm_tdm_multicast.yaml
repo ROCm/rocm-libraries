@@ -24,7 +24,6 @@ GlobalParameters:
   EnqueuesPerSync: 1
   PrintWinnersOnly: False
   Architecture: gfx1250
-  CpuThreads: 1
   KeepBuildTmp: True
   PrintLevel: 2
   ForceGenerateKernel: [True]
@@ -128,7 +127,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [4]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
+        - ClusterLocalRead: [1]
         - StoreRemapVectorWidth: [0]
         - GlobalSplitU: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer]
@@ -208,7 +207,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [4]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
+        - ClusterLocalRead: [1]
         - StoreRemapVectorWidth: [0]
         - GlobalSplitU: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer]

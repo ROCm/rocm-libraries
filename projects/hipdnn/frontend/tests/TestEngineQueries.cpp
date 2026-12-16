@@ -537,6 +537,49 @@ TEST_F(TestEngineQueries, CandidatesKeepPluginOrderWhenIdsAreNotAscending)
     EXPECT_EQ(page.candidates[1].id, "a");
 }
 
+// A page reports the feature semantics revision its problem features were computed at; a
+// plugin that reports none (0, the schema default) decodes to an empty value.
+TEST_F(TestEngineQueries, CandidatePageCarriesTheFeatureSemanticsRevision)
+{
+    for(const int64_t reported : {int64_t{2}, int64_t{0}})
+    {
+        SCOPED_TRACE(reported);
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<flatbuffers::Offset<fb::KnobSetting>> knobs{fb::CreateKnobSettingDirect(
+            builder, "test.knob", fb::KnobValue::IntValue, fb::CreateIntValue(builder, 1).Union())};
+        const std::vector<flatbuffers::Offset<fb::EngineCandidate>> candidates{
+            fb::CreateEngineCandidateDirect(builder, "a", &knobs, "{}")};
+        const auto source = fb::CreateEngineCandidatePageDirect(builder,
+                                                                "graph",
+                                                                "device",
+                                                                "gfx942",
+                                                                "{}",
+                                                                "{}",
+                                                                1,
+                                                                0,
+                                                                &candidates,
+                                                                nullptr,
+                                                                nullptr,
+                                                                reported);
+        builder.Finish(
+            fb::CreateEngineDetailsDirect(builder, ENGINE_ID, nullptr, nullptr, nullptr, source));
+        const auto response = builder.Release();
+        serveCandidatePage(response);
+
+        EngineCandidatePage page;
+        const auto error = detail::getEngineCandidates(graph(), ENGINE_ID, page);
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        if(reported > 0)
+        {
+            EXPECT_EQ(page.featureSemanticsRevision, reported);
+        }
+        else
+        {
+            EXPECT_FALSE(page.featureSemanticsRevision.has_value());
+        }
+    }
+}
+
 /// One candidate as a plugin reports it, with integer then floating knobs in report order.
 struct CandidateSpec
 {

@@ -128,8 +128,9 @@ from ._codeobject import (
     hkp_pack_module,
     kernel_names,
     verify_arch,
+    verify_generic,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import SDPA_BWD_REDUCE_SYMBOL, instances_for
 from ._manifest import (
     FLYDSL_DIR,
@@ -143,6 +144,7 @@ from ._manifest import (
 from . import _parallel
 from . import _sdpa_bwd_nondet as nondet
 from ._sdpa_bwd_spec import (  # noqa: F401  (LADDER is part of this module's surface)
+    ARCHES,
     FP32,
     KERNELS,
     LADDER,
@@ -162,12 +164,14 @@ SPLIT_KERNELS = ("prep", "dkdv", "dq")
 # building the 16-bit ones, ``_sdpa_bwd_split_build``). One entry per op, by `sdpa_bwd_<kernel>`.
 _OP_ARCHES = {
     f"sdpa_bwd_{kernel}": (
-        ("gfx950", "gfx942", "gfx90a") if kernel in SPLIT_KERNELS else ("gfx950",)
+        ARCHES
+        if kernel == "dsink_reduce"
+        else ("gfx950", "gfx942", "gfx90a") if kernel in SPLIT_KERNELS else ("gfx950",)
     )
     for kernel in KERNELS
 }
 
-# `_extract_hsaco.extract_bin_attr` words a dump with two different objects this way.
+# Error-message marker used to classify dual-object compilation failures.
 _DUAL_OBJECT_MARK = "embedded objects are not identical"
 
 _RESULT_COLUMNS = (
@@ -529,6 +533,31 @@ def _with_num_head_v(
 # The value-head split objects (``u2``: Hk != Hv) take ``num_head_v``: ``dkdv_u2`` for ``u2=dk`` and ``u2=dv``, ``dq_u2`` for ``u2=dq``.
 _PARAMS["dkdv_u2"] = _with_num_head_v(_PARAMS["dkdv"])
 _PARAMS["dq_u2"] = _with_num_head_v(_PARAMS["dq"])
+_PARAMS["dkdv_split_q"] = _PARAMS["dkdv"] + (
+    ("num_splits", "i32"),
+    ("stride_dk_split", "i64"),
+    ("stride_dv_split", "i64"),
+)
+_PARAMS["dq_split_kv"] = _PARAMS["dq"] + (
+    ("num_splits", "i32"),
+    ("stride_dq_split", "i64"),
+)
+_PARAMS["dkdv_split_reduce"] = (
+    ("WS", "ptr"),
+    ("OUT", "ptr"),
+    ("num_splits", "i32"),
+    ("num_batch", "i32"),
+    ("num_head", "i32"),
+    ("seqlen", "i32"),
+    ("hdim", "i32"),
+    ("stride_ws_split", "i64"),
+    ("stride_ws_batch", "i64"),
+    ("stride_ws_head", "i64"),
+    ("stride_ws_seq", "i64"),
+    ("stride_out_batch", "i64"),
+    ("stride_out_head", "i64"),
+    ("stride_out_seq", "i64"),
+)
 
 # Threads per workgroup. The prep and reduce kernels fix it; the dK/dV, dQ and merged
 # kernels run `num_waves * 64`, which the policy resolves unless the Spec sets it.
@@ -621,7 +650,7 @@ def geometry_of(built: Built) -> dict:
             "block_threads": traits.BLOCK_SIZE,
             "block_kv": traits.BLOCK_KV,
         }
-        if spec.gqa_pack:
+        if spec.gqa_pack or spec.split_q:
             geometry["block_q"] = traits.BLOCK_Q
         return geometry
     return {
@@ -675,10 +704,38 @@ def _single_jit(launch):
 def _hints_of(mod, spec: Spec) -> dict:
     if not spec.hints:
         return {}
-    return {
+    out = {
         k: (dict(v) if isinstance(v, dict) else v)
         for k, v in mod._COMPILE_HINTS.items()
     }
+    if (
+        spec.arch == "gfx950"
+        and spec.dtype in ("bf16", "f16")
+        and spec.tile == 512
+        and not spec.padded
+    ):
+        if spec.kernel == "dq" and not reduce_symbol_of(spec):
+            out.setdefault("llvm_options", {})[
+                "amdgpu-sched-strategy"
+            ] = "iterative-ilp"
+        elif spec.kernel == "dkdv":
+            out.setdefault("llvm_options", {})["enable-post-misched"] = True
+    if (
+        spec.arch in ("gfx950", "gfx942", "gfx90a")
+        and spec.dtype == FP32
+        and (
+            (
+                spec.kernel == "dkdv"
+                and (
+                    spec.tile == 256
+                    or (spec.tile == 128 and spec.arch in ("gfx942", "gfx90a"))
+                )
+            )
+            or (spec.kernel == "dq" and spec.tile == 256 and not reduce_symbol_of(spec))
+        )
+    ):
+        out.setdefault("llvm_options", {})["amdgpu-sched-strategy"] = "iterative-minreg"
+    return out
 
 
 def _pin_dkdv(spec, mk, meta):
@@ -977,13 +1034,26 @@ def _build_merged(spec: Spec) -> Built:
         spec.role_order or "concat",
         dbias_reduce=bool(reduce_symbol_of(spec)),
     )
+    hints = _hints_of(mod, spec)
+    if spec.arch == "gfx950":
+        sched = (
+            "iterative-ilp"
+            if (spec.tile == 256 and not reduce_symbol_of(spec))
+            else "max-ilp" if (spec.tile == 64 and spec.cls == "plain") else None
+        )
+        if sched is not None:
+            hints = dict(hints)
+            hints["llvm_options"] = {
+                **dict(hints.get("llvm_options") or {}),
+                "amdgpu-sched-strategy": sched,
+            }
     return Built(
         spec,
         launch.jit,
         mod,
         (bd.meta, bq.meta),
         (bd.knobs, bq.knobs),
-        _hints_of(mod, spec),
+        hints,
         launch.traits,
     )
 
@@ -1264,30 +1334,37 @@ def _compile_one(task: _Task) -> Outcome:
         geometry = geometry_of(built) or None
         dump_dir = Path(tempfile.mkdtemp(prefix=f"sdpa_bwd_{spec.hash()}_"))
         try:
-            # Cache mode, as the sweep built the pins: FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
-            # changes the code generated for some fp32 dQ objects. The object is read back from the one artifact this
-            # compile wrote to a fresh cache directory.
+            # Cache mode without IR dump (FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
+            # changes the code generated for some fp32 dQ objects). Isolating FLYDSL_RUNTIME_CACHE_DIR per
+            # compile prevents cache hits from suppressing print-after=greedy.
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(dump_dir / "cache")
             greedy = dump_dir / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             with _stderr_to(greedy):
                 _print_after_greedy()
                 with hints_ctx(built):
-                    built.jf(*synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf, *synth_compile_args(built.jf), compile_only=True
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"
                 )
-            gate = _gate(
-                blob,
-                greedy,
-                spec,
-                Path(reference) if reference else None,
-                Path(reference_csv) if reference_csv else _REFERENCE_CSV,
-                Path(fp32_reduce) if fp32_reduce else None,
-                bool(standalone),
+            gate = (
+                _gate(
+                    blob,
+                    greedy,
+                    spec,
+                    Path(reference) if reference else None,
+                    Path(reference_csv) if reference_csv else _REFERENCE_CSV,
+                    Path(fp32_reduce) if fp32_reduce else None,
+                    bool(standalone),
+                )
+                if spec.arch in ("gfx950", "gfx942", "gfx90a")
+                else None
             )
         finally:
             shutil.rmtree(dump_dir, ignore_errors=True)
@@ -1413,6 +1490,10 @@ def _params_key(spec: Spec) -> str:
         return "prep_sink"
     if spec.kernel in ("dkdv", "dq") and spec.u2:
         return f"{spec.kernel}_u2"
+    if spec.kernel == "dkdv" and spec.split_q:
+        return "dkdv_split_q"
+    if spec.kernel == "dq" and spec.split_kv:
+        return "dq_split_kv"
     return spec.kernel
 
 
@@ -1435,6 +1516,7 @@ def _verify_kernel(
 ) -> int:
     """Check one kernel's arch, LDS, kernarg layout and block size against the declared ones; returns its threads per workgroup."""
     verify_arch(described, arch, where)
+    verify_generic(blob, arch, where)
     if described["group_segment_fixed_size"] > LDS_LIMIT_BYTES[arch]:
         raise GeneratorError(
             f"{where}: needs {described['group_segment_fixed_size']} bytes of LDS; "
@@ -1851,6 +1933,7 @@ def _record(
         }
     )
     record["knobs"].update(outcome.geometry or {})
+    record["knobs"].pop("schedule", None)
     if spec.kernel in SPLIT_KERNELS:
         record["knobs"]["grid"] = grid_rule_of(spec)
     reduce_symbol = instance.knobs.get("reduce_symbol", "")
@@ -1906,7 +1989,31 @@ def _record(
     else:
         gate = outcome.gate
     _, names = _signature(_PARAMS[_params_key(spec)])
-    rmir = gate["rmir"]
+    gates_field: dict | str
+    if gate is not None:
+        rmir = gate["rmir"]
+        resources_field = gate["resources"]
+        gates_field = {
+            "object_sha256": gate["object_sha256"],
+            "object_matches_delivered": gate["object_sha256"] == delivered,
+            "rmir": {
+                k: rmir[k]
+                for k in ("verdict", "spill_findings", "other_findings", "kernels")
+            },
+            "static_1087": gate["static_1087"],
+        }
+    else:
+        resources_field = {
+            "vgpr": described["vgpr_count"],
+            "agpr": described.get("agpr_count", 0),
+            "vgpr_total": described["vgpr_count"],
+            "sgpr": described.get("sgpr_count", 0),
+            "sgpr_spill": described.get("sgpr_spill_count", 0),
+            "vgpr_spill": described.get("vgpr_spill_count", 0),
+            "scratch_bytes": described.get("private_segment_fixed_size", 0),
+            "lds_bytes": described["group_segment_fixed_size"],
+        }
+        gates_field = "n/a"
     record.update(
         {
             "block": [described["block_threads"], 1, 1],
@@ -1921,16 +2028,8 @@ def _record(
             "vgprs": described["vgpr_count"],
             "vgpr_spills": described.get("vgpr_spill_count", 0),
             "named_args": described["named_args"],
-            "resources": gate["resources"],
-            "gates": {
-                "object_sha256": gate["object_sha256"],
-                "object_matches_delivered": gate["object_sha256"] == delivered,
-                "rmir": {
-                    k: rmir[k]
-                    for k in ("verdict", "spill_findings", "other_findings", "kernels")
-                },
-                "static_1087": gate["static_1087"],
-            },
+            "resources": resources_field,
+            "gates": gates_field,
         }
     )
     if reduce_symbol:
@@ -2001,12 +2100,13 @@ def _stop_reasons(records: list[dict], pins: list[Pin | None]) -> list[str]:
         if status != "ok":
             reasons.append(f"{record['name']}: {status}: {record.get('detail', '')}")
             continue
-        verdict = record["gates"]["rmir"]["verdict"]
+        gates = record.get("gates")
+        verdict = gates["rmir"]["verdict"] if isinstance(gates, dict) else "ok"
         if record.get("pin_reason"):
             pass
         elif verdict == "red":
             reasons.append(
-                f"{record['name']}: R-MIR spill finding (rmRedundantSpills, {record['gates']['rmir']['spill_findings']})"
+                f"{record['name']}: R-MIR spill finding (rmRedundantSpills, {gates['rmir']['spill_findings']})"
             )
         elif verdict not in ("ok", "known"):
             reasons.append(f"{record['name']}: R-MIR {verdict}")
@@ -2103,7 +2203,10 @@ def rows_of(
     op: str, arch: str, only: set[str] | None = None
 ) -> tuple[list, list[Spec]]:
     """(instances, specs) of the CDNA-family rows of @p op on @p arch (all of gfx950's, the fp32 rows of gfx942 and gfx90a), in table order."""
-    instances = [i for i in instances_for(op, arch) if family(arch, i.dtype) == "cdna"]
+    kind = op.removeprefix("sdpa_bwd_")
+    instances = [
+        i for i in instances_for(op, arch) if family(arch, i.dtype, kind) == "cdna"
+    ]
     if only is not None:
         unknown = only - {to_spec(i, arch).hash() for i in instances}
         if unknown:
@@ -2220,7 +2323,7 @@ def generate(
     refusal = _refuse({op}, arch)
     if refusal:
         raise GeneratorError(refusal)
-    if arch != "gfx950":
+    if arch != "gfx950" and op != "sdpa_bwd_dsink_reduce":
         raise GeneratorError(
             f"{op} on {arch} has rows of both families: build it with _sdpa_bwd_split_build, which writes one manifest"
         )
@@ -2281,7 +2384,10 @@ def generate(
         for s in ("ok", "dual_object", "error")
     }
     red = sum(
-        1 for r in records if r.get("gates", {}).get("rmir", {}).get("verdict") == "red"
+        1
+        for r in records
+        if isinstance(r.get("gates"), dict)
+        and r["gates"].get("rmir", {}).get("verdict") == "red"
     )
     print(f"{op}: {status}, {red} with an R-MIR spill finding; wrote {op_dir}")
     for spec, outcome in zip(specs, outcomes):

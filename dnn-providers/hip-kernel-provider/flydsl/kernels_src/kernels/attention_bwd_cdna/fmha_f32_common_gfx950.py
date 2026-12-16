@@ -37,8 +37,8 @@ the head dim) is described by a `ColMask` and handled as follows:
 
   - resident registers and stores: masked element-wise forms (`ldg_v4_masked`, `stg_v4_masked`);
   - staged tiles: *bounded buffer DMA* (`stage_panel` with `bound`), the 16-bit family's mechanism: the buffer resource's `num_records` ends the
-    (batch, head) slab on its last accessed element, `slab_span` = `(rows - 1) * stride_seq + ceil8(hdim)` elements (`_slab_span_elems` of the
-    16-bit modules; the 8xD input contract grants `ceil8(hdim)` contiguous elements per row). The bound only protects the end of the slab (those
+    (batch, head) slab on its last accessed element, `slab_span` = `(rows - 1) * stride_seq + ceil4(hdim)` elements (the 16-bit modules'
+    `_slab_span_elems` round to 8, the 8xD input contract of those modules granting `ceil8(hdim)` contiguous elements per row; the fp32 contract needs only a smallest stride of `ceil4(hdim)` (DT-8), and a 16 B chunk starts on a multiple of 4 elements so lies wholly inside or outside a ceil4 bound). The bound only protects the end of the slab (those
     lanes read 0); a row's columns past `hdim` read whatever follows in memory (slack, or the next row), so
   - the A operand of every contraction over d (`scores_block`, the dQ `scores`) is masked on the read side (`mask_a`): panels entirely below
     `ColMask.floor` skip it. Column reads (`col_read`) feed output rows d, so their garbage stays in unstored columns.
@@ -76,9 +76,9 @@ ARCHES = ("gfx950", "gfx942", "gfx90a")
 # Per arch: bytes of one buffer->LDS DMA lane (gfx950 moves 16 B; gfx90a / gfx942 only 4 B, so a 16 x 16 chunk is four DMAs) and the workgroup LDS cap.
 DMA_BYTES = {"gfx950": 16, "gfx942": 4, "gfx90a": 4}
 LDS_LIMIT_BYTES = {"gfx950": 163840, "gfx942": 65536, "gfx90a": 65536}
-# D-split tiles (block_q 16) whose q tile is staged in two halves of each wave's head-dim slice, per arch: only on the 64 KiB arches (t512 needs
-# 77,824 B whole, 43,008 B halved); gfx950 never halves.
-HALF_TILES = {"gfx950": (), "gfx942": (512,), "gfx90a": (512,)}
+# D-split tiles (block_q 16) whose q tile is staged in two halves of each wave's head-dim slice, per arch: on the 64 KiB arches
+# halving lifts occupancy on 128 (occ 2->3) and 256 (occ 1->2) and fits 512 (43,008 B vs 77,824 B); gfx950 never halves.
+HALF_TILES = {"gfx950": (), "gfx942": (128, 256, 512), "gfx90a": (128, 256, 512)}
 
 
 def dma_bytes(arch):
@@ -373,11 +373,11 @@ class ColMask(NamedTuple):
 
 
 def slab_span(ops, rows, stride_seq, hdim):
-    """Elements of a (batch, head) slab ending on its last accessed element: `(rows - 1) * stride_seq + ceil8(hdim)`, 0 for no rows. The
-    `num_records` of a bounded buffer DMA is `4 * slab_span`. Same bound as the 16-bit modules' `_slab_span_elems`.
+    """Elements of a (batch, head) slab ending on its last accessed element: `(rows - 1) * stride_seq + ceil4(hdim)`, 0 for no rows. The
+    `num_records` of a bounded buffer DMA is `4 * slab_span`. The 16-bit modules' `_slab_span_elems` rounds to 8; 16 B chunks start on multiples of 4 elements, so ceil4 bounds them exactly.
     """
     r = ops.i64(rows)
-    span = (r - 1) * ops.i64(stride_seq) + (ops.i64(hdim) + 7) // 8 * 8
+    span = (r - 1) * ops.i64(stride_seq) + (ops.i64(hdim) + 3) // 4 * 4
     return ops.sel(r > 0, span, ops.i64(0))
 
 
@@ -388,7 +388,7 @@ SLAB_SPAN_LIMIT = 1 << 30
 
 def check_slab_span(name, rows, stride_seq, hdim):
     """Refuse a (batch, head) slab of a padded object whose `slab_span` reaches `SLAB_SPAN_LIMIT` elements (host-side, plain ints)."""
-    span = (rows - 1) * stride_seq + (hdim + 7) // 8 * 8 if rows > 0 else 0
+    span = (rows - 1) * stride_seq + (hdim + 3) // 4 * 4 if rows > 0 else 0
     if span >= SLAB_SPAN_LIMIT:
         raise ValueError(
             f"{name}: a (batch, head) slab of {rows} rows x row stride {stride_seq} elements spans {span} elements; "
@@ -633,6 +633,23 @@ class DeviceOps:
             a if not isinstance(a, int) else fx.Int32(a),
             b if not isinstance(b, int) else fx.Int32(b),
         )
+
+    @staticmethod
+    def if_then(cond, fn):
+        op = _scf.IfOp(fx.as_ir_value(cond), results_=[], has_else=False)
+        with ir.InsertionPoint(op.then_block):
+            fn()
+            _scf.YieldOp([])
+
+    @staticmethod
+    def if_else(cond, then_fn, else_fn):
+        op = _scf.IfOp(fx.as_ir_value(cond), results_=[], has_else=True)
+        with ir.InsertionPoint(op.then_block):
+            then_fn()
+            _scf.YieldOp([])
+        with ir.InsertionPoint(op.else_block):
+            else_fn()
+            _scf.YieldOp([])
 
     # values
     @staticmethod

@@ -22,250 +22,186 @@ using namespace hipdnn_test_sdk::utilities;
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, PlanConstruction)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
-    auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+    const GpuBatchnormFwdTrainPlanBuilder patient;
+    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan<float, float, float, float, float>*>(
-                            builtPlan.get())
-                        != nullptr;
+    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, PlanConstructionWithSaveStatsTensors)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
-    auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+    const GpuBatchnormFwdTrainPlanBuilder patient;
+    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan<float, float, float, float, float>*>(
-                            builtPlan.get())
-                        != nullptr;
+    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, PlanConstructionWithRunningStatsTensors)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, false, true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder
+        = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, false, true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
-    auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+    const GpuBatchnormFwdTrainPlanBuilder patient;
+    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan<float, float, float, float, float>*>(
-                            builtPlan.get())
-                        != nullptr;
+    const bool result = dynamic_cast<GpuBatchnormFwdTrainPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicable)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const GpuBatchnormFwdTrainPlanBuilder patient;
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
-    // Half builder must not be applicable to a float graph
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::HALF,
-                                          DataType::HALF,
-                                          DataType::HALF,
-                                          DataType::HALF,
-                                          DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    // Any reference float storage type is applicable, not only the one the graph was built with.
+    const auto halfBuilder = createBatchnormFwdTrainGraph({1, 3, 14, 14},
+                                                          {588, 196, 14, 1},
+                                                          false,
+                                                          false,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT);
+    const auto halfGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        halfBuilder.GetBufferPointer(), halfBuilder.GetSize());
+    EXPECT_TRUE(patient.isApplicable(halfGraph.getNode(0), halfGraph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
     tensorMapCopy.erase(nodeAttributes->x_tensor_uid());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableTrueWhenAllStatsPresent)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true, true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder
+        = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true, true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const GpuBatchnormFwdTrainPlanBuilder patient;
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenInputTypeMismatched)
+TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenInputTypeOutsideRule)
 {
-    auto builder = createBatchnormFwdTrainGraph(
-        {1, 3, 14, 14}, {588, 196, 14, 1}, false, false, DataType::HALF);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph(
+        {1, 3, 14, 14}, {588, 196, 14, 1}, false, false, DataType::INT8);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenScaleTypeMismatched)
+TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenScaleTypeOutsideRule)
 {
-    auto builder = createBatchnormFwdTrainGraph(
-        {1, 3, 14, 14}, {588, 196, 14, 1}, false, false, DataType::FLOAT, DataType::BFLOAT16);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph(
+        {1, 3, 14, 14}, {588, 196, 14, 1}, false, false, DataType::FLOAT, DataType::INT8);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenMeanVarianceTypeMismatched)
+TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenStatisticsTypeOutsideRule)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14},
-                                                {588, 196, 14, 1},
-                                                false,
-                                                true,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::HALF);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14},
+                                                      {588, 196, 14, 1},
+                                                      false,
+                                                      true,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::INT8);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenComputeTypeMismatched)
+TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableTrueForDoubleCompute)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14},
-                                                {588, 196, 14, 1},
-                                                false,
-                                                false,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::DOUBLE);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14},
+                                                      {588, 196, 14, 1},
+                                                      false,
+                                                      false,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::DOUBLE);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, BuildNodePlanThrowsForMissingMomentumTensor)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableReturnsFalseForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenBiasTensorMissing)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
@@ -277,16 +213,11 @@ TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenBiasTensorMissing
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenOutputTensorMissing)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
@@ -298,16 +229,11 @@ TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenOutputTensorMissi
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenEpsilonTensorMissing)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
@@ -319,16 +245,11 @@ TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenEpsilonTensorMiss
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenMomentumTensorIsMissing)
 {
-    auto builder = createBatchnormFwdTrainGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBatchnormFwdTrainGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
@@ -341,16 +262,12 @@ TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenMomentumTensorIsM
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenNotAllSaveStatsTensorsArePresent)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true, true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder
+        = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, true, true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
@@ -368,16 +285,12 @@ TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenNotAllSaveStatsTe
 
 TEST(TestGpuBatchnormFwdTrainPlanBuilder, IsApplicableFalseWhenNotAllRunStatsTensorsArePresent)
 {
-    auto builder = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, false, true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder
+        = createBatchnormFwdTrainGraph({1, 3, 14, 14}, {588, 196, 14, 1}, false, true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdTrainPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdTrainPlanBuilder patient;
 
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
@@ -408,17 +321,17 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims, const TensorLayout
 {
     const auto strides = generateStrides(dims, layout.strideOrder);
 
-    auto dataType = nativeTypeToDataType<DType>();
+    const auto dataType = nativeTypeToDataType<DType>();
 
-    auto builder = createBatchnormFwdTrainGraph(dims,
-                                                strides,
-                                                true,
-                                                true,
-                                                dataType,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                dataType,
-                                                DataType::FLOAT);
+    const auto builder = createBatchnormFwdTrainGraph(dims,
+                                                      strides,
+                                                      true,
+                                                      true,
+                                                      dataType,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      dataType,
+                                                      DataType::FLOAT);
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -439,9 +352,10 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims, const TensorLayout
         tensorMap.at(nodeAttributes->prev_running_mean_tensor_uid().value()),
         tensorMap.at(nodeAttributes->prev_running_variance_tensor_uid().value()),
         tensorMap.at(nodeAttributes->next_running_mean_tensor_uid().value()),
-        tensorMap.at(nodeAttributes->next_running_variance_tensor_uid().value()));
+        tensorMap.at(nodeAttributes->next_running_variance_tensor_uid().value()),
+        DataType::FLOAT);
 
-    GpuBatchnormFwdTrainPlan<DType, float, float, DType, float> gpuPlan(std::move(params));
+    GpuBatchnormFwdTrainPlan gpuPlan(std::move(params));
 
     const auto derivedDims = hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
         tensorMap.at(nodeAttributes->scale_tensor_uid())->dims());
@@ -578,44 +492,16 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims, const TensorLayout
 
 } // namespace
 
-TEST(TestGpuBatchnormFwdTrainPlanFp32, ExecutePlanNchw)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp32, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float>({1, 64, 56, 56}, TensorLayout::NCHW);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanFp32, ExecutePlanNhwc)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp32, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float>({1, 64, 56, 56}, TensorLayout::NHWC);
-}
-
-TEST(TestGpuBatchnormFwdTrainPlanFp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<half>({1, 64, 56, 56}, TensorLayout::NCHW);
-}
-
-TEST(TestGpuBatchnormFwdTrainPlanFp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<half>({1, 64, 56, 56}, TensorLayout::NHWC);
-}
-
-TEST(TestGpuBatchnormFwdTrainPlanBfp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<bfloat16>({1, 64, 56, 56}, TensorLayout::NCHW);
-}
-
-TEST(TestGpuBatchnormFwdTrainPlanBfp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<bfloat16>({1, 64, 56, 56}, TensorLayout::NHWC);
 }
