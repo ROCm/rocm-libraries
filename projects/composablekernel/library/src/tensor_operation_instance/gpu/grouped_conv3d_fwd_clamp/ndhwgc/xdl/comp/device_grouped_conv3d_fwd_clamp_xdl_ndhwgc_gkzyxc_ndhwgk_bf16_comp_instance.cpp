@@ -59,34 +59,37 @@ void add_device_grouped_conv3d_fwd_clamp_xdl_ndhwgc_gkzyxc_ndhwgk_bf16_comp_inst
     {
         add_device_operation_instances(
             instances,
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
-                                                                  NDHWGC,
-                                                                  GKZYXC,
-                                                                  Tuple<>,
-                                                                  NDHWGK,
-                                                                  ConvFwdDefault,
-                                                                  Tuple<>,
-                                                                  Clamp>{});
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
+                                                             NDHWGC,
+                                                             GKZYXC,
+                                                             Tuple<>,
+                                                             NDHWGK,
+                                                             BF16,
+                                                             ConvFwdDefault,
+                                                             Tuple<>,
+                                                             Clamp>{});
         add_device_operation_instances(
             instances,
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
-                                                                  NDHWGC,
-                                                                  GKZYXC,
-                                                                  Tuple<>,
-                                                                  NDHWGK,
-                                                                  ConvFwd1x1P0,
-                                                                  Tuple<>,
-                                                                  Clamp>{});
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
+                                                             NDHWGC,
+                                                             GKZYXC,
+                                                             Tuple<>,
+                                                             NDHWGK,
+                                                             BF16,
+                                                             ConvFwd1x1P0,
+                                                             Tuple<>,
+                                                             Clamp>{});
         add_device_operation_instances(
             instances,
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<3,
-                                                                  NDHWGC,
-                                                                  GKZYXC,
-                                                                  Tuple<>,
-                                                                  NDHWGK,
-                                                                  ConvFwd1x1S1P0,
-                                                                  Tuple<>,
-                                                                  Clamp>{});
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
+                                                             NDHWGC,
+                                                             GKZYXC,
+                                                             Tuple<>,
+                                                             NDHWGK,
+                                                             BF16,
+                                                             ConvFwd1x1S1P0,
+                                                             Tuple<>,
+                                                             Clamp>{});
     }
 
     if(ck::get_device_name() == "gfx950")
