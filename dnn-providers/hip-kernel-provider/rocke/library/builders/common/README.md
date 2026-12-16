@@ -255,6 +255,25 @@ sweep and prints the table entries; its docstring has the decision rule and the
 steps. The measured gfx942 scope and ratios are in
 [gfx942_exp2_fast_tiled_2d_ab_results.md](../gfx942/attention/prefill/gfx942_exp2_fast_tiled_2d_ab_results.md).
 
+**`use_boundary_tile_mask`** — Tests each KV tile once, from workgroup-uniform
+bounds against the causal, band, prefix and sliding-window limits (the window is
+the runtime kernarg), and applies the per-element score mask only on boundary
+tiles; interior tiles use the scaled scores as they are, since
+`select(true, s, -inf) == s`.  Gfx942 and gfx950 2D specs, default OFF on the spec,
+kernel name gains a `btm` token.  It is a branch around the mask only, inside the
+KV loop (an `scf.if_else` on a loop-index compare), so unlike the mask phase split
+it does not duplicate the loop body; it does split the scheduling region of the
+softmax.  It covers the transposed 32x32 and the 16x16 score layouts and refuses
+the non-transposed 32x32 layout, ALiBi, QQ bias, grouped-KV2 softmax, the mask
+phase split of its arch (`use_mask_phase_split`, `use_causal_mask_phase_split`),
+gfx950 additive bias and the fastKV register-P wrapper; the gfx942 4-wave GQA
+builders refuse it too (they name their kernels from this spec and keep their own
+masked / interior / masked peel).  The spec-selection layer
+(`_enable_2d_boundary_tile_mask`) owns the per-cohort decision and its result is
+part of `_tiled_cache_key`; no body is adopted yet, so it resolves off everywhere.
+While it is False the field stays out of the tuning cache key and the config
+defaults fingerprint.  The native engines do not carry the field yet.
+
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
 [ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by
