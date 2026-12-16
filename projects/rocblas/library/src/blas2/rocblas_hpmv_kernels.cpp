@@ -23,8 +23,8 @@
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_hpmv.hpp"
-#include "rocblas_packed_matrix.hpp"
 
 /**
   *  A combined kernel to handle all hpmv cases.
@@ -89,7 +89,7 @@ __forceinline__ __device__ void rocblas_hpmv_kernel_calc(bool        is_upper,
             // For lower matrices, index = sigma(n-i) + row
             //                              i=0
 
-            int64_t index = rocblas_packed_matrix_index(is_upper, n, ind_x, ind_y);
+            int64_t index = rocblas_packed_triangle_index(is_upper, n, ind_x, ind_y);
 
             res_A += (ind_x == ind_y ? std::real(AP[index])
                       : CONJ         ? conj(AP[index])

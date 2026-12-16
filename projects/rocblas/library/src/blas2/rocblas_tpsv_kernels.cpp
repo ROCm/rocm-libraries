@@ -22,7 +22,7 @@
 
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
-#include "rocblas_packed_matrix.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_tpsv.hpp"
 
 // Uses forward substitution to solve Ax = b. Used for a non-transposed lower-triangular matrix
@@ -38,6 +38,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_forward_substitution_calc(bool is_unit_diag
     __shared__ T xshared[BLK_SIZE];
     int          tx = threadIdx.x;
 
+    // Forward substitution solves a lower op(A): A is lower when not transposed, upper when transposed
+    const bool is_upper = is_transpose;
+
     // main loop - iterate forward in BLK_SIZE chunks
     for(rocblas_int i = 0; i < n; i += BLK_SIZE)
     {
@@ -49,7 +52,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_forward_substitution_calc(bool is_unit_diag
 
         rocblas_int rowA   = tx + i;
         rocblas_int colA   = i;
-        int64_t     indexA = rocblas_packed_matrix_index(is_transpose, is_transpose, n, rowA, colA);
+        int64_t     indexA = rocblas_packed_triangle_index(is_upper, is_transpose, n, rowA, colA);
         // iterate through the current block and solve elements
         for(rocblas_int j = 0; j < BLK_SIZE; j++, colA++)
         {
@@ -81,7 +84,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_forward_substitution_calc(bool is_unit_diag
             T           val  = 0;
             rocblas_int rowA = tx + j;
             rocblas_int colA = i;
-            int64_t indexA = rocblas_packed_matrix_index(is_transpose, is_transpose, n, rowA, colA);
+            int64_t indexA   = rocblas_packed_triangle_index(is_upper, is_transpose, n, rowA, colA);
             for(rocblas_int p = 0; p < BLK_SIZE; p++, colA++)
             {
                 if(is_unit_diag && colA == rowA)
@@ -116,6 +119,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_backward_substitution_calc(bool is_unit_dia
     __shared__ T xshared[BLK_SIZE];
     int          tx = threadIdx.x;
 
+    // Backward substitution solves an upper op(A): A is upper when not transposed, lower when transposed
+    const bool is_upper = !is_transpose;
+
     // main loop - Start at end of array and iterate backwards in BLK_SIZE chunks
     for(rocblas_int i = n - BLK_SIZE; i > -BLK_SIZE; i -= BLK_SIZE)
     {
@@ -125,9 +131,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_backward_substitution_calc(bool is_unit_dia
 
         __syncthreads();
 
-        rocblas_int rowA = tx + i;
-        rocblas_int colA = i + BLK_SIZE - 1;
-        int64_t indexA   = rocblas_packed_matrix_index(!is_transpose, is_transpose, n, rowA, colA);
+        rocblas_int rowA   = tx + i;
+        rocblas_int colA   = i + BLK_SIZE - 1;
+        int64_t     indexA = rocblas_packed_triangle_index(is_upper, is_transpose, n, rowA, colA);
         // Iterate backwards through the current block to solve elements.
         for(rocblas_int j = BLK_SIZE - 1; j >= 0; j--, colA--)
         {
@@ -159,8 +165,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpsv_backward_substitution_calc(bool is_unit_dia
             T           val  = 0;
             rocblas_int rowA = tx + j;
             rocblas_int colA = i;
-            int64_t     indexA
-                = rocblas_packed_matrix_index(!is_transpose, is_transpose, n, rowA, colA);
+            int64_t indexA   = rocblas_packed_triangle_index(is_upper, is_transpose, n, rowA, colA);
             for(rocblas_int p = 0; p < BLK_SIZE; p++, colA++)
             {
                 if(is_unit_diag && colA == rowA)

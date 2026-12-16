@@ -23,8 +23,8 @@
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_hpr2.hpp"
-#include "rocblas_packed_matrix.hpp"
 
 template <int DIM_X, int DIM_Y, int N_TX, typename T>
 __forceinline__ __device__ void rocblas_hpr2_kernel_calc(bool        is_upper,
@@ -39,7 +39,7 @@ __forceinline__ __device__ void rocblas_hpr2_kernel_calc(bool        is_upper,
     rocblas_int tx = (blockIdx.x * DIM_X * N_TX) + threadIdx.x;
     rocblas_int ty = blockIdx.y * DIM_Y + threadIdx.y;
 
-    int64_t index = rocblas_packed_matrix_index(is_upper, n, tx, ty);
+    int64_t index = rocblas_packed_triangle_index(is_upper, n, tx, ty);
 #pragma unroll
     for(int i = 0; i < N_TX; i++, tx += DIM_X, index += DIM_X)
     {

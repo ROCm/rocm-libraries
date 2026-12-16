@@ -42,6 +42,7 @@ set(rocblas_no_tensile_test_source
     rocblas_test.cpp
     asan_helpers_gtest.cpp
     benchmark_timer_gtest.cpp
+    index_helpers_gtest.cpp
     frequency_monitor_gtest.cpp
     general_gtest.cpp
     init_gtest.cpp

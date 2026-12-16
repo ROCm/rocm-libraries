@@ -23,8 +23,8 @@
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas.h"
-#include "rocblas_packed_matrix.hpp"
 #include "rocblas_spmv.hpp"
 
 /**
@@ -80,7 +80,7 @@ __device__ void rocblas_spmv_kernel_calc(bool        is_upper,
             }
 
             // row, col to packed index
-            int64_t index = rocblas_packed_matrix_index(is_upper, n, ind_x, ind_y);
+            int64_t index = rocblas_packed_triangle_index(is_upper, n, ind_x, ind_y);
 
             res_A += AP[index] * x[col * incx];
         }

@@ -23,7 +23,7 @@
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
-#include "rocblas_packed_matrix.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_tpmv.hpp"
 #include "utility.hpp"
 
@@ -43,7 +43,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvn_kernel_calc(bool        is_upper,
         T res = x[tid * incx];
         if(is_upper)
         {
-            int64_t index = rocblas_packed_matrix_index(true, n, tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= AP[index];
@@ -59,7 +59,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvn_kernel_calc(bool        is_upper,
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
-                res *= AP[rocblas_packed_matrix_index(false, n, tid, tid)];
+                res *= AP[rocblas_packed_triangle_lower_index(n, tid, tid)];
             }
             int64_t index = tid;
             for(rocblas_int col = 0; col < tid; ++col, index += n - col)
@@ -88,7 +88,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvc_kernel_calc(bool        is_upper,
         T res = x[tid * incx];
         if(is_upper)
         {
-            int64_t index = rocblas_packed_matrix_index(true, n, tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= conj(AP[index]);
@@ -101,7 +101,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvc_kernel_calc(bool        is_upper,
         }
         else
         {
-            int64_t index = rocblas_packed_matrix_index(false, n, tid, tid);
+            int64_t index = rocblas_packed_triangle_lower_index(n, tid, tid);
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
@@ -136,7 +136,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvt_kernel_calc(bool        is_upper,
         res = x[tid * incx];
         if(is_upper)
         {
-            int64_t index = rocblas_packed_matrix_index(true, n, tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= AP[index];
@@ -150,7 +150,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvt_kernel_calc(bool        is_upper,
         }
         else
         {
-            int64_t index = rocblas_packed_matrix_index(false, n, tid, tid);
+            int64_t index = rocblas_packed_triangle_lower_index(n, tid, tid);
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
