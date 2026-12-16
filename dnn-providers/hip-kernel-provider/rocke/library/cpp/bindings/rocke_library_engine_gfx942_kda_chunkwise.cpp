@@ -38,7 +38,7 @@ namespace
 
 // The strict readers and the build/lower/serialize/verify driver are shared with
 // the other library bridges (spec_dict_readers.hpp); only the flag wrapper is local.
-using rocke_bind::dict_get;
+using rocke_bind::dict_get_required;
 using rocke_bind::lower_llvm_impl;
 using rocke_bind::read_int;
 using rocke_bind::read_str;
@@ -54,8 +54,7 @@ void parse_tile(const py::dict& d, rocke_gfx942_kda_tile_spec_t& t)
 {
     size_t recognized = 0;
     auto int_field = [&](const char* key, int& out) {
-        if(auto v = dict_get(d, key, recognized))
-            out = read_int(key, v);
+        out = read_int(key, dict_get_required(d, key, recognized, "KdaTileSpec"));
     };
     int_field("chunk", t.chunk);
     int_field("block_size", t.block_size);
@@ -75,9 +74,7 @@ void parse_tile_attr(const py::dict& d,
                      rocke_gfx942_kda_tile_spec_t& t,
                      const char* owner)
 {
-    auto v = dict_get(d, "tile", recognized);
-    if(!v)
-        return;
+    auto v = dict_get_required(d, "tile", recognized, owner);
     if(!py::isinstance<py::dict>(v))
         throw py::type_error(std::string(owner) + ".tile must be a dict");
     parse_tile(v.cast<py::dict>(), t);
@@ -91,15 +88,11 @@ struct PrepSpec
     explicit PrepSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        if(auto v = dict_get(d, "head_k", recognized))
-            spec.head_k = read_int("head_k", v);
-        if(auto v = dict_get(d, "head_v", recognized))
-            spec.head_v = read_int("head_v", v);
-        if(auto v = dict_get(d, "dtype", recognized))
-            strings[0] = read_str("dtype", v, spec.dtype);
+        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkPrepSpec"));
+        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkPrepSpec"));
+        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkPrepSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkPrepSpec");
-        if(auto v = dict_get(d, "name", recognized))
-            strings[1] = read_str("name", v, spec.name);
+        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkPrepSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkPrepSpec");
     }
@@ -113,23 +106,15 @@ struct FusedSpec
     explicit FusedSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        if(auto v = dict_get(d, "head_k", recognized))
-            spec.head_k = read_int("head_k", v);
-        if(auto v = dict_get(d, "head_v", recognized))
-            spec.head_v = read_int("head_v", v);
-        if(auto v = dict_get(d, "dtype", recognized))
-            strings[0] = read_str("dtype", v, spec.dtype);
+        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkFusedSpec"));
+        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkFusedSpec"));
+        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkFusedSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkFusedSpec");
-        if(auto v = dict_get(d, "has_initial_state", recognized))
-            spec.has_initial_state = read_bool("KdaChunkFusedSpec", "has_initial_state", v);
-        if(auto v = dict_get(d, "store_final_state", recognized))
-            spec.store_final_state = read_bool("KdaChunkFusedSpec", "store_final_state", v);
-        if(auto v = dict_get(d, "prefetch_inputs", recognized))
-            spec.prefetch_inputs = read_bool("KdaChunkFusedSpec", "prefetch_inputs", v);
-        if(auto v = dict_get(d, "overlay_lds", recognized))
-            spec.overlay_lds = read_bool("KdaChunkFusedSpec", "overlay_lds", v);
-        if(auto v = dict_get(d, "name", recognized))
-            strings[1] = read_str("name", v, spec.name);
+        spec.has_initial_state = read_bool("KdaChunkFusedSpec", "has_initial_state", dict_get_required(d, "has_initial_state", recognized, "KdaChunkFusedSpec"));
+        spec.store_final_state = read_bool("KdaChunkFusedSpec", "store_final_state", dict_get_required(d, "store_final_state", recognized, "KdaChunkFusedSpec"));
+        spec.prefetch_inputs = read_bool("KdaChunkFusedSpec", "prefetch_inputs", dict_get_required(d, "prefetch_inputs", recognized, "KdaChunkFusedSpec"));
+        spec.overlay_lds = read_bool("KdaChunkFusedSpec", "overlay_lds", dict_get_required(d, "overlay_lds", recognized, "KdaChunkFusedSpec"));
+        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkFusedSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkFusedSpec");
     }
@@ -143,21 +128,14 @@ struct ScanSpec
     explicit ScanSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        if(auto v = dict_get(d, "head_k", recognized))
-            spec.head_k = read_int("head_k", v);
-        if(auto v = dict_get(d, "head_v", recognized))
-            spec.head_v = read_int("head_v", v);
-        if(auto v = dict_get(d, "dtype", recognized))
-            strings[0] = read_str("dtype", v, spec.dtype);
+        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkScanSpec"));
+        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkScanSpec"));
+        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkScanSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkScanSpec");
-        if(auto v = dict_get(d, "has_initial_state", recognized))
-            spec.has_initial_state = read_bool("KdaChunkScanSpec", "has_initial_state", v);
-        if(auto v = dict_get(d, "store_final_state", recognized))
-            spec.store_final_state = read_bool("KdaChunkScanSpec", "store_final_state", v);
-        if(auto v = dict_get(d, "min_occupancy", recognized))
-            spec.min_occupancy = read_int("min_occupancy", v);
-        if(auto v = dict_get(d, "name", recognized))
-            strings[1] = read_str("name", v, spec.name);
+        spec.has_initial_state = read_bool("KdaChunkScanSpec", "has_initial_state", dict_get_required(d, "has_initial_state", recognized, "KdaChunkScanSpec"));
+        spec.store_final_state = read_bool("KdaChunkScanSpec", "store_final_state", dict_get_required(d, "store_final_state", recognized, "KdaChunkScanSpec"));
+        spec.min_occupancy = read_int("min_occupancy", dict_get_required(d, "min_occupancy", recognized, "KdaChunkScanSpec"));
+        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkScanSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkScanSpec");
     }

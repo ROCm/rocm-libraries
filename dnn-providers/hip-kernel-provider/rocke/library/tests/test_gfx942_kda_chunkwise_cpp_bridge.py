@@ -411,3 +411,14 @@ def test_active_env_backend_not_python_when_requested(monkeypatch, mode):
     monkeypatch.setenv("ROCKE_BACKEND", mode)
     res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx942", want_ir=True)
     assert res.backend == mode
+
+
+def test_binding_rejects_partial_tile_or_spec_dict():
+    fused = asdict(KdaChunkFusedSpec())
+    del fused["tile"]["block_size"]
+    with pytest.raises(TypeError, match="missing field 'block_size' in KdaTileSpec"):
+        native.gfx942_kda_chunk_fused_serialize_ir(fused, "gfx942")
+    prep = asdict(KdaChunkPrepSpec())
+    del prep["head_k"]
+    with pytest.raises(TypeError, match="missing field 'head_k' in KdaChunkPrepSpec"):
+        native.gfx942_kda_chunk_prep_serialize_ir(prep, "gfx942")

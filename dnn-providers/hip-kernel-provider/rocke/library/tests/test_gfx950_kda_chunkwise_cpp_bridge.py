@@ -348,3 +348,14 @@ def test_kda_prep_lower_bound_names_stay_distinct_beyond_six_digits():
         lower_kda_chunk_prep(s1, arch="gfx950", backend="cpp").llvm_text
         != lower_kda_chunk_prep(s2, arch="gfx950", backend="cpp").llvm_text
     )
+
+
+def test_binding_rejects_partial_tile_or_spec_dict():
+    fused = asdict(KdaChunkFusedSpec())
+    del fused["tile"]["block_size"]
+    with pytest.raises(TypeError, match="missing field 'block_size' in KdaTileSpec"):
+        native.gfx950_kda_chunk_fused_serialize_ir(fused, "gfx950")
+    prep = asdict(KdaChunkPrepSpec())
+    del prep["head_k"]
+    with pytest.raises(TypeError, match="missing field 'head_k' in KdaChunkPrepSpec"):
+        native.gfx950_kda_chunk_prep_serialize_ir(prep, "gfx950")
