@@ -60,6 +60,11 @@ bool ConvHipBwdWrW53::IsApplicable(const ExecutionContext& ctx,
     if(!(problem.IsFp32() || problem.IsFp16() || problem.IsBfp16()))
         return false;
 
+    // Some of these kernels abort the process in the compiler:
+    // "LLVM ERROR: Cannot select: f32 = Constant<-1>"
+    if(StartsWith(name, "gfx10") && problem.IsFp16() && problem.GetWeightsWidth() == 1)
+        return false;
+
     if(problem.IsTensorsCasted())
         return false;
     if(!problem.IsDirectionBackwardWrW())
