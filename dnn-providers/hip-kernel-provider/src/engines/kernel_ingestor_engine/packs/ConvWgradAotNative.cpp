@@ -389,8 +389,13 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
         return std::nullopt;
     }
     (void)instance;
-    return helperRegistry().find(
-        HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra});
+    if(auto helper = helperRegistry().find(
+           HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra}))
+    {
+        return helper;
+    }
+    // The helper of another pack of the same archive, when exactly one ships it.
+    return helperRegistry().find(HelperKey{archiveOf(kernel), DescriptorId{}, dtype, variant, extra});
 }
 
 struct AotPrepared
@@ -455,7 +460,13 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->isHelper() && instance->direct
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, instance->dtype, *instance->direct), kernel);
+            auto key = helperKey(kernel, instance->dtype, *instance->direct);
+            helperRegistry().add(key, kernel);
+            // Also filed for any pack of the archive (packId unset): an instance packaged
+            // in a pack of its own (make_conv_direct_kdp.py) finds the helper the engine's
+            // catalog already ships instead of a duplicate descriptor.
+            key.packId = DescriptorId{};
+            helperRegistry().add(std::move(key), kernel);
         }
         else if(!instance && !prepared->native)
         {
