@@ -1889,6 +1889,9 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             else None
         ),
         _enable_register_pv(problem, arch),
+        # The spec's exponential lowering for P and alpha: a different kernel at
+        # the same geometry, so a different cache slot.
+        _enable_2d_exp2_fast(problem, arch),
         _enable_i64_kv_addr(problem),
         _select_2d_compile_backend(problem, arch),
         _enable_gfx942_fp16_flash(problem, arch),
@@ -2927,6 +2930,57 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     if _enable_mfma_32x32(problem, arch):
         return False
     return True
+
+
+def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
+    """gfx950 tiled 2D: take P and alpha through the single-instruction ``exp2_fast``.
+
+    The guarded ``exp2`` only matters for arguments below -126 (results that
+    would be f32 denormals), and the online softmax never needs those: flushing
+    them to zero cannot move the running sum or an fp16 / bf16 output. Dense
+    already runs this way. The knob is on for the cohorts where an A/B on gfx950
+    silicon, paired and interleaved with a numeric gate in every arm, put the
+    whole cohort ahead, picked by the resolved spec body and never by sequence
+    length:
+
+      * head size 128, bf16 and fp16: the single-sequence softmax-MFMA
+        interleave body (``_enable_softmax_mfma_interleave``), sliding window
+        included;
+      * head size 64, bf16: every 2D body, sinks and sliding window included, on
+        both compile backends (the HIP lowering of ``math.exp2_fast`` is the same
+        single ``v_exp_f32``);
+      * head sizes 128 and 256, bf16: the register-P body (short decode).
+
+    Off for the rest: head size 128 multi-sequence prefill (winners and losers
+    share one kernel, so no spec predicate separates them), head size 256
+    prefill (the knob-on output was not bitwise equal to knob-off on ordinary
+    inputs), every other dtype or head size, and any spec with softcap, ALiBi,
+    QQ bias, additive bias, FP8 K/V storage or an LSE output: those were checked
+    for numerics but not timed.
+    """
+    if arch != "gfx950":
+        return False
+    if (
+        problem.softcap > 0
+        or _has_score_bias(problem)
+        or problem.use_fp8
+        or _kv_storage_dtype(problem) is not None
+        or problem.emit_lse
+    ):
+        return False
+    if problem.head_size == 64:
+        return problem.dtype == "bf16"
+    if problem.head_size == 128:
+        if _enable_softmax_mfma_interleave(problem, arch):
+            return problem.dtype in ("bf16", "fp16")
+        return problem.dtype == "bf16" and _enable_register_pv(problem, arch)
+    if problem.head_size == 256:
+        return (
+            problem.dtype == "bf16"
+            and not _d256_gfx950_fast(problem, arch)
+            and _enable_register_pv(problem, arch)
+        )
+    return False
 
 
 def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:
