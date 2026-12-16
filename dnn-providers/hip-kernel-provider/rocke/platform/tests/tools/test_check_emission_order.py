@@ -12,6 +12,7 @@ functions in cpp/, so a C++ change can break them.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -134,9 +135,65 @@ def test_a_call_through_a_sequenced_macro_is_not_a_site():
     src = "v = {}(add, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));"
     assert _callees(src.format("DENSE_OP")) == []
     assert _callees(src.format("OP")) == []
-    assert _callees("v = rocke_b_add(b, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));") == [
-        "rocke_b_add"
-    ]
+    assert _callees(
+        "v = rocke_b_add(b, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));"
+    ) == ["rocke_b_add"]
+
+
+def _define_sites(name: str) -> list[tuple[Path, str]]:
+    """Every `#define <name>` in the scanned trees, with its replacement text."""
+    pattern = re.compile(rf"^[ \t]*#[ \t]*define[ \t]+{re.escape(name)}\b[^\n]*", re.M)
+    found = []
+    for root in ceo.DEFAULT_ROOTS:
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in ceo.SUFFIXES:
+                continue
+            for line in pattern.findall(
+                path.read_text(encoding="utf-8", errors="replace")
+            ):
+                found.append((path, line))
+    return found
+
+
+@pytest.mark.parametrize("name", sorted(ceo.SEQUENCED_CALLS))
+def test_each_sequenced_call_is_bound_to_a_sequencing_macro(name):
+    """The exemption is by NAME, so the name must mean what the comment says.
+
+    ``_sites`` skips every call through a ``SEQUENCED_CALLS`` name in all four
+    scanned trees. Nothing in the scanner checks that the name is bound to a
+    macro that actually sequences its operands, so an unrelated macro of the
+    same name (``OP`` is a common one) would silently bury real sites. This
+    pins each name to exactly one definition that reaches ``std::tuple{``,
+    directly or through another exempt name.
+    """
+    defines = _define_sites(name)
+    assert len(defines) == 1, (
+        f"{name} is exempt in SEQUENCED_CALLS, so it must have exactly one "
+        f"definition in the scanned trees; found {len(defines)}: "
+        f"{[str(p) for p, _ in defines]}"
+    )
+    _, text = defines[0]
+    if "std::tuple{" not in text:
+        # An alias is fine, but only of another name that is itself exempt.
+        aliased = {w for w in re.findall(r"\b\w+\b", text.split(None, 2)[-1])}
+        assert aliased & (ceo.SEQUENCED_CALLS - {name}), (
+            f"{name} neither expands through std::tuple{{...}} nor aliases "
+            f"another SEQUENCED_CALLS name: {text.strip()}"
+        )
+
+
+def test_the_sequenced_call_exemption_is_load_bearing(monkeypatch):
+    """Emptying SEQUENCED_CALLS must change the verdict on the real tree.
+
+    The tree being clean as shipped is asserted elsewhere. What this adds is
+    the other direction: if the exemption suppresses nothing, the set has gone
+    stale, and a stale exemption is one nobody notices has stopped matching
+    the macro it was written for.
+    """
+    monkeypatch.setattr(ceo, "SEQUENCED_CALLS", frozenset())
+    assert ceo.problems(
+        ceo.scan(ceo.DEFAULT_ROOTS)
+    ), "SEQUENCED_CALLS exempts nothing; drop it or fix it"
 
 
 def test_a_wrapper_passed_in_emits():
