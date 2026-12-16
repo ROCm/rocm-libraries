@@ -9442,6 +9442,7 @@ class LogicalScheduler:
     def _syncCheckMainloop(self, module, verbose=False):
         """Check the emitted main loop against the annotated hazards (SyncCheck)."""
         from rocisa.instruction import MFMAInstruction, MXMFMAInstruction
+        from .InstructionPredicates import _dsReadDstAddr, _vgprIndices
         from .InstructionScheduler import _isBarrier, _isBufferLoad, _isDsRead, _isWaitCnt
         from .SyncCheck import BARRIER, LOAD, MFMA, READ, WAIT, Event, checkLoopSync
 
@@ -9474,12 +9475,18 @@ class LogicalScheduler:
                 continue
             placed = isinstance(src, (GRPlacement, LRPlacement, MFMAPlacement))
             key = self._syncKey(src) if placed else None
+            regs = ()
+            if kind == READ:
+                regs = _vgprIndices(_dsReadDstAddr(inst)[0])
+            elif kind == MFMA:
+                regs = [r for name in ("a", "b", "mxsa", "mxsb")
+                        for r in _vgprIndices(getattr(inst, name, None))]
             deps = ()
-            if placed and (ui, id(src)) not in started:
+            if placed and ((ui, id(src)) not in started or kind == MFMA):
                 started.add((ui, id(src)))
                 deps = [(self._syncKey(ref), d) for ref, d in getattr(src, "syncDeps", ())
                         if isinstance(ref, (GRPlacement, LRPlacement))]
-            events.append(Event(copy=ui, kind=kind, owner=key, deps=deps, text=str(inst).split("//")[0].strip()))
+            events.append(Event(copy=ui, kind=kind, owner=key, deps=deps, regs=frozenset(regs), text=str(inst).split("//")[0].strip()))
         errors, stats = checkLoopSync(events, numCopies=len(self._emitted_per_unroll))
         if verbose:
             print("SyncCheck: %u hazards checked, %u from outside the loop, %u uncovered"

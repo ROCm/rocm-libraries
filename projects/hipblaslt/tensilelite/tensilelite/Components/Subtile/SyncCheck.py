@@ -13,7 +13,8 @@ body and checks each annotated hazard is still covered:
              it and a barrier follows that before the LR's first ds_read
   LR -> GR   every ds_read of the LR has retired (lgkmcnt) and a barrier
              follows before the GR's first buffer_load
-  LR -> MFMA every ds_read of the LR has retired before the MFMA
+  LR -> MFMA every ds_read of the LR has retired before each MFMA of the
+             consumer that reads a VGPR the LR writes
 
 All waves run the same program, so a barrier publishes exactly what one wave
 has waited for when it reaches it.  vmcnt and lgkmcnt retire in issue order.
@@ -39,8 +40,9 @@ class Event:
     copy:      unroll copy (loop iteration within the body) it belongs to
     kind:      one of the kinds above
     owner:     key of the placement that emitted it (loads, reads, MFMAs)
-    deps:      for the first instruction of a consumer, its hazards as
-               (producer key, mt_offset)
+    deps:      for the first instruction of a consumer, and for every MFMA of
+               an MFMA consumer, its hazards as (producer key, mt_offset)
+    regs:      VGPRs a ds_read writes or an MFMA reads; empty when unknown
     vmcnt/lgkmcnt: a wait's counts, None where it does not wait on that counter
     """
     copy: int
@@ -49,6 +51,7 @@ class Event:
     deps: Sequence[Tuple[Hashable, int]] = ()
     vmcnt: Optional[int] = None
     lgkmcnt: Optional[int] = None
+    regs: frozenset = frozenset()
     text: str = ""
 
 
@@ -88,6 +91,10 @@ def checkLoopSync(events: Sequence[Event], numCopies: int, reps: int = 4):
         if ev.kind in (LOAD, READ):
             totals[(ev.owner, ev.copy)] = totals.get((ev.owner, ev.copy), 0) + 1
     inLoop = {owner for owner, _ in totals}
+    written: Dict[Hashable, set] = {}
+    for ev in events:
+        if ev.kind == READ:
+            written.setdefault(ev.owner, set()).update(ev.regs)
 
     def total(tag):
         return totals.get((tag[0], tag[1] % numCopies), 0)
@@ -114,6 +121,9 @@ def checkLoopSync(events: Sequence[Event], numCopies: int, reps: int = 4):
                     need = (producer, it + d)
                     if producer not in inLoop or it + d < 0:
                         stats["outside"] += 1
+                        continue
+                    if ev.kind == MFMA and ev.regs and written.get(producer) \
+                            and not ev.regs & written[producer]:
                         continue
                     stats["checked"] += 1
                     if ev.kind == READ:

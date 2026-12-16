@@ -84,6 +84,18 @@ def test_partly_issued_producer_is_a_hazard():
     assert check([read("lr"), read("lr"), wait(lgkmcnt=0), mfma])[0] == []
 
 
+def test_mfma_waits_only_for_reads_of_its_registers():
+    """An MFMA consumer's reads may land between its MFMAs: each MFMA needs
+    only the reads that write the VGPRs it reads."""
+    def mfma(regs):
+        return Event(copy=0, kind=MFMA, owner="m", deps=[("lr", 0)], regs=frozenset(regs))
+
+    lr = Event(copy=0, kind=READ, owner="lr", regs=frozenset({8, 9}))
+    assert check([mfma({0, 1}), lr, wait(lgkmcnt=0), mfma({8, 9})])[0] == []
+    assert check([mfma({0, 1}), lr, mfma({8, 9}), wait(lgkmcnt=0)])[0]
+    assert check([mfma({8, 9}), lr, wait(lgkmcnt=0)])[0]
+
+
 def test_producer_outside_the_loop_is_counted_not_checked():
     """A hazard on a placement the loop never issues is reported in stats."""
     errors, stats = check([read("lr", [("preloop", 0)])])
