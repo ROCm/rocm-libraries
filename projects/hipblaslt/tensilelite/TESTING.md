@@ -765,9 +765,9 @@ characterization test runs under two required checks: `Math CI Summary` through 
 runs only the `gpu`-marked unit tests, through TheRock's `standard` tier; TheRock's nightly
 `comprehensive` and `full` tiers run the whole tree. So a broken host-only test blocks a merge, and
 so does a broken `gpu` test for an arch that a required lane has: `preliminary` runs them on gfx12,
-gfx90a, gfx942 and gfx950, and `standard` on gfx94X. No required lane has a gfx1250 or gfx908 GPU,
-so a broken `gpu` test for those archs does not block a merge. The coverage lane also runs the
-whole-project floor and the per-file ratchet, so a coverage regression in a pull request that
+gfx90a and gfx950, and `standard` on gfx94X and, for any change under `projects/hipblaslt/`, gfx950.
+No required lane has a gfx1250 or gfx908 GPU, so a broken `gpu` test for those archs does not block
+a merge. The coverage lane also runs the whole-project floor and the per-file ratchet, so a coverage regression in a pull request that
 touches `tensilelite/` blocks a merge too. What stays advisory is the characterization-versus-unit
 split card and the codecov numbers.
 
@@ -776,7 +776,8 @@ the roundtrips and GEMM tests in `preliminary`. TheRock's installed `quick` Pyth
 also occupies a GPU runner without executing the `gpu` tests. Moving or removing duplicate
 `-m 'not gpu'` work in Jenkins can free GPU time without dropping the host suite from CI. Removing
 all of `tox -e unit` would also remove the gated GPU roundtrips; Component CI does not replace
-them, and TheRock's `standard` tier, which runs only the `gpu` tests, does so only on gfx94X.
+them, and TheRock's `standard` tier, which runs only the `gpu` tests, does so only on gfx94X and
+gfx950, not on gfx12 or gfx90a.
 
 **A `preliminary` unit failure can hide the GEMM result.** A host-unit failure stops the later
 GPU roundtrip pass in `tox -e unit`, and Jenkins starts `common` only after `unit` passes.
