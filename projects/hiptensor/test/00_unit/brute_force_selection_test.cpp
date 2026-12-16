@@ -88,10 +88,11 @@ namespace
             return status;
         }
 
-        static bool unsupported(hiptensorStatus_t status)
+        // Whether the device has no kernels for the contraction. Any other failure, NOT_SUPPORTED
+        // included, means the library refused a problem it must handle, and fails the test.
+        static bool noKernels(hiptensorStatus_t status)
         {
-            return status == HIPTENSOR_STATUS_ARCH_MISMATCH
-                   || status == HIPTENSOR_STATUS_NOT_SUPPORTED;
+            return status == HIPTENSOR_STATUS_ARCH_MISMATCH;
         }
     };
 } // namespace
@@ -100,9 +101,9 @@ TEST_F(BruteForceSelectionTest, FailedWorkspaceAllocationFreesTheTensors)
 {
     hiptensorOperationDescriptor_t op     = nullptr;
     auto                           status = contraction(kLargeExtent, op);
-    if(unsupported(status))
+    if(noKernels(status))
     {
-        GTEST_SKIP() << "Contractions are not supported on this device";
+        GTEST_SKIP() << "The device has no contraction kernels";
     }
     ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
@@ -114,9 +115,9 @@ TEST_F(BruteForceSelectionTest, FailedWorkspaceAllocationFreesTheTensors)
     // The first call also lets the library and HIP set up whatever they keep for the process.
     hiptensorPlan_t plan = nullptr;
     status               = mApi.plan(op, plan, workspaceLimit);
-    if(unsupported(status))
+    if(noKernels(status))
     {
-        GTEST_SKIP() << "Contractions are not supported on this device";
+        GTEST_SKIP() << "The device has no contraction kernels";
     }
     ASSERT_EQ(status, HIPTENSOR_STATUS_ALLOC_FAILED);
     EXPECT_EQ(plan, nullptr);
@@ -152,9 +153,9 @@ TEST_F(BruteForceSelectionTest, SelectionSucceedsAfterFailedWorkspaceAllocation)
 {
     hiptensorOperationDescriptor_t large  = nullptr;
     auto                           status = contraction(kLargeExtent, large);
-    if(unsupported(status))
+    if(noKernels(status))
     {
-        GTEST_SKIP() << "Contractions are not supported on this device";
+        GTEST_SKIP() << "The device has no contraction kernels";
     }
     ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
@@ -164,9 +165,9 @@ TEST_F(BruteForceSelectionTest, SelectionSucceedsAfterFailedWorkspaceAllocation)
 
     hiptensorPlan_t plan = nullptr;
     status               = mApi.plan(large, plan, 2 * uint64_t(totalBytes));
-    if(unsupported(status))
+    if(noKernels(status))
     {
-        GTEST_SKIP() << "Contractions are not supported on this device";
+        GTEST_SKIP() << "The device has no contraction kernels";
     }
     ASSERT_EQ(status, HIPTENSOR_STATUS_ALLOC_FAILED);
 
