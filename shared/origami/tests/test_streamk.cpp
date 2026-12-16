@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <vector>
 #include "common.hpp"
@@ -1134,33 +1135,175 @@ TEST_CASE("Origami streamk: the explicit launch path preserves the default one",
   }
 }
 
+namespace {
+
+// An independent argmin over the grids grid_analytical considers: tiles * split, the split bounded
+// by the usable CUs, by MIN_ITERS_PER_CU iterations each and (above 1) by the workspace, each
+// priced as the launch it would make with `reduction`.  Split 1 wins ties.
+size_t analytical_oracle(const origami::problem_t& p,
+                         const origami::hardware_t& hw,
+                         const origami::config_t& c,
+                         origami::reduction_t reduction) {
+  const size_t tiles = origami::streamk::compute_number_of_output_tiles(
+      c.mt.m, c.mt.n, p.size.m, p.size.n, p.batch);
+  if (tiles == 0 || c.stream_k == 0) return tiles;
+  const size_t cus   = (p.num_cus == 0 || p.num_cus >= hw.N_CU) ? hw.N_CU : p.num_cus;
+  const size_t iters = std::max<size_t>((p.size.k + c.mt.k - 1) / c.mt.k, 1);
+  const size_t max_split =
+      std::max<size_t>(1, std::min<size_t>({cus / tiles, iters / origami::streamk::MIN_ITERS_PER_CU}));
+  size_t best_split = 1;
+  double best       = std::numeric_limits<double>::infinity();
+  for (size_t s = 1; s <= max_split; ++s) {
+    if (s > 1 && origami::streamk::partial_tile_bytes(
+                     c.mt.m, c.mt.n, c.workspace_size_per_elem_c, s * tiles) > c.workspace_size) {
+      break;
+    }
+    const auto launch = origami::gemm::finalize_launch(p, hw, c, reduction, s * tiles);
+    const double lat  = origami::gemm::compute_total_latency_for_launch(p, hw, c, launch);
+    if (!std::isfinite(lat) || lat <= 0.0) continue;
+    if (lat < best) {
+      best       = lat;
+      best_split = s;
+    }
+  }
+  return best_split * tiles;
+}
+
+size_t analytical_grid(const origami::problem_t& p,
+                       const origami::hardware_t& hw,
+                       origami::config_t c,
+                       origami::reduction_t reduction) {
+  c.reduction_strategy = reduction;
+  return origami::streamk::select_grid_size(p, hw, c, origami::grid_selection_t::analytical);
+}
+
+}  // namespace
+
 TEST_CASE("Origami streamk: select_grid_size(analytical) is the best explicit grid",
           "[origami][streamk][analytical]") {
   few_tiles_t t;
   const auto reduction = origami::streamk::select_reduction(
       t.p, t.hw, t.c, origami::grid_selection_t::analytical);
 
-  // Independent argmin over the same candidates: tiles * split, with the split bounded by the CUs
-  // and by MIN_ITERS_PER_CU iterations each.
-  const size_t iters = (t.p.size.k + t.c.mt.k - 1) / t.c.mt.k;
-  const size_t max_split =
-      std::min<size_t>({t.hw.N_CU / t.tiles, iters / origami::streamk::MIN_ITERS_PER_CU});
-  REQUIRE(max_split > 1);
-  size_t best_split = 1;
-  double best       = std::numeric_limits<double>::infinity();
-  for (size_t s = 1; s <= max_split; ++s) {
-    const auto launch = origami::gemm::finalize_launch(t.p, t.hw, t.c, reduction, s * t.tiles);
-    const double lat  = origami::gemm::compute_total_latency_for_launch(t.p, t.hw, t.c, launch);
-    if (lat < best) {
-      best       = lat;
-      best_split = s;
-    }
+  const size_t expected = analytical_oracle(t.p, t.hw, t.c, reduction);
+  // The old no-op returned the data-parallel grid whatever the model said: this problem has to
+  // be one where splitting K wins, or the test cannot tell the two apart.
+  REQUIRE(expected > t.tiles);
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) == expected);
+}
+
+TEST_CASE("Origami streamk: analytical grid is priced with the reduction the caller launches",
+          "[origami][streamk][analytical]") {
+  few_tiles_t t;
+  using origami::reduction_t;
+
+  // The caller's reduction (hipBLASLt forces tree for kernels or uniform summation order that
+  // cannot run parallel) is what each candidate is priced with.
+  for (const auto reduction : {reduction_t::tree, reduction_t::parallel}) {
+    INFO("reduction " << static_cast<int>(reduction));
+    REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) ==
+            analytical_oracle(t.p, t.hw, t.c, reduction));
   }
 
-  auto sel               = t.c;
-  sel.reduction_strategy = reduction;
-  REQUIRE(origami::streamk::select_grid_size(t.p, t.hw, sel, origami::grid_selection_t::analytical) ==
-          best_split * t.tiles);
+  // With no reduction supplied the grid falls back to the one select_reduction picks.
+  const auto picked = origami::streamk::select_reduction(
+      t.p, t.hw, t.c, origami::grid_selection_t::analytical);
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction_t::none) ==
+          analytical_oracle(t.p, t.hw, t.c, picked));
+
+  // The same holds under uniform summation order, where finalize_launch snaps the grid.
+  t.p.uniform_summation_order = true;
+  for (const auto reduction : {reduction_t::tree, reduction_t::parallel}) {
+    INFO("uniform summation order, reduction " << static_cast<int>(reduction));
+    REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) ==
+            analytical_oracle(t.p, t.hw, t.c, reduction));
+  }
+}
+
+TEST_CASE("Origami streamk: analytical grid matches an independent argmin",
+          "[origami][streamk][analytical]") {
+  const std::array<origami::hardware_t, 2> hardware = {make_hardware(950), make_hardware(1250)};
+  const std::array<origami::reduction_t, 3> reductions = {
+      origami::reduction_t::none, origami::reduction_t::tree, origami::reduction_t::parallel};
+  lcg_t rnd{29};
+  int split_grids = 0, whole_grids = 0;
+  for (int i = 0; i < 160; ++i) {
+    const auto& hw = hardware[rnd(2)];
+    const size_t mt = size_t{32} << rnd(3), mt_k = size_t{32} << rnd(3);
+    auto p = make_problem(1 + rnd(rnd(2) ? 4096 : 512), 1 + rnd(rnd(2) ? 4096 : 512),
+                          1 + rnd(400000), origami::transpose_t::N, origami::transpose_t::T,
+                          rnd(4) ? 1 : 1 + rnd(3));
+    auto c = make_config(mt, mt, mt_k, 16, 16, 16, false, 1, 1, 0, 0, rnd(5) ? (rnd(2) ? 3 : 5) : 0);
+    p.num_cus                   = rnd(3) ? 0 : 1 + rnd(hw.N_CU);
+    p.uniform_summation_order   = rnd(2) != 0;
+    c.workspace_size_per_elem_c = 4;
+    // A workspace that fits a few splits, none, or any.
+    const size_t tile_bytes = mt * mt * c.workspace_size_per_elem_c;
+    c.workspace_size = rnd(3) == 0 ? std::numeric_limits<size_t>::max() : tile_bytes * rnd(40);
+    const auto reduction = reductions[rnd(3)];
+
+    const size_t tiles = origami::streamk::compute_number_of_output_tiles(
+        c.mt.m, c.mt.n, p.size.m, p.size.n, p.batch);
+    // No reduction supplied: the grid falls back to the one select_reduction picks.
+    const auto priced =
+        reduction != origami::reduction_t::none
+            ? reduction
+            : origami::streamk::select_reduction(p, hw, c, origami::grid_selection_t::analytical);
+    const size_t expected = analytical_oracle(p, hw, c, priced);
+    const size_t grid     = analytical_grid(p, hw, c, reduction);
+    INFO("case " << i << " tiles " << tiles << " expected " << expected << " grid " << grid
+                 << " m " << p.size.m << " n " << p.size.n << " k " << p.size.k << " batch "
+                 << p.batch << " mt " << mt << "x" << mt << "x" << mt_k << " stream_k "
+                 << c.stream_k << " num_cus " << p.num_cus << " N_CU " << hw.N_CU << " workspace "
+                 << c.workspace_size << " uso " << p.uniform_summation_order << " reduction "
+                 << static_cast<int>(reduction));
+    REQUIRE(grid == expected);
+    // Whole multiples of the tile count, never fewer than one workgroup per tile.
+    REQUIRE(grid >= tiles);
+    REQUIRE(grid % std::max<size_t>(tiles, 1) == 0);
+    (grid > tiles ? split_grids : whole_grids)++;
+  }
+  REQUIRE(split_grids > 10);
+  REQUIRE(whole_grids > 10);
+}
+
+TEST_CASE("Origami streamk: analytical grid edge cases", "[origami][streamk][analytical]") {
+  few_tiles_t t;
+  const auto reduction = origami::reduction_t::tree;
+
+  SECTION("no output tiles") {
+    auto p = t.p;
+    p.size.m = 0;
+    REQUIRE(analytical_grid(p, t.hw, t.c, reduction) == 0);
+  }
+
+  SECTION("a persistent data-parallel config (stream_k == 0) has nothing to split") {
+    auto c = t.c;
+    c.stream_k = 0;
+    REQUIRE(analytical_grid(t.p, t.hw, c, reduction) == t.tiles);
+  }
+
+  SECTION("at least as many tiles as CUs leaves the data-parallel grid") {
+    const auto p = make_problem(8192, 8192, 16384, origami::transpose_t::N, origami::transpose_t::T);
+    const size_t tiles = origami::streamk::compute_number_of_output_tiles(
+        t.c.mt.m, t.c.mt.n, p.size.m, p.size.n, p.batch);
+    REQUIRE(tiles >= t.hw.N_CU);
+    REQUIRE(analytical_grid(p, t.hw, t.c, reduction) == tiles);
+  }
+
+  SECTION("the CU budget bounds the split") {
+    auto p = t.p;
+    // Room for 2 workgroups per tile only.
+    p.num_cus = 2 * t.tiles;
+    const size_t grid = analytical_grid(p, t.hw, t.c, reduction);
+    REQUIRE(grid <= 2 * t.tiles);
+    REQUIRE(grid == analytical_oracle(p, t.hw, t.c, reduction));
+    // The same problem with every CU does split further.
+    REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) > 2 * t.tiles);
+    // One CU per tile and fewer leave nothing to split.
+    p.num_cus = t.tiles;
+    REQUIRE(analytical_grid(p, t.hw, t.c, reduction) == t.tiles);
+  }
 }
 
 TEST_CASE("Origami streamk: analytical and k_split_aware pick the same reduction",
@@ -1191,12 +1334,24 @@ TEST_CASE("Origami streamk: analytical and k_split_aware pick the same reduction
 TEST_CASE("Origami streamk: analytical grid honours the workspace budget",
           "[origami][streamk][analytical]") {
   few_tiles_t t;
+  const auto reduction = origami::reduction_t::tree;
+  // The unconstrained best grid splits past two workgroups per tile, so the budgets below bind.
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) > 2 * t.tiles);
+
   // No room for partial tiles: only the data-parallel grid is admissible.
   t.c.workspace_size = 0;
-  auto sel           = t.c;
-  sel.reduction_strategy = origami::reduction_t::tree;
-  REQUIRE(origami::streamk::select_grid_size(t.p, t.hw, sel, origami::grid_selection_t::analytical) ==
-          t.tiles);
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) == t.tiles);
+
+  // Room for the partial tiles of a split of 2 but not 3: the best of {1, 2}, and split 2 beats
+  // split 1 here (the old no-op returned 1 whatever the budget).
+  const size_t tile_bytes =
+      t.c.mt.m * t.c.mt.n * t.c.workspace_size_per_elem_c;
+  t.c.workspace_size = 2 * t.tiles * tile_bytes;
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) == 2 * t.tiles);
+
+  // One byte short of a split of 2.
+  t.c.workspace_size = 2 * t.tiles * tile_bytes - 1;
+  REQUIRE(analytical_grid(t.p, t.hw, t.c, reduction) == t.tiles);
 }
 
 TEST_CASE("Origami streamk: analytical grid selection does not recurse",

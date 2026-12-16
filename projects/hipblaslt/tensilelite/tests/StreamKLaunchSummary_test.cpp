@@ -1489,6 +1489,76 @@ TEST(StreamKLaunchSummaryTest, GeneratedKernelNameKeepsOrigamiReduction)
     EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::none);
 }
 
+// The analytical grid (TENSILE_PERSISTENT_DYNAMIC_GRID=5) chooses its reduction as the
+// k_split_aware grid does; every other grid mode keeps tree.
+TEST(StreamKLaunchSummaryTest, AnalyticalGridModeChoosesReductionLikeKSplitAware)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    initStreamKSolution(solution, 3);
+
+    // 64 tiles of 128x128 with 64 iterations each on 256 CUs: the parallel band.
+    auto problem = makeGemmProblem(256, 4096, 4096);
+
+    env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::k_split_aware);
+    ASSERT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::parallel);
+
+    env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::analytical);
+    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::parallel);
+
+    env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::data_parallel);
+    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
+}
+
+// The analytical grid is a whole number of workgroups per tile, and the reduction it is priced
+// with is the one the launch uses.
+TEST(StreamKLaunchSummaryTest, AnalyticalGridModeLaunchesWholeSplitsOfTheTiles)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    solution.kernelName = "test_streamk_analytical";
+    initStreamKSolution(solution, 3);
+    env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::analytical);
+
+    auto problem = makeGemmProblem(256, 4096, 4096);
+    problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+
+    const auto d = solution.computeStreamKDecisions(problem, env.device);
+    ASSERT_EQ(d.tiles, 64u);
+    EXPECT_EQ(d.reduction, solution.getSKReduction(problem, env.device));
+    EXPECT_GE(d.grid(), d.tiles);
+    EXPECT_LE(d.grid(), 256u) << "one wave of the 256 CUs";
+    EXPECT_EQ(d.grid() % d.tiles, 0u) << "tiles * split";
+}
+
+// getSKReduction and the grid selection share one CU budget: persistentMaxCUs caps the CUs the
+// reduction is chosen for, as it caps the grid.
+TEST(StreamKLaunchSummaryTest, PersistentMaxCUsCapsTheReductionChoice)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    initStreamKSolution(solution, 3);
+    env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::k_split_aware);
+
+    // 64 tiles of 128x128, 64 iterations each.
+    auto problem = makeGemmProblem(256, 4096, 4096);
+
+    env.device.persistentMaxCUs = 0;
+    ASSERT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::parallel)
+        << "with all 256 CUs, 64 tiles are in the parallel band";
+
+    // With 64 usable CUs there is no CU left over per tile (tiles < CUs fails), so no parallel.
+    env.device.persistentMaxCUs = 64;
+    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
+
+    // The tighter of the SM-count target and persistentMaxCUs wins.
+    env.device.persistentMaxCUs = 0;
+    problem.setParams().setSmCountTarget(64);
+    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
+    env.device.persistentMaxCUs = 128;
+    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
+}
+
 // ---------------------------------------------------------------------------
 // The batched parallel-reduction scenario, which is what separates the two
 // sizings. getNumTiles() folds the batch count into its result for every

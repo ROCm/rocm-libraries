@@ -301,8 +301,14 @@ size_t grid_data_parallel(const problem_t& problem, const config_t& config) {
  * within one wave of the usable CUs, leaves each workgroup at least MIN_ITERS_PER_CU iterations,
  * and (above 1) fits its partial tiles in config.workspace_size, as grid_k_split_aware does.
  * Each candidate is priced with the launch it would make (gemm::finalize_launch) and the
- * reduction select_reduction picks for this mode, which is what hipBLASLt launches.  The model reads the grid only
- * through that launch, so the candidates differ.  Split 1 (data parallel) wins ties.
+ * reduction the caller will launch, config.reduction_strategy (gemm::select_launch and hipBLASLt
+ * both set it, and hipBLASLt may force tree for kernels or uniform summation order that cannot run
+ * parallel).  Only when it is none does the grid fall back to the reduction select_reduction picks
+ * for this mode.  The model reads the grid only through that launch, so the candidates differ.
+ * Split 1 (data parallel) wins ties.
+ *
+ * A config without stream-K (config.stream_k == 0, e.g. persistent data parallel) cannot split
+ * K, so its grid is the tile count.
  */
 static size_t grid_analytical(const problem_t& problem,
                               const hardware_t& hardware,
@@ -311,6 +317,7 @@ static size_t grid_analytical(const problem_t& problem,
   const size_t tiles = compute_number_of_output_tiles(
       config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
   if (tiles == 0) return 0;
+  if (config.stream_k == 0) return tiles;
 
   // Honor the caller's CU budget (problem.num_cus); 0 means use all CUs.
   const size_t cu_count = resolve_num_cus(problem.num_cus, hardware.N_CU);
@@ -321,8 +328,13 @@ static size_t grid_analytical(const problem_t& problem,
       1,
       std::min({biggest_allowable_split, cu_count / tiles, iters_per_tile / MIN_ITERS_PER_CU}));
 
+  // Nothing to choose between: split 1 is the only candidate, so skip pricing it.
+  if (max_split == 1) return tiles;
+
   const reduction_t reduction =
-      select_reduction(problem, hardware, config, grid_selection_t::analytical);
+      config.reduction_strategy != reduction_t::none
+          ? config.reduction_strategy
+          : select_reduction(problem, hardware, config, grid_selection_t::analytical);
 
   size_t best_split   = 1;
   double best_latency = std::numeric_limits<double>::infinity();

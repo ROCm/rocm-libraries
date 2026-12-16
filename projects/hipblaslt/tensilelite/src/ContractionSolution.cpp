@@ -6171,6 +6171,23 @@ namespace TensileLite
             ContractionSolution const&              solution,
             ContractionSolution::Problem const&     problem,
             char const**                            obstacleToken = nullptr);
+
+        // The CU budget a StreamK launch is sized for: the tighter (minimum) positive cap of
+        // smCountTarget and persistentMaxCUs, 0 meaning all CUs. Both the reduction choice
+        // (getSKReduction) and the grid choice (selectStaticGrid) build their origami problem from
+        // it, so that they judge the same launch.
+        size_t streamKCuBudget(ContractionProblemGemm const& problem, AMDGPU const& pAMDGPU)
+        {
+            const auto smt     = problem.getParams().smCountTarget(); // int, 0 = no cap
+            const auto maxCUs  = pAMDGPU.persistentMaxCUs;            // int, 0 = no cap
+            size_t     budget  = 0;                                   // 0 = use all CUs
+            if(smt > 0)
+                budget = static_cast<size_t>(smt);
+            if(maxCUs > 0)
+                budget = (budget == 0) ? static_cast<size_t>(maxCUs)
+                                       : std::min(budget, static_cast<size_t>(maxCUs));
+            return budget;
+        }
     } // namespace
 
     origami::reduction_t ContractionSolution::getSKReduction(Problem const&  problem,
@@ -6235,8 +6252,9 @@ namespace TensileLite
             origami::problem_t origami_problem = {
                 .size  = {x, y, z},
                 .batch = batch,
-                // CU budget hint; 0 = use all CUs.
-                .num_cus = static_cast<size_t>(problem.getParams().smCountTarget()),
+                // CU budget hint; 0 = use all CUs. The same budget selectStaticGrid sizes the
+                // grid for, so the reduction chosen here is the one that grid is priced with.
+                .num_cus = streamKCuBudget(problem, *pAMDGPU),
             };
             origami::config_t origami_config = {
                 .mt = {static_cast<size_t>(sizeMapping.macroTile.x),
@@ -7480,16 +7498,9 @@ namespace TensileLite
 
                 // Fold both CU budgets into origami_problem.num_cus (the single
                 // source of truth select_grid_size derives its budget from).
-                // smCountTarget and persistentMaxCUs each use 0 to mean "no cap"; take the
-                // tighter (minimum) positive cap so the analytical path honors both.
-                auto   smt       = problem.getParams().smCountTarget(); // int, 0 = no cap
-                auto   maxCUs       = pAMDGPU->persistentMaxCUs;                   // int, 0 = no cap
-                size_t budget    = 0;                                  // 0 = use all CUs
-                if(smt > 0)
-                    budget = static_cast<size_t>(smt);
-                if(maxCUs > 0)
-                    budget = (budget == 0) ? static_cast<size_t>(maxCUs)
-                                           : std::min(budget, static_cast<size_t>(maxCUs));
+                // smCountTarget and persistentMaxCUs each use 0 to mean "no cap"; the helper
+                // takes the tighter (minimum) positive cap so the analytical path honors both.
+                const size_t budget = streamKCuBudget(problem, *pAMDGPU);
 
                 origami::problem_t origami_problem = {
                     .size        = {x, y, z},
@@ -7507,6 +7518,10 @@ namespace TensileLite
                     .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
                     .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
                     .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
+                    // The analytical grid prices the launch under uniform summation order
+                    // (grid snapping, tree-only fallback), as the launch gate will see it.
+                    .uniform_summation_order
+                    = problem.getParams().uniformSummationOrder() != 0,
                 };
                 if(problem.f32XdlMathOp() == rocisa::DataType::XFloat32)
                     origami_problem.mi_dtype = origami::data_type_t::XFloat32;
