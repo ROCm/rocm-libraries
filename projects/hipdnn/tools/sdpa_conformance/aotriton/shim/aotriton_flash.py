@@ -41,6 +41,11 @@ import sys
 
 import conformance_contract as contract
 import torch
+from reference_attention import (
+    band_keep as _band_keep,
+    reference_attention,
+    reference_forward_into,
+)
 
 from pyaotriton import hipError_t, hipGetLastError  # noqa: F401  (re-exported)
 
@@ -239,85 +244,20 @@ def _varlen(
 # --------------------------------------------------------------------------- reference
 
 
-def _band_keep(mask, sq, sk, device):
-    """Boolean [sq, sk] of positions a ``Mask`` leaves visible (cuDNN band convention)."""
-    i = torch.arange(sq, device=device)[:, None]
-    j = torch.arange(sk, device=device)[None, :]
-    diagonal = j - i - (sk - sq if mask.alignment == "br" else 0)
-    keep = torch.ones(sq, sk, dtype=torch.bool, device=device)
-    if mask.right is not None:
-        keep &= diagonal <= mask.right
-    if mask.left is not None:
-        keep &= diagonal > -mask.left
-    return keep
-
-
-def reference_attention(q, k, v, scale, mask=None, bias=None, keep=None, p=0.0):
-    """Forward attention in FP32 (FP64 for FP32 inputs) over 4-D ``[B, H, S, D]`` tensors.
-
-    Returns ``(O, LSE)`` with O in ``q.dtype`` and LSE ``[B, Hq, Sq]`` natural-log FP32. A query
-    row with no visible key gets O = 0 and LSE = +inf. ``keep`` (``[B, Hq, Sq, Sk]`` bool) is
-    the dropout keep mask; kept probabilities are scaled by ``1 / (1 - p)``.
-    """
-    work = (
-        torch.float32 if q.dtype in (torch.float16, torch.bfloat16) else torch.float64
-    )
-    qf, kf, vf = q.to(work), k.to(work), v.to(work)
-    hq, hk = qf.shape[1], kf.shape[1]
-    if hq != hk:
-        kf = kf.repeat_interleave(hq // hk, dim=1)
-        vf = vf.repeat_interleave(hq // hk, dim=1)
-    s = (qf @ kf.transpose(-1, -2)) * scale
-    if bias is not None:
-        s = s + bias.to(work)
-    if mask is not None:
-        visible = _band_keep(mask, qf.shape[2], kf.shape[2], q.device)
-        s = s.masked_fill(~visible, float("-inf"))
-    lse = torch.logsumexp(s, dim=-1)
-    dead = torch.isneginf(lse)
-    probs = torch.exp(s - torch.where(dead, torch.zeros_like(lse), lse)[..., None])
-    if keep is not None:
-        probs = probs * keep / (1.0 - p)
-    out = (probs @ vf).to(q.dtype)
-    lse = torch.where(dead, torch.full_like(lse, float("inf")), lse)
-    return out, lse.to(torch.float32)
-
-
 def _reference_forward(q, k, v, bias, scale, mask, keep, p, o, stats, varlen):
-    if varlen is None:
-        out, lse = reference_attention(q, k, v, scale, mask, bias, keep, p)
-        o.copy_(out)
-        stats.copy_(lse[..., None])
-        return
-    if bias is not None:
-        while bias.ndim < 4:
-            bias = bias.unsqueeze(0)
-    seq_q = varlen.seq_len_q.tolist()
-    seq_k = varlen.seq_len_kv.tolist()
-    pos_q = None if varlen.pos_q is None else varlen.pos_q.tolist()
-    pos_k = None if varlen.pos_kv is None else varlen.pos_kv.tolist()
-    for z, (sq, sk) in enumerate(zip(seq_q, seq_k)):
-        if pos_q is None:
-            qs, ks = (slice(z, z + 1), slice(None), slice(0, sq)), (
-                slice(z, z + 1),
-                slice(None),
-                slice(0, sk),
-            )
-        else:
-            qs = (slice(None), slice(None), slice(pos_q[z], pos_q[z] + sq))
-            ks = (slice(None), slice(None), slice(pos_k[z], pos_k[z] + sk))
-        kz = None if keep is None else keep[z : z + 1, :, :sq, :sk]
-        if bias is None:
-            bz = None
-        else:
-            b0 = slice(None) if bias.shape[0] == 1 else slice(z, z + 1)
-            b1 = slice(None)
-            b2 = slice(None) if bias.shape[2] == 1 else slice(0, sq)
-            b3 = slice(None) if bias.shape[3] == 1 else slice(0, sk)
-            bz = bias[b0, b1, b2, b3]
-        out, lse = reference_attention(q[qs], k[ks], v[ks], scale, mask, bz, kz, p)
-        o[qs] = out
-        stats[qs] = lse[..., None]
+    reference_forward_into(
+        q,
+        k,
+        v,
+        o=o,
+        stats=stats,
+        scale=scale,
+        bias=bias,
+        mask=mask,
+        keep=keep,
+        p=p,
+        varlen=varlen,
+    )
 
 
 # --------------------------------------------------------------------------- forward
