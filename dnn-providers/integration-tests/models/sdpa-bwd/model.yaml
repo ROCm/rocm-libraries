@@ -336,7 +336,7 @@ axes:
     values:
       - {id: absent, usage: common}
       - {id: caller_mask, usage: rare}
-      - {id: philox4x32_10, usage: rare}
+      - {id: philox4x32_10_no_dump, usage: rare}
 
   # Value range of V. positive is the D-term regime of the test plan.
   - id: v_values
@@ -689,8 +689,8 @@ tensors:
   - {id: DropoutMask, uid: 12, when: {dropout: caller_mask}, dims: [B, H_q, S_q, S_kv], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: DropoutScale, uid: 13, when: {dropout: caller_mask}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
   - {id: DropoutScaleInv, uid: 14, when: {dropout: caller_mask}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
-  - {id: DropoutSeed, uid: 34, when: {dropout: philox4x32_10}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
-  - {id: DropoutOffset, uid: 35, when: {dropout: philox4x32_10}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
+  - {id: DropoutSeed, uid: 34, when: {dropout: philox4x32_10_no_dump}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
+  - {id: DropoutOffset, uid: 35, when: {dropout: philox4x32_10_no_dump}, dims: ["1", "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int64}}
   - id: dBias
     uid: 15
     when: {dbias_output: requested}

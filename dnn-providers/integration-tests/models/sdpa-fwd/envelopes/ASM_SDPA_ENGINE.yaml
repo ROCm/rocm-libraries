@@ -66,8 +66,8 @@ rules:
       - {bias: present}
       - {alibi: present}
       - {attention_sinks: present}
-      - {dropout: [random, caller_mask]}
-      - {dropout: philox4x32_10, dropout_probability: between}
+      - {dropout: [philox4x32_10_with_dump, caller_mask]}
+      - {dropout: philox4x32_10_no_dump, dropout_probability: between}
       - {max_sumexp_output: requested}
       - {paged_kv: present}
       - {sequence_lengths: variable}

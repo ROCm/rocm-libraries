@@ -17,7 +17,7 @@ rules:
     forbid:
       - {bias: present}
       - {alibi: present}
-      - {dropout: [caller_mask, philox4x32_10]}
+      - {dropout: [caller_mask, philox4x32_10_no_dump]}
       - {sequence_lengths: variable}
   - id: ENV-ASMB-DETERMINISTIC
     reason: "checkBwdUnsupportedFeatures declines is_deterministic_algorithm: the default a32 kernels accumulate dQ with atomic adds"

@@ -633,8 +633,8 @@ exclusions:
   - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
   - id: MR-DROPOUT-NOT-PAGED
     forbid:
-      - {dropout: random, paged_kv: present}
-      - {dropout: philox4x32_10, dropout_probability: between, paged_kv: present}
+      - {dropout: philox4x32_10_with_dump, paged_kv: present}
+      - {dropout: philox4x32_10_no_dump, dropout_probability: between, paged_kv: present}
     category: reference_unsupported
     reason: "with a dump, the references check the dropout dump width against the page size and a short page fails; they draw a seeded mask of probability between 0 and 1 only for K and V that are not paged"
   - field: DataType.FP8_E4M3
@@ -675,18 +675,21 @@ floating-point attributes.
 The model has one named base: `bshd` (the packed BSHD layout of every operand).
 `hipkernel_Gfx942AttentionDense.toml` names `bshd`, because that engine declines other layouts.
 
-`dropout` is `absent` (the base), `random`, `caller_mask` or `philox4x32_10`. `random` means a seed
-(`DropoutSeed`, uid 8), an offset (`DropoutOffset`, uid 9) and a dump (`RngDump`, uid 10) of the
-engine's keep mask. `philox4x32_10` names the algorithm of the seeded dropout: a seed and an offset
-and no dump. Both values use the axis `dropout_probability`: `zero` gives probability 0.0 and
-`between` gives 0.1; the seed is 1234 and the offset 0. So `philox4x32_10` gives two kinds of
-case. With `between` the references draw the keep mask from the seed and the offset, and the
-engine's output is judged against theirs; `ASM_SDPA_ENGINE` and `hipkernel:Gfx942AttentionDense`
+`dropout` is `absent` (the base), `philox4x32_10_with_dump`, `caller_mask` or
+`philox4x32_10_no_dump`. Both Philox values name the seeded recipe and say whether a dump comes
+with it. `philox4x32_10_with_dump` means a seed (`DropoutSeed`, uid 8), an offset
+(`DropoutOffset`, uid 9) and a dump (`RngDump`, uid 10) of the engine's keep mask.
+`philox4x32_10_no_dump` means a seed and an offset and no dump. Both values use the axis
+`dropout_probability`: `zero` gives probability 0.0 and `between` gives 0.1; the seed is 1234
+and the offset 0. So `philox4x32_10_no_dump` gives two kinds of case. With `between` the
+references draw the keep mask from the seed and the offset, and the engine's output is judged
+against theirs; `ASM_SDPA_ENGINE` and `hipkernel:Gfx942AttentionDense`
 decline it, and their envelopes put it outside the claim. With `zero` the references apply no
 dropout, so the case is a graph that carries a seed and an offset and is judged as a plain
 attention; `ASM_SDPA_ENGINE` accepts it and `hipkernel:Gfx942AttentionDense` declines it. The
 references draw the mask only for K and V that are not paged, so the rule `MR-DROPOUT-NOT-PAGED`
-keeps `philox4x32_10` with `between` away from paged K and V; `zero` may use them. A packed (`ragged`) case may use the value.
+keeps `philox4x32_10_no_dump` with `between` away from paged K and V; `zero` may use them. A
+packed (`ragged`) case may use the value.
 
 CTests:
 
@@ -818,10 +821,10 @@ through a reference executor and writes its O and Stats. The pack uses the hooks
 forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
 default in the hooks.
 
-`dropout` is `absent` (the base), `caller_mask` or `philox4x32_10`. The value `philox4x32_10`
-names the algorithm of the seeded dropout. It sets a dropout probability of 0.1, a seed of 1234
-and an offset of 0 (`DropoutSeed` and `DropoutOffset`, INT64 `[1,1,1,1]`), and no dump. The input
-fill gives the forward the same probability, seed and offset, so O and Stats come from the forward
+`dropout` is `absent` (the base), `caller_mask` or `philox4x32_10_no_dump`. The value
+`philox4x32_10_no_dump` names the seeded recipe with no dump (the backward model has no dump
+value). It sets a dropout probability of 0.1, a seed of 1234 and an offset of 0 (`DropoutSeed`
+and `DropoutOffset`, INT64 `[1,1,1,1]`), and no dump. The input fill gives the forward the same probability, seed and offset, so O and Stats come from the forward
 with the dropout applied. The references draw the same keep mask from the seed and the offset and
 judge dQ, dK and dV against it. A packed (`ragged`) case may use the value: the references draw
 the mask at the padded extents.

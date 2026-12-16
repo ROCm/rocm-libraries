@@ -172,7 +172,8 @@ public:
         out.bindings["diagonal_alignment"] = alignment;
 
         const std::string dropout = valueOf(model, c, "dropout");
-        const bool seeded = dropout == "random" || dropout == "philox4x32_10";
+        const bool seeded
+            = dropout == "philox4x32_10_with_dump" || dropout == "philox4x32_10_no_dump";
         out.bindings["dropout_probability"]
             = seeded ? (valueOf(model, c, "dropout_probability") == "zero" ? "0.0" : "0.1")
                      : "null";
