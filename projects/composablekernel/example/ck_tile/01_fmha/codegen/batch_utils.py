@@ -86,6 +86,7 @@ def _flag_bucket_for_filename(filename: str) -> str:
         "_blockscale_",
         "_nlse",
         "_lse",
+        "_ndeterministic_",
     ):
         if tok in filename:
             flags.append(tok)
