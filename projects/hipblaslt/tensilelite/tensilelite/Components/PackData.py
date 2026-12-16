@@ -84,8 +84,12 @@ class PackData_F16(PackData):
 
 class PackData_BF16(PackData):
     kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.Float), "DestDataType": DataType(DataTypeEnum.BFloat16)}}
-    def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0):
-        ti = rocIsa.getInstance()
+    def __call__(
+        self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC,
+        tmpVgpr=None, inputPrefix="", prefixOffset=0, *, hasBF16CVT=None,
+    ):
+        if hasBF16CVT is None:
+            hasBF16CVT = rocIsa.getInstance().getAsmCaps()["HasBF16CVT"]
 
         module = Module("PackData BF16")
         if gwvw == 1:
@@ -95,7 +99,7 @@ class PackData_BF16(PackData):
             vgprBf16Mask = bf16CVTVgprStruct.vgprBf16Mask
 
             formatVgpr = formatting(elementSumIdx, inputPrefix, prefixOffset)
-            if ti.getAsmCaps()["HasBF16CVT"]:
+            if hasBF16CVT:
                 module.add(VCvtPkF32toBF16(dst=vgpr(destIdx), src0=vgpr(formatVgpr), src1=vgpr(formatVgpr), \
                                                comment="convert C to bf16 in gwvw==1"))
             else:
@@ -117,7 +121,7 @@ class PackData_BF16(PackData):
                 tmpDst   = formatVgpr
                 tmpDst_1 = formatting(sumIdxV-1, inputPrefix, prefixOffset)
 
-            if ti.getAsmCaps()["HasBF16CVT"]:
+            if hasBF16CVT:
                 # Read the inputs directly: tmpVgpr is only scratch for the non-CVT path below.
                 if vi%2 == 1:
                     d = destIdx + vi//2

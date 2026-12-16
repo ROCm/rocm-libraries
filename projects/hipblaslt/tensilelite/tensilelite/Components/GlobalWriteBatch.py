@@ -2536,7 +2536,8 @@ class GlobalWriteBatchWriter:
           elif self.kernel["ProblemType"]["DataTypeE"].isBFloat16():
             packdata = PackData_BF16()
             module.add(packdata(self.gwvw, tmpVgpr, vgprDst, self.cvtVgprStruct, self.tmpS01, self.laneSGPRC,
-                                tmpVgpr=tmpVgpr, inputPrefix=prefixStr, prefixOffset=prefixOffset))
+                                tmpVgpr=tmpVgpr, inputPrefix=prefixStr, prefixOffset=prefixOffset,
+                                hasBF16CVT=self.parentWriter.states.asmCaps["HasBF16CVT"]))
             vgprDst = tmpVgpr
           elif self.kernel["ProblemType"]["DataTypeE"].isSingle():
             if not mergeActFuncCall:
@@ -2708,8 +2709,11 @@ class GlobalWriteBatchWriter:
         elif self.kernel["ProblemType"]["DestDataType"].isBFloat16():
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
-            packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=self.cvtVgprStruct,
-                                       tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+            packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx],
+                                       bf16CVTVgprStruct=self.cvtVgprStruct, tmpS01=packTmpS01,
+                                       laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+",
+                                       prefixOffset=self.parentWriter.states.c.startVgprValu,
+                                       hasBF16CVT=self.parentWriter.states.asmCaps["HasBF16CVT"])
         elif self.kernel["ProblemType"]["DestDataType"].isAnyFloat8():
           if self.kernel["ProblemType"]["StochasticRounding"]:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], fp8CVTVgprStruct=self.cvtVgprStruct, \
