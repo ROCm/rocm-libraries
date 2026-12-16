@@ -594,16 +594,10 @@ TEST(LocalKernelRegister, DISABLED_PayloadUidWorker)
     hipblasLtHandle_t handle;
     ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
     expectNothingRegistered(handle);
+    exitIfNoUidMap(handle);
 
     std::vector<hipblasLtMatmulHeuristicResult_t> found;
-    if(hipblaslt_ext::getAlgosFromUid(handle, {}, found) == HIPBLAS_STATUS_NOT_SUPPORTED)
-    {
-        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
-        GTEST_SKIP() << "no SolutionUID map in this build, so no shipped UID can be ruled out "
-                        "and local kernels keep none";
-    }
-
-    Problem p;
+    Problem                                       p;
     ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
     ScratchDir scratch;
     for(auto const& stem : candidates)
@@ -663,8 +657,9 @@ TEST(LocalKernelRegister, DISABLED_PayloadUidWorker)
 
 TEST(LocalKernelRegister, PayloadKeepsItsOwnUid)
 {
-    EXPECT_EQ(runWorker("LocalKernelRegister.DISABLED_PayloadUidWorker"), 0)
-        << "the worker failed; its output is above";
+    const int status = runWorker("LocalKernelRegister.DISABLED_PayloadUidWorker");
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(status);
+    EXPECT_EQ(status, 0) << "the worker failed; its output is above";
 }
 #endif
 

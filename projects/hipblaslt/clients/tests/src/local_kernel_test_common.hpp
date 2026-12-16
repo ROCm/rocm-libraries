@@ -563,36 +563,108 @@ namespace local_kernel_test
                | (drawn++ & 0xfff);
     }
 
-    // Writes the payload shard `source` to `output`, an uncompressed .dat, with
-    // a fresh SolutionUID for each solution. Returns the UIDs in the order
-    // registration assigns the solutions' indices, or nothing on failure.
-    inline std::vector<uint64_t> writePayloadWithFreshUids(std::string const& source,
-                                                           std::string const& output)
+    using PayloadShard
+        = std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>;
+
+    // The payload shard `source` with every solution parsed, or null.
+    inline PayloadShard loadPayloadShard(std::string const& source)
     {
         using Problem  = TensileLite::ContractionProblemGemm;
         using Solution = TensileLite::ContractionSolution;
         auto shard     = std::dynamic_pointer_cast<TensileLite::MasterSolutionLibrary<Problem>>(
             TensileLite::LoadLibraryFile<Problem, Solution>(source));
-        if(!shard)
-            return {};
-        shard->materializeAllSolutions();
+        if(shard)
+            shard->materializeAllSolutions();
+        return shard;
+    }
 
-        std::vector<uint64_t> uids;
-        for(auto const& entry : shard->solutions)
-        {
-            if(!entry.second)
-                continue;
-            entry.second->solutionUid = freshUid();
-            uids.push_back(entry.second->solutionUid);
-        }
+    // The shard's solutions in the order registration assigns their indices.
+    inline std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
+        payloadSolutions(PayloadShard const& shard)
+    {
+        std::vector<std::shared_ptr<TensileLite::ContractionSolution>> solutions;
+        if(shard)
+            for(auto const& entry : shard->solutions)
+                if(entry.second)
+                    solutions.push_back(entry.second);
+        return solutions;
+    }
+
+    // The kernel names of the payload shard's solutions, in the order
+    // registration assigns their indices, as getKernelNameFromAlgo reports them.
+    inline std::vector<std::string> payloadKernelNames(std::string const& source)
+    {
+        std::vector<std::string> names;
+        for(auto const& solution : payloadSolutions(loadPayloadShard(source)))
+            names.push_back(solution->kernelName);
+        return names;
+    }
+
+    // Writes the payload shard `source` to `output`, an uncompressed .dat,
+    // giving its solutions, in the order registration assigns their indices,
+    // the SolutionUIDs in `uids`, one per solution.
+    inline bool writePayloadWithUids(std::string const&           source,
+                                     std::string const&           output,
+                                     std::vector<uint64_t> const& uids)
+    {
+        auto       shard     = loadPayloadShard(source);
+        auto const solutions = payloadSolutions(shard);
+        if(solutions.empty() || solutions.size() != uids.size())
+            return false;
+        for(size_t i = 0; i < solutions.size(); ++i)
+            solutions[i]->solutionUid = uids[i];
 
         auto const    bytes = TensileLite::MessagePackWriteLibraryData(*shard);
         std::ofstream file(output, std::ios::binary);
         file.write(reinterpret_cast<char const*>(bytes.data()),
                    static_cast<std::streamsize>(bytes.size()));
-        return file ? uids : std::vector<uint64_t>{};
+        return static_cast<bool>(file);
+    }
+
+    // writePayloadWithUids with a fresh UID for each solution. Returns the
+    // UIDs, or nothing on failure.
+    inline std::vector<uint64_t> writePayloadWithFreshUids(std::string const& source,
+                                                           std::string const& output)
+    {
+        std::vector<uint64_t> uids(payloadSolutions(loadPayloadShard(source)).size());
+        for(auto& uid : uids)
+            uid = freshUid();
+        return writePayloadWithUids(source, output, uids) ? uids : std::vector<uint64_t>{};
+    }
+
+    // The exit status of a worker that found no SolutionUID map in this build,
+    // where registered kernels keep no UID.
+    inline constexpr int WORKER_SKIPPED = 77;
+
+    // Set, as the local kernels CI sets it, the build must have a UID map, so
+    // a worker that finds none fails its test instead of skipping it.
+    inline constexpr char REQUIRE_UID_MAP_ENV[] = "HIPBLASLT_LOCAL_KERNEL_TEST_REQUIRE_UID_MAP";
+
+    // In a worker: ends it with WORKER_SKIPPED if this build has no UID map.
+    inline void exitIfNoUidMap(hipblasLtHandle_t handle)
+    {
+        std::vector<hipblasLtMatmulHeuristicResult_t> found;
+        if(hipblaslt_ext::getAlgosFromUid(handle, {}, found) != HIPBLAS_STATUS_NOT_SUPPORTED)
+            return;
+        std::printf("no SolutionUID map in this build\n");
+        std::fflush(stdout);
+        hipblasLtDestroy(handle);
+        std::exit(WORKER_SKIPPED);
     }
 #endif
+
+// In a test that runs a worker: skips it if the worker found no UID map, or
+// fails it if REQUIRE_UID_MAP_ENV is set.
+#define LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(status)                                       \
+    do                                                                                  \
+    {                                                                                   \
+        if((status) == ::local_kernel_test::WORKER_SKIPPED)                             \
+        {                                                                               \
+            if(std::getenv(::local_kernel_test::REQUIRE_UID_MAP_ENV))                   \
+                FAIL() << "no SolutionUID map, but this build must have one";           \
+            GTEST_SKIP() << "no SolutionUID map in this build";                         \
+        }                                                                               \
+    } while(false)
 
     // Copies the first half of `from` to `to`.
     inline bool writeTruncatedCopy(std::string const& from, std::string const& to)

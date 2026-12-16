@@ -180,17 +180,22 @@ is found by index only. A payload copied from the shipped library therefore
 keeps no UIDs. Without the architecture's UID map no shipped UID can be ruled
 out, so no registered kernel keeps a UID. A kernel that kept its UID is found by
 `getAlgosFromUid`, on the devices it can run on, and its algos store the UID.
-With `HIPBLASLT_LOCAL_KERNEL_LIBRARY`, a later process registers the saved
-payloads in the order they were saved, so it keeps the same UIDs for them, and
-a UID saved in one process finds the kernel in the next. As for any UID, it
-stays the same across rebuilds of the payload only if the logic YAML it is
-built from stores it.
+With `HIPBLASLT_LOCAL_KERNEL_LIBRARY`, "earlier" is across all processes:
+registration saves the payload, then registers it together with what other
+processes saved before it, in the order they were saved, and a later process
+registers the saved payloads in that order. So every process that loads the
+library gives a UID to the same kernel, and a UID saved in one process finds
+that kernel in the next. Payloads are saved per kind of device, so this holds
+for processes whose devices are of one kind, as local kernels require. As for
+any UID, it stays the same across rebuilds of the payload only if the logic
+YAML it is built from stores it.
 
 A UID that is neither in the UID map nor kept by a registered kernel, including
 zero, has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`;
 the results of the UIDs that were found are still returned. `getAlgosFromUid`
 never returns a JIT kernel, and a payload UID a registered kernel did not keep
-resolves only to the shipped solution with that UID, if any. When no UID map is
+resolves to the solution that has it, if any: a shipped one, or a kernel
+registered earlier that kept it. When no UID map is
 loaded, because the library has none (a library built with
 `HIPBLASLT_ENABLE_LAZY_LOAD=OFF` never has one) or it failed to load, no UID
 can be found, and the call returns `HIPBLAS_STATUS_NOT_SUPPORTED` with no

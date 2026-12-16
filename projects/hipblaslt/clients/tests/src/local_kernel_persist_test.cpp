@@ -2069,8 +2069,7 @@ namespace
 
 // Registers a usable kernel from a copy of a payload whose solutions have
 // fresh UIDs, deletes the copy, and writes the kernel's UID to the file
-// UID_FILE_ENV names. Writes nothing in a build without a SolutionUID map,
-// where local kernels keep no UID.
+// UID_FILE_ENV names.
 TEST(LocalKernelPersist, DISABLED_SaveUidWorker)
 {
     char const* library = std::getenv(LIBRARY_ENV);
@@ -2082,12 +2081,7 @@ TEST(LocalKernelPersist, DISABLED_SaveUidWorker)
 
     hipblasLtHandle_t handle;
     ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
-    std::vector<hipblasLtMatmulHeuristicResult_t> found;
-    if(hipblaslt_ext::getAlgosFromUid(handle, {}, found) == HIPBLAS_STATUS_NOT_SUPPORTED)
-    {
-        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
-        GTEST_SKIP() << "no SolutionUID map in this build";
-    }
+    exitIfNoUidMap(handle);
 
     Problem p;
     ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
@@ -2182,12 +2176,169 @@ TEST(LocalKernelPersist, SavedKernelKeepsItsUid)
 
     const std::vector<std::string> withLibrary{libraryEnv(library), uidFile};
 
-    ASSERT_EQ(runWorker("LocalKernelPersist.DISABLED_SaveUidWorker", withLibrary), 0);
-    if(!fs::exists(tmp.path / "uid"))
-        GTEST_SKIP() << "no SolutionUID map in this build";
+    const int saved = runWorker("LocalKernelPersist.DISABLED_SaveUidWorker", withLibrary);
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(saved);
+    ASSERT_EQ(saved, 0);
     EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_LoadUidWorker", withLibrary), 0)
         << "a new process finds the saved kernel by its UID";
     EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_UnknownUidWorker", {uidFile}), 0)
         << "without the variable, the UID names nothing";
+}
+
+namespace
+{
+    constexpr char PAYLOAD_ENV[]     = "HIPBLASLT_LOCAL_KERNEL_TEST_PAYLOAD";
+    constexpr char CODE_OBJECT_ENV[] = "HIPBLASLT_LOCAL_KERNEL_TEST_CODE_OBJECT";
+    constexpr char UID_ENV[]         = "HIPBLASLT_LOCAL_KERNEL_TEST_UID";
+    constexpr char POSITION_ENV[]    = "HIPBLASLT_LOCAL_KERNEL_TEST_POSITION";
+    constexpr char KERNEL_ENV[]      = "HIPBLASLT_LOCAL_KERNEL_TEST_KERNEL";
+
+    uint64_t envUid()
+    {
+        char const* value = std::getenv(UID_ENV);
+        return value ? std::strtoull(value, nullptr, 10) : 0;
+    }
+
+    // Registers the payload PAYLOAD_ENV and CODE_OBJECT_ENV name, and returns
+    // the UID the algo of its solution at POSITION_ENV reports.
+    uint64_t registerAndReportUid(hipblasLtHandle_t handle)
+    {
+        std::vector<int> indices(4096);
+        int              numIndices = 0;
+        EXPECT_EQ(hipblasLtLocalKernelRegister(handle,
+                                               std::getenv(PAYLOAD_ENV),
+                                               std::getenv(CODE_OBJECT_ENV),
+                                               indices.data(),
+                                               static_cast<int>(indices.size()),
+                                               &numIndices),
+                  HIPBLAS_STATUS_SUCCESS);
+        const int position = static_cast<int>(envInt(POSITION_ENV, -1));
+        if(position < 0 || position >= numIndices)
+        {
+            ADD_FAILURE() << "no solution at position " << position;
+            return 0;
+        }
+        std::vector<int>                              one{indices[position]};
+        std::vector<hipblasLtMatmulHeuristicResult_t> got;
+        EXPECT_EQ(hipblaslt_ext::getAlgosFromIndex(handle, one, got), HIPBLAS_STATUS_SUCCESS);
+        return got.size() == 1 ? hipblaslt_ext::getUidFromAlgo(handle, got[0].algo) : 0;
+    }
+
+    // The UID in UID_ENV finds the local kernel named KERNEL_ENV.
+    void expectUidFindsKernel(hipblasLtHandle_t handle)
+    {
+        std::vector<hipblasLtMatmulHeuristicResult_t> found;
+        ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {envUid()}, found),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_GE(algoIndex(found[0].algo), LOCAL_INDEX_BASE);
+        EXPECT_EQ(hipblaslt_ext::getKernelNameFromAlgo(handle, found[0].algo),
+                  std::getenv(KERNEL_ENV));
+    }
+}
+
+// Saves the payload first: its solution at POSITION_ENV keeps the UID.
+TEST(LocalKernelPersist, DISABLED_UidOwnerFirstWorker)
+{
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    exitIfNoUidMap(handle);
+    EXPECT_EQ(registerAndReportUid(handle), envUid());
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+// Starts before the first payload is saved, and registers the second one
+// after: its solution at POSITION_ENV keeps no UID, which the first payload
+// has, and the UID finds the first payload's kernel, as in a fresh process.
+TEST(LocalKernelPersist, DISABLED_UidOwnerLaterWorker)
+{
+    char const* library = std::getenv(LIBRARY_ENV);
+    ASSERT_NE(library, nullptr);
+    const fs::path dir = fs::path(library).parent_path();
+
+    // Initializing the device reads the journal, before the first payload is
+    // saved, so this process learns of it only when it reads the journal again.
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(registeredCount(handle), 0u);
+    std::ofstream((dir / "started").string());
+    ASSERT_TRUE(waitForFile(dir / "first-saved"));
+    exitIfNoUidMap(handle);
+
+    EXPECT_EQ(registerAndReportUid(handle), 0u) << "the payload saved first has the UID";
+    expectUidFindsKernel(handle);
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+TEST(LocalKernelPersist, DISABLED_UidOwnerFreshWorker)
+{
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    expectUidFindsKernel(handle);
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+// Two payloads give one UID to different kernels. The payload saved first
+// keeps it in every process: in one that was running when it was saved and
+// then registers the other payload, and in one started afterwards.
+TEST(LocalKernelPersist, UidGoesToThePayloadSavedFirst)
+{
+    TempDir tmp;
+    ASSERT_FALSE(tmp.path.empty());
+    const fs::path library = tmp.path / "lib";
+
+    // One shard, written as two payloads that give the UID to kernels of
+    // different names: the first payload to its solution 0, the second to the
+    // first solution whose kernel name differs.
+    std::string              stem;
+    std::vector<std::string> names;
+    size_t                   other = 0;
+    for(auto const& candidate : candidatePayloads())
+    {
+        names = payloadKernelNames(candidate + ".dat");
+        for(size_t i = 1; i < names.size() && stem.empty(); ++i)
+            if(names[i] != names[0])
+                stem = candidate, other = i;
+        if(!stem.empty())
+            break;
+    }
+    ASSERT_FALSE(stem.empty()) << "no payload shard with two different kernels";
+
+    const uint64_t        uid = freshUid();
+    std::vector<uint64_t> firstUids(names.size()), secondUids(names.size());
+    for(size_t i = 0; i < names.size(); ++i)
+        firstUids[i] = freshUid(), secondUids[i] = freshUid();
+    firstUids[0]       = uid;
+    secondUids[other]  = uid;
+    const fs::path first = tmp.path / "first.dat", second = tmp.path / "second.dat";
+    ASSERT_TRUE(writePayloadWithUids(stem + ".dat", first.string(), firstUids));
+    ASSERT_TRUE(writePayloadWithUids(stem + ".dat", second.string(), secondUids));
+
+    const std::vector<std::string> common{libraryEnv(library),
+                                          env(CODE_OBJECT_ENV, stem + ".co"),
+                                          env(UID_ENV, std::to_string(uid)),
+                                          env(KERNEL_ENV, names[0])};
+    auto with = [&](fs::path const& payload, size_t position) {
+        auto all = common;
+        all.push_back(env(PAYLOAD_ENV, payload.string()));
+        all.push_back(env(POSITION_ENV, std::to_string(position)));
+        return all;
+    };
+
+    const pid_t later = spawnWorker("LocalKernelPersist.DISABLED_UidOwnerLaterWorker",
+                                    with(second, other));
+    ASSERT_GT(later, 0);
+    ASSERT_TRUE(waitForFile(tmp.path / "started"));
+    const int firstStatus
+        = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker", with(first, 0));
+    std::ofstream((tmp.path / "first-saved").string());
+    const int laterStatus = waitWorker(later);
+
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(firstStatus);
+    ASSERT_EQ(firstStatus, 0) << "the first payload keeps the UID";
+    EXPECT_EQ(laterStatus, 0) << "a running process that registers the second payload gives "
+                                 "the UID to the first";
+    EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker", common), 0)
+        << "a process started afterwards gives the UID to the first payload";
 }
 #endif

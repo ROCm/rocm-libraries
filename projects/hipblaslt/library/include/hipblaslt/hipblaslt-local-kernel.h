@@ -92,8 +92,11 @@ extern "C" {
  *  first solution registered with a UID keeps it; a later one keeps none and is
  *  found by index only, so a payload copied from the shipped library keeps no
  *  UIDs. Without the shipped library's UID map, no registered kernel keeps a
- *  UID. With a local kernel library, a later process registers the saved
- *  payloads in the order they were saved, so it keeps the same UIDs for them.
+ *  UID. With a local kernel library, "earlier" is across all processes: the
+ *  payload is saved, then registered together with what other processes saved
+ *  before it, as \ref hipblasLtLocalKernelRefresh would, and a later process
+ *  registers the saved payloads in the order they were saved. So every process
+ *  that loads the library gives a UID to the same kernel.
  *
  *  With a local kernel library, both files are copied into it and the copies
  *  are what is loaded, so the originals may be removed afterwards. Files

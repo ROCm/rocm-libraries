@@ -11507,6 +11507,38 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
         return rocblaslt_status_internal_error;
     }
 
+    // With a library, the payload is registered by reading the journal back,
+    // after what other processes saved before it, as every later process
+    // registers it: it keeps a UID only if no payload saved before it has the
+    // UID. If the read back fails, it is registered directly below, and what
+    // other processes saved before it is registered after it here.
+    if(store)
+    {
+        size_t      added = 0;
+        std::string readError;
+        try
+        {
+            if(replayLocalKernelJournal(
+                   registry, *store, scope, *gpu, *localLibrary, shipped, &added, &readError))
+            {
+                std::lock_guard<std::mutex> lock(registry.mutex);
+                if(auto found = registry.payloads.find(key); found != registry.payloads.end())
+                {
+                    kernelIndices = found->second.indices;
+                    return rocblaslt_status_success;
+                }
+            }
+            else if(!readError.empty())
+                std::cerr << "\nrocblaslt warning: cannot read back saved local kernels: "
+                          << readError << std::endl;
+        }
+        catch(std::exception const& e)
+        {
+            std::cerr << "\nrocblaslt warning: cannot read back saved local kernels: " << e.what()
+                      << std::endl;
+        }
+    }
+
     const UidTaken uidTaken = shippedUidTaken(shipped, *gpu, carriesUid(payload.solutions));
 
     // Another thread may have registered it since the lookup, for this scope

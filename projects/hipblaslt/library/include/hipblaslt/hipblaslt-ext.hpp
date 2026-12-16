@@ -1327,8 +1327,9 @@ namespace hipblaslt_ext
      * A UID listed more than once gets one result each time.
      * Zero is never a stored UID. JIT kernels are never returned. A kernel
      * registered with hipblasLtLocalKernelRegister is returned for the UID it
-     * kept, if any (see there), on devices it can run on; a payload UID it did
-     * not keep resolves only to the shipped solution with that UID, if any.
+     * kept, if any (see there), on devices it can run on. A payload UID it did
+     * not keep resolves to the solution that has it, if any: a shipped one, or
+     * a kernel registered earlier that kept it.
      *
      *  No problem is given, so each result has a ``workspaceSize`` and a
      * ``wavesCount`` of 0, and its algo sets no workspace limit. Use the workspace
