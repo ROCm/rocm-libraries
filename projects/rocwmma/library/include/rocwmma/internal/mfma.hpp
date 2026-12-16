@@ -69,7 +69,9 @@ namespace rocwmma
                  FragN,
                  FragK,
                  typename MfmaSelector<InputTA, InputTB, ComputeT, BlockM, BlockN, BlockK>::SelectedOp,
-                 AccumPolicy>
+                 AccumPolicy,
+                 MmaTraits<typename MfmaSelector<InputTA, InputTB, ComputeT, BlockM, BlockN>::
+                               SelectedOp>::is_supported>
     {
         // Op cache
         using SelectedOp = typename MfmaSelector<InputTA, InputTB, ComputeT, BlockM, BlockN, BlockK>::SelectedOp;

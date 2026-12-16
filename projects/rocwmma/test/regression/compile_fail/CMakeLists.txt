@@ -50,6 +50,10 @@ add_rocwmma_compile_fail_test(wmma_ops_overlap_fails
                               ${CMAKE_CURRENT_SOURCE_DIR}/wmma_ops_overlap.cpp
                               "${ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE}")
 
+add_rocwmma_compile_fail_test(mma_unsupported_block_k_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/mma_unsupported_block_k.cpp
+                              "rocWMMA: no mma instruction is available for this fragment size")
+
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")
     add_rocwmma_compile_fail_test(wmma_builtin_unavailable_fails

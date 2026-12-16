@@ -14,6 +14,7 @@ Documentation for rocWMMA is available at
 * Enabled existing FP32 GEMM validation cases on gfx1250 and gfx1251 in the test harness.
 * int8 WMMA on gfx11, gfx1170, gfx1171, gfx1200 and gfx1201 now wraps on int32 overflow instead of saturating. This matches gfx1250, uint8 inputs, MFMA targets and the reference implementations. Results differ only when an int32 result overflows.
 * Restructured the WMMA backend. Each native WMMA operation is described once, each target lists its operations explicitly, and smaller K values are served by one padding rule. Supported operations, selection and generated code are unchanged.
+* `mma_sync` now fails to compile if the target supports the operand types but has no MMA instruction for the fragment size, for example 64x64x4 float16 on gfx9. Previously, it left the accumulator unchanged. Operand types that the target does not support, for example float64 on gfx11, still compile and leave the accumulator unchanged, so that kernels can be selected at run time.
 * Applications using OpenMP must now discover and link it explicitly instead of relying on `roc::rocwmma` to supply OpenMP flags and libraries. Use `find_package(OpenMP REQUIRED COMPONENTS CXX)` and link the application to `OpenMP::OpenMP_CXX`. Without this change, OpenMP loops may execute serially and calls to `omp_*` functions may fail to link.
 
 ### Resolved issues
