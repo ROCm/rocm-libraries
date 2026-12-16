@@ -1017,10 +1017,9 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, solve_core_unit_diagonal_resets_i64
                     reference(a32, true, rocsparse_operation_none, rocsparse_diag_type_unit));
 }
 
-// bsrsv_solve_core must reject an analysis of another width even when the
-// pivot it is given has the right type. The i64 analysis comes first: read as
-// i32, its row map still holds valid block rows, so a solve that skipped the
-// check would return success instead of reading out of bounds.
+// bsrsv_solve_core must reject an analysis whose row-pointer or column-index
+// width differs from the solve's, one width at a time, even when the pivot it
+// is given has the solve's type J.
 TEST_F(internal_level2_bsrsv_analysis_reuse, solve_core_rejects_analysis_of_other_width)
 {
     ASSERT_NO_FATAL_FAILURE(build());
@@ -1031,44 +1030,72 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, solve_core_rejects_analysis_of_othe
     ASSERT_NE(d_pivot32.ptr, nullptr);
     ASSERT_NE(d_pivot64.ptr, nullptr);
 
+    const auto lower = [this]() {
+        return info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower);
+    };
+
+    ASSERT_EQ(
+        (analysis<int64_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    // Only I differs.
+    EXPECT_EQ((solve_core<int32_t, int32_t>(lower(), rocsparse_indextype_i32, d_pivot32.ptr)),
+              rocsparse_status_invalid_value);
+    // Only J differs.
+    EXPECT_EQ((solve_core<int64_t, int64_t>(lower(), rocsparse_indextype_i64, d_pivot64.ptr)),
+              rocsparse_status_invalid_value);
+
+    ASSERT_EQ(
+        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    // Only I differs.
+    EXPECT_EQ((solve_core<int64_t, int32_t>(lower(), rocsparse_indextype_i32, d_pivot32.ptr)),
+              rocsparse_status_invalid_value);
+
     ASSERT_EQ(
         (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
         rocsparse_status_success);
-    ASSERT_EQ((solve_core<int32_t, int32_t>(
-                  info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
-                  rocsparse_indextype_i32,
-                  d_pivot32.ptr)),
-              rocsparse_status_invalid_value);
-
-    ASSERT_EQ(
-        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
-        rocsparse_status_success);
-    EXPECT_EQ((solve_core<int64_t, int64_t>(
-                  info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
-                  rocsparse_indextype_i64,
-                  d_pivot64.ptr)),
+    // Only J differs.
+    EXPECT_EQ((solve_core<int64_t, int32_t>(lower(), rocsparse_indextype_i32, d_pivot32.ptr)),
               rocsparse_status_invalid_value);
 }
 
-// Reuse of an analysis of another width rebuilds it. The upper i64 analysis
-// leaves an i64 pivot, so the pivot type alone does not force the rebuild.
+// Reuse of an analysis that differs from the reuse in one index width rebuilds
+// it. In both cases the pivot already has the reuse's type J, so the pivot type
+// alone does not force the rebuild.
 TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_rebuilds_analysis_of_other_width)
 {
     ASSERT_NO_FATAL_FAILURE(build());
+    const auto lower = [this]() {
+        return info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower);
+    };
+
+    // Only I differs.
     ASSERT_EQ(
         (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
+        rocsparse_status_success);
+    ASSERT_NE(lower(), nullptr);
+    EXPECT_EQ(lower()->get_offset_indextype(), rocsparse_indextype_i64);
+    EXPECT_EQ(lower()->get_index_indextype(), rocsparse_indextype_i32);
+    ASSERT_EQ((solve_stored<int64_t, int32_t>()), rocsparse_status_success);
+    ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
+
+    // Only J differs. The upper i64 analysis leaves an i64 pivot.
+    ASSERT_EQ(
+        (analysis<int64_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
         rocsparse_status_success);
     ASSERT_EQ(
         (analysis<int64_t, int64_t>(rocsparse_fill_mode_upper, rocsparse_analysis_policy_force)),
         rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse_indextype_i64);
     ASSERT_EQ(
         (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
         rocsparse_status_success);
-
-    rocsparse::trm_info_t* const trm
-        = info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower);
-    ASSERT_NE(trm, nullptr);
-    EXPECT_TRUE(trm->has_indextypes(rocsparse_indextype_i64, rocsparse_indextype_i64));
+    ASSERT_NE(lower(), nullptr);
+    EXPECT_EQ(lower()->get_offset_indextype(), rocsparse_indextype_i64);
+    EXPECT_EQ(lower()->get_index_indextype(), rocsparse_indextype_i64);
     ASSERT_EQ((solve_stored<int64_t, int64_t>()), rocsparse_status_success);
     ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
 }
