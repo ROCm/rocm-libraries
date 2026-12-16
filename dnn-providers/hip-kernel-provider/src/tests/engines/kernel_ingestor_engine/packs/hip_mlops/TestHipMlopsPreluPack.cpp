@@ -216,14 +216,36 @@ TEST(TestHipMlopsPreluPack, DeclinesMiswiredGraphsAndObservableIntermediates)
         [](data::GraphT& g) { g.is_override_shape_enabled = true; },
         [](data::GraphT& g) { g.tensors.erase(g.tensors.begin()); },
         [](data::GraphT& g) {
-            // Rank 6 exceeds the documented rank 1-5 contract; keep dims and strides the same
-            // length so this exercises the rank bound, not the separate length-mismatch check.
-            tensor(g, 1).dims = {2, 3, 5, 7, 1, 1};
-            tensor(g, 1).strides = {210, 70, 14, 2, 1, 1};
+            // Rank 6 exceeds the documented rank 1-5 contract. Rebuild the whole graph at rank
+            // 6 instead of mutating only X: every tensor (alpha, zero, dy/y/dx, the virtual
+            // intermediates) is then consistently rank 6, so the per-tensor rank-bound check is
+            // the only check that can decline it. Mutating X alone leaves its siblings at rank
+            // 4, which an unrelated cross-tensor rank-consistency check (alpha vs. X) or a
+            // sameDims check (X vs. Y/DY/DX/intermediates) would catch instead, without the
+            // rank-bound check itself ever being exercised.
+            Spec spec;
+            spec.dims = {2, 3, 5, 7, 1, 1};
+            g = makeGraph(spec);
         },
         [](data::GraphT& g) {
-            tensor(g, 1).dims.clear();
-            tensor(g, 1).strides.clear();
+            // Empty dims (rank 0) is the bound's other decline condition; same rebuild-the-whole
+            // -graph reasoning as above. `shared = true` keeps alpha's dims the same (empty)
+            // length as every other tensor's: with the default per-channel alpha, deriving
+            // alpha's dims from an empty `spec.dims` would index past its end.
+            //
+            // Unlike the rank-6 case, this one cannot isolate the bound's `empty()` sub-clause
+            // specifically: packing a tensor whose `dims`/`strides` vectors were cleared (rather
+            // than never set) round-trips through FlatBuffers as an absent (null) field, not a
+            // present zero-length one, so the pre-existing `tensor->dims() == nullptr` guard on
+            // the same `if` always declines it first (confirmed by instrumented reproduction).
+            // That guard is unconditional on the data this object model can produce, so no
+            // choice of which tensors to mutate changes it; this case still proves the engine
+            // declines a rank-0 graph, just not that the `empty()` sub-clause itself is load-
+            // bearing.
+            Spec spec;
+            spec.shared = true;
+            spec.dims = {};
+            g = makeGraph(spec);
         },
     };
     for(size_t i = 0; i < mutations.size(); ++i)
