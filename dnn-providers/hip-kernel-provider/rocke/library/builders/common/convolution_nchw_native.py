@@ -65,6 +65,22 @@ _DTYPES = ("fp16", "bf16")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 #: ``layout`` of a native-NCHW instance.
 NATIVE_LAYOUT = "NCHW"
+#: The ``kernel_family`` value of a flex instance (layout NCHW too): rocKE's NHWC
+#: flattened-pixel MFMA kernel, run by the engines between their NCHW transposes
+#: (``ConvFlexGeometry.hpp``).
+KERNEL_FAMILY_FLEX = 3
+#: Packaged flex algorithms, by the cache direction of their identity (the dgrad
+#: engine also runs a forward one with ``wt``: the stride-1 dgrad as a forward
+#: over dY reading the dgrad's own filter).
+FLEX_ALGORITHMS = {
+    "direct_fwd": ("direct_fwd_flex_mfma",),
+    "direct_dgrad": ("direct_dgrad_flex_mfma",),
+}
+
+
+def is_flex_algorithm(algorithm: str) -> bool:
+    """Whether ``algorithm`` is a packaged flex family (:data:`FLEX_ALGORITHMS`)."""
+    return any(algorithm in algs for algs in FLEX_ALGORITHMS.values())
 
 #: Packaged native algorithms, by the cache direction of their identity.
 NATIVE_ALGORITHMS = {
@@ -193,8 +209,12 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         return "recipe dpw runs a 1x1 stride-1 unpadded kernel of runtime channels"
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
-    if identity.algorithm not in NATIVE_ALGORITHMS.get(identity.direction, ()):
+    if identity.algorithm not in NATIVE_ALGORITHMS.get(
+        identity.direction, ()
+    ) + FLEX_ALGORITHMS.get(identity.direction, ()):
         return f"{identity.direction}/{identity.algorithm} is not a packaged native family"
+    if recipe and is_flex_algorithm(identity.algorithm):
+        return "a flex instance runs no recipe"
     if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
         return "mixed operand dtypes"
     if identity.dtype_a not in _DTYPES:
@@ -228,15 +248,20 @@ def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
         return "expected Gfx950ConvNchwNativeAotSpec"
     if arch != _ARCH:
         return f"native-NCHW instances are packaged for {_ARCH}, not {arch!r}"
-    if spec.layout != NATIVE_LAYOUT or spec.kernel_family != KERNEL_FAMILY_NATIVE_NCHW:
-        return (
-            f"layout {spec.layout!r} / kernel_family {spec.kernel_family} is not "
-            f"{NATIVE_LAYOUT!r} / {KERNEL_FAMILY_NATIVE_NCHW}"
-        )
     why = nchw_native_label_reason(spec.instance_id, arch)
     if why is not None:
         return why
     identity = spec.identity()
+    family = (
+        KERNEL_FAMILY_FLEX
+        if is_flex_algorithm(identity.algorithm)
+        else KERNEL_FAMILY_NATIVE_NCHW
+    )
+    if spec.layout != NATIVE_LAYOUT or spec.kernel_family != family:
+        return (
+            f"layout {spec.layout!r} / kernel_family {spec.kernel_family} is not "
+            f"{NATIVE_LAYOUT!r} / {family}"
+        )
     if identity.dtype_a != spec.dtype or identity.wave_size != spec.wave_size:
         return (
             f"dtype {spec.dtype!r} / wave size {spec.wave_size} disagree with the "
@@ -296,8 +321,13 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
         return False, why
     if spec.recipe:
         return False, f"a {spec.recipe}: instance has no split-C reduction"
-    if spec.identity().algorithm not in ("direct_nchw_fwd", "direct_nchw_dgrad_fprop"):
-        return False, "only a native forward kernel has a split-C reduction"
+    if spec.identity().algorithm not in (
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad_fprop",
+        "direct_fwd_flex_mfma",
+        "direct_dgrad_flex_mfma",
+    ):
+        return False, "only a native or flex forward kernel has a split-C reduction"
     if spec.split_c < 2:
         return False, "only a split-C instance has a split reduction"
     return True, "ok"
@@ -553,3 +583,61 @@ def build_gfx950_conv_nchw_native_aot_stem_gather(
         raise ValueError(f"invalid native-NCHW stem instance: {why}")
     r, pad = stem_geometry(spec.identity())
     return build_stem_gather(StemGatherSpec(R=r, P=pad, dtype=spec.dtype), arch)
+
+
+# ---------------------------------------------------------------------------
+# Flex dgrad helpers
+# ---------------------------------------------------------------------------
+
+
+def flex_transpose_identity(spec: Gfx950ConvNchwNativeAotSpec) -> KernelIdentity:
+    """The runtime-channel filter transpose a flex dgrad instance without ``wt``
+    launches first (``_dgrad_flex_plan`` / ``dgrad_via_fwd_plans`` in
+    ``benchmarks/common/direct_kernel_sweep.py``, the tiled form): the flipped,
+    C/K-swapped filter its kernel reads. It bakes the filter alone."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_aot_jobs import _helper_identity, dgrad_transpose_rtc_caps
+    from kernels.conv.direct_variants import DIRECT_DGRAD_TRANSPOSE_RTC
+
+    identity = spec.identity()
+    caps = dgrad_transpose_rtc_caps(
+        SimpleNamespace(KH=identity.filter_h, KW=identity.filter_w)
+    )
+    return _helper_identity(
+        identity.arch,
+        64,
+        DIRECT_DGRAD_TRANSPOSE_RTC,
+        caps,
+        {"tiled": True},
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_flex_transpose`: a flex instance
+    that reads the transposed filter (no ``wt``)."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if not is_flex_algorithm(spec.identity().algorithm) or spec.knobs().get("wt"):
+        return False, "only a flex instance without wt reads the transposed filter"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``transpose`` launch of a flex dgrad instance without ``wt``."""
+    ok, why = supports_gfx950_conv_nchw_native_aot_flex_transpose(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid flex transpose instance: {why}")
+    identity = flex_transpose_identity(spec)
+    kernel, _meta = direct_kernel_for_job(
+        direct_job_for_identity(identity), arch, identity.dtype_a
+    )
+    return kernel

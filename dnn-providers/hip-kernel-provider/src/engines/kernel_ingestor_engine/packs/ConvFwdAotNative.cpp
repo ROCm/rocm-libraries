@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
@@ -67,6 +68,7 @@ namespace conv = gfx950_conv_fwd;
 namespace sel = conv_fwd_aot;
 namespace gfx1250 = gfx1250_conv_fwd;
 namespace native = conv_nchw_native;
+namespace flex = conv_flex;
 
 namespace
 {
@@ -593,7 +595,8 @@ bool aotDirectVariantUses(conv::DirectVariant variant, std::string_view field)
 using AotKernel = std::variant<conv::AotInstance,
                                conv::DirectInstance,
                                gfx1250::CatalogKernel,
-                               native::FwdInstance>;
+                               native::FwdInstance,
+                               flex::Instance>;
 
 /// The implicit-GEMM instance @p kernel describes: a reviewed pipeline (unroll_k and
 /// async_dma change only the K loop), a default or cshuffle epilogue, and positive
@@ -792,9 +795,16 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// and a missing field (the loader completes them from the KMD defaults) is malformed
 /// metadata.
 std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel);
+std::optional<AotKernel> flexInstance(const KernelDefinition& kernel);
 
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
+    // kernel_family 3: a flex instance (an NHWC kernel between the NCHW transposes).
+    if(metadataEquals(kernel, "layout", std::string("NCHW"))
+       && metadataEquals(kernel, "kernel_family", int64_t{flex::KERNEL_FAMILY}))
+    {
+        return flexInstance(kernel);
+    }
     // direct_variant "none" marks a native instance: the engine's NCHW transposes are also
     // layout NCHW, kernel_family 2 and name a variant of their own.
     if(metadataEquals(kernel, "layout", std::string("NCHW"))
@@ -911,6 +921,27 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel)
     if(!instance || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping native NCHW kernel " << *label);
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
+}
+
+/// The flex instance @p kernel describes (make_conv_flex_kdp.py): prebuilt code, wave
+/// size 64, and an instance_id that is a forward flex label (ConvFlexGeometry.hpp) in the
+/// kernel's dtype.
+std::optional<AotKernel> flexInstance(const KernelDefinition& kernel)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "wave_size", flex::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = flex::parseInstance(*label);
+    if(!instance || instance->ds || instance->wt || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping flex kernel " << *label);
         return std::nullopt;
     }
     return AotKernel(std::move(*instance));
@@ -1223,6 +1254,53 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     return launch;
 }
 
+/// The launch of flex @p instance on @p matched (flex::fwdPlan): an NHWC kernel, so the
+/// engine's NCHW transposes stage its operands as for the NHWC direct kernels
+/// (aotKernelFits); NHWC graphs run it on their own tensors. The whole problem in one
+/// launch.
+std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::Instance& instance)
+{
+    const auto& p = matched.problem;
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
+    {
+        return std::nullopt;
+    }
+    const native::Problem problem{p.n,
+                                  p.c,
+                                  p.k,
+                                  p.hi,
+                                  p.wi,
+                                  p.y,
+                                  p.x,
+                                  p.strideH,
+                                  p.strideW,
+                                  p.padH,
+                                  p.padW,
+                                  p.dilationH,
+                                  p.dilationW,
+                                  p.groups};
+    const auto plan = flex::fwdPlan(instance, problem);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    const auto geometry = [](const std::array<int64_t, 3>& grid, int64_t block) {
+        return conv::LaunchGeometry{static_cast<unsigned int>(grid[0]),
+                                    static_cast<unsigned int>(grid[1]),
+                                    static_cast<unsigned int>(grid[2]),
+                                    static_cast<unsigned int>(block)};
+    };
+    conv::DirectKernargs kernargs{};
+    std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+    ConvLaunch launch{geometry(plan->grid, plan->block), kernargs};
+    if(plan->reduceGrid)
+    {
+        launch.reduce = geometry(*plan->reduceGrid, flex::SPLIT_REDUCE_THREADS);
+        launch.workspaceBytes = plan->workspaceBytes;
+    }
+    return launch;
+}
+
 /// The launch of @p instance on @p matched, through the family's own capability check
 /// and ABI (conv::aotInstanceLaunch, conv::directInstanceLaunch or gfx1250Launch). A
 /// non-grouped or grouped-halo kernel runs a batch rocKE splits in pieces
@@ -1237,6 +1315,10 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     if(const auto* nchw = std::get_if<native::FwdInstance>(&instance))
     {
         return nativeLaunch(matched, *nchw);
+    }
+    if(const auto* flexInstance = std::get_if<flex::Instance>(&instance))
+    {
+        return flexLaunch(matched, *flexInstance);
     }
     const auto* direct = std::get_if<conv::DirectInstance>(&instance);
     if(direct != nullptr && !matched.batchChunks.empty()
@@ -1454,7 +1536,8 @@ double
     {
         return static_cast<double>(kernel.priority);
     }
-    if(std::holds_alternative<native::FwdInstance>(*instance))
+    if(std::holds_alternative<native::FwdInstance>(*instance)
+       || std::holds_alternative<flex::Instance>(*instance))
     {
         // Native NCHW: unranked here, like the grouped and non-grouped direct kernels,
         // but above them, since it saves the X and Y transposes.
