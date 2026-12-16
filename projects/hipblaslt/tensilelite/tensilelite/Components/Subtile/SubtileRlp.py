@@ -56,6 +56,7 @@ _ENV = "TENSILE_SUBTILE_RLP"
 # and the traversal ends where the non-RLP one would.
 _DELTAS = {
     2: (-1, 3),
+    4: (1, 2, -1, 2),
 }
 
 # The advance between the two pre-loop prefetch clusters, per phase.  Phase 0
@@ -65,7 +66,33 @@ _DELTAS = {
 # steady deltas still skips a slice.
 _FIRST = {
     2: (2, -1),
+    4: (1, -1, 2, 1),
 }
+
+# Slice each phase opens on.  At P=2 only phase 1 moves its own slice 1 ahead
+# of slice 0, so only it starts off the tile base; at P=4 that is still the
+# only phase whose moved slice is slice 1 itself.  Not ``phase`` -- that held
+# at P=2 by coincidence of there being two phases.
+_START = {
+    2: (0, 1),
+    4: (0, 1, 0, 0),
+}
+
+
+def rlpShortStep(period: int, phase: int) -> int:
+  """Body copy whose advance shortens when it is the traversal's last.
+
+  Exactly one advance in a traversal is ever corrected and it is always the
+  last one, one slice shorter, and only when the slice count is congruent to
+  the phase.  Which body copy that is follows from the slice count: the last
+  advance sits at step ``(slices - 3) mod P``, and it only fires when
+  ``slices % P == phase``, so the step is ``(phase - 3) mod P``.
+
+  The emitter cannot find it by testing the delta instead.  At P=2 the
+  shortened delta is the only positive one and a sign test served; at P=4 two
+  of the four steps carry the same long delta and only one of them shortens.
+  """
+  return (phase - 3) % period
 
 # The last advance of the traversal is a correction on the steady delta, not a
 # table of its own.  One phase ends on a singleton slice and needs a short step
@@ -100,10 +127,25 @@ def rlpPeriod(kernel: dict) -> int:
   # have to be prefetched slices to reorder.
   if kernel.get("PrefetchGlobalRead", 0) < 2:
     return 0
-  # Each unrolled body copy has to know its step parity at compile time, which
-  # only holds when the body length is a whole number of periods.
+  # Each unrolled body copy picks its step from the table at compile time,
+  # using its own index in the body as the step.  So the body has to be at
+  # least as long as the period, or the traversal never reaches the later
+  # steps: at P=4 on a two-copy body the kernel walks the first two deltas
+  # over and over and lands nowhere near the slice it means to.
+  #
+  # The body length is the data tensors' numUnroll, which this geometry fixes
+  # at 2 -- it is not a knob.  Lifting the period past it needs the step index
+  # to become a runtime rotation, the way the epoch path already toggles its
+  # delta.  Until then P=4 is a table and a unit test, not a kernel.
+  if period > _MAX_BODY_STEPS:
+    return 0
   _warnIncomplete()
   return period
+
+
+# Shortest unrolled mainloop body RLP is known to run on, and so the longest
+# period it can index at compile time.  See rlpPeriod.
+_MAX_BODY_STEPS = 2
 
 
 _warned = [False]
@@ -203,7 +245,9 @@ def rlpPhaseDeltas(kernel: dict, period: int):
   if rlpIntraEpoch(kernel):
     return _DELTAS_INTRA[period]
   deltas = _DELTAS[period]
-  return tuple(tuple(deltas[(step + p) % period] for step in range(period))
+  # Rotated backwards by the phase.  The direction is invisible at P=2, where
+  # the two rotations are each other, and is the only one that works at P=4.
+  return tuple(tuple(deltas[(step - p) % period] for step in range(period))
                for p in range(period))
 
 
@@ -217,9 +261,8 @@ def rlpWantsFinal(kernel: dict) -> bool:
 
   The epoch-pinned permutation never reaches past the slice it should: its
   pairs lie inside an epoch, and K is a whole number of epochs, so there is
-  no partial pair at the end to overshoot.  Asking anyway would be actively
-  wrong -- phase 0's steps are all ``+1``, and the sign test that picks out
-  the long delta would call every one of them long and shorten it to zero.
+  no partial pair at the end to overshoot.  Asking anyway would shorten one
+  of phase 0's ``+1`` steps to zero and stall the traversal on a slice.
   """
   return not rlpIntraEpoch(kernel)
 
@@ -299,7 +342,7 @@ def rlpUso(kernel: dict) -> bool:
     # mirror this one does not have yet.  Epoch-granular kernels load in
     # rotated order and compute in it too, so they are the tolerance check.
     return False
-  return rlpPeriod(kernel) == 2 and ldsRingDepth(kernel) >= kernel["PrefetchGlobalRead"] + 2
+  return bool(rlpPeriod(kernel)) and ldsRingDepth(kernel) >= kernel["PrefetchGlobalRead"] + 2
 
 
 def rlpUsoWantsExtraLdsBlk(state: dict) -> bool:
@@ -424,30 +467,27 @@ def initRlpLdsDeltas(writer, module, kernel, period):
   # every output accumulates over all of K, one such slice is enough to move
   # every value.  Held rather than derived: the sign test the SRD uses to find
   # the long delta does not survive the reduction mod depth, where both are
-  # positive.
-  def shorten(d):
-    return (d - 1 if d > 0 else d) % depth
+  # positive.  Which step shortens is ``rlpShortStep`` rather than a test on
+  # the delta, for the same reason the SRD side cannot test it: at P=4 two
+  # steps carry the same long delta and only one of them shortens.
   byPhase = rlpPhaseDeltas(kernel, period)
   first = rlpPhaseFirst(kernel, period)
   finals = (False, True) if rlpWantsFinal(kernel) else (False,)
 
   def word(phase):
     bits = (first[phase] % depth) << rlpLdsField(None, period)
+    short = rlpShortStep(period, phase)
     for step in range(period):
       d = byPhase[phase][step]
       for final in finals:
-        pick = shorten(d) if final else d % depth
+        pick = (d - 1 if final and step == short else d) % depth
         bits |= pick << rlpLdsField(step, period, final)
     return bits
 
   module.addComment1("RLP/USO: every per-step advance, %d bits of LDS stage each"
                      % _LDS_FIELD_BITS)
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
-  module.add(SMovB32(dst=sgpr("RlpLdsSteps"), src=hex(word(1)), comment=""))
-  module.add(SCSelectB32(dst=sgpr("RlpLdsSteps"), src0=hex(word(0)),
-             src1=sgpr("RlpLdsSteps"),
-             comment="first, then %d steady, then %d final"
-                     % (period, period if rlpWantsFinal(kernel) else 0)))
+  emitRlpPhaseWord(writer, module, "RlpLdsSteps",
+                   [word(p) for p in range(period)], "ring stages")
 
 
 def rlpNoteLdsStep(writer, kernel, tc, step, final=None):
@@ -481,22 +521,24 @@ def rlpTakeLdsStep(writer, tc):
 def initRlpLdsBase(writer, module, kernel, base, period):
   """Put a tensor's write base on the stage its first load belongs in.
 
-  Phase ``p``'s first load carries slice ``p``, and under USO a slice goes to
-  the copy its canonical index picks, so the base opens one stage in for phase
-  1.  Must run after ``initLdsRingSgpr``, which derives the ring's upper bound
-  from the base and wants the true stage 0.
+  Under USO a slice goes to the copy its canonical index picks, so the base
+  opens on the stage of whichever slice the phase starts with -- slice 1 for
+  phase 1, slice 0 for the rest.  Must run after ``initLdsRingSgpr``, which
+  derives the ring's upper bound from the base and wants the true stage 0.
   """
   if not rlpUso(kernel):
     return
   if os.environ.get("TENSILE_SUBTILE_RLP_USO_IDENTITY", "0") != "0":
     return
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
+  from .SubtileLdsRing import ldsRingDepth
+  start = _START[period]
   with writer.allocTmpSgpr(1) as tmpRes:
     tmp = tmpRes.idx
-    module.add(SMovB32(dst=sgpr(tmp), src=writer.ldsTotalSize, comment=""))
-    module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=sgpr(tmp), comment=""))
+    emitRlpPhaseWord(writer, module, tmp,
+                     [(s % ldsRingDepth(kernel)) * writer.ldsTotalSize
+                      for s in start], "opening stage")
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=sgpr(tmp),
-               comment="%s: phase p's first load carries slice p" % base))
+               comment="%s: the stage of the slice this phase opens on" % base))
 
 
 def initRlpPhase(writer, module, kernel, period):
@@ -513,7 +555,8 @@ def initRlpPhase(writer, module, kernel, period):
   writer._rlpPreGap = {}
   if not period:
     return
-  assert period == 2, "only the power-of-two phase reduction is implemented"
+  assert period and not (period & (period - 1)), \
+      "the phase reduction is a mask, so the period must be a power of two"
   module.addComment1("RLP: phase = (wg0 + wg1) %% %u" % period)
   module.add(SAddU32(dst=sgpr("RlpPhase"), src0=sgpr("WorkGroup0"),
              src1=sgpr("WorkGroup1"), comment=""))
@@ -570,6 +613,8 @@ def _initRlpEpochDelta(writer, module, kernel, period, tc, incBytes):
   instead of the pre-loop: at PGR=2 the pre-loop's one advance stays inside
   the opening epoch, so the first epoch step is the mainloop's.
   """
+  assert period == 2, \
+      "the epoch tables are pinned per phase, not rotations, so they are P=2 only"
   unit, walked = _rlpEpochGeometry(kernel, tc, incBytes)
   deltas, first = rlpDeltas(period), _FIRST[period]
   def adv(d):
@@ -644,7 +689,6 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
   """
   if not period:
     return
-  assert period == 2, "start offset and first advance assume two phases"
   owner = rlpDeltaOwner(tc, kernel)
   if rlpByEpoch(kernel):
     _initRlpEpochDelta(writer, module, kernel, period, tc, incBytes)
@@ -656,25 +700,18 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
     assert ownerBytes == incBytes, \
         "%s shares %s's RLP delta table but their slices differ (%u vs %u)" \
         % (tc, owner, incBytes, ownerBytes)
-  byPhase = rlpPhaseDeltas(kernel, period)
-  module.addComment1("RLP: %s per-step SRD deltas, chosen by the phase" % tc)
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
-  # Packed, the table is shared and built once by ``initRlpStepWord``; only the
-  # start offset below is this tensor's own.  The comparison still has to be
-  # here, because that select reads it.
-  steps = () if rlpPacksDeltas(kernel) or owner != tc else range(period)
-  for step in steps:
-    zero, one = byPhase[0][step], byPhase[1][step]
-    dst = sgpr("RlpDelta%s%d" % (tc, step))
-    module.add(SMovB32(dst=dst, src=hex((one * incBytes) & 0xFFFFFFFF), comment=""))
-    module.add(SCSelectB32(
-        dst=dst, src0=hex((zero * incBytes) & 0xFFFFFFFF), src1=dst,
-        comment="%s body copy %u: %+d or %+d slices" % (tc, step, zero, one)))
-  # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
+  # The delta table itself is shared and built once by ``initRlpStepWord``;
+  # only the start offset is this tensor's own.
+  start = _START[period]
+  lead = [p for p in range(period) if start[p]]
+  assert lead == [1] and start[1] == 1, \
+      "only phase 1 moves slice 1 ahead of slice 0, so one compare suffices"
+  module.addComment1("RLP: %s start offset, chosen by the phase" % tc)
   with writer.allocTmpSgpr(1) as tmpRes:
     tmp = tmpRes.idx
-    module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=incBytes,
-               comment="%s starts at slice 0 or slice 1" % tc))
+    module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=1, comment="phase 1?"))
+    module.add(SCSelectB32(dst=sgpr(tmp), src0=incBytes, src1=0,
+               comment="%s starts at slice 1, or slice 0" % tc))
     module.add(SAddU32(dst=sgpr("Srd%s" % tc), src0=sgpr("Srd%s" % tc), src1=sgpr(tmp),
                comment="%s: RLP start offset" % tc))
     module.add(SAddCU32(dst=sgpr("Srd%s" % tc + "+1"), src0=sgpr("Srd%s" % tc + "+1"),
@@ -738,17 +775,44 @@ def rlpPacksDeltas(kernel: dict) -> bool:
   return bool(rlpPeriod(kernel)) and not rlpByEpoch(kernel)
 
 
-def rlpDeltaFieldOperand(step: int, period: int) -> int:
-  """``s_bfe_u32`` src1 selecting one step: width in 16:22, offset in 0:5."""
-  return (_DELTA_FIELD_BITS << 16) | ((step % period) * _DELTA_FIELD_BITS)
+def rlpDeltaFieldOperand(step: int, period: int, final: bool = False) -> int:
+  """``s_bfe_u32`` src1 selecting one step: width in 16:22, offset in 0:5.
+
+  The steady advances occupy the low ``period`` fields and the end-of-K ones
+  the high ``period``.  Only one of the latter differs from its steady twin,
+  but holding all of them is what lets the emitter pick by step instead of by
+  testing the delta's value -- which stops working at P=4, where two steps of
+  the period carry the same long delta and one of them must not shorten.
+  """
+  idx = (period if final else 0) + step % period
+  return (_DELTA_FIELD_BITS << 16) | (idx * _DELTA_FIELD_BITS)
 
 
 def rlpStepAdvance(kernel, tc, step, period, incBytes):
   """``emitSrdAdvance`` keywords for one steady body advance."""
   if not rlpPacksDeltas(kernel):
     return dict(rlpDelta=rlpStepDelta(tc, step, period))
-  return dict(rlpUnpack=(rlpDeltaFieldOperand(step, period), incBytes,
-                         _DELTA_BIAS * incBytes))
+  return dict(rlpUnpack=(rlpDeltaFieldOperand(step, period),
+                         rlpDeltaFieldOperand(step, period, final=True),
+                         incBytes, _DELTA_BIAS * incBytes))
+
+
+def emitRlpPhaseWord(writer, module, dst, words, what):
+  """Select one of ``words`` by the phase.
+
+  The last phase is staged by ``s_mov`` and the rest select over it, because
+  SOP2 takes only one unique literal and because ``s_mov`` does not write SCC,
+  so each compare reaches its own select.  Phases that want the staged value
+  are skipped, which is most of them wherever the table is sparse.
+  """
+  module.add(SMovB32(dst=sgpr(dst), src=hex(words[-1]), comment=""))
+  for phase in range(len(words) - 1):
+    if words[phase] == words[-1]:
+      continue
+    module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=phase,
+               comment="phase %d?" % phase))
+    module.add(SCSelectB32(dst=sgpr(dst), src0=hex(words[phase]),
+               src1=sgpr(dst), comment="%s for phase %d" % (what, phase)))
 
 
 def initRlpStepWord(writer, module, kernel, period):
@@ -760,17 +824,17 @@ def initRlpStepWord(writer, module, kernel, period):
   def word(phase):
     bits = 0
     for step in range(period):
-      bits |= (byPhase[phase][step] + _DELTA_BIAS) << (step * _DELTA_FIELD_BITS)
+      steady = byPhase[phase][step]
+      short = steady - (1 if step == rlpShortStep(period, phase) else 0)
+      for final, value in ((False, steady), (True, short)):
+        idx = (period if final else 0) + step
+        bits |= (value + _DELTA_BIAS) << (idx * _DELTA_FIELD_BITS)
     return bits
 
-  module.addComment1("RLP: every step's slice delta, %d biased bits each"
-                     % _DELTA_FIELD_BITS)
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
-  module.add(SMovB32(dst=sgpr("RlpSteps"), src=hex(word(1)), comment=""))
-  module.add(SCSelectB32(dst=sgpr("RlpSteps"), src0=hex(word(0)),
-             src1=sgpr("RlpSteps"),
-             comment="phase 0 %s, phase 1 %s"
-                     % (list(byPhase[0]), list(byPhase[1]))))
+  module.addComment1("RLP: every step's slice delta, steady then end-of-K, "
+                     "%d biased bits each" % _DELTA_FIELD_BITS)
+  emitRlpPhaseWord(writer, module, "RlpSteps",
+                   [word(p) for p in range(period)], "step deltas")
 
 
 def rlpEpochSizeFloor(state: dict) -> int:

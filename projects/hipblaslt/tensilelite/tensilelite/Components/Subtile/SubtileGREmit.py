@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
-    emitRlpEpochToggle, rlpByEpoch, rlpEpochAdvance, rlpFinalCounter,
+    emitRlpEpochToggle, emitRlpPhaseWord, rlpByEpoch, rlpEpochAdvance, rlpFinalCounter,
     rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpTakePreloopGap,
     rlpNoteLdsStep, rlpSliceBytes, rlpStepAdvance)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
@@ -182,10 +182,25 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     # The packed table holds biased slice counts shared by every tensor, so
     # the bytes come back as count * slice - bias * slice. Emitted here rather
     # than by the caller to keep the live range to this one advance.
-    field, sliceBytes, biasBytes = rlpUnpack
+    field, finalField, sliceBytes, biasBytes = rlpUnpack
     unpacked = writer.sgprPool.checkOut(1, tag=f"rlpUnpack_{tc}",
                                         preventOverflow=False)
-    module.add(SBfeU32(dst=sgpr(unpacked), src0=sgpr("RlpSteps"), src1=hex(field),
+    src1 = hex(field)
+    if rlpFinal is not None:
+      # The end-of-K advance is one slice shorter, but only on the one body
+      # copy the phase picks out, so the table holds it per step and the
+      # select moves onto the extract operand. s_mov first: SOP2 takes one
+      # literal, and s_mov leaves SCC for the compare.
+      module.add(SMovB32(dst=sgpr(unpacked), src=hex(field),
+                         comment=f"{tc}: the steady step's field"))
+      module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=rlpFinal,
+                           comment=f"{tc}: advance that positions the last load?"))
+      module.add(SCSelectB32(dst=sgpr(unpacked), src0=hex(finalField),
+                             src1=sgpr(unpacked),
+                             comment=f"{tc}: end-of-K step, or the steady one"))
+      src1 = sgpr(unpacked)
+      rlpFinal = None  # consumed here; the generic path below must not redo it
+    module.add(SBfeU32(dst=sgpr(unpacked), src0=sgpr("RlpSteps"), src1=src1,
                        comment=f"{tc}: this step's slice count, biased"))
     module.add(SMulI32(dst=sgpr(unpacked), src0=sgpr(unpacked), src1=sliceBytes,
                        comment=""))
@@ -316,12 +331,9 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
 
 def _emitRlpFirst(module, writer, kernel, tc, rlpFirst, dst):
   """Select this phase's pre-loop advance into dst."""
-  lo, hi, _canonical = rlpFirst
-  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment=f"{tc}: phase 0?"))
-  # One unique literal per s_cselect, and s_mov leaves SCC alone.
-  module.add(SMovB32(dst=sgpr(dst), src=hex(hi & 0xFFFFFFFF), comment=""))
-  module.add(SCSelectB32(dst=sgpr(dst), src0=hex(lo & 0xFFFFFFFF), src1=sgpr(dst),
-                         comment=f"{tc}: pre-loop advance, phase 0 opens short"))
+  byPhase, _canonical = rlpFirst[:-1], rlpFirst[-1]
+  emitRlpPhaseWord(writer, module, dst, [v & 0xFFFFFFFF for v in byPhase],
+                   f"{tc}: pre-loop advance")
 
 
 def _emitSrdLimitShrink(module, tc, inc, tightenLimit):
