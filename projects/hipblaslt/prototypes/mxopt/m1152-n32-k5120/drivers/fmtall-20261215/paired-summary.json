@@ -1,0 +1,687 @@
+{
+  "shape": [
+    1152,
+    32,
+    5120
+  ],
+  "gpu": 4,
+  "slots": 70,
+  "mode": "standard",
+  "orders": 3,
+  "accepted_files": [
+    "results/m1152-n32-k5120-std-c3-r1.json",
+    "results/m1152-n32-k5120-std-c3-r2.json",
+    "results/m1152-n32-k5120-std-c3-r3.json"
+  ],
+  "cohort": 3,
+  "max_power_w": 594.0,
+  "duplicate_noise_us": 0.15617591994149294,
+  "variants": {
+    "prod": {
+      "median_us": 15.589824744633265,
+      "per_order_us": [
+        15.589824744633265,
+        15.538636616298131,
+        15.657325131552561
+      ]
+    },
+    "old--tuned_p1": {
+      "median_us": 16.214308398110525,
+      "per_order_us": [
+        16.214308398110525,
+        16.170616149902344,
+        16.438089779445104
+      ]
+    },
+    "old--tuned_p0": {
+      "median_us": 15.658827509198872,
+      "per_order_us": [
+        15.761987481798446,
+        15.658827509198872,
+        15.648584706442698
+      ]
+    },
+    "old--base_p1": {
+      "median_us": 10.699540036065237,
+      "per_order_us": [
+        10.806723322187151,
+        10.643303224018641,
+        10.699540036065237
+      ]
+    },
+    "old--base_p0": {
+      "median_us": 10.424609354564122,
+      "per_order_us": [
+        10.553623948778426,
+        10.422251394816806,
+        10.424609354564122
+      ]
+    },
+    "old--last-arrival-splitk_p1": {
+      "median_us": 8.620640209742955,
+      "per_order_us": [
+        8.636099100112915,
+        8.61486826624189,
+        8.620640209742955
+      ]
+    },
+    "old--last-arrival-splitk_p0": {
+      "median_us": 8.427812031337194,
+      "per_order_us": [
+        8.427812031337194,
+        8.40605616569519,
+        8.433653967721122
+      ]
+    },
+    "old--parallel-reload_p1": {
+      "median_us": 7.865749938147409,
+      "per_order_us": [
+        7.892520598002843,
+        7.860221522194998,
+        7.865749938147409
+      ]
+    },
+    "old--parallel-reload_p0": {
+      "median_us": 7.715534482683454,
+      "per_order_us": [
+        7.727821384157453,
+        7.711459227970668,
+        7.715534482683454
+      ]
+    },
+    "old--prologue-trim_p1": {
+      "median_us": 7.761263677052089,
+      "per_order_us": [
+        7.784136193139212,
+        7.750766617911203,
+        7.761263677052089
+      ]
+    },
+    "old--prologue-trim_p0": {
+      "median_us": 7.628076757703509,
+      "per_order_us": [
+        7.645306246621268,
+        7.628076757703509,
+        7.609962565558297
+      ]
+    },
+    "old--lds-ring_p1": {
+      "median_us": 7.932708603995186,
+      "per_order_us": [
+        7.932708603995186,
+        7.921193156923567,
+        7.950636489050729
+      ]
+    },
+    "old--lds-ring_p0": {
+      "median_us": 7.81220589365278,
+      "per_order_us": [
+        7.81772255897522,
+        7.81220589365278,
+        7.795178549630301
+      ]
+    },
+    "old--splitk-reducer-store_p1": {
+      "median_us": 7.782366446086339,
+      "per_order_us": [
+        7.788364887237549,
+        7.762063230787005,
+        7.782366446086339
+      ]
+    },
+    "old--splitk-reducer-store_p0": {
+      "median_us": 7.566848482404436,
+      "per_order_us": [
+        7.568292617797852,
+        7.563189949308123,
+        7.566848482404436
+      ]
+    },
+    "old--AIHPBLAS-5998-preshuffle_p1": {
+      "median_us": 7.715787376676287,
+      "per_order_us": [
+        7.717867578778948,
+        7.715787376676287,
+        7.709277697971888
+      ]
+    },
+    "old--AIHPBLAS-5998-preshuffle_p0": {
+      "median_us": 7.515547956739153,
+      "per_order_us": [
+        7.528391395296369,
+        7.513675349099295,
+        7.515547956739153
+      ]
+    },
+    "old--preshuffle-to-registers_p1": {
+      "median_us": 7.6089431558336535,
+      "per_order_us": [
+        7.621906825474331,
+        7.600989852632795,
+        7.6089431558336535
+      ]
+    },
+    "old--preshuffle-to-registers_p0": {
+      "median_us": 7.410932779312134,
+      "per_order_us": [
+        7.420848097120013,
+        7.41008996963501,
+        7.410932779312134
+      ]
+    },
+    "old--k-loop-unroll_p1": {
+      "median_us": 6.586141245705741,
+      "per_order_us": [
+        6.594685316085815,
+        6.586141245705741,
+        6.5804988997323175
+      ]
+    },
+    "old--k-loop-unroll_p0": {
+      "median_us": 6.389125244958059,
+      "per_order_us": [
+        6.3902987752641955,
+        6.377711806978498,
+        6.389125244958059
+      ]
+    },
+    "old--specialized-prologue_p1": {
+      "median_us": 5.857394593102592,
+      "per_order_us": [
+        5.857394593102592,
+        5.850979941231865,
+        5.8731942517416815
+      ]
+    },
+    "old--specialized-prologue_p0": {
+      "median_us": 5.795579297201973,
+      "per_order_us": [
+        5.812280348369054,
+        5.795579297201973,
+        5.780993189130511
+      ]
+    },
+    "old--direct-epilogue-entry_p1": {
+      "median_us": 5.468778525079999,
+      "per_order_us": [
+        5.468778525079999,
+        5.465232729911804,
+        5.477330684661865
+      ]
+    },
+    "old--direct-epilogue-entry_p0": {
+      "median_us": 5.448052542550223,
+      "per_order_us": [
+        5.458792788641793,
+        5.448052542550223,
+        5.432634694235666
+      ]
+    },
+    "old--kernarg-preload-loads_p1": {
+      "median_us": 5.0628339392798285,
+      "per_order_us": [
+        5.073947140148707,
+        5.0628339392798285,
+        5.06170426096235
+      ]
+    },
+    "old--kernarg-preload-loads_p0": {
+      "median_us": 5.018260393823896,
+      "per_order_us": [
+        5.036461438451495,
+        5.018260393823896,
+        5.0149806056703845
+      ]
+    },
+    "old--splitk-xcd-colocation_p1": {
+      "median_us": 4.974931478500366,
+      "per_order_us": [
+        4.979001368795123,
+        4.974931478500366,
+        4.97274569102696
+      ]
+    },
+    "old--splitk-xcd-colocation_p0": {
+      "median_us": 4.961331486701965,
+      "per_order_us": [
+        4.9888185943876,
+        4.960802538054329,
+        4.961331486701965
+      ]
+    },
+    "old--partial-store-scope_p1": {
+      "median_us": 4.660886781556266,
+      "per_order_us": [
+        4.703144601413182,
+        4.660886781556266,
+        4.655472806521825
+      ]
+    },
+    "old--partial-store-scope_p0": {
+      "median_us": 4.648543511118207,
+      "per_order_us": [
+        4.688136747905187,
+        4.639072418212891,
+        4.648543511118207
+      ]
+    },
+    "old--staged-packed-sum_p1": {
+      "median_us": 4.592286007744925,
+      "per_order_us": [
+        4.6436874355588635,
+        4.590114951133728,
+        4.592286007744925
+      ]
+    },
+    "old--staged-packed-sum_p0": {
+      "median_us": 4.576283182416644,
+      "per_order_us": [
+        4.609944224357605,
+        4.571785671370371,
+        4.576283182416644
+      ]
+    },
+    "old--scale-preload_p1": {
+      "median_us": 4.591328927448818,
+      "per_order_us": [
+        4.617015719413757,
+        4.591328927448818,
+        4.581400666918073
+      ]
+    },
+    "old--scale-preload_p0": {
+      "median_us": 4.56838573728289,
+      "per_order_us": [
+        4.588358231953213,
+        4.56267169543675,
+        4.56838573728289
+      ]
+    },
+    "old--five-way-split-k_p1": {
+      "median_us": 4.45664610181536,
+      "per_order_us": [
+        4.4699864728110175,
+        4.45664610181536,
+        4.448585339954922
+      ]
+    },
+    "old--five-way-split-k_p0": {
+      "median_us": 4.462628194264003,
+      "per_order_us": [
+        4.477778247424534,
+        4.462628194264003,
+        4.453328166689191
+      ]
+    },
+    "old--final-store-hint_p1": {
+      "median_us": 4.414158974375043,
+      "per_order_us": [
+        4.43974324635097,
+        4.414158974375043,
+        4.396637848445347
+      ]
+    },
+    "old--final-store-hint_p0": {
+      "median_us": 4.41227103982653,
+      "per_order_us": [
+        4.424557515553065,
+        4.41227103982653,
+        4.401059661592756
+      ]
+    },
+    "old--wide-output-store_p1": {
+      "median_us": 4.424171107155937,
+      "per_order_us": [
+        4.44238645689828,
+        4.424171107155937,
+        4.408542428697858
+      ]
+    },
+    "old--wide-output-store_p0": {
+      "median_us": 4.445727552686419,
+      "per_order_us": [
+        4.465157474790301,
+        4.445727552686419,
+        4.440442493983678
+      ]
+    },
+    "end--wide-output-store_p1": {
+      "median_us": 4.427428160394941,
+      "per_order_us": [
+        4.428428241184779,
+        4.427428160394941,
+        4.425556829997472
+      ]
+    },
+    "preload--scale-preload_p1": {
+      "median_us": 4.594271779060364,
+      "per_order_us": [
+        4.618315781865801,
+        4.594271779060364,
+        4.586543270519801
+      ]
+    },
+    "preload--five-way-split-k_p1": {
+      "median_us": 4.450178912707738,
+      "per_order_us": [
+        4.450714588165283,
+        4.450178912707738,
+        4.43075682435717
+      ]
+    },
+    "preload--final-store-hint_p1": {
+      "median_us": 4.410041740962438,
+      "per_order_us": [
+        4.440728851727076,
+        4.410041740962438,
+        4.402956792286464
+      ]
+    },
+    "preload--wide-output-store_p1": {
+      "median_us": 4.430855768067496,
+      "per_order_us": [
+        4.437342797006879,
+        4.430855768067496,
+        4.42371393953051
+      ]
+    },
+    "end--wide-output-store_p0": {
+      "median_us": 4.445852041244507,
+      "per_order_us": [
+        4.4262424537113745,
+        4.457957148551941,
+        4.445852041244507
+      ]
+    },
+    "preload--scale-preload_p0": {
+      "median_us": 4.584414192608424,
+      "per_order_us": [
+        4.56204354763031,
+        4.584414192608424,
+        4.602644017764501
+      ]
+    },
+    "preload--five-way-split-k_p0": {
+      "median_us": 4.4657833235604425,
+      "per_order_us": [
+        4.46429397378649,
+        4.486085772514343,
+        4.4657833235604425
+      ]
+    },
+    "preload--final-store-hint_p0": {
+      "median_us": 4.424171022006443,
+      "per_order_us": [
+        4.423557775361197,
+        4.441227912902832,
+        4.424171022006443
+      ]
+    },
+    "preload--wide-output-store_p0": {
+      "median_us": 4.447013906070165,
+      "per_order_us": [
+        4.428674578666687,
+        4.468770708356585,
+        4.447013906070165
+      ]
+    },
+    "flydsl": {
+      "median_us": 5.381475942475456,
+      "per_order_us": [
+        5.378477828843253,
+        5.381475942475456,
+        5.422591481889997
+      ]
+    },
+    "sacL": {
+      "median_us": 10.595723901476177,
+      "per_order_us": [
+        10.534568684441702,
+        10.595723901476177,
+        10.626689876828875
+      ]
+    },
+    "sacR": {
+      "median_us": 10.728896686008998,
+      "per_order_us": [
+        10.690744604383195,
+        10.734027624130249,
+        10.728896686008998
+      ]
+    }
+  },
+  "validation": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-full.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--last-arrival-splitk_p1": true,
+        "old--last-arrival-splitk_p0": true,
+        "old--parallel-reload_p1": true,
+        "old--parallel-reload_p0": true,
+        "old--prologue-trim_p1": true,
+        "old--prologue-trim_p0": true,
+        "old--lds-ring_p1": true,
+        "old--lds-ring_p0": true,
+        "old--splitk-reducer-store_p1": true,
+        "old--splitk-reducer-store_p0": true,
+        "old--AIHPBLAS-5998-preshuffle_p1": true,
+        "old--AIHPBLAS-5998-preshuffle_p0": true,
+        "old--preshuffle-to-registers_p1": true,
+        "old--preshuffle-to-registers_p0": true,
+        "old--k-loop-unroll_p1": true,
+        "old--k-loop-unroll_p0": true,
+        "old--specialized-prologue_p1": true,
+        "old--specialized-prologue_p0": true,
+        "old--direct-epilogue-entry_p1": true,
+        "old--direct-epilogue-entry_p0": true,
+        "old--kernarg-preload-loads_p1": true,
+        "old--kernarg-preload-loads_p0": true,
+        "old--splitk-xcd-colocation_p1": true,
+        "old--splitk-xcd-colocation_p0": true,
+        "old--partial-store-scope_p1": true,
+        "old--partial-store-scope_p0": true,
+        "old--staged-packed-sum_p1": true,
+        "old--staged-packed-sum_p0": true,
+        "old--scale-preload_p1": true,
+        "old--scale-preload_p0": true,
+        "old--five-way-split-k_p1": true,
+        "old--five-way-split-k_p0": true,
+        "old--final-store-hint_p1": true,
+        "old--final-store-hint_p0": true,
+        "old--wide-output-store_p1": true,
+        "old--wide-output-store_p0": true,
+        "end--wide-output-store_p1": true,
+        "preload--scale-preload_p1": true,
+        "preload--five-way-split-k_p1": true,
+        "preload--final-store-hint_p1": true,
+        "preload--wide-output-store_p1": true,
+        "end--wide-output-store_p0": true,
+        "preload--scale-preload_p0": true,
+        "preload--five-way-split-k_p0": true,
+        "preload--final-store-hint_p0": true,
+        "preload--wide-output-store_p0": true,
+        "flydsl": true
+      }
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-tail.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--last-arrival-splitk_p1": true,
+        "old--last-arrival-splitk_p0": true,
+        "old--parallel-reload_p1": true,
+        "old--parallel-reload_p0": true,
+        "old--prologue-trim_p1": true,
+        "old--prologue-trim_p0": true,
+        "old--lds-ring_p1": true,
+        "old--lds-ring_p0": true,
+        "old--splitk-reducer-store_p1": true,
+        "old--splitk-reducer-store_p0": true,
+        "old--AIHPBLAS-5998-preshuffle_p1": true,
+        "old--AIHPBLAS-5998-preshuffle_p0": true,
+        "old--preshuffle-to-registers_p1": true,
+        "old--preshuffle-to-registers_p0": true,
+        "old--k-loop-unroll_p1": true,
+        "old--k-loop-unroll_p0": true,
+        "old--specialized-prologue_p1": true,
+        "old--specialized-prologue_p0": true,
+        "old--direct-epilogue-entry_p1": true,
+        "old--direct-epilogue-entry_p0": true,
+        "old--kernarg-preload-loads_p1": true,
+        "old--kernarg-preload-loads_p0": true,
+        "old--splitk-xcd-colocation_p1": true,
+        "old--splitk-xcd-colocation_p0": true,
+        "old--partial-store-scope_p1": true,
+        "old--partial-store-scope_p0": true,
+        "old--staged-packed-sum_p1": true,
+        "old--staged-packed-sum_p0": true,
+        "old--scale-preload_p1": true,
+        "old--scale-preload_p0": true,
+        "old--five-way-split-k_p1": true,
+        "old--five-way-split-k_p0": true,
+        "old--final-store-hint_p1": true,
+        "old--final-store-hint_p0": true,
+        "old--wide-output-store_p1": true,
+        "old--wide-output-store_p0": true,
+        "end--wide-output-store_p1": true,
+        "preload--scale-preload_p1": true,
+        "preload--five-way-split-k_p1": true,
+        "preload--final-store-hint_p1": true,
+        "preload--wide-output-store_p1": true,
+        "end--wide-output-store_p0": true,
+        "preload--scale-preload_p0": true,
+        "preload--five-way-split-k_p0": true,
+        "preload--final-store-hint_p0": true,
+        "preload--wide-output-store_p0": true,
+        "flydsl": true
+      }
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-head.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--last-arrival-splitk_p1": true,
+        "old--last-arrival-splitk_p0": true,
+        "old--parallel-reload_p1": true,
+        "old--parallel-reload_p0": true,
+        "old--prologue-trim_p1": true,
+        "old--prologue-trim_p0": true,
+        "old--lds-ring_p1": true,
+        "old--lds-ring_p0": true,
+        "old--splitk-reducer-store_p1": true,
+        "old--splitk-reducer-store_p0": true,
+        "old--AIHPBLAS-5998-preshuffle_p1": true,
+        "old--AIHPBLAS-5998-preshuffle_p0": true,
+        "old--preshuffle-to-registers_p1": true,
+        "old--preshuffle-to-registers_p0": true,
+        "old--k-loop-unroll_p1": true,
+        "old--k-loop-unroll_p0": true,
+        "old--specialized-prologue_p1": true,
+        "old--specialized-prologue_p0": true,
+        "old--direct-epilogue-entry_p1": true,
+        "old--direct-epilogue-entry_p0": true,
+        "old--kernarg-preload-loads_p1": true,
+        "old--kernarg-preload-loads_p0": true,
+        "old--splitk-xcd-colocation_p1": true,
+        "old--splitk-xcd-colocation_p0": true,
+        "old--partial-store-scope_p1": true,
+        "old--partial-store-scope_p0": true,
+        "old--staged-packed-sum_p1": true,
+        "old--staged-packed-sum_p0": true,
+        "old--scale-preload_p1": true,
+        "old--scale-preload_p0": true,
+        "old--five-way-split-k_p1": true,
+        "old--five-way-split-k_p0": true,
+        "old--final-store-hint_p1": true,
+        "old--final-store-hint_p0": true,
+        "old--wide-output-store_p1": true,
+        "old--wide-output-store_p0": true,
+        "end--wide-output-store_p1": true,
+        "preload--scale-preload_p1": true,
+        "preload--five-way-split-k_p1": true,
+        "preload--final-store-hint_p1": true,
+        "preload--wide-output-store_p1": true,
+        "end--wide-output-store_p0": true,
+        "preload--scale-preload_p0": true,
+        "preload--five-way-split-k_p0": true,
+        "preload--final-store-hint_p0": true,
+        "preload--wide-output-store_p0": true,
+        "flydsl": true
+      }
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-negative.json",
+      "checks": {
+        "prod": false,
+        "old--tuned_p1": false,
+        "old--tuned_p0": false,
+        "old--base_p1": false,
+        "old--base_p0": false,
+        "old--last-arrival-splitk_p1": false,
+        "old--last-arrival-splitk_p0": false,
+        "old--parallel-reload_p1": false,
+        "old--parallel-reload_p0": false,
+        "old--prologue-trim_p1": false,
+        "old--prologue-trim_p0": false,
+        "old--lds-ring_p1": false,
+        "old--lds-ring_p0": false,
+        "old--splitk-reducer-store_p1": false,
+        "old--splitk-reducer-store_p0": false,
+        "old--AIHPBLAS-5998-preshuffle_p1": false,
+        "old--AIHPBLAS-5998-preshuffle_p0": false,
+        "old--preshuffle-to-registers_p1": false,
+        "old--preshuffle-to-registers_p0": false,
+        "old--k-loop-unroll_p1": false,
+        "old--k-loop-unroll_p0": false,
+        "old--specialized-prologue_p1": false,
+        "old--specialized-prologue_p0": false,
+        "old--direct-epilogue-entry_p1": false,
+        "old--direct-epilogue-entry_p0": false,
+        "old--kernarg-preload-loads_p1": false,
+        "old--kernarg-preload-loads_p0": false,
+        "old--splitk-xcd-colocation_p1": false,
+        "old--splitk-xcd-colocation_p0": false,
+        "old--partial-store-scope_p1": false,
+        "old--partial-store-scope_p0": false,
+        "old--staged-packed-sum_p1": false,
+        "old--staged-packed-sum_p0": false,
+        "old--scale-preload_p1": false,
+        "old--scale-preload_p0": false,
+        "old--five-way-split-k_p1": false,
+        "old--five-way-split-k_p0": false,
+        "old--final-store-hint_p1": false,
+        "old--final-store-hint_p0": false,
+        "old--wide-output-store_p1": false,
+        "old--wide-output-store_p0": false,
+        "end--wide-output-store_p1": false,
+        "preload--scale-preload_p1": false,
+        "preload--five-way-split-k_p1": false,
+        "preload--final-store-hint_p1": false,
+        "preload--wide-output-store_p1": false,
+        "end--wide-output-store_p0": false,
+        "preload--scale-preload_p0": false,
+        "preload--five-way-split-k_p0": false,
+        "preload--final-store-hint_p0": false,
+        "preload--wide-output-store_p0": false,
+        "flydsl": false
+      }
+    }
+  }
+}

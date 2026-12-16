@@ -4,13 +4,13 @@
 /******************************************/
 .amdgcn_target "amdgcn-amd-amdhsa--gfx950"
 .text
-.protected Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
-.globl Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
+.protected Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
+.globl Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
 .p2align 8
-.type Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0,@function
+.type Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0,@function
 .section .rodata,#alloc
 .p2align 6
-.amdhsa_kernel Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
+.amdhsa_kernel Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
   .amdhsa_user_sgpr_kernarg_segment_ptr 1
   .amdhsa_accum_offset 256 // accvgpr offset
   .amdhsa_next_free_vgpr 272 // vgprs
@@ -52,8 +52,8 @@ amdhsa.version:
   - 1
   - 1
 amdhsa.kernels:
-  - .name: Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
-    .symbol: 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0.kd'
+  - .name: Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0
+    .symbol: 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0.kd'
     .language:                   OpenCL C
     .language_version:
       - 2
@@ -328,7 +328,7 @@ amdhsa.kernels:
     .wavefront_size:             64
 ...
 .end_amdgpu_metadata
-Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0:
+Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGFU1_MGKPL1_MGLR1_MGPE1_MGP1_MGRW1_MGSP1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0:
 label_ASM_Start:  /// Main body of the asm kernel
 .macro V_MAGIC_DIV vgprDstIdx:req, dividend:req, magicNumber:req, magicShift:req, magicA:req
     v_mul_hi_u32 v[\vgprDstIdx+1], \dividend, \magicNumber
@@ -2211,7 +2211,7 @@ s_min_u32 s88, s88, 1                              // min (numBlkToEnd, roundup(
 s_sub_u32 s88, s88, 1                              // numLine = min - 1 (0-based index)
 s_mul_hi_u32 s89, s88, s[sgprStrideMXSA0I]         // numLine * stride
 s_mul_i32 s88, s88, s[sgprStrideMXSA0I]            // numLine * stride
-s_add_u32 s[sgprSrdMXSA+2], s88, 256               // buffer_load limit for MXSA
+s_add_u32 s[sgprSrdMXSA+2], s88, s[sgprStrideMXSA0I] // compact full-panel buffer_load limit
 s_mul_hi_u32 s91, s90, s[sgprStrideMXSA0I]         // tlu=0, scaled tile-offset by stride
 s_mul_i32 s90, s90, s[sgprStrideMXSA0I]            // tlu=0, scaled tile-offset by stride
 s_mul_i32 s88, s[sgprStreamKLocalStart], 256       // StreamK tile start offset
@@ -2485,21 +2485,41 @@ s_mul_i32 s96, s[sgprStrideA0I], 1
 s_lshl_b32 s96, s96, 4
 s_mov_b32 s88, 0
 s_mov_b32 s89, 0
-v_lshlrev_b32 v234, 4, v[vgprSerial]
-s_mov_b32 s82, 1024
+s_mul_i32 s30, s[sgprWorkGroup0], 160
+s_add_u32 s80, s[sgprAddressMXSA], s30
+s_addc_u32 s81, s[sgprAddressMXSA+1], 0
+s_mov_b32 s82, 160
+s_mov_b32 s83, Srd127_96
+v_and_b32 v94, 63, v[vgprSerial]
+v_lshlrev_b32 v94, 2, v94
+v_cmpx_gt_u32 exec, 40, v[vgprSerial]
 s_mov_b32 m0, 0
 s_nop 0
-buffer_load_dwordx4 v234, s[80:83], 0 offen offset:0 lds
-s_mov_b32 m0, 0
-s_nop 0
-buffer_load_dwordx4 v234, s[80:83], 0 offen offset:1024 lds
-s_mov_b32 s86, 1024
+buffer_load_dword v94, s[80:83], 0 offen offset:0 lds
+s_mov_b64 exec, -1
+v_and_b32 v237, 63, v[vgprSerial]
+v_lshrrev_b32 v237, 4, v237
+v_lshl_or_b32 v237, v237, 8, v237
+v_lshl_or_b32 v237, v237, 16, v237
+v_add_u32 v237, 67371008, v237
+v_add_u32 v236, s[sgprStreamKLocalStart], 0
+v_lshlrev_b32 v236, 3, v236
+v_add_u32 v236, 0, v236
+s_mul_i32 s34, s[sgprWorkGroup1], 5120
+s_add_u32 s84, s[sgprAddressMXSB], s34
+s_addc_u32 s85, s[sgprAddressMXSB+1], 0
+s_mul_i32 s34, s[sgprStreamKLocalStart], 256
+s_add_u32 s84, s84, s34
+s_addc_u32 s85, s85, 0
+s_mov_b32 s86, 0xfffff000
+s_mov_b32 s87, Srd127_96
+v_and_b32 v235, 63, v[vgprSerial]
+v_lshlrev_b32 v235, 4, v235
+s_mov_b32 s94, 0
 s_mov_b32 m0, 2048
 s_nop 0
-buffer_load_dwordx4 v234, s[84:87], 0 offen offset:0 lds
-s_mov_b32 m0, 2048
-s_nop 0
-buffer_load_dwordx4 v234, s[84:87], 0 offen offset:1024 lds
+buffer_load_dwordx4 v235, s[84:87], s94 offen offset:0 lds
+s_mov_b64 exec, -1
 s_sub_u32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], 4096
 s_mov_b32 s88, 0
 s_add_u32 s92, s[sgprLocalWriteBaseAddrB], s88
@@ -2623,23 +2643,23 @@ buffer_load_dwordx4 v[200:203], v8, s[sgprSrdA:sgprSrdA+3], s96 offen offset:0 n
 buffer_load_dwordx4 v[204:207], v8, s[sgprSrdA:sgprSrdA+3], s96 offen offset:1024 nt
 buffer_load_dwordx4 v[216:219], v8, s[sgprSrdA:sgprSrdA+3], s96 offen offset:2048 nt
 buffer_load_dwordx4 v[220:223], v8, s[sgprSrdA:sgprSrdA+3], s96 offen offset:3072 nt
-v_and_b32 v236, 15, v[vgprSerial]
-v_bfe_u32 v237, v[vgprSerial], 4, 2
-v_lshrrev_b32 v239, 3, v236
-v_lshlrev_b32 v239, 1, v239
-v_add_u32 v238, v237, v239
-v_and_b32 v238, 3, v238
-v_bfe_u32 v239, v236, 1, 1
-v_lshlrev_b32 v239, 2, v239
-v_add_u32 v238, v238, v239
-v_lshlrev_b32 v240, 7, v236
-v_add_u32 v240, 8192, v240
-v_lshl_add_u32 v16, v238, 4, v240
-v_xor_b32 v238, 4, v238
-v_lshl_add_u32 v18, v238, 4, v240
-v_lshlrev_b32 v236, 2, v[vgprSerial]
-v_add_u32 v21, 16384, v236
-v_add_u32 v24, 17408, v236
+v_and_b32 v240, 15, v[vgprSerial]
+v_bfe_u32 v241, v[vgprSerial], 4, 2
+v_lshrrev_b32 v243, 3, v240
+v_lshlrev_b32 v243, 1, v243
+v_add_u32 v242, v241, v243
+v_and_b32 v242, 3, v242
+v_bfe_u32 v243, v240, 1, 1
+v_lshlrev_b32 v243, 2, v243
+v_add_u32 v242, v242, v243
+v_lshlrev_b32 v244, 7, v240
+v_add_u32 v244, 8192, v244
+v_lshl_add_u32 v16, v242, 4, v244
+v_xor_b32 v242, 4, v242
+v_lshl_add_u32 v18, v242, 4, v244
+v_lshlrev_b32 v240, 2, v[vgprSerial]
+v_add_u32 v21, 16384, v240
+v_add_u32 v24, 17408, v240
 v_and_b32 v230, 1, s95
 v_lshlrev_b32 v230, 12, v230
 v_and_b32 v10, 63, v[vgprSerial]
@@ -2648,42 +2668,44 @@ v_add_u32 v10, v10, v230
 v_add_u32 v12, 1024, v10
 v_add_u32 v16, -4096, v16
 v_add_u32 v18, -4096, v18
-v_add_u32 v236, 0, v10
-v_add_u32 v237, 0, v12
-v_add_u32 v238, 0, v16
-v_add_u32 v239, 0, v18
-v_add_u32 v240, 8192, v10
-v_add_u32 v241, 8192, v12
-v_add_u32 v242, 8192, v16
-v_add_u32 v243, 8192, v18
-v_add_u32 v244, 16384, v10
-v_add_u32 v245, 16384, v12
-v_add_u32 v246, 16384, v16
-v_add_u32 v247, 16384, v18
-v_and_b32 v248, 63, v[vgprSerial]
-v_lshlrev_b32 v248, 2, v248
-v_add_u32 v248, 0, v248
-v_and_b32 v249, 63, v[vgprSerial]
-v_lshlrev_b32 v249, 2, v249
-v_add_u32 v249, 2048, v249
+v_add_u32 v240, 0, v10
+v_add_u32 v241, 0, v12
+v_add_u32 v242, 0, v16
+v_add_u32 v243, 0, v18
+v_add_u32 v244, 8192, v10
+v_add_u32 v245, 8192, v12
+v_add_u32 v246, 8192, v16
+v_add_u32 v247, 8192, v18
+v_add_u32 v248, 16384, v10
+v_add_u32 v249, 16384, v12
+v_add_u32 v250, 16384, v16
+v_add_u32 v251, 16384, v18
+v_and_b32 v252, 63, v[vgprSerial]
+v_lshlrev_b32 v252, 2, v252
+v_add_u32 v252, 0, v252
+v_and_b32 v253, 63, v[vgprSerial]
+v_lshlrev_b32 v253, 2, v253
+v_add_u32 v253, 2048, v253
 s_waitcnt vmcnt(32)
-ds_read_b128 v[60:63], v238 offset:0               // SubtileB[0, 0] subIterK=0 read=0
-ds_read_b128 v[64:67], v239 offset:0               // SubtileB[0, 0] subIterK=0 read=1
-ds_read_b128 v[68:71], v238 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
-ds_read_b128 v[72:75], v239 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
-ds_read_b32 v250, v248 offset:0
-ds_read_b32 v251, v249 offset:0
+ds_read_b128 v[60:63], v242 offset:0               // SubtileB[0, 0] subIterK=0 read=0
+ds_read_b128 v[64:67], v243 offset:0               // SubtileB[0, 0] subIterK=0 read=1
+ds_read_b128 v[68:71], v242 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
+ds_read_b128 v[72:75], v243 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
+ds_read_b32 v254, v236 offset:0
+ds_read_b32 v238, v236 offset:4
+ds_read_b32 v255, v253 offset:0
 s_mov_b32 s88, 0
 s_waitcnt lgkmcnt(0)
-v_mov_b32 v26, v250
-v_mov_b32 v92, v251
+v_perm_b32 v254, v238, v254, v237                  // duplicate each compact K-half scale byte for native MFMA selectors
+v_mov_b32 v26, v254
+v_mov_b32 v92, v255
 s_nop 1
 s_nop 0                                            // gfx950 pilot dependency issue spacing
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[96:103], v[60:67], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
-ds_read_b128 v[76:79], v238 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
-ds_read_b128 v[80:83], v239 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
-ds_read_b128 v[84:87], v238 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
-ds_read_b128 v[88:91], v239 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
+ds_read_b128 v[76:79], v242 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
+ds_read_b128 v[80:83], v243 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
+ds_read_b128 v[84:87], v242 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
+ds_read_b128 v[88:91], v243 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
 s_add_u32 s92, s[sgprLocalWriteBaseAddrB], s88
 .set sgprLocalWriteBaseAddrB, 92
 s_add_u32 m0, s[sgprLocalWriteBaseAddrB], 0
@@ -2720,12 +2742,13 @@ buffer_load_dwordx4 v15, s[sgprSrdB:sgprSrdB+3], s14 offen offset:128 lds // grB
 s_waitcnt lgkmcnt(0)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[112:119], v[76:83], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=1] * B[0,K=1]
 s_waitcnt vmcnt(32)
-ds_read_b128 v[60:63], v242 offset:0               // SubtileB[0, 0] subIterK=0 read=0
-ds_read_b128 v[64:67], v243 offset:0               // SubtileB[0, 0] subIterK=0 read=1
-ds_read_b128 v[68:71], v242 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
-ds_read_b128 v[72:75], v243 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
-ds_read_b32 v250, v248 offset:256
-ds_read_b32 v251, v249 offset:256
+ds_read_b128 v[60:63], v246 offset:0               // SubtileB[0, 0] subIterK=0 read=0
+ds_read_b128 v[64:67], v247 offset:0               // SubtileB[0, 0] subIterK=0 read=1
+ds_read_b128 v[68:71], v246 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
+ds_read_b128 v[72:75], v247 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
+ds_read_b32 v254, v236 offset:8
+ds_read_b32 v238, v236 offset:12
+ds_read_b32 v255, v253 offset:256
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[112:119], v[84:91], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=1] * B[1,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[120:127], v[76:83], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=1] * B[0,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[120:127], v[84:91], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=1] * B[1,K=1]
@@ -2734,65 +2757,70 @@ s_addc_u32 s[sgprSrdA+1], s[sgprSrdA+1], 0
 s_add_u32 s[sgprSrdB], s[sgprSrdB], 256
 s_addc_u32 s[sgprSrdB+1], s[sgprSrdB+1], 0
 s_waitcnt lgkmcnt(0)
-v_mov_b32 v26, v250
-v_mov_b32 v92, v251
+v_perm_b32 v254, v238, v254, v237                  // duplicate each compact K-half scale byte for native MFMA selectors
+v_mov_b32 v26, v254
+v_mov_b32 v92, v255
 s_nop 1
 s_nop 0                                            // gfx950 pilot dependency issue spacing
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[128:135], v[60:67], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
-ds_read_b128 v[76:79], v242 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
-ds_read_b128 v[80:83], v243 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
-ds_read_b128 v[84:87], v242 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
-ds_read_b128 v[88:91], v243 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
+ds_read_b128 v[76:79], v246 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
+ds_read_b128 v[80:83], v247 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
+ds_read_b128 v[84:87], v246 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
+ds_read_b128 v[88:91], v247 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[128:135], v[68:75], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=0] * B[1,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[136:143], v[60:67], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=0] * B[0,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[136:143], v[68:75], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
 s_waitcnt lgkmcnt(0)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[144:151], v[76:83], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=1] * B[0,K=1]
 s_waitcnt vmcnt(16)
-ds_read_b128 v[60:63], v246 offset:0               // SubtileB[0, 0] subIterK=0 read=0
-ds_read_b128 v[64:67], v247 offset:0               // SubtileB[0, 0] subIterK=0 read=1
-ds_read_b128 v[68:71], v246 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
-ds_read_b128 v[72:75], v247 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
-ds_read_b32 v250, v248 offset:512
-ds_read_b32 v251, v249 offset:512
+ds_read_b128 v[60:63], v250 offset:0               // SubtileB[0, 0] subIterK=0 read=0
+ds_read_b128 v[64:67], v251 offset:0               // SubtileB[0, 0] subIterK=0 read=1
+ds_read_b128 v[68:71], v250 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
+ds_read_b128 v[72:75], v251 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
+ds_read_b32 v254, v236 offset:16
+ds_read_b32 v238, v236 offset:20
+ds_read_b32 v255, v253 offset:512
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[144:151], v[84:91], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=1] * B[1,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[152:159], v[76:83], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=1] * B[0,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[152:159], v[84:91], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=1] * B[1,K=1]
 s_waitcnt lgkmcnt(0)
-v_mov_b32 v26, v250
-v_mov_b32 v92, v251
+v_perm_b32 v254, v238, v254, v237                  // duplicate each compact K-half scale byte for native MFMA selectors
+v_mov_b32 v26, v254
+v_mov_b32 v92, v255
 s_nop 1
 s_nop 0                                            // gfx950 pilot dependency issue spacing
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[160:167], v[60:67], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
-ds_read_b128 v[76:79], v246 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
-ds_read_b128 v[80:83], v247 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
-ds_read_b128 v[84:87], v246 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
-ds_read_b128 v[88:91], v247 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
+ds_read_b128 v[76:79], v250 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
+ds_read_b128 v[80:83], v251 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
+ds_read_b128 v[84:87], v250 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
+ds_read_b128 v[88:91], v251 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[160:167], v[68:75], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=0] * B[1,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[168:175], v[60:67], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=0] * B[0,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[168:175], v[68:75], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
 s_waitcnt lgkmcnt(0)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[176:183], v[76:83], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=1] * B[0,K=1]
 s_waitcnt vmcnt(0)
-ds_read_b128 v[60:63], v238 offset:0               // SubtileB[0, 0] subIterK=0 read=0
-ds_read_b128 v[64:67], v239 offset:0               // SubtileB[0, 0] subIterK=0 read=1
-ds_read_b128 v[68:71], v238 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
-ds_read_b128 v[72:75], v239 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
-ds_read_b32 v250, v248 offset:768
-ds_read_b32 v251, v249 offset:768
+ds_read_b128 v[60:63], v242 offset:0               // SubtileB[0, 0] subIterK=0 read=0
+ds_read_b128 v[64:67], v243 offset:0               // SubtileB[0, 0] subIterK=0 read=1
+ds_read_b128 v[68:71], v242 offset:2048            // SubtileB[1, 0] subIterK=0 read=0
+ds_read_b128 v[72:75], v243 offset:2048            // SubtileB[1, 0] subIterK=0 read=1
+ds_read_b32 v254, v236 offset:24
+ds_read_b32 v238, v236 offset:28
+ds_read_b32 v255, v253 offset:768
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[176:183], v[84:91], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=1] * B[1,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[184:191], v[76:83], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=1] * B[0,K=1]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[184:191], v[84:91], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[1,1] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=1] * B[1,K=1]
 s_waitcnt lgkmcnt(0)
-v_mov_b32 v26, v250
-v_mov_b32 v92, v251
+v_perm_b32 v254, v238, v254, v237                  // duplicate each compact K-half scale byte for native MFMA selectors
+v_mov_b32 v26, v254
+v_mov_b32 v92, v255
 s_nop 1
 s_nop 0                                            // gfx950 pilot dependency issue spacing
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[192:199], v[60:67], acc[0:3], v26, v92 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
-ds_read_b128 v[76:79], v238 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
-ds_read_b128 v[80:83], v239 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
-ds_read_b128 v[84:87], v238 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
-ds_read_b128 v[88:91], v239 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
+ds_read_b128 v[76:79], v242 offset:4096            // SubtileB[0, 1] subIterK=0 read=0
+ds_read_b128 v[80:83], v243 offset:4096            // SubtileB[0, 1] subIterK=0 read=1
+ds_read_b128 v[84:87], v242 offset:6144            // SubtileB[1, 1] subIterK=0 read=0
+ds_read_b128 v[88:91], v243 offset:6144            // SubtileB[1, 1] subIterK=0 read=1
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[8:11], v[192:199], v[68:75], acc[8:11], v26, v92 op_sel:[0,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,1] += A[0,K=0] * B[1,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[4:7], v[200:207], v[60:67], acc[4:7], v26, v92 op_sel:[1,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,0] += A[1,K=0] * B[0,K=0]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[200:207], v[68:75], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
@@ -2890,6 +2918,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* Scale SRD update: MXSB += 256 */
@@ -3132,6 +3161,7 @@ buffer_load_dwordx4 v15, s[sgprSrdB:sgprSrdB+3], s14 offen offset:0 lds // grBas
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* Scale GR: MXSA (DTL: BufferLoadB128 -> LDS) */
@@ -3264,6 +3294,7 @@ buffer_load_dwordx4 v15, s[sgprSrdB:sgprSrdB+3], s14 offen offset:0 lds // grBas
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* Scale GR: MXSA (DTL: BufferLoadB128 -> LDS) */
@@ -3388,6 +3419,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[36:43], v[68:75], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
@@ -3468,6 +3500,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[36:43], v[68:75], acc[12:15], v26, v92 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
@@ -4731,6 +4764,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[36:43], v[68:75], acc[12:15], v27, v93 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]
@@ -4811,6 +4845,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 256 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 256      // MXSA: advance SRD by 256 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 256  // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[12:15], v[36:43], v[68:75], acc[12:15], v27, v93 op_sel:[1,1] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[1,1] += A[1,K=0] * B[1,K=0]

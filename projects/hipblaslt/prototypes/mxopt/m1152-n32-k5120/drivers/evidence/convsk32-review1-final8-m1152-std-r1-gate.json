@@ -1,8 +1,0 @@
-{
-  "returncode": 0,
-  "foreign_vram_max": 0,
-  "foreign_gfx_ns_growth": 0,
-  "own_workload_pids_max": 1,
-  "pass_": true,
-  "flydsl_drift": 0
-}

@@ -1,0 +1,21 @@
+{
+  "gpu": 4,
+  "bdf": "0000:85:00.0",
+  "uuid": "GPU-0558a2398ff48cb6",
+  "container": "rkayaith-aiter-custom-hipblaslt-image-fmtall-gpu4",
+  "workspace": "/dev/shm/rkayaith-fmtall-20261215/gpu4/workspace",
+  "preflight": {
+    "processes": [
+      {
+        "gpu": 4,
+        "process_list": [
+          {
+            "process_info": "No running processes detected"
+          }
+        ]
+      }
+    ],
+    "busy": 0,
+    "vram": 297754624
+  }
+}
