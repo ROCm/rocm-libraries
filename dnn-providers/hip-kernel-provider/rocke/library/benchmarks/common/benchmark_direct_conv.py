@@ -2725,8 +2725,11 @@ def _one_launch(plan) -> bool:
     """A plan whose kernels address the activations through a per-image (rr)
     or per-segment (tiled wgrad ``l64``) 64-bit rebased base: one launch
     serves a batch past the 2^31-byte buffer range."""
-    algo = plan.identity.algorithm
-    knobs = plan.identity.knobs or ""
+    ident = getattr(plan, "identity", None)
+    if ident is None:
+        return False
+    algo = ident.algorithm
+    knobs = ident.knobs or ""
     if algo == "direct_fwd_rr_mfma":
         return ONE_LAUNCH
     return algo == "direct_wgrad_tiled" and '"l64": true' in knobs

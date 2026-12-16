@@ -504,6 +504,9 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     if parts < 2:
         return None, "one split: no slabs to fold"
     n_el = problem.groups * problem.kpg * problem.KH * problem.KW * problem.cpg
+    if n_el % 4:
+        # the fold stores dW in quads and guards only a quad's first element
+        return None, "slab fold needs dW elements in quads (a multiple of 4)"
     ws_bytes = 4 * parts * n_el
     if ws_bytes >= 1 << 31:
         return None, "slab scratch past 2 GiB"
