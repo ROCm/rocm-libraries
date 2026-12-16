@@ -3,7 +3,7 @@
 
 # MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with A pre-shuffled (per
 # 16-row panel, its 128-K steps in turn, each as two lane-order planes) and B
-# canonical, then both pre-shuffled. Each tile is read on its own, so any macro
+# canonical, then B pre-shuffled alone, then both. Each tile is read on its own, so any macro
 # tile works, including 192 and 320 rows; a pre-shuffled side must be a
 # multiple of 16 and K of DepthU. No library phases, as in the other fp6
 # suites.
@@ -101,3 +101,62 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 256]
           - Exact: [512, 768, 1, 1024]  # several workgroups
           - Exact: [784, 528, 1, 512]   # M and N multiples of 16, not of the tile
+  -
+    - # c0c1 B only
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+
+    - <<: *c0c1_fork
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [384, 1280, 1, 1024] # several workgroups
+          - Exact: [200, 784, 1, 512]   # N a multiple of 16, not of the tile; M edge
+          - Exact: [256, 640, 2, 768]   # batch 2
+  -
+    - # c0c1 A, DepthU 512: K steps past the 12-bit load immediate
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 2, 2,  1, 1]   # MT32x32   wg1x1
+          - [16, 16, 128, 1,  1, 2, 2,  2, 2]   # MT64x64   wg2x2
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - MXScaleFormat: ["HostPreSwizzle"]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]  # two K iterations
+          - Exact: [784, 200, 2, 2048]  # M a multiple of 16, not of the tile; N edge; batch 2
