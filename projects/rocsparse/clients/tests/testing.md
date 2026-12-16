@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 
 This document describes how rocSPARSE is tested today, which signals actually gate a merge, and
 where the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of
@@ -235,9 +235,12 @@ directory is set with `--matrices-dir` or `ROCSPARSE_CLIENTS_MATRICES_DIR`.
 
 **What requires GPU hardware:** all numerical-correctness and conversion cases.
 
-**What runs without a compute kernel:** YAML `*bad_arg*` cases. The plain `TEST()` suites in
-`test_auxiliary.cpp`, `test_bfloat16.cpp`, `test_complex_types.cpp` and `test_atomic_add.cpp` also
-launch no kernel. TheRock's filter does not select them; Jenkins `precheckin` does.
+**What runs without a compute kernel:** YAML `*bad_arg*` cases, and the `TEST()` / `TEST_F()` suites
+in `test_bfloat16.cpp`, `test_complex_types.cpp` and, except `HandleCreateComputeReady`,
+`test_auxiliary.cpp`. `test_atomic_add.cpp` launches a kernel: it is the `_Float16` / `bfloat16`
+atomic-add regression test, instantiated as `Float16/` and `BFloat16/`. TheRock's filter selects
+none of these suites. Jenkins `precheckin`, `codecov`, `static` and `asan` select them with
+`*quick*:*pre_checkin*`.
 
 **Managed-memory (HMM) coverage:** on gfx90a/gfx942 the Math CI (the internal AMD Jenkins) lane
 executes the entire pre-checkin filter twice — once with `HSA_XNACK=0` and once with `HSA_XNACK=1` —
@@ -327,7 +330,7 @@ this file. "Where it stands" is the state described in the rest of this document
 | GPU lanes | Every GPU family that ships rocSPARSE has a named lane and tier in [Supported Configurations](#supported-configurations), and each entry is checked against CI job records | Partly met: MI300 and Windows RDNA3 before merge in TheRock; MI100, MI200, MI350 / MI355 and RDNA4 before merge in Math CI only; some families have no lane |
 | Host coverage | Two numbers reported to Codecov, each at or above the project target in `codecov.yml` (80%): the unit tests alone (flag `rocSPARSE-unit`) and the union of the unit and integration tests (flag `rocSPARSE`) | Partly met: both numbers are reported, but only by the Jenkins `codecov.groovy` job; no TheRock job uploads them |
 | Sanitizers | A sanitizer lane that completes and can gate a merge | Not met: sampled ASAN nightlies did not finish (runners lost communication, and a 30-minute step budget stopped two hipSPARSE gfx950 shards); no test failure or sanitizer report was recorded, and nothing gates a merge |
-| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-15; no refresh cadence is set, and the prose under each table names the sampled runs |
+| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-16; no refresh cadence is set, and the prose under each table names the sampled runs |
 
 ---
 
@@ -345,15 +348,13 @@ tests the projects whose files changed, plus their direct consumers, and, by def
 labeled `quick`, `standard`, `comprehensive`, and `full` (`clients/unittests/CMakeLists.txt`), so
 `ctest -L standard` runs them with that category. TheRock selects them from the installed
 `bin/rocsparse/CTestTestfile.cmake` with `-L <tier>`; gfx1151 also selects the `*_gfx1151` entries
-with `-L ex_gpu_gfx1151`. The scope can be widened per PR with labels (`test:rocsparse` adds this
-project's tests to a scoped run, since the TheRock bump in #17694 (before it, the label limited
-testing to the named project), and `ci:no-downstream-test` skips the direct consumers' tests;
-`test_filter:comprehensive` / `test_filter:full` select a broader level; `ci:gfx<family>` adds a GPU
-family; see
-[TheRock's CI behavior page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)
-and this repo's [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)
-for the other labels, though both still describe `test:<project>` as limiting testing to the named
-project); doc-only changes (`*.md`, `docs/*`) skip CI. A rocSPARSE change also tests its direct
+with `-L ex_gpu_gfx1151`. Labels widen the scope per PR: `test_filter:comprehensive` /
+`test_filter:full` select a broader level, and `ci:gfx<family>` adds a GPU family. Since the TheRock
+bump in #17694, `test:rocsparse` adds this project's tests to a scoped run. On an unscoped run,
+where no project scope was computed, those labels are the whole selection. `ci:no-downstream-test`
+narrows the run by skipping the direct consumers' tests. See
+[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md) for the other
+labels. Doc-only changes (`*.md`, `docs/*`) skip CI. A rocSPARSE change also tests its direct
 consumers, for example hipSPARSE. Broader tiers run in the TheRock nightly workflow
 (`therock-multi-arch-ci-nightly.yml`) and the dedicated ASAN workflows
 (`therock-multi-arch-ci-asan*.yml`). Repo-wide quality workflows (`pre-commit`, `clang-tidy`,
@@ -379,7 +380,7 @@ Jenkins `rocsparse-test` filters exclude `*known_bug*`. The device unit binary i
 |---|---|---|---|
 | Build (Linux; changed projects) | Yes | CI / DevOps | TheRock CI; Jenkins `precheckin` (Math CI) and legacy `static`/`debug` |
 | Dedicated unit tests (`rocsparse-unit-test*`) | Yes | Component team | Both binaries are CTest tests labeled `quick` / `standard` / `comprehensive` / `full`, so TheRock `ctest -L standard` runs them. Jenkins `precheckin` also launches both inside `runTestCommand`. |
-| Bad-arg / auxiliary tests | Yes | Component team | YAML `*bad_arg*` cases are in CTest `standard`. The plain `TEST()` suites in `test_auxiliary.cpp`, `test_bfloat16.cpp`, `test_complex_types.cpp` and `test_atomic_add.cpp` run only in Jenkins `precheckin`, because TheRock's filter needs the `pre_checkin/` prefix |
+| Bad-arg / auxiliary tests | Yes | Component team | YAML `*bad_arg*` cases are in CTest `standard`. The suites in `test_auxiliary.cpp`, `test_bfloat16.cpp`, `test_complex_types.cpp` and `test_atomic_add.cpp` have no `pre_checkin/` prefix, so TheRock's filter selects none of them. Jenkins `precheckin`, `codecov`, `static` and `asan` select them with `*quick*:*pre_checkin*` |
 | Integration tests | Yes | Component team | `standard` category, excluding `*known_bug*` |
 | Formatting | Yes | CI / DevOps | Repo-wide `pre-commit` |
 | Static analysis | Yes | CI / DevOps | `clang-format`, `clang-tidy`, `codeql`, Jenkins `staticanalysis.groovy` |
@@ -584,8 +585,8 @@ configuration, and the text below names a sampled run where one exists.
 | Windows gfx101X | RDNA1 | Never | Never | TheRock's family matrix sets no Windows test runner (build only) |
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
-| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | — | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X, gfx950 and gfx125X | Only on some PRs | — | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests; gfx94X, gfx950 and gfx125X list a host-ASAN variant. It does not instrument device kernels. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. `.jenkins/asan.groovy` runs `*quick*:*pre_checkin*`, and this table cites no Math CI ASAN job that reached Test. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(rocsparse)` job ran Test
@@ -699,7 +700,7 @@ device configurations are not ASAN-covered.
 | MI355, MI200, MI100 and Linux RDNA4 pre-merge coverage depends on Math CI | High | High | None in TheRock CI today; update this document if the Math CI lanes change |
 | RDNA2 (gfx103X) and Strix Point (gfx1150) have a nightly test runner in TheRock's own family matrix, and this document cites no run record. Krackan (gfx1152) and RDNA1 (gfx101X) have no test runner. MI455 (gfx1250) has no test lane although the nightly builds it | Medium | High | Compile-only for gfx1250; no test plan yet for a new gfx target |
 | Jenkins `extended.groovy` (nightly tier) never completes: in six sampled builds (2026-11-25 to 2026-12-14) the gfx90a or gfx908 compile stage was aborted after about 12,000 s | Medium | Medium | Its gfx942, gfx950 and RDNA4 Test stages pass; the TheRock nightly runs the `comprehensive` category on gfx94X and Windows gfx1151 |
-| Plain `TEST()` suites are not in the TheRock filter | High | Medium | `test_auxiliary.cpp`, `test_bfloat16.cpp`, `test_complex_types.cpp` and `test_atomic_add.cpp` run only in Jenkins `precheckin`. Proposed: instantiate them under `pre_checkin/`, as hipSPARSE `test_check_error.cpp` does |
+| Suites without a `pre_checkin/` prefix are not in the TheRock filter | High | Medium | `test_auxiliary.cpp` (`TEST()`), `test_bfloat16.cpp` and `test_complex_types.cpp` (`TEST_F()`), and `test_atomic_add.cpp` (`TEST_P`, instantiated as `Float16/` and `BFloat16/`, and it launches a kernel) are selected by Jenkins `precheckin`, `codecov`, `static` and `asan` (`*quick*:*pre_checkin*`) and by no TheRock tier. Proposed: rename the two `INSTANTIATE_TEST_SUITE_P` prefixes in `test_atomic_add.cpp` to `pre_checkin`, and add `*_pre_checkin.*` to the `standard`, `comprehensive` and `full` patterns in `test_categories.yaml` for the `TEST()` and `TEST_F()` suites |
 | No independent third-party numerical reference (only in-tree host reference and unit tests) | Medium | High | Device results are compared with an in-tree host implementation; a bug shared with that host reference is not caught by any suite |
 
 ---

@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 
 This document describes how hipSPARSE is tested today, which signals actually gate a merge, and where
 the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of the
@@ -275,7 +275,7 @@ the rest of this document.
 | GPU lanes | Every GPU family that ships hipSPARSE has a named lane and tier in [Supported Configurations](#supported-configurations), and each entry is checked against CI job records | Partly met: MI300 and Windows RDNA3 before merge in TheRock; MI100, MI200 and MI350 / MI355 before merge in Math CI only; no RDNA4 lane in Math CI for hipSPARSE |
 | Host coverage | Marshalling-layer coverage reported to Codecov under the `hipSPARSE` flag at or above the project target in `codecov.yml` (80%) | Partly met: reported by the Jenkins `codecov.groovy` job only; the number does not measure the rocSPARSE code behind it |
 | Sanitizers | A sanitizer lane that completes and can gate a merge | Not met: sampled ASAN nightlies did not finish (runners lost communication, and a 30-minute step budget stopped two hipSPARSE gfx950 shards); no test failure or sanitizer report was recorded, and nothing gates a merge |
-| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-15; no refresh cadence is set, and the prose under each table names the sampled runs |
+| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-16; no refresh cadence is set, and the prose under each table names the sampled runs |
 
 ---
 
@@ -288,15 +288,13 @@ against `.github/repos-config.json` (see
 [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)). It builds and
 tests the changed projects, plus their direct consumers, and, by default, runs the CTest
 **`standard`** category — `quick` + `pre_checkin`, excluding `*known_bug*`
-(`clients/tests/test_categories.yaml`) — on the HIP backend. Scope widens per PR via labels
-(`test:hipsparse` adds this project's tests to a scoped run, since the TheRock bump in #17694
-(before it, the label limited testing to the named project), and `ci:no-downstream-test` skips the
-direct consumers' tests; `test_filter:comprehensive` / `test_filter:full` select a broader level;
-`ci:gfx<family>` adds a GPU family; see
-[TheRock's CI behavior page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)
-and this repo's [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)
-for the other labels, though both still describe `test:<project>` as limiting testing to the named
-project); doc-only changes (`*.md`, `docs/*`) skip CI. hipSPARSE consumes rocSPARSE, so a PR that
+(`clients/tests/test_categories.yaml`) — on the HIP backend. Labels widen the scope per PR:
+`test_filter:comprehensive` / `test_filter:full` select a broader level, and `ci:gfx<family>` adds a
+GPU family. Since the TheRock bump in #17694, `test:hipsparse` adds this project's tests to a scoped
+run. On an unscoped run, where no project scope was computed, those labels are the whole selection.
+`ci:no-downstream-test` narrows the run by skipping the direct consumers' tests. See
+[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md) for the other
+labels. Doc-only changes (`*.md`, `docs/*`) skip CI. hipSPARSE consumes rocSPARSE, so a PR that
 changes rocSPARSE also tests hipSPARSE.
 
 The default PR run reaches MI300 on Linux and RDNA3 on Windows only. Which GPU families each CI
@@ -453,8 +451,8 @@ workflow configuration, and the text below names a sampled run where one exists.
 | Windows gfx101X | RDNA1 | Never | Never | TheRock's family matrix sets no Windows test runner (build only) |
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
-| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | — | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X, gfx950 and gfx125X | Only on some PRs | — | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests; gfx94X, gfx950 and gfx125X list a host-ASAN variant. It does not instrument device kernels. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. Math CI has no ASAN lane (`.jenkins/` has no `asan.groovy`). See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(hipsparse)` job ran Test

@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 
 This document describes how rocALUTION is tested today, which signals actually gate a merge, and where
 the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of the
@@ -254,7 +254,7 @@ transfers and multi-node communication behave as expected.
 | Direct solvers | LU, QR, inversion |
 | Algebraic multigrid | pairwise AMG, Ruge–Stüben AMG, smoothed-aggregation (SA-AMG), unsmoothed-aggregation (UA-AMG) |
 | Preconditioners | Jacobi, GS/SGS, ILU/ILUT/IC, ItILU0, (AI)Chebyshev, FSAI, SPAI, TNS, AS/RAS, multi-colored GS/SGS/ILU, multi-elimination, variable |
-| Other | Chebyshev iteration, mixed precision, iterative-solver integration (`test_itersolver`, coverage-only) |
+| Other | Chebyshev iteration (`test_chebyshev`), mixed precision (`test_mixed_precision`) and iterative-solver integration (`test_itersolver`). All three skip unless `ROCALUTION_CODE_COVERAGE` is set, so they run only in the Jenkins `codecov` lane |
 | MPI (`SUPPORT_MPI`) | `global_matrix`, `global_vector`, `parallel_manager`, `global_amg` (multi-rank AMG setup, and `ReBuildNumeric()` with host levels) |
 
 **Tiers (environment-variable driven, mapped to CTest categories when built inside the monorepo with
@@ -383,13 +383,13 @@ the rest of this document.
 
 | Row | Proposed bar | Where it stands |
 |---|---|---|
-| Correctness oracle | Each operation is checked against a reference written separately from the library; agreement between the host and GPU backends is the secondary signal | Partly met: the unit tests compare with an independent reference on Linux, and they are not built on Windows. Windows runs `rocalution-test`, whose CG check compares the solution with the all-ones vector used to form the right-hand side (`testing_cg.hpp`), not with a host solve, so a faulty preconditioner can still let CG converge. `parameterized_preconditioner` instantiates device cases only, and its `SetUp` skips the suite when `ROCALUTION_EMULATION_REGRESSION` or `ROCALUTION_EMULATION_EXTENDED` is set, which is how `standard` and `comprehensive` select their subset. The multi-process paths have no oracle in CI because the MPI cases skip |
-| Problem space | Each supported combination of solver, preconditioner, matrix format, backend and precision is exercised by some tier, and a new combination is added by extending a parameterized or typed suite | Partly met: the tiers shrink parameter lists through `ROCALUTION_EMULATION_*`, and the tier is not visible in test names; `rocalution-test` tests the real types only, and the unit tests cover complex |
+| Correctness oracle | Each operation is checked against a reference written separately from the library; agreement between the host and GPU backends is the secondary signal | Partly met: the unit tests compare with an independent reference on Linux, and they are not built on Windows. Windows runs `rocalution-test`, whose CG check compares the solution with the all-ones vector used to form the right-hand side (`testing_cg.hpp`), not with a host solve, so a faulty preconditioner can still let CG converge. `parameterized_preconditioner` instantiates device cases only. `parameterized_preconditioner` and `parameterized_itilu0_history` skip under every `ROCALUTION_EMULATION_*` variable, so TheRock's pull-request and nightly runs never execute them. They run in `full` and in the Jenkins `precheckin` and `codecov` lanes, on Linux only. The multi-process paths have no oracle in CI because the MPI cases skip |
+| Problem space | Each supported combination of solver, preconditioner, matrix format, backend and precision is exercised by some tier, and a new combination is added by extending a parameterized or typed suite | Partly met: Jenkins `precheckin` runs `rocalution-test` with the name filter commented out and no emulation variable, so it is the unreduced sweep for most suites. `chebyshev`, `itsolver` and `mixed_precision` skip unless `ROCALUTION_CODE_COVERAGE` is set, so they run only in `codecov`, which also reduces the CG sizes. Those two Linux lanes together cover the real-type combinations the suite instantiates. Complex coverage lives in the unit tests. A combination the suite never instantiates is absent. Windows runs only the reduced tiers |
 | MPI | The MPI cases run and pass in a CI lane | Not met: all 44 MPI cases skipped in the sampled Jenkins run; no sampled CI lane runs `rocalution-test-mpi-np2` |
 | GPU lanes | Every GPU family that ships rocALUTION has a named lane and tier in [Supported Configurations](#supported-configurations), and each entry is checked against CI job records | Partly met: MI300 and Windows RDNA3 before merge in TheRock; MI200 and MI350 / MI355 before merge in Math CI (the internal AMD Jenkins) only; no CI lane for gfx908 |
 | Host coverage | Two numbers reported to Codecov, each at or above the project target in `codecov.yml` (80%): the unit tests alone (flag `rocALUTION-unit`) and the union of the unit and integration tests (flag `rocALUTION`) | Partly met: both numbers are reported, but only by the Jenkins `codecov.groovy` job; no TheRock job uploads them |
 | Sanitizers | A sanitizer lane that completes and can gate a merge | Not met: sampled ASAN nightlies did not finish (runners lost communication, and a 30-minute step budget stopped two hipSPARSE gfx950 shards); no test failure or sanitizer report was recorded, and nothing gates a merge |
-| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-15; no refresh cadence is set, and the prose under each table names the sampled runs |
+| This document | Matches what CI runs, and is refreshed when the lanes change | Partly met: checked against CI job records on 2026-12-16; no refresh cadence is set, and the prose under each table names the sampled runs |
 
 ---
 
@@ -405,14 +405,12 @@ default it runs the CTest **`standard`** category, which sets `ROCALUTION_EMULAT
 the regression subset in which GPU-heavy infrastructure suites (`backend`, MPI infra) skip
 themselves and solver suites use reduced parameter sets. The other categories map to the emulation
 vars: `quick` → `ROCALUTION_EMULATION_SMOKE=1`, `comprehensive` → `ROCALUTION_EMULATION_EXTENDED=1`,
-`full` → complete parameter sweep (no emulation var). Scope widens per PR via labels
-(`test_filter:comprehensive` / `test_filter:full` select a broader level; `ci:gfx<family>` adds a
-GPU family). rocALUTION has no `test:<project>` label yet, so a PR that does not change rocALUTION
-cannot add its tests that way. See
-[TheRock's CI behavior page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)
-and this repo's [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)
-for the other labels, though both still describe `test:<project>` as limiting testing to the named
-project. Doc-only changes (`*.md`, `docs/*`) skip CI.
+`full` → complete parameter sweep (no emulation var). Labels widen the scope per PR:
+`test_filter:comprehensive` / `test_filter:full` select a broader level, and `ci:gfx<family>` adds a
+GPU family. rocALUTION has no `test:<project>` label yet, so a pull request that does not change
+rocALUTION cannot add its tests that way. See
+[`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md) for the other
+labels. Doc-only changes (`*.md`, `docs/*`) skip CI.
 
 The default PR run reaches MI300 on Linux and RDNA3 on Windows only. Which GPU families each CI
 system reaches is in [Supported Configurations](#supported-configurations).
@@ -594,7 +592,7 @@ Default GPU targets come from `GPU_TARGETS` in the root `CMakeLists.txt`.
 | Linux + HIP backend | Full | Primary platform; runs on the GPU lanes below |
 | Linux host / OpenMP backend | Full | `--host`; CPU-only, no GPU required; Jenkins runs it once per pipeline |
 | Linux + MPI multi-node | Build only | Built in the Jenkins MPI variant (`--mpi=on`). `global_matrix/*` and `global_amg/*` cases need `mpirun`, and `global_amg/*` and `ghost_order` need exactly 2 ranks; the Jenkins test step does not use `mpirun`, so they skip. No sampled CI lane runs it (see [Known Gaps Summary](#known-gaps-summary)) |
-| Windows + HIP backend | Partial | `rocalution-test` runs on RDNA3 before merge and on Strix Halo after merge, and runs solver checks against known solutions: CG compares the solution with the all-ones vector used to form the right-hand side. A faulty preconditioner can still let CG converge, and `parameterized_preconditioner` skips its host/GPU comparison in `standard` and `comprehensive`. The unit tests are not built on Windows, and MPI is not run |
+| Windows + HIP backend | Partial | `rocalution-test` runs on RDNA3 before merge and on Strix Halo after merge, and runs solver checks against known solutions: CG compares the solution with the all-ones vector used to form the right-hand side. A faulty preconditioner can still let CG converge. `parameterized_preconditioner` and `parameterized_itilu0_history` skip under every `ROCALUTION_EMULATION_*` variable, so no scheduled TheRock run executes them. They run in `full` and in the Jenkins `precheckin` and `codecov` lanes, which are Linux only. The unit tests are not built on Windows, and MPI is not run |
 
 **GPU lanes (HIP backend).** The table shows the **earliest tier** at which a GPU family runs
 rocALUTION tests in each CI system. Before merge and After merge count only jobs that reached a GPU
@@ -638,8 +636,8 @@ workflow configuration, and the text below names a sampled run where one exists.
 | Windows gfx101X | RDNA1 | Never | Never | TheRock's family matrix sets no Windows test runner (build only) |
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
-| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | — | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X, gfx950 and gfx125X | Only on some PRs | — | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests; gfx94X, gfx950 and gfx125X list a host-ASAN variant. It does not instrument device kernels. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. Math CI has no ASAN lane (`.jenkins/` has no `asan.groovy`). See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(rocalution)` job ran Test
@@ -690,14 +688,17 @@ needs an `xnack+` target and XNACK enabled at run time (`HSA_XNACK=1`; on gfx908
 also needs the `amdgpu.noretry=0` kernel parameter, which `HSA_XNACK=1` alone does not replace), so
 a target without `xnack+` builds uninstrumented device code. So does the `amdgcnspirv` object: it
 has no device instrumentation, and unlike rocSPARSE, rocALUTION does not reject that combination at
-configure time. To match the nightly on MI350, run CMake directly with
-`-DBUILD_ADDRESS_SANITIZER=ON -DGPU_TARGETS=gfx950:xnack+`. Do not append `gfx950:xnack+` to the
-default list, because that keeps `amdgcnspirv`. The nightly lists gfx94X, gfx950 and gfx125X, and
-gfx125X is skipped because it has no full-ASAN build variant. In the ASAN nightlies of 2026-12-12
-and 2026-12-15, no rocALUTION job finished: each ended when the self-hosted runner lost
-communication during the Test step. No test failure or sanitizer report was recorded. A finished run
-would catch host and (xnack+) device memory errors. The PR opt-in (`ci:host-asan`) covers host code
-only, per the repo's `docs/ci_behavior_manipulation.md`.
+configure time. To match the nightly on MI350, configure with
+`CXX=/opt/rocm/bin/amdclang++ cmake -DBUILD_ADDRESS_SANITIZER=ON -DBUILD_CLIENTS_TESTS=ON -DGPU_TARGETS=gfx950:xnack+`,
+which replaces the default list. `install.sh --address-sanitizer` sets that compiler and turns the
+tests on; a plain CMake run does neither, and `-shared-libasan` is a clang driver option. Passing
+`--toolchain toolchain-linux.cmake` also works, because it defaults `CXX` to `amdclang++`. Do not
+append `gfx950:xnack+` to the default list, because that keeps `amdgcnspirv`. The nightly lists
+gfx94X, gfx950 and gfx125X, and gfx125X is skipped because it has no full-ASAN build variant. In the
+ASAN nightlies of 2026-12-12 and 2026-12-15, no rocALUTION job finished: each ended when the
+self-hosted runner lost communication during the Test step. No test failure or sanitizer report was
+recorded. A finished run would catch host and (xnack+) device memory errors. The PR opt-in
+(`ci:host-asan`) covers host code only, per the repo's `docs/ci_behavior_manipulation.md`.
 
 **Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan`; gfx90a builds by default,
 and its tests need `ci:gfx90a`; another family needs its `ci:gfx<family>` label) and run nightly. In
@@ -722,7 +723,7 @@ device configurations are not ASAN-covered.
 | Bug found but not fixed yet | A unit-test case of the intended behaviour, behind `KNOWN_BUG(reason)` after the checks it does not affect |
 | New host-backend algorithm or fix (solver/preconditioner logic) | A parameterized host-backend case in `test_<component>.cpp`; runnable with `--host`, no GPU |
 | New or changed GPU-backend behavior | A parameterized case exercised on the HIP backend, cross-checked against the host reference |
-| New solver / preconditioner / AMG variant | A `test_<name>.cpp` with float and double `TEST_P` cases across backends; add matching sample if useful |
+| New solver / preconditioner / AMG variant | A `test_<name>.cpp` with float and double `TEST_P` cases across backends; add matching sample if useful. A type added only to `preconditioner_type[]` reaches TheRock only through `test_filter:full`; to be tested before merge it also needs an entry in a solver's emulation list, for example `cg_precond` under `ROCALUTION_EMULATION_REGRESSION` in `test_cg.cpp` |
 | MPI / multi-node change | A `global_*` or `parallel_manager` case (guarded by `SUPPORT_MPI`) |
 | Bug fix | A regression case that fails before the fix |
 | Performance-sensitive change | Run `rocalution-bench` before/after; render with `scripts/rocalution_bench_gnuplot_helper.py`; note the delta in the PR |
@@ -745,6 +746,7 @@ device configurations are not ASAN-covered.
 | Several GPU families that ship have no pre-merge lane in TheRock CI: MI355 (a label, or a gfx950 presubmit run whose scope already includes this project), MI200, Radeon on Linux | High | High | MI300 and Windows RDNA3 are the pre-merge lanes; Math CI adds MI200 and MI355 (see [Supported Configurations](#supported-configurations)) |
 | MI200 pre-merge coverage and the coverage upload depend on Math CI | High | High | None in TheRock CI today; update this document if the Math CI lanes change |
 | MI100 has no lane. RDNA2 (gfx103X) and Strix Point (gfx1150) have a nightly test runner in TheRock's own family matrix, and this document cites no run record. Krackan (gfx1152) and RDNA1 (gfx101X) have no test runner. MI455 (gfx1250) has no test lane although the nightly builds it | Medium | High | Compile-only for gfx1250; no test plan yet for a new gfx target |
+| The preconditioner suites skip in every scheduled TheRock tier, and the Chebyshev, mixed-precision and itersolver suites run only with `ROCALUTION_CODE_COVERAGE`. Windows runs none of them | High | High | The preconditioner suites run in `full` (`test_filter:full`) and in the Jenkins `precheckin` and `codecov` lanes on Linux. The other three run only in the Jenkins `codecov` lane |
 | Windows runs only `rocalution-test`; the unit tests, MPI and coverage are Linux-only | Medium | Medium | Windows RDNA3 runs before merge; the unit tests are not built there |
 | The ASAN lane does not run reliably, so no sanitizer result gates a merge | High | High | Nightly ASAN runs are advisory. Sampled jobs ended when the runner lost communication, or, for hipSPARSE gfx950 on 2026-12-12, when a 30-minute step budget stopped a passing `comprehensive` run. The lane has to finish reliably before merges can block on it |
 | No TSAN/UBSAN/MSAN | Low | Medium | ASAN only |

@@ -27,10 +27,10 @@ this page went stale before.
 - The scheduled nightly run is
   [TheRock Multi-Arch Nightly CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci-nightly.yml);
   ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`. On pull requests,
-  `therock-multi-arch-ci-asan.yml` is opt-in: it runs host-ASAN builds and
-  tests for the changed projects on gfx90a only with the `ci:host-asan` and
-  `ci:gfx90a` labels. Full ASAN runs in the nightly and in a manual dispatch
-  of that workflow with `build_variant=asan`.
+  `therock-multi-arch-ci-asan.yml` runs only with the `ci:host-asan` label. It
+  builds host-ASAN for gfx90a, and `ci:gfx90a` also runs the tests. A
+  `ci:gfx<family>` label adds another family. Full ASAN runs in the nightly
+  and in a manual dispatch of that workflow with `build_variant=asan`.
 - Python package, PyTorch, JAX and native Linux package builds are off by
   default on pull requests and pushes, and are enabled through
   [workflow dispatch](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci.yml)
@@ -43,11 +43,11 @@ equivalents. See the TheRock page above for what each label does.
 
 | math-ci | TheRock CI | Notes |
 |---|---|---|
-| `project: <name>` to test another library on a PR | Nothing to add | A PR tests the projects it changes and their direct consumers. `test:<project>` limits testing to the named projects, and `ci:no-downstream-test` skips the consumers. math-ci ran downstream libraries only after merge. |
+| `project: <name>` to test another library on a PR | Nothing to add | A PR tests the projects it changes and their direct consumers. On a scoped run, `test:<project>` adds the named project's tests to that scope. On an unscoped run, where `projects_to_test` is `*`, the `test:<project>` labels are the whole selection. `ci:no-downstream-test` skips the consumers. math-ci ran downstream libraries only after merge. |
 | `ci:extended` | `test_filter:comprehensive`, usually with `test:<project>` | Each library's test categories file sets what a level runs. For rocBLAS, `comprehensive` runs the `*nightly*` tests that `extended` ran. |
 | `ci:smoke` | `test_filter:quick` | rocFFT and hipFFT run `--smoketest` at the `quick` level. |
 | `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
-| (none) | `ci:host-asan` | Opts a pull request into `therock-multi-arch-ci-asan.yml`, which builds the changed projects with host-only ASAN (not GPU kernels) for gfx90a. gfx90a tests run on pull requests only with `ci:gfx90a`, and `ci:gfx950` adds gfx950 with tests. Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. |
+| (none) | `ci:host-asan` | Opts a pull request into `therock-multi-arch-ci-asan.yml`, which builds the changed projects with host-only ASAN (not GPU kernels). gfx90a is built by default, and its tests run with `ci:gfx90a`. A `ci:gfx<family>` label adds another family to the build and its tests. On a scoped run, `test:<project>` adds that project's tests; on an unscoped run the labels are the whole selection. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. |
 | (none) | `ci:asan` | Full ASAN, instrumenting host and device code (the `asan` build variant). It runs in the nightly and in a manual dispatch of `therock-multi-arch-ci-asan.yml` with `build_variant=asan`. On a pull request, use `ci:host-asan` instead. |
 
 A pull request that changes a library runs the `standard` test level, and the
