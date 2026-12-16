@@ -385,6 +385,14 @@ class FwdFlexMfmaSpec:
     # selects) and the last chunk (channel tail and the item crossing); the
     # stage parity is a scalar. Every tap runs (padding taps load zeros).
     sw: bool = False
+    # WIP: the epilogue stores the output NCHW ([N][K][Ho][Wo]) instead of NHWC:
+    # each lane's 8 consecutive output channels of one pixel go out as 16-bit
+    # stores, so the 16 lanes of a channel row write 16 neighbouring pixels (a
+    # stride-1 dgrad through this kernel then writes the graph's dX directly,
+    # with no output transpose; cs 2: the reducing threads take 16
+    # neighbouring pixels of one 8-channel group). cs 1 / 2, split_c 1, no
+    # ds / grp / k_tail.
+    onchw: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -428,6 +436,7 @@ class FwdFlexMfmaSpec:
                 "x8": self.xt8,
                 "gr": self.grp,
                 "sw": self.sw,
+                "on": self.onchw,
             },
         )
 
@@ -671,6 +680,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return why
     if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
         return "kmaj: needs xcd, no ds, no grp"
+    if spec.onchw and (
+        spec.cs == 4 or spec.split_c != 1 or spec.ds or spec.grp or spec.k_tail
+    ):
+        return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail"
     if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
         return "sw: cs 1 only, no ds or flat, at least 3 taps"
     if spec.grp:
@@ -1616,7 +1629,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             gk = b.mul(gi, K)  # the group's first output channel
         ln = opaque_lane()
         l16, q = md(ln, 16), dv(ln, 16)
-        coal = EPI_COAL
+        coal = EPI_COAL and not spec.onchw
         if coal:
             # lane 4 p + j stores pixel p's j-th 16 bytes of the store's 64
             # (bf16: channels 8 j.., held by lane 16 j + p; fp32 slab:
@@ -1687,6 +1700,28 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             klim = b.sub(K, kbase)  # channels left from the wave's first
             for xt in range(XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
+                if spec.onchw:
+                    # NCHW: element (n, k, p) at (n K + k) HW + p
+                    on_n = f_hw.div(xp)
+                    on_e = b.add(
+                        b.mul(b.mul(on_n, K), hw), b.sub(xp, b.mul(on_n, hw))
+                    )
+                    for cc in range(KT // 2):
+                        val = b.vec_bitcast(b.vec_pack(packed[xt, cc], I32), half8)
+                        k = b.add(b.add(kbase, ci(cc * 32)), kq)
+                        st1 = (
+                            b.buffer_store_bf16
+                            if dtype == "bf16"
+                            else b.buffer_store_f16
+                        )
+                        e0 = b.add(on_e, b.mul(k, hw))
+                        for j in range(8):
+                            ok = b.land(xok, b.cmp_lt(b.add(k, ci(j)), K))
+                            off = b.select(
+                                ok, b.mul(b.add(e0, b.mul(ci(j), hw)), c2), oob
+                            )
+                            st1(d_rsrc, off, c0, b.vec_extract(val, j))
+                    continue
                 if EPI_IMM and not spec.k_tail:
                     po = b.mul(xp, YS)
                     if GRP:
@@ -3664,8 +3699,12 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             for j in range(2):
                 it = b.add(t0, ci(512 * j))
                 wp = dv(it, 256)  # the region's wave position (xi, ki)
-                row = md(dv(it, 16), 16)
-                k8 = md(it, 16)
+                if spec.onchw:
+                    # 16 neighbouring lanes: 16 pixels of one channel group
+                    row, k8 = md(it, 16), md(dv(it, 16), 16)
+                else:
+                    row = md(dv(it, 16), 16)
+                    k8 = md(it, 16)
                 sums = []
                 for hh in range(2):
                     u = b.add(b.mul(k8, c2), ci(hh))
@@ -3689,7 +3728,28 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     b.add(b.mul(dv(wp, 2), ci(128)), b.mul(k8, ci(8))),
                 )
                 ok = b.land(b.cmp_lt(x, NX), b.cmp_lt(k, K))
-                if SP == 1:
+                if spec.onchw:
+                    # NCHW: element (n, k, p) at (n K + k) HW + p, 16-bit stores
+                    lo = b.vec_bitcast(_trunc_f32(b, dtype, sums[0]), i32x2)
+                    hi = b.vec_bitcast(_trunc_f32(b, dtype, sums[1]), i32x2)
+                    val = b.vec_bitcast(
+                        b.vec_pack(
+                            [b.vec_extract(lo, 0), b.vec_extract(lo, 1),
+                             b.vec_extract(hi, 0), b.vec_extract(hi, 1)],
+                            I32,
+                        ),
+                        half8,
+                    )
+                    on_n = b.div(x, hw)
+                    e0 = b.add(
+                        b.mul(b.add(b.mul(on_n, K), k), hw), b.sub(x, b.mul(on_n, hw))
+                    )
+                    st1 = b.buffer_store_bf16 if dtype == "bf16" else b.buffer_store_f16
+                    for jj in range(8):
+                        okj = b.land(b.cmp_lt(x, NX), b.cmp_lt(b.add(k, ci(jj)), K))
+                        offj = b.select(okj, b.mul(b.add(e0, b.mul(ci(jj), hw)), c2), oob)
+                        st1(d_rsrc, offj, c0, b.vec_extract(val, jj))
+                elif SP == 1:
                     lo = b.vec_bitcast(_trunc_f32(b, dtype, sums[0]), i32x2)
                     hi = b.vec_bitcast(_trunc_f32(b, dtype, sums[1]), i32x2)
                     val = b.vec_bitcast(

@@ -85,6 +85,9 @@ struct Instance
     bool xt8 = false;
     bool grp = false;
     bool sw = false;
+    /// onchw: the epilogue stores the output NCHW (a stride-1 dgrad through the forward
+    /// kernel writes the graph's dX, no dX copy).
+    bool onchw = false;
 };
 
 /// @p text as a flex instance of the gfx950 engines, or nullopt: a fp16 / bf16 wave64
@@ -128,6 +131,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("xt8", instance.xt8);
     read.flag("grp", instance.grp);
     read.flag("sw", instance.sw);
+    read.flag("onchw", instance.onchw);
     if(!read.complete())
     {
         return std::nullopt;
