@@ -2,6 +2,8 @@
 // SPDX-License-Identifier:  MIT
 
 #include "plans/SdpaFwdPlan.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 #include "plans/SdpaFwdArgsBuilder.hpp"
 #include "plans/SdpaFwdLaunchParams.hpp"
 #include "plans/SdpaPlanUtils.hpp"
@@ -11,8 +13,9 @@
 namespace asm_sdpa_engine
 {
 
-SdpaFwdPlan::SdpaFwdPlan(CachedModule kernel, SdpaFwdParams params)
+SdpaFwdPlan::SdpaFwdPlan(CachedModule kernel, int deviceOrdinal, SdpaFwdParams params)
     : _kernel(std::move(kernel))
+    , _deviceOrdinal(deviceOrdinal)
     , _params(std::move(params))
 {
 }
@@ -37,6 +40,19 @@ void SdpaFwdPlan::execute(const Handle& handle,
     args.scalar = plan_utils::resolveSupportedAttnScale(
         _params.attnScale, deviceBuffers, numDeviceBuffers, "SdpaFwdPlan::execute");
     const auto launchParams = computeFwdLaunchParams(_params);
+
+    // The module belongs to the device the plan was built on; it has to be launched from
+    // there, on a stream of that device.
+    hip_kernel_provider::device::requireLaunchOnPlanDevice(
+        _deviceOrdinal, handle.getStream(), "SdpaFwdPlan::execute");
+    const hip_kernel_provider::device::ScopedDevice binding(_deviceOrdinal);
+    if(!binding.bound())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       "SdpaFwdPlan::execute: cannot make device "
+                                                           + std::to_string(_deviceOrdinal)
+                                                           + " current to launch SDPA forward");
+    }
 
     if(!launchKernel("fwd",
                      _kernel->function(),
