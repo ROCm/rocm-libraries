@@ -628,9 +628,9 @@ from any level. F11, F15, F16 and F20 are never trimmed.
 | Id | RFC rule | This plan | Why | Tracked |
 |---|---|---|---|---|
 | D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests; no `ConvolutionWrw` sweep holds an `expected_rejection` case. The harness never calls the frontend's `validate()`, so an engine that accepts one of these graphs is not caught by a bundle. | The bundle flag landed after the plan's sweeps; the engine-visible rules need choosing and confirming first. | ALMIOPEN-3232 |
-| D2 | §12.3: precision uplift is the default for low-precision golden data | fp16 and bf16 golden data use matched precision (fp32 accumulation, rounded to the io type) (§5) | It matches the engines' accumulation contract and keeps the calibrated tolerance tighter than the op default of 0.1. | ALMIOPEN-3230 |
-| D3 | §10: `quick` covers all 18 core cells and a rejection probe | `quick` is an 8-case smoke set covering 7/18 core cells and 0 probes; PR holds the full 18-cell matrix and probes. | Keeps `quick` fast (~3.5 s on gfx942) while PR enforces full core coverage. | By design |
-| D4 | §4.2: the sweep does not depend on any engine | Trim T11 (§4.3) and §4.5–§4.6 rest on measured MIOpen runs. | Avoids running 240 unexecuted decline-only full cases while remaining reversible via `UNEXECUTED_FEATURES`. | By design |
+| D2 | §12.3: precision uplift is the default for low-precision golden data | fp16 and bf16 golden data use matched precision (fp32 accumulation, rounded to the io type) (§5) | It matches the engines' accumulation contract and keeps the calibrated tolerance tighter than the op default of 0.2. | ALMIOPEN-3230 |
+| D3 | §8.1, §13.3: `quick` covers all 18 core cells and a rejection probe | `quick` is an 8-case smoke set covering 7/18 core cells and 0 probes; PR holds the full 18-cell matrix and probes. | Keeps `quick` fast (~3.5 s on gfx942) while PR enforces full core coverage. | By design |
+| D4 | §4, §5 (P2): the sweep does not depend on any engine | Trim T11 (§4.3) and §4.5–§4.6 rest on measured MIOpen runs. | Avoids running 240 unexecuted decline-only full cases while remaining reversible via `UNEXECUTED_FEATURES`. | By design |
 
 ### 4.4 Cost
 
@@ -641,7 +641,7 @@ from any level. F11, F15, F16 and F20 are never trimmed.
 | Oracle | GPU reference; no case of the measurement runs below used the CPU reference. The GPU reference sums one dw element in one thread, so a long reduction into a small output is its slowest case: the two X3 cases take about 7 minutes each. |
 | Compile and solver search | paid once per unique shape on a cold cache |
 | Device memory | X3 ≈ 8.6 GB of inputs (`minimum_vram_mb` is set on those cases); X1 and X5 ≈ 0.4 GB |
-| Run time, serial | Initial chunked untrimmed cold-cache run: gfx90a (MI250) ~44.4 min (quick 37 s, PR 2.8 min, nightly 14 min, full 27 min), gfx942 (MI325X) ~30.3 min (quick 24 s, PR 1.9 min, nightly 10 min, full 18 min); single-process gfx942 trimmed/skipped set: quick ~3.5 s, PR ~36 s, nightly ~2.4 min, full ~5 min (both X3 skipped) |
+| Run time, serial | Initial chunked untrimmed cold-cache run (X3 unskipped): gfx90a (MI250) ~44.4 min (quick 37 s, PR 2.8 min, nightly 14 min, full 27 min), gfx942 (MI325X) ~30.3 min (quick 24 s, PR 1.9 min, nightly 10 min, full 18 min); single-process trimmed/skipped set (both X3 skipped): MI325X cold per-tier runs quick ~3.5 s, PR ~36 s, nightly ~2.4 min, full ~5 min (~7.4 min comprehensive + full, ~8.1 min total); MI308X comprehensive + full 4m 51s cold / 2m 24s warm (4-tier ~5–6 min cold, ~3–4.6 min warm) |
 
 ### 4.5 Measured run
 
@@ -701,7 +701,7 @@ in ALMIOPEN-3380) cover the 9 nonzero-mean split-K probes: 6 comprehensive
 | Architecture | OK | Skipped | Failed | Wall time |
 |---|---|---|---|---|
 | gfx90a (MI250, prior run) | 3,051 | 527 | 0 | 38 min |
-| gfx942 (MI325X) | 3,085 | 493 | 0 | ~4m 51s comprehensive + full (MI308X) / ~6 min total |
+| gfx942 (MI308X) | 3,085 | 493 | 0 | 4m 51s cold / 2m 24s warm comprehensive + full (~5–6 min 4-tier cold) |
 
 (The `gfx90a` row is from the prior run before narrowing the `s3_*` wildcard and
 adding the `X3` `bf16_cl` skip; the `gfx942` row counts 2,613 confirmed claims +

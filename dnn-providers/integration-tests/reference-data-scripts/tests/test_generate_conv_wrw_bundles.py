@@ -21,6 +21,11 @@ import shutil
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -153,38 +158,164 @@ def test_structural_size_classes_and_x3_64bit_indexing(built):
     assert "L89" in all_plan_items
 
 
-def _parse_wrw_toml_entries(text):
-    """Parse [[test_skips]] and [[tolerance_overrides]] blocks referencing ConvolutionWrw_Default."""
-    entries = []
-    blocks = re.split(r"(?m)^(?=\[\[)", text)
-    for raw_block in blocks:
-        header_m = re.match(r"^\[\[([A-Za-z_]+)\]\]", raw_block.strip())
+def _strip_toml_line_comment(line):
+    in_double = False
+    in_single = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if ch == '"':
+            in_double = True
+        elif ch == "'":
+            in_single = True
+        elif ch == "#":
+            return line[:idx]
+    return line
+
+
+def _read_toml_string(text, pos):
+    quote = text[pos]
+    pos += 1
+    chars = []
+    while pos < len(text):
+        ch = text[pos]
+        if quote == '"' and ch == "\\":
+            pos += 1
+            if pos < len(text):
+                esc = text[pos]
+                chars.append(
+                    {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(
+                        esc, esc
+                    )
+                )
+                pos += 1
+            continue
+        if ch == quote:
+            return "".join(chars), pos + 1
+        chars.append(ch)
+        pos += 1
+    raise ValueError("unterminated TOML string")
+
+
+def _read_toml_str_array(text, pos):
+    assert text[pos] == "["
+    pos += 1
+    items = []
+    while pos < len(text):
+        ch = text[pos]
+        if ch in " \t\r\n,":
+            pos += 1
+        elif ch in ('"', "'"):
+            val, pos = _read_toml_string(text, pos)
+            items.append(val)
+        elif ch == "]":
+            return items, pos + 1
+        else:
+            pos += 1
+    raise ValueError("unterminated TOML array")
+
+
+def _parse_toml_kv_fallback(body):
+    kv = {}
+    pos = 0
+    while pos < len(body):
+        while pos < len(body) and body[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(body):
+            break
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*", body[pos:])
+        if not m:
+            nl = body.find("\n", pos)
+            pos = len(body) if nl == -1 else nl + 1
+            continue
+        key = m.group(1)
+        pos += m.end()
+        if pos < len(body) and body[pos] == "[":
+            kv[key], pos = _read_toml_str_array(body, pos)
+        elif pos < len(body) and body[pos] in ('"', "'"):
+            kv[key], pos = _read_toml_string(body, pos)
+        else:
+            nl = body.find("\n", pos)
+            pos = len(body) if nl == -1 else nl + 1
+    return kv
+
+
+def _parse_wrw_toml_entries_fallback(text):
+    """Quote-aware fallback TOML parser for Python < 3.11."""
+    cleaned = "\n".join(_strip_toml_line_comment(line) for line in text.splitlines())
+    by_section = {"test_skips": [], "tolerance_overrides": []}
+    blocks = re.split(r"(?m)^(?=\[(?:\[|[A-Za-z_]))", cleaned)
+    for block in blocks:
+        lines = block.splitlines()
+        if not lines:
+            continue
+        header_m = re.match(r"^\[\[([A-Za-z_]+)\]\]\s*$", lines[0].strip())
         if not header_m:
             continue
         section = header_m.group(1)
-        if section not in ("test_skips", "tolerance_overrides"):
+        if section not in by_section:
             continue
-
-        # Strip comments outside quotes? Comments in TOML arrays or lines start with #
-        # outside quoted strings; extract arrays per key cleanly.
-        def extract_str_array(key):
-            m = re.search(rf"(?m)^{key}\s*=\s*\[(.*?)\]", raw_block, re.S)
-            if not m:
-                return []
-            return re.findall(r'"([^"]*)"', m.group(1))
-
-        filters = extract_str_array("filters")
+        kv = _parse_toml_kv_fallback("\n".join(lines[1:]))
+        filters = [str(f) for f in kv.get("filters", ())]
         if not any("ConvolutionWrw_Default" in f for f in filters):
             continue
-        entries.append(
+        by_section[section].append(
             {
                 "section": section,
                 "filters": filters,
-                "archs": extract_str_array("archs"),
-                "raw": raw_block,
+                "archs": [str(a) for a in kv.get("archs", ())],
+                "reason": str(kv.get("reason", "")),
             }
         )
-    return entries
+    return by_section["test_skips"] + by_section["tolerance_overrides"]
+
+
+def _parse_wrw_toml_entries(text):
+    """Parse [[test_skips]] and [[tolerance_overrides]] blocks referencing ConvolutionWrw_Default."""
+    if tomllib is not None:
+        data = tomllib.loads(text)
+        entries = []
+        for section in ("test_skips", "tolerance_overrides"):
+            for item in data.get(section, ()):
+                filters = [str(f) for f in item.get("filters", ())]
+                if not any("ConvolutionWrw_Default" in f for f in filters):
+                    continue
+                entries.append(
+                    {
+                        "section": section,
+                        "filters": filters,
+                        "archs": [str(a) for a in item.get("archs", ())],
+                        "reason": str(item.get("reason", "")),
+                    }
+                )
+        return entries
+    return _parse_wrw_toml_entries_fallback(text)
+
+
+def _find_almiopen_3564_bf16_skip(entries):
+    matches = [
+        e
+        for e in entries
+        if e["section"] == "test_skips"
+        and "ALMIOPEN-3564" in e["reason"]
+        and any("_bf16_" in f for f in e["filters"])
+    ]
+    assert (
+        len(matches) == 1
+    ), f"expected exactly 1 ALMIOPEN-3564 bf16 skip entry, got {len(matches)}"
+    return matches[0]
 
 
 def _validate_wrw_toml_text(text, gtest_names):
@@ -211,16 +342,11 @@ def test_miopen_toml_wrw_filters_and_archs_are_valid(built):
     ]
     text = MIOPEN_TOML.read_text(encoding="utf-8")
     entries = _validate_wrw_toml_text(text, gtest_names)
+    assert _parse_wrw_toml_entries_fallback(text) == entries
     sections = {e["section"] for e in entries}
     assert {"test_skips", "tolerance_overrides"} <= sections
-    # CORR-16 regression guard: ALMIOPEN-3564 bf16 skips must not over-match S3 probes.
-    bf16_skip = next(
-        e
-        for e in entries
-        if e["section"] == "test_skips"
-        and "ALMIOPEN-3564" in e["raw"]
-        and "bf16" in e["raw"]
-    )
+    # ALMIOPEN-3564 bf16 skips must target S3 value variants without matching unrelated S3 probes.
+    bf16_skip = _find_almiopen_3564_bf16_skip(entries)
     bf16_matched = [
         n
         for n in gtest_names
@@ -229,6 +355,81 @@ def test_miopen_toml_wrw_filters_and_archs_are_valid(built):
     assert len(bf16_matched) == 24
     for excluded in ("s3_f13", "s3_f16fast", "s3_f16plane", "s3_f35"):
         assert not any(excluded in n for n in bf16_matched), excluded
+    # Claimed cases on an architecture must never match an active [[test_skips]] entry.
+    skip_entries = [e for e in entries if e["section"] == "test_skips"]
+    for level in built:
+        support_path = BUNDLES / level / G.BUNDLE_OP / G.BUNDLE_NAME / "support.json"
+        for claim in support_sidecar.load(support_path):
+            if claim.engine != "MIOPEN_ENGINE":
+                continue
+            gtest_name = f"{level}_ConvolutionWrw_Default.{claim.case}"
+            for entry in skip_entries:
+                if entry["archs"] and claim.arch not in entry["archs"]:
+                    continue
+                for flt in entry["filters"]:
+                    assert not fnmatch.fnmatchcase(gtest_name, flt), (
+                        f"claimed case {gtest_name} on {claim.arch} matches "
+                        f"[[test_skips]] filter {flt}"
+                    )
+
+
+@pytest.mark.parametrize(
+    "parser", [_parse_wrw_toml_entries, _parse_wrw_toml_entries_fallback]
+)
+def test_wrw_toml_parser_ignores_comments_inside_filters_and_before_blocks(parser):
+    toml_text = (
+        "[[test_skips]]\n"
+        'archs = ["gfx90a"]\n'
+        "filters = [\n"
+        '    "*_ConvolutionWrw_Default.s2_2d_i16x16_n2c16k32_f3x3_bf16_cf",  # [1/2] keep\n'
+        "    # [2/2] commented out bracket\n"
+        '    # "*_ConvolutionWrw_Default.commented_out_case",\n'
+        '    "*_ConvolutionWrw_Default.s3_2d_i16x16_n2c16k32_f3x3_bf16_cf",\n'
+        "]\n"
+        'reason = "ALMIOPEN-3564 bf16 entry with [brackets] and # hash in reason"\n'
+    )
+    entries = parser(toml_text)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["section"] == "test_skips"
+    assert entry["archs"] == ["gfx90a"]
+    assert entry["filters"] == [
+        "*_ConvolutionWrw_Default.s2_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+        "*_ConvolutionWrw_Default.s3_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+    ]
+    assert (
+        entry["reason"]
+        == "ALMIOPEN-3564 bf16 entry with [brackets] and # hash in reason"
+    )
+
+
+@pytest.mark.parametrize(
+    "parser", [_parse_wrw_toml_entries, _parse_wrw_toml_entries_fallback]
+)
+def test_find_almiopen_3564_bf16_skip_handles_reordered_blocks(parser):
+    toml_text = (
+        "# fp32, 2D 3x3 and 5x5 (ALMIOPEN-3564).\n"
+        "[[test_skips]]\n"
+        'archs = ["gfx90a"]\n'
+        "filters = [\n"
+        '    "*_ConvolutionWrw_Default.l36_2d_i56x56_n4c128k3_f3x3_fp32_cf",\n'
+        "]\n"
+        'reason = "gfx90a: fp32 solver accuracy; tracked in ALMIOPEN-3564"\n'
+        "\n"
+        "# bf16, channels-first 2D 3x3 (ALMIOPEN-3564).\n"
+        "[[test_skips]]\n"
+        'archs = ["gfx90a"]\n'
+        "filters = [\n"
+        '    "*_ConvolutionWrw_Default.s2_2d_i16x16_n2c16k32_f3x3_bf16_cf",\n'
+        "]\n"
+        'reason = "gfx90a: bf16 solver accuracy; tracked in ALMIOPEN-3564"\n'
+    )
+    entries = parser(toml_text)
+    selected = _find_almiopen_3564_bf16_skip(entries)
+    assert selected["filters"] == [
+        "*_ConvolutionWrw_Default.s2_2d_i16x16_n2c16k32_f3x3_bf16_cf"
+    ]
+    assert "fp32" not in selected["reason"]
 
 
 @pytest.mark.parametrize(
@@ -263,7 +464,7 @@ def test_miopen_toml_validator_rejects_dead_globs_and_bad_archs(built, bad_toml,
 
 
 def test_support_claims_preserved_across_level_moves(tmp_path):
-    """DUP-2: moving a claimed case to another level preserves its support claims."""
+    """Moving a claimed case to another level preserves its support claims."""
     c = P.new(2, 2, 16, 32, 1, 16, f=3, pre=1, post=1, ids=("S3",))
     cid = G.case_id(c)
     old_support = tmp_path / "standard" / G.BUNDLE_OP / G.BUNDLE_NAME / "support.json"
@@ -286,7 +487,7 @@ def test_support_claims_preserved_across_level_moves(tmp_path):
 
 
 def test_duplicate_canonical_graphs_merge_plan_items(built):
-    """CORR-12: duplicate graphs merge plan_items while keeping survivor id and seed."""
+    """Duplicate canonical graphs merge plan_items while keeping the surviving id and seed."""
     l1_item = next(
         item
         for items in built.values()
@@ -301,7 +502,7 @@ def test_duplicate_canonical_graphs_merge_plan_items(built):
 
 
 def test_empty_taps_detects_all_strided_window_positions():
-    """CORR-4: empty_taps must inspect all window positions, not just first and last."""
+    """empty_taps must inspect all output window positions, not just first and last."""
     # Strided 1x1 window skips over x=[0,1,2]: o=0 reads -1 (pad), o=1 reads 4 (pad).
     assert P.empty_taps(P.new(1, 1, 1, 1, 1, 3, f=1, s=5, d=1, pre=1, post=3)) is True
     # Window lands on x[1] at o=1 (offset=-1, s=2 -> idx=-1, 1, 3), so non-empty.
@@ -330,7 +531,7 @@ def test_empty_taps_detects_all_strided_window_positions():
 
 
 def test_missing_corpus_fails_loudly(tmp_path, monkeypatch):
-    """CORR-5: missing conv_wrw_corpus.json must raise FileNotFoundError."""
+    """Missing conv_wrw_corpus.json must fail loudly with FileNotFoundError."""
     missing = tmp_path / "does_not_exist.json"
     monkeypatch.setattr(P, "CORPUS_FILE", missing)
     with pytest.raises(FileNotFoundError):

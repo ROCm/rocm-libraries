@@ -849,8 +849,10 @@ def shape_LA(sid, r, level="comprehensive"):
         kw["n"] //= 2
 
 
-# M: wrw layers of models trained today (source cited in the plan). The layers
-# of the dgrad plan, with the batch of a training step: wrw reduces over it.
+# M: wrw layers of models trained today (see the M table in §3.3 of
+# docs/test-plans/convolution-wrw.md). Matches the model layers of the
+# forthcoming dgrad plan (convolution-bwd.md, open PR #16745), with the batch
+# of a training step since wrw reduces over N.
 M_SHAPES = {
     "M1": dict(rank=2, n=8, c=64, k=64, g=1, ins=(56, 56), f=3, pre=1, post=1),
     "M2": dict(rank=2, n=8, c=64, k=256, g=1, ins=(56, 56), f=1),
