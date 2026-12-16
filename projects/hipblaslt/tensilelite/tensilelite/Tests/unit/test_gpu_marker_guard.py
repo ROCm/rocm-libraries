@@ -44,6 +44,7 @@ still runs wherever the whole unit tree runs on a GPU machine: Math CI's
 """
 
 import ast
+import os
 from pathlib import Path
 
 import pytest
@@ -919,19 +920,17 @@ def test_target_override_typo_fails(monkeypatch):
         gpu_detection.detect_gpu_target.cache_clear()
 
 
-def test_probe_sees_the_workers_pinned_gpu(probe, monkeypatch):
-    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw2")
-    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "4,5,6")
-    _, fake = probe("GPU_ARCH=gfx942\n")
-    assert fake.env["HIP_VISIBLE_DEVICES"] == "6"
-
-
 @pytest.mark.parametrize("worker, environ, expected", [
     ("gw5", {"HIP_VISIBLE_DEVICES": "2,3"}, "3"),  # HIP ids are kept as ids
     ("gw5", {"ROCR_VISIBLE_DEVICES": "2,3"}, "1"),  # ROCR survivors are re-indexed from 0
     ("master", {"HIP_VISIBLE_DEVICES": "2,3"}, None),
     ("gw1", {"HSA_MODEL_MEMFILE": "/tmp/m", "HIP_VISIBLE_DEVICES": "2,3"}, None),
-], ids=["hip-ids", "rocr-ordinals", "controller", "emulator"])
+    # Set but empty hides every GPU from HIP, so the worker must not get one from amd-smi.
+    ("gw3", {"HIP_VISIBLE_DEVICES": ""}, None),
+    ("gw3", {"HIP_VISIBLE_DEVICES": " , "}, None),
+    ("gw3", {"ROCR_VISIBLE_DEVICES": ""}, None),
+], ids=["hip-ids", "rocr-ordinals", "controller", "emulator", "hip-empty", "hip-blank-list",
+        "rocr-empty"])
 def test_pinned_gpu(monkeypatch, worker, environ, expected):
     from gpu_detection import pinned_gpu
 
@@ -951,6 +950,70 @@ def test_pinned_gpu_without_a_device_count(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(parallel_execution, "detectAvailableGpus", lambda: 0)
     assert pinned_gpu("gw3") == "0"
+
+
+_SEEN_AT_COLLECTION = """
+import json, os
+
+# Module level runs while the worker collects, before any fixture.
+with open(os.path.join(os.environ["SEEN_DIR"], os.environ["PYTEST_XDIST_WORKER"]), "w") as seen:
+    json.dump({{name: os.environ.get(name) for name in ("HIP_VISIBLE_DEVICES", "HSA_MODEL_MEMFILE")}},
+              seen)
+
+
+def test_nothing():
+    pass
+"""
+
+# Loads Tests/conftest.py's hooks into a scratch directory, which has no conftest of its own.
+_TESTS_CONFTEST = """
+import importlib.util
+import sys
+
+sys.path.insert(0, {tests_dir!r})
+_spec = importlib.util.spec_from_file_location("tensile_tests_conftest", {conftest!r})
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+pytest_addoption = _module.pytest_addoption
+pytest_configure = _module.pytest_configure
+"""
+
+
+@pytest.mark.parametrize("environ, expected", [
+    ({"HIP_VISIBLE_DEVICES": "4,5"},
+     {"gw0": {"HIP_VISIBLE_DEVICES": "4", "HSA_MODEL_MEMFILE": None},
+      "gw1": {"HIP_VISIBLE_DEVICES": "5", "HSA_MODEL_MEMFILE": None}}),
+    ({"HSA_MODEL_MEMFILE": "/emulator/memfile"},
+     {"gw0": {"HIP_VISIBLE_DEVICES": None, "HSA_MODEL_MEMFILE": "/emulator/memfile_gw0"},
+      "gw1": {"HIP_VISIBLE_DEVICES": None, "HSA_MODEL_MEMFILE": "/emulator/memfile_gw1"}}),
+], ids=["gpu", "emulator-memfile"])
+def test_xdist_workers_are_pinned_before_collection(tmp_path, environ, expected):
+    """Under ``-n 2`` each worker already has its GPU or emulator memfile while it collects,
+    where the unit conftest probes the GPU. A session fixture would set them only afterwards."""
+    import json
+    import subprocess
+    import sys
+
+    tests_dir = _UNIT_DIR.parent
+    (tmp_path / "conftest.py").write_text(_TESTS_CONFTEST.format(
+        tests_dir=str(tests_dir), conftest=str(tests_dir / "conftest.py")))
+    (tmp_path / "test_seen.py").write_text(_SEEN_AT_COLLECTION.format())
+    seen_dir = tmp_path / "seen"
+    seen_dir.mkdir()
+    # Not the outer run's PYTEST_ADDOPTS (it may hold -n or -p no:xdist), and not its GPU
+    # variables: an outer xdist worker is itself pinned.
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("PYTEST_ADDOPTS", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+                           "HSA_MODEL_MEMFILE")}
+    env.update(environ, SEEN_DIR=str(seen_dir),
+               PYTHONPATH=os.pathsep.join(filter(None, sys.path)))
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "-o",
+         "addopts=", str(tmp_path / "test_seen.py")],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300, check=False)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    seen = {path.name: json.loads(path.read_text()) for path in seen_dir.iterdir()}
+    assert seen == expected
 
 
 class _GpuItem:
