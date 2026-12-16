@@ -2159,6 +2159,22 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
         return checkResult;
     }
 
+    // The kernel reads D while it writes E. In one buffer, each element must be read and
+    // written at the same position, or D is read after it has been overwritten.
+    if(D == E && plan->mOpDesc->mDescD != nullptr
+       && !hasSameLayout(plan->mOpDesc->mModeD,
+                         plan->mOpDesc->mDescD,
+                         plan->mOpDesc->mModeE,
+                         plan->mOpDesc->mDescE))
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Tensors D and E share a buffer but have different strides (%s)",
+                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+        logger->logError("hiptensorContractTrinary", msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
     // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
     // because a call they refuse would count as a failed run of the candidate it reserved.
     auto trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(

@@ -34,11 +34,13 @@
 // shares the library's mode normalization and stride handling, so a fault there goes
 // unnoticed. The expected values here come from a plain loop over every index.
 //
-// C may also be in D's buffer, as long as both store every element at the same offset.
+// C may also be in D's buffer (D in E's for a trinary contraction), as long as both store
+// every element at the same offset.
 //
 // Inputs are small integers and alpha/beta are integers, so every product and partial
 // sum is exact in f32 and the comparison is bit-exact. Output positions that no index
-// maps to (the gaps of a padded layout) must keep their value, a sentinel unless C is there.
+// maps to (the gaps of a padded layout) must keep their value, a sentinel unless the
+// additive input is there.
 
 #include <algorithm>
 #include <cstdint>
@@ -526,21 +528,22 @@ namespace
         return cases;
     }
 
-    enum class BufferC
+    // Where the additive input is: C of a binary contraction, D of a trinary one.
+    enum class AddendBuffer
     {
         Own,
-        SharedWithD
+        SharedWithOutput
     };
 
     // Contracts A and B, and C unless it is null, into D and compares D with the reference. A
-    // call that must be refused has to leave D as it was. With BufferC::SharedWithD the call gets
+    // call that must be refused has to leave D as it was. AddendBuffer::SharedWithOutput passes
     // D's pointer as C, so d.data has to hold C's elements.
     void contractAndCheck(HostTensor const&  a,
                           HostTensor const&  b,
                           HostTensor const*  c,
                           HostTensor const&  d,
                           std::string const& name,
-                          BufferC            bufferC        = BufferC::Own,
+                          AddendBuffer       bufferC        = AddendBuffer::Own,
                           hiptensorStatus_t  expectedStatus = HIPTENSOR_STATUS_SUCCESS)
     {
         auto const expected
@@ -585,7 +588,7 @@ namespace
         DeviceBuffer<float>                  devA(a.data), devB(b.data), devD(d.data);
         std::unique_ptr<DeviceBuffer<float>> ownC;
         float const*                         ptrC = nullptr;
-        if(bufferC == BufferC::SharedWithD)
+        if(bufferC == AddendBuffer::SharedWithOutput)
         {
             ptrC = devD.ptr;
         }
@@ -648,7 +651,7 @@ namespace
             fillRandomIntegers(c, -4, 4, 3u);
             d.data = c.data;
             contractAndCheck(
-                mA, mB, &c, d, "C in D's buffer", BufferC::SharedWithD, expectedStatus);
+                mA, mB, &c, d, "C in D's buffer", AddendBuffer::SharedWithOutput, expectedStatus);
         }
 
         hiptensor_test::ScopedBackend mBackend{"ck"};
@@ -687,6 +690,89 @@ namespace
         };
     }
 
+    // The trinary contractAndCheck: A, B and C, and D unless it is null, into E.
+    // AddendBuffer::SharedWithOutput passes E's pointer as D, so e.data has to hold D's elements.
+    void contractAndCheck(HostTensor const&  a,
+                          HostTensor const&  b,
+                          HostTensor const&  c,
+                          HostTensor const*  d,
+                          HostTensor const&  e,
+                          std::string const& name,
+                          AddendBuffer       bufferD        = AddendBuffer::Own,
+                          hiptensorStatus_t  expectedStatus = HIPTENSOR_STATUS_SUCCESS)
+    {
+        auto const expected
+            = expectedStatus == HIPTENSOR_STATUS_SUCCESS ? reference({&a, &b, &c}, d, e) : e.data;
+
+        ApiObjects                  api;
+        auto const                  descE = descriptor(api, e);
+        hiptensorTensorDescriptor_t descD = nullptr;
+        if(d != nullptr)
+        {
+            descD = d == &e ? descE : descriptor(api, *d);
+        }
+
+        hiptensorOperationDescriptor_t op     = nullptr;
+        auto                           status = hiptensorCreateContractionTrinary(api.handle,
+                                                        &op,
+                                                        descriptor(api, a),
+                                                        a.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descriptor(api, b),
+                                                        b.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descriptor(api, c),
+                                                        c.modes.data(),
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descD,
+                                                        d != nullptr ? d->modes.data() : nullptr,
+                                                        HIPTENSOR_OP_IDENTITY,
+                                                        descE,
+                                                        e.modes.data(),
+                                                        HIPTENSOR_COMPUTE_DESC_32F);
+        api.keep(op);
+        if(isSkipStatus(status))
+        {
+            GTEST_SKIP() << "This contraction is not supported on this device";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+
+        hiptensorPlan_t                        plan          = nullptr;
+        uint64_t                               workspaceSize = 0;
+        std::unique_ptr<DeviceBuffer<uint8_t>> workspace;
+        ASSERT_NO_FATAL_FAILURE(planAndWorkspace(api, op, plan, workspaceSize, workspace));
+        ASSERT_TRUE(workspace != nullptr); // holds the intermediate T
+
+        DeviceBuffer<float>                  devA(a.data), devB(b.data), devC(c.data), devE(e.data);
+        std::unique_ptr<DeviceBuffer<float>> ownD;
+        float const*                         ptrD = nullptr;
+        if(bufferD == AddendBuffer::SharedWithOutput)
+        {
+            ptrD = devE.ptr;
+        }
+        else if(d != nullptr)
+        {
+            ownD = std::make_unique<DeviceBuffer<float>>(d->data);
+            ptrD = ownD->ptr;
+        }
+        ASSERT_EQ(hiptensorContractTrinary(api.handle,
+                                           plan,
+                                           &alphaValue,
+                                           devA.ptr,
+                                           devB.ptr,
+                                           devC.ptr,
+                                           d != nullptr ? &betaValue : nullptr,
+                                           ptrD,
+                                           devE.ptr,
+                                           workspace->ptr,
+                                           workspaceSize,
+                                           nullptr),
+                  expectedStatus);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        expectMatches(devE.read(), expected, name);
+    }
+
     void runAndCheck(TrinaryCase const& tc)
     {
         auto const m = mModes;
@@ -722,58 +808,44 @@ namespace
         fillRandomIntegers(c, -3, 3, 6u);
         fillRandomIntegers(d, -4, 4, 7u);
 
-        auto const expected = reference({&a, &b, &c}, &d, e);
-
-        ApiObjects                     api;
-        hiptensorOperationDescriptor_t op     = nullptr;
-        auto                           status = hiptensorCreateContractionTrinary(api.handle,
-                                                        &op,
-                                                        descriptor(api, a),
-                                                        a.modes.data(),
-                                                        HIPTENSOR_OP_IDENTITY,
-                                                        descriptor(api, b),
-                                                        b.modes.data(),
-                                                        HIPTENSOR_OP_IDENTITY,
-                                                        descriptor(api, c),
-                                                        c.modes.data(),
-                                                        HIPTENSOR_OP_IDENTITY,
-                                                        descriptor(api, d),
-                                                        d.modes.data(),
-                                                        HIPTENSOR_OP_IDENTITY,
-                                                        descriptor(api, e),
-                                                        e.modes.data(),
-                                                        HIPTENSOR_COMPUTE_DESC_32F);
-        api.keep(op);
-        if(isSkipStatus(status))
-        {
-            GTEST_SKIP() << "This contraction is not supported on this device";
-        }
-        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
-
-        hiptensorPlan_t                        plan          = nullptr;
-        uint64_t                               workspaceSize = 0;
-        std::unique_ptr<DeviceBuffer<uint8_t>> workspace;
-        ASSERT_NO_FATAL_FAILURE(planAndWorkspace(api, op, plan, workspaceSize, workspace));
-        ASSERT_TRUE(workspace != nullptr); // holds the intermediate T
-
-        DeviceBuffer<float> devA(a.data), devB(b.data), devC(c.data), devD(d.data), devE(e.data);
-        ASSERT_EQ(hiptensorContractTrinary(api.handle,
-                                           plan,
-                                           &alphaValue,
-                                           devA.ptr,
-                                           devB.ptr,
-                                           devC.ptr,
-                                           &betaValue,
-                                           devD.ptr,
-                                           devE.ptr,
-                                           workspace->ptr,
-                                           workspaceSize,
-                                           nullptr),
-                  HIPTENSOR_STATUS_SUCCESS);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-
-        expectMatches(devE.read(), expected, caseName(tc));
+        contractAndCheck(a, b, c, &d, e, caseName(tc));
     }
+
+    // ---- D in E's buffer ------------------------------------------------------------------
+
+    class TrinarySharedBufferContractionTest : public ::testing::Test
+    {
+    protected:
+        void SetUp() override
+        {
+            fillRandomIntegers(mA, -3, 3, 4u);
+            fillRandomIntegers(mB, -3, 3, 5u);
+            fillRandomIntegers(mC, -3, 3, 6u);
+        }
+
+        // E = alpha * A * B * C + beta * D with D in E's buffer.
+        void contractInPlace(HostTensor        d,
+                             HostTensor        e,
+                             hiptensorStatus_t expectedStatus = HIPTENSOR_STATUS_SUCCESS)
+        {
+            fillRandomIntegers(d, -4, 4, 7u);
+            e.data = d.data;
+            contractAndCheck(mA,
+                             mB,
+                             mC,
+                             &d,
+                             e,
+                             "D in E's buffer",
+                             AddendBuffer::SharedWithOutput,
+                             expectedStatus);
+        }
+
+        hiptensor_test::ScopedBackend mBackend{"ck"};
+
+        HostTensor mA = makeTensor({'a', 'b', 'x', 'y'}, Layout::Col);
+        HostTensor mB = makeTensor({'p', 'q', 'x', 'y'}, Layout::Col);
+        HostTensor mC = makeTensor({'s', 't', 'p', 'q'}, Layout::Col);
+    };
 
     class ContractionLayoutTest : public ::testing::TestWithParam<LayoutCase>
     {
@@ -816,7 +888,7 @@ TEST_F(SharedBufferContractionTest, SameDescriptor)
 {
     auto d = makeTensor({'a', 'b', 'p', 'q'}, Layout::Col);
     fillRandomIntegers(d, -4, 4, 3u);
-    contractAndCheck(mA, mB, &d, d, "D as C", BufferC::SharedWithD);
+    contractAndCheck(mA, mB, &d, d, "D as C", AddendBuffer::SharedWithOutput);
 }
 
 TEST_F(SharedBufferContractionTest, SamePaddedStrides)
@@ -845,7 +917,7 @@ TEST_F(SharedBufferContractionTest, StrideOfUnitModeMayDiffer)
 TEST_F(SharedBufferContractionTest, PlanWithoutCIgnoresPointer)
 {
     auto const d = makeTensor({'a', 'b', 'p', 'q'}, Layout::Col);
-    contractAndCheck(mA, mB, nullptr, d, "No C", BufferC::SharedWithD);
+    contractAndCheck(mA, mB, nullptr, d, "No C", AddendBuffer::SharedWithOutput);
 }
 
 TEST_P(TrinaryContractionLayoutTest, MatchesIndependentReference)
@@ -859,3 +931,33 @@ INSTANTIATE_TEST_SUITE_P(TrinaryContractionLayout,
                          [](::testing::TestParamInfo<TrinaryCase> const& info) {
                              return caseName(info.param);
                          });
+
+// The second step would read elements of D that it has already overwritten with E.
+TEST_F(TrinarySharedBufferContractionTest, DifferentStridesAreRefused)
+{
+    contractInPlace(makeTensor({'a', 'b', 's', 't'}, Layout::Row),
+                    makeTensor({'a', 'b', 's', 't'}, Layout::Col),
+                    HIPTENSOR_STATUS_NOT_SUPPORTED);
+}
+
+// D and E are one tensor, with one descriptor.
+TEST_F(TrinarySharedBufferContractionTest, SameDescriptor)
+{
+    auto e = makeTensor({'a', 'b', 's', 't'}, Layout::Col);
+    fillRandomIntegers(e, -4, 4, 7u);
+    contractAndCheck(mA, mB, mC, &e, e, "E as D", AddendBuffer::SharedWithOutput);
+}
+
+// Row-major over the reversed modes gives each mode the stride it has in E.
+TEST_F(TrinarySharedBufferContractionTest, SameStridesInAnotherModeOrder)
+{
+    contractInPlace(makeTensor({'t', 's', 'b', 'a'}, Layout::Row),
+                    makeTensor({'a', 'b', 's', 't'}, Layout::Col));
+}
+
+// A plan without D ignores the pointer, so it has no strides of D to compare.
+TEST_F(TrinarySharedBufferContractionTest, PlanWithoutDIgnoresPointer)
+{
+    auto const e = makeTensor({'a', 'b', 's', 't'}, Layout::Col);
+    contractAndCheck(mA, mB, mC, nullptr, e, "No D", AddendBuffer::SharedWithOutput);
+}
