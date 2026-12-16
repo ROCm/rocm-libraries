@@ -1041,6 +1041,9 @@ class LocalReadMFMA(LocalRead):
         numVectorsPerTile = readLoopPlan.numVectorsPerTile
         numReadsPerVector = readLoopPlan.numReadsPerVector
         numReadsPerUnroll = readLoopPlan.numReadsPerUnroll
+        # The tail loop reads one MI K-step per iteration and is not coalesced.
+        if tc in ("A", "B") and not writer.states.inTailLoop:
+            numReadsPerUnroll *= getattr(writer.states, "wideReadSplit%s" % tc)
         numElementPerRead = readLoopPlan.numElementPerRead
         perpStride = abmatrixinfo.gNLCPerpStride
 

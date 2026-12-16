@@ -106,6 +106,26 @@ def effective_lrvw_tile(vectorWidth: int,
   return vectorWidth if not unrollMajorLDS and not forceOne else 1
 
 
+def wide_local_read_split(bpe: float,
+                          miInputPerThread: int,
+                          numReadsIterCoalesced: int,
+                          blockWidth: float,
+                          unrollMajorLDS: bool,
+                          innerUnroll: int) -> int:
+  """Extra ds_reads per tile that a coalesced (wider) unroll-major local read needs.
+
+  With LRVW = n x MIInputPerThread and InnerUnroll >= n, one read at iui 0 loads the
+  K-steps of n MIs. When n MIs exceed one ds_read (e.g. gfx11 int8: 16 B per MI already
+  fills a b128), the read must be split along unroll; otherwise only the first MI's data
+  is loaded.
+  """
+  if not unrollMajorLDS or numReadsIterCoalesced <= 1 or innerUnroll < numReadsIterCoalesced:
+    return 1
+  perMI = ceil(bpe * miInputPerThread / (blockWidth * 4))
+  coalesced = ceil(bpe * miInputPerThread * numReadsIterCoalesced / (blockWidth * 4))
+  return max(1, coalesced // perMI)
+
+
 def effective_lrvw_unroll(localReadVectorWidth: int,
                           unrollMajorLDS: bool) -> int:
   return localReadVectorWidth if unrollMajorLDS else 1

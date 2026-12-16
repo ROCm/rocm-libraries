@@ -88,7 +88,7 @@ from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
 from .Common.LdsReadPlan import effective_lrvw_tile, effective_lrvw_unroll, \
-  force_lrvw_tile_one
+  force_lrvw_tile_one, wide_local_read_split
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
 from .SgprHazards import insertSgprHazardWaits
 from .Toolchain.Component import Assembler
@@ -348,6 +348,8 @@ class StateValues:
   numIterPerCoalescedReadMetadata: int   = 0
   numReadsPerUnrollA: int                = 0
   numReadsPerUnrollB: int                = 0
+  wideReadSplitA: int                    = 1
+  wideReadSplitB: int                    = 1
   numReadsPerUnrollMXSA: int             = 0
   numReadsPerUnrollMXSB: int             = 0
   numReadsPerUnrollMetadata: int         = 0
@@ -11531,6 +11533,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       factorSubIterA = kernel["numSubTiles"]
       if kernel["UnrollMajorLDSA"] or kernel["enableLDSTrA"]:
         self.states.numReadsPerUnrollA = ceil(tensorParametersA["bpe"] * kernel["MIInputPerThreadA"] / int(tensorParametersA["localReadInstruction"].blockWidth * 4))
+        # verified on gfx11 only; other archs have special LDS offset paths (F8 MI-K 128, XF32)
+        if self.states.asmCaps.get("HasWMMA_V1", False) and not self.states.asmCaps.get("HasWMMA_V3", False):
+          self.states.wideReadSplitA = wide_local_read_split(
+          tensorParametersA["bpe"], kernel["MIInputPerThreadA"], self.states.numReadsIterCoalescedA,
+          tensorParametersA["localReadInstruction"].blockWidth, kernel["UnrollMajorLDSA"], kernel["InnerUnroll"])
       else:
         self.states.numReadsPerUnrollA = kernel["MIInputPerThreadA"]
         if kernel["ForceUnrollSubIter"] and self.states.numReadsPerUnrollA > 1:
@@ -11573,6 +11580,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       if kernel["UnrollMajorLDSB"] or kernel["enableLDSTrB"]:
         self.states.numReadsPerUnrollB = ceil(tensorParametersB["bpe"] * kernel["MIInputPerThreadB"] / int(tensorParametersB["localReadInstruction"].blockWidth * 4))
+        # verified on gfx11 only; other archs have special LDS offset paths (F8 MI-K 128, XF32)
+        if self.states.asmCaps.get("HasWMMA_V1", False) and not self.states.asmCaps.get("HasWMMA_V3", False):
+          self.states.wideReadSplitB = wide_local_read_split(
+          tensorParametersB["bpe"], kernel["MIInputPerThreadB"], self.states.numReadsIterCoalescedB,
+          tensorParametersB["localReadInstruction"].blockWidth, kernel["UnrollMajorLDSB"], kernel["InnerUnroll"])
       else:
         self.states.numReadsPerUnrollB = kernel["MIInputPerThreadB"]
         if kernel["ForceUnrollSubIter"] and self.states.numReadsPerUnrollB > 1:
@@ -11607,6 +11619,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # 2. using larger PLR to read more iterations, same number local reads in 1 iteration
       if kernel["InnerUnroll"] >= self.states.numReadsIterCoalescedA:
         numA //= self.states.numReadsIterCoalescedA
+        numA *= self.states.wideReadSplitA
       if kernel["ProblemType"]["MXBlockA"]:
         if kernel["InnerUnroll"] >= self.states.numReadsIterCoalescedMXSA:
           numMXSA //= self.states.numReadsIterCoalescedMXSA
@@ -11615,6 +11628,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           numM //= self.states.numReadsIterCoalescedMetadata
       if kernel["InnerUnroll"] >= self.states.numReadsIterCoalescedB:
         numB //= self.states.numReadsIterCoalescedB
+        numB *= self.states.wideReadSplitB
       if kernel["ProblemType"]["MXBlockB"]:
         if kernel["InnerUnroll"] >= self.states.numReadsIterCoalescedMXSB:
           numMXSB //= self.states.numReadsIterCoalescedMXSB
