@@ -149,8 +149,8 @@ namespace TensileLite
             }
 
             // The fp6 pre-shuffle: for each 16-row panel of the operand, its 128-K steps in turn,
-            // each 1536 bytes: the first 16 bytes of each lane's 24-byte group (the "c0"
-            // plane), then the last 8 ("c1"), lane o = 16 * (K group in the step) + row % 16.
+            // each 1536 bytes: the first 16 bytes of each lane's 24-byte group (the 16 B
+            // plane), then the last 8 (the 8 B plane), lane o = 16 * (K group in the step) + row % 16.
             // A panel is 12 * K bytes, like a leading dimension.
             constexpr size_t kTile16Rows  = 16;
             constexpr size_t kTile16K     = 128;

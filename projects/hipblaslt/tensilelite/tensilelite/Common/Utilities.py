@@ -327,8 +327,8 @@ def plsinStoreScope(kernel) -> bool:
 
 # Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is panel major,
 # ordered like the other types' pre-shuffles: for each 16-row panel, its 128-K
-# steps in turn, each TILE16_BYTES: the step's 16 B-per-lane plane ("c0") then
-# its 8 B-per-lane plane ("c1"), in MFMA lane order.  Block (panel p, K step s)
+# steps in turn, each TILE16_BYTES: the step's 16 B-per-lane plane then its
+# 8 B-per-lane plane, in MFMA lane order.  Block (panel p, K step s)
 # starts at (p * K / 128 + s) * TILE16_BYTES, so a panel is 12 * K bytes, which
 # plays the part of a leading dimension.
 TILE16_ROWS = 16
