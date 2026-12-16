@@ -39,6 +39,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -862,7 +863,7 @@ public:
         // kernels launched after it see it. It reads no host memory, so a captured replay needs
         // nothing the plan owns. The scratch after it is written by the segment kernel before
         // the reduce reads it, all in stream order.
-        launchMetadataFillOnStream(launchDeviceOrdinal(stream),
+        launchMetadataFillOnStream(device::launchDeviceOrdinal(stream),
                                    preparedUnified.fillArch(),
                                    preparedUnified.fillPlan(),
                                    workspace,
