@@ -40,7 +40,7 @@ import pytest
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
 
 from rocisa.code import Module
-from rocisa.container import ContinuousRegister, vgpr
+from rocisa.container import ContinuousRegister, sgpr, vgpr
 from rocisa.instruction import (
     SAndB32,
     SBitcmp1B32,
@@ -118,7 +118,8 @@ def _writer(inVgprs):
         # gfx1250 hands back a scratch index; everyone else the named SGPR.
         acquirePersistentConstSgpr=lambda k, name: pool.checkOut(1, name) if inVgprs else name,
         releasePersistentConstSgpr=lambda x: pool.checkIn(x) if isinstance(x, int) else None,
-        isPersistentConstantsToVgprEnabled=lambda k: inVgprs,
+        readbackPersistentConst=readback,
+        isPersistentConstantsToVgprEnabled=lambda k, name=None: inVgprs,
         labels=SimpleNamespace(
             getNameInc=lambda n, c=itertools.count(): "%s_%d" % (n, next(c))),
         sgprPool=pool,

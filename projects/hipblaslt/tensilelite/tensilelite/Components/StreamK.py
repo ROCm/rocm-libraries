@@ -30,7 +30,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorS
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
-from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
@@ -947,8 +947,7 @@ class StreamK(TileProcessingStrategy):
             sW = "SKItersPerWG"
 
         sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-        if skConstsInVgprs:
-            module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+        module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
         tmpVgpr = writer.vgprPool.checkOut(2, "skPerTileDiv")
         tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
         module.add(scalarUInt32DivideAndRemainder(
@@ -1038,8 +1037,8 @@ class StreamK(TileProcessingStrategy):
         # Restore the historical mapping's register shape: W lives in sIter on
         # gfx1250 (sIter is scratch after the gate) so SKItersPerWG needs no extra checkout.
         sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
+        module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
         if skConstsInVgprs:
-            module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
             module.add(VReadfirstlaneB32(dst=sgpr(sIter), src=vgpr(writer.states.persistentConstVgprs["SKItersPerWG"])))
             sIpw = sIter
         else:
@@ -1503,8 +1502,7 @@ class StreamK(TileProcessingStrategy):
             module.add(perTilePartialLabel)
             # F in tmpSgpr+0; partialIdx = PersistentWorkGroupIndex % F; coopEnd = PersistentWorkGroupIndex - partialIdx + F
             sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-            if skConstsInVgprs:
-                module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+            module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
             module.add(scalarUInt32DivideAndRemainder(
                 qReg=tmpSgpr+1, dReg=sIdx, divReg=tmpSgpr, rReg=sPartialIdx,
                 tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True,
@@ -1555,8 +1553,7 @@ class StreamK(TileProcessingStrategy):
             module.add(skFixupCalcPartialIdx)
 
             sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-            if skConstsInVgprs:
-                module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+            module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
             module.add(SSubU32(dst=sgpr(sPartialIdx), src0=sgpr(sIdx), src1=sgpr(tmpSgpr+2), comment="partialIdx = streamkidx - coopGroupStart"))
             writer.releasePersistentConstSgpr(sIdx)
 
@@ -1576,8 +1573,7 @@ class StreamK(TileProcessingStrategy):
             module.add(writer.longBranchScc1(skPartialsLabel, posNeg=1))
             module.add(SLShiftRightB32(dst=sgpr(sPartialIdx), src=sgpr(sPartialIdx), shiftHex=log2(2), comment="sPartialIdx // 2"))
             sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-            if writer.isPersistentConstantsToVgprEnabled(kernel):
-                module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+            module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
             module.add(SAddU32(dst=sgpr(sFlagIdx), src0=sgpr(sIdx), src1=sgpr(sIdxOffset), comment="flagIdx=PersistentWorkGroupIndex+IdxOffset"))
             writer.releasePersistentConstSgpr(sIdx)
 
@@ -1687,8 +1683,7 @@ class StreamK(TileProcessingStrategy):
                 # run fixup code before regular store code
                 sCtaIdx = writer.sgprPool.checkOut(1, "CtaIdx") # self.defineSgpr("CtaIdx", 1)
                 sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-                if skConstsInVgprs:
-                    module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+                module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
                 module.add(SAddU32(dst=sgpr(sCtaIdx), src0=sgpr(sIdx), src1=1, comment="input partial tile index"))
                 writer.releasePersistentConstSgpr(sIdx)
 
@@ -1845,13 +1840,19 @@ class StreamK(TileProcessingStrategy):
             # Scoped with the unbiased sumIdx below: pinning and biasing are one
             # fix, and applying only half of it to the kernels that ship against
             # develop's biased form would be a combination nothing has run.
-            if isMxf4SubtilePath(kernel):
+            #
+            # plsinStoreScope rather than isMxf4SubtilePath because the fused store
+            # is what makes the shift unaffordable for fp8: it takes a ValuC base of
+            # its own in the NLL, so the post-loop base lands 4 higher, and at
+            # MT320x256 / MT256x320 the shifted window runs off the end of the arch
+            # file (v259 against a 256 cap) instead of merely landing somewhere it
+            # does not own. A non-PLSIN fp8 kernel keeps develop's biased form.
+            if plsinStoreScope(kernel):
                 partialsModule.add(RegSet("v", "vgprValuC", 0))
                 writer.states.deferredPartialsValuCPinned = True
             for edge in edges:
                 sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-                if writer.isPersistentConstantsToVgprEnabled(kernel):
-                    partialsModule.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+                partialsModule.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
                 partialsModule.add(self.computeWorkspaceSrd(writer, kernel, sgpr(sIdx)))
                 writer.releasePersistentConstSgpr(sIdx)
                 partialsModule.add(self.partialsWriteProcedure(writer, kernel, vectorWidths, elements, False, False, edge, tmpVgpr, cvtVgprStruct, partialsReturnLabel))
@@ -1860,8 +1861,7 @@ class StreamK(TileProcessingStrategy):
             for edge in edges:
                 module.add(partialsLabels[edge])
                 sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-                if writer.isPersistentConstantsToVgprEnabled(kernel):
-                    module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+                module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
                 module.add(self.computeWorkspaceSrd(writer, kernel, sgpr(sIdx)))
                 writer.releasePersistentConstSgpr(sIdx)
                 module.add(self.partialsWriteProcedure(writer, kernel, vectorWidths, elements, False, False, edge, tmpVgpr, cvtVgprStruct, endLabel))
@@ -2211,8 +2211,7 @@ class StreamK(TileProcessingStrategy):
                 module.add(sk5FlagDone)
             else:
                 sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-                if writer.isPersistentConstantsToVgprEnabled(kernel):
-                    module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+                module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
                 module.add(self.flagOffset(kernel, tmpSgpr, sgpr(sIdx)))
                 writer.releasePersistentConstSgpr(sIdx)
 
@@ -2448,7 +2447,7 @@ class StreamK(TileProcessingStrategy):
                         # keeps the assembler macro's base.
                         startVgprValuOffset = 0 if kernel.get("UseSubtileImpl") else writer.states.c.startVgprValu
                         holder = ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx - startVgprValuOffset
-                        if isMxf4SubtilePath(kernel):
+                        if plsinStoreScope(kernel):
                             writer.assertNotSpilledDTile(holder, 1, "writePartials accvgpr read")
                         module.add(replaceHolder(codeAccVgprRead.popFirstItem(), holder))
                         # if kernel["StoreCInUnroll"] and not edge:
@@ -2523,14 +2522,15 @@ class StreamK(TileProcessingStrategy):
             # elementSumIdx is an absolute vgpr index (it comes from vgprPool
             # checkOut) and chooseGlobalWrite renders it as a raw register, so
             # biasing it by a ValuC base makes the WS store read the wrong
-            # accumulators. Correcting that is scoped to the MXF4 subtile path
-            # because every other UseSubtileImpl kernel ships against the biased
-            # form and would have its partials store moved by the fix.
-            if kernel.get("UseSubtileImpl") and not isMxf4SubtilePath(kernel):
+            # accumulators. Correcting that is scoped to plsinStoreScope -- the
+            # same gate as the vgprValuC pin above, since the two are one fix --
+            # because every UseSubtileImpl kernel outside it ships against the
+            # biased form and would have its partials store moved by the fix.
+            if kernel.get("UseSubtileImpl") and not plsinStoreScope(kernel):
                 sumIdx = ss.elementSumIdx[elementIdx] + writer.states.c.startVgprValu
             else:
                 sumIdx = ss.elementSumIdx[elementIdx]
-            if isMxf4SubtilePath(kernel):
+            if plsinStoreScope(kernel):
                 writer.assertNotSpilledDTile(sumIdx, gwvw * (writer.states.bpeCinternal // writer.states.bpr),
                                              "writePartials WS store")
             storeWidth = gwvw  # pitch must match store/load width gwvw, not StoreVectorWidth (differ on source kernels)
@@ -3661,9 +3661,8 @@ class StreamKTwoTileDPFirst(StreamK):
         # Keep the restored split count live through partition and remainder setup.
         sSplit = writer.acquirePersistentConstSgpr(kernel, "skTiles")
         sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
-        if skConstsInVgprs:
-            module.add(VReadfirstlaneB32(dst=sgpr(sSplit), src=vgpr(writer.states.persistentConstVgprs["skTiles"])))
-            module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
+        module.add(writer.readbackPersistentConst(kernel, sSplit, "skTiles"))
+        module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
         module.add(scalarUInt32DivideAndRemainder(qReg=stmpTileIdx, dReg=sIdx, divReg=sSplit, rReg=stmpPartialIdx, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True, comment="TileIdx = SKIdx // WGsPerTile, PartialIdx = SKIdx % WGsPerTile"))
         writer.releasePersistentConstSgpr(sIdx)
         tmpVgprRes = None
@@ -3758,9 +3757,8 @@ class StreamKTwoTileDPFirst(StreamK):
         ################
         sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
         sIpt = writer.acquirePersistentConstSgpr(kernel, "ItersPerTile")
-        if skConstsInVgprs:
-            module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
-            module.add(VReadfirstlaneB32(dst=sgpr(sIpt), src=vgpr(writer.states.persistentConstVgprs["ItersPerTile"])))
+        module.add(writer.readbackPersistentConst(kernel, sIdx, "PersistentWorkGroupIndex"))
+        module.add(writer.readbackPersistentConst(kernel, sIpt, "ItersPerTile"))
         # Flat-space again, for both the DP start and the SK section length:
         # padded tiles (computeTotalIters pads the total to match).
         gPad = skKGranularity(kernel)
@@ -5040,11 +5038,27 @@ class StreamKKernelState:
       return []
     names = ["ItersPerTile", "MagicNumberItersPerTile", "MagicShiftItersPerTile", "SKItersPerWG"]
     if hasStaticAssignment(kernel):
-      names += ["skGrid", "skTiles"]
-    # PersistentWorkGroupIndex is a var rather than a kernel arg; it gets a slot
-    # but no save, so it trails the kernarg run.
-    names.append("PersistentWorkGroupIndex")
+        names += ["skGrid", "skTiles"]
+    # PersistentWorkGroupIndex is a var rather than a kernel arg: it carries no
+    # kernarg save, so it trails the kernarg run instead of extending it, and
+    # parking it trades its own SGPR for a VGPR slot. gfx1250 takes that trade.
+    # The gfx950 fused store does not: parking the kernarg run already leaves it
+    # SGPRs to spare, while its largest tiles land one VGPR over the cap, so
+    # there the index keeps its SGPR and gives the slot back.
+    if not self.isFusedStoreConstantPark(kernel):
+      names.append("PersistentWorkGroupIndex")
     return names
+
+  def isFusedStoreConstantPark(self, kernel):
+    """Whether the park in force is the gfx950 fused-store one rather than gfx1250's.
+
+    The two arms of isPersistentConstantsToVgprEnabled park for opposite reasons:
+    gfx1250 parks to keep the constants out of SGPRs at all, gfx950 parks only to
+    open a contiguous SGPR run for the fused store epilogue. Where the reason
+    differs, so does the set."""
+    return (kernel["ISA"] == IsaVersion(9,5,0)
+            and bool(kernel.get("PostLoopStoreInNll"))
+            and self.isPersistentConstantsToVgprEnabled(kernel))
 
   def readbackPersistentConst(self, kernel, dst, name):
     """Read a parked persistent constant back into `dst`, or nothing if it is not
@@ -5077,8 +5091,8 @@ class StreamKKernelState:
     module = Module("Move StreamK constants to VGPRs")
     self.states.persistentConstVgprs = {}
 
-    consts = [n for n in self.persistentConstVgprNames(kernel)
-              if n != "PersistentWorkGroupIndex"]
+    parked = self.persistentConstVgprNames(kernel)
+    consts = [n for n in parked if n != "PersistentWorkGroupIndex"]
 
     baseVgpr = self.states.startVgprPersistentConsts
     for i, name in enumerate(consts):
@@ -5095,7 +5109,8 @@ class StreamKKernelState:
       module.add(self.undefineSgpr(name))
 
     # PersistentWorkGroupIndex is a var (not kernel arg) — value set later in preLoop
-    v = baseVgpr + len(consts)
-    self.states.persistentConstVgprs["PersistentWorkGroupIndex"] = v
+    if "PersistentWorkGroupIndex" in parked:
+      v = baseVgpr + len(consts)
+      self.states.persistentConstVgprs["PersistentWorkGroupIndex"] = v
 
     return module

@@ -146,8 +146,11 @@ class _MappingWriter:
         finally:
             self.sgprPool.checkIn(index)
 
-    def isPersistentConstantsToVgprEnabled(self, kernel):
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
         return False
+
+    def readbackPersistentConst(self, kernel, dst, name):
+        return Module("readback %s" % name)
 
     def acquirePersistentConstSgpr(self, kernel, name):
         return name
