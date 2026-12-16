@@ -144,6 +144,9 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
     static constexpr auto is_a_load_tr_v = bool_constant<PipelineImplBase::is_a_load_tr>{};
     static constexpr auto is_b_load_tr_v = bool_constant<PipelineImplBase::is_b_load_tr>{};
 
+    static_assert(!Problem::LargeTensors,
+                  "TDM pipelines do not take LargeTensors: WideA / WideB do its job, "
+                  "rebasing each tile at a 64-bit row offset past 2^31");
     static_assert(!std::is_same_v<BDataType, pk_int4_t>, "Not implemented");
 
     /**

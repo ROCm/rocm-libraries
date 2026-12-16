@@ -215,6 +215,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static_assert(TDMElementTraits<remove_cvref_t<ADataType>>::unit_bytes == 1 &&
                       TDMElementTraits<remove_cvref_t<BDataType>>::unit_bytes == 1,
                   "comp_tdm_scheduled: the TDM unit of A and B must be one byte");
+    static_assert(!Problem::LargeTensors,
+                  "comp_tdm_scheduled does not take LargeTensors: WideA / WideB / WideD do "
+                  "its job, rebasing each tile at a 64-bit row offset past 2^31");
 
     static constexpr index_t kBlockSize     = Problem::kBlockSize;
     static constexpr index_t BlockSize      = Problem::kBlockSize;
@@ -222,7 +225,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr bool kPadN             = Problem::kPadN;
     static constexpr bool kPadK             = Problem::kPadK;
     static constexpr bool Preshuffle        = false;
-    static constexpr bool LargeTensors      = Problem::LargeTensors;
     static constexpr index_t ScaleBlockSize = Problem::ScaleBlockSize;
     static constexpr index_t MXdlPackEff    = 1;
     static constexpr index_t NXdlPackEff    = 1;

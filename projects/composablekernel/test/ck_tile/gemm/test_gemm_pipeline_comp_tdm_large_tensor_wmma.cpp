@@ -29,14 +29,6 @@ using V3 = Instance<ck_tile::GemmPipelineAgBgCrCompTDMV3>;
 using PC = Instance<ck_tile::GemmPipelineAgBgCrCompTDMProducerConsumer>;
 using RA = Instance<ck_tile::GemmPipelineAgBgCrCompTDMRunAhead>;
 
-// Model a pipeline forwarding the global-load opt-in to UniversalGemmKernel. The stock
-// dense TDM pipelines do not expose it, but the TDM load still takes an index_t offset.
-struct GlobalLoadV3 : Setup::Pipeline
-{
-    static constexpr bool LargeTensors = true;
-};
-using Bypass = ck_tile::GemmKernel<Setup::Partitioner, GlobalLoadV3, Setup::Epilogue>;
-
 template <typename Kernel>
 bool Supported(int m, int n, int split = 1)
 {
@@ -52,14 +44,12 @@ void RunLarge(int m, int n, int split = 1)
     const int rows      = std::max(m, n);
     const int samples[] = {0, 1, Boundary - 1, Boundary, Boundary + 1, rows - 1};
 
-    // A wrapped negative index in the bypass reproducer must hit zeros, not another allocation.
-    constexpr size_t prefix = std::is_same_v<Kernel, Bypass> ? size_t{1} << 31 : 0;
-    ck_tile::DeviceMem big((prefix + size_t(rows) * K) * sizeof(T));
+    ck_tile::DeviceMem big(size_t(rows) * K * sizeof(T));
     ck_tile::DeviceMem small(Small * K * sizeof(T));
     ck_tile::DeviceMem c(size_t(m) * n * sizeof(T));
     big.SetZero();
     c.SetZero();
-    T* base = static_cast<T*>(big.GetDeviceBuffer()) + prefix;
+    T* base = static_cast<T*>(big.GetDeviceBuffer());
 
     // Only the sampled rows of A (or columns of B) need host storage. Each vector of the
     // other operand has 32 signed units, so even split-K partial sums are exact in BF16.
@@ -136,6 +126,5 @@ TYPED_TEST(DenseTdmLarge, LargeB) { RunLarge<typename TypeParam::Kernel>(Small, 
 using DenseTdmLargeV3 = DenseTdmLarge<V3>;
 TEST_F(DenseTdmLargeV3, PartialLastTile) { RunLarge<V3::Kernel>(Large - 1, Small); }
 TEST_F(DenseTdmLargeV3, SplitK) { RunLarge<Setup::type>(Large, Small, 2); }
-TEST_F(DenseTdmLargeV3, LargeTensorsBypass) { RunLarge<Bypass>(Large, Small); }
 
 } // namespace

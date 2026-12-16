@@ -101,6 +101,9 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     }
 
     static constexpr auto Scheduler = Problem::Scheduler;
+    static_assert(!Problem::LargeTensors,
+                  "comp_tdm_ring does not take LargeTensors: WideA / WideB / WideD do "
+                  "its job, rebasing each tile at a 64-bit row offset past 2^31");
 
     static constexpr index_t kBlockSize     = Problem::kBlockSize;
     static constexpr index_t BlockSize      = Problem::kBlockSize;
@@ -108,7 +111,6 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     static constexpr bool kPadN             = Problem::kPadN;
     static constexpr bool kPadK             = Problem::kPadK;
     static constexpr bool Preshuffle        = false;
-    static constexpr bool LargeTensors      = Problem::LargeTensors;
     static constexpr index_t ScaleBlockSize = Problem::ScaleBlockSize;
     static constexpr index_t MXdlPackEff    = 1;
     static constexpr index_t NXdlPackEff    = 1;

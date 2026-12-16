@@ -116,6 +116,9 @@ struct GemmPipelineAgBgCrCompTDMRunAhead
     static constexpr auto is_a_load_tr_v = bool_constant<PipelineImplBase::is_a_load_tr>{};
     static constexpr auto is_b_load_tr_v = bool_constant<PipelineImplBase::is_b_load_tr>{};
 
+    static_assert(!Problem::LargeTensors,
+                  "TDM pipelines do not take LargeTensors: WideA / WideB do its job, "
+                  "rebasing each tile at a 64-bit row offset past 2^31");
     static_assert(NumWaveGroups == 1, "wave groups are not supported");
     // NumWaves and kBlockSize count every BlockWarps wave, but BlockGemm's A/B/C distributions
     // map the wave id over MWarps x NWarps only and nothing reduces partial sums across K waves.
