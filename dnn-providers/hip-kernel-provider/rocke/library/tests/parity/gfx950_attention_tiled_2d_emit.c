@@ -2138,6 +2138,140 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(67, s);
         s->use_exp2_fast = true;
         break;
+
+    /* --- idx141-165: use_boundary_tile_mask on. Each row is an existing config with
+     * the knob on and the mask phase split off (the Python emitter's _BTM_BASES, in
+     * the same order). */
+    case 141: /* 16x16, plain */
+        make_spec(0, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 142: /* 16x16, sinks, softcap, sliding window */
+        make_spec(6, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 143: /* 16x16, sinks, window of one key */
+        make_spec(7, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 144: /* 16x16, top-left */
+        make_spec(97, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 145: /* 16x16, LSE */
+        make_spec(66, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 146: /* transposed 32x32, plain */
+        make_spec(38, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 147: /* transposed, mask-once */
+        make_spec(42, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 148: /* transposed, sinks, sliding window */
+        make_spec(60, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 149: /* transposed, softcap, sinks, sliding window */
+        make_spec(94, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 150: /* fp16 D128 sliding window, interleave */
+        make_spec(95, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 151: /* transposed, sinks, unbounded band */
+        make_spec(99, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 152: /* transposed, top-left, right bound, softcap, sliding window */
+        make_spec(100, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 153: /* mask limit, right bound 4 */
+        make_spec(102, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 154: /* mask limit, unbounded band */
+        make_spec(103, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 155: /* mask limit, top-left, right bound 2 */
+        make_spec(106, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 156: /* transposed, mask limit */
+        make_spec(43, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 157: /* mask limit, mask-once */
+        make_spec(47, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 158: /* mask limit, sinks */
+        make_spec(54, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 159: /* mask limit, sinks, LSE */
+        make_spec(64, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 160: /* transposed, fp8 K in LDS */
+        make_spec(90, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 161: /* D256 (the mask phase split off) */
+        make_spec(85, s);
+        s->use_mask_phase_split = false;
+        s->use_boundary_tile_mask = true;
+        break;
+    case 162: /* D256, top-left, right bound 7 (the mask phase split off) */
+        make_spec(105, s);
+        s->use_mask_phase_split = false;
+        s->use_boundary_tile_mask = true;
+        break;
+    case 163: /* mask limit, exp2_fast */
+        make_spec(128, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 164: /* D256, exp2_fast (the mask phase split off) */
+        make_spec(132, s);
+        s->use_mask_phase_split = false;
+        s->use_boundary_tile_mask = true;
+        break;
+    case 165: /* softcap, sinks, sliding window, exp2_fast */
+        make_spec(136, s);
+        s->use_boundary_tile_mask = true;
+        break;
+
+    /* --- idx166-171: the knob on a config its branch does not cover; the builder
+     * must refuse (the .py's _EXPECTED_REJECTIONS pins the reason). */
+    case 166: /* ALiBi */
+        make_spec(16, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 167: /* QQ bias */
+        make_spec(15, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 168: /* additive bias */
+        make_spec(107, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 169: /* mask phase split */
+        make_spec(85, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 170: /* grouped KV2 */
+        make_spec(33, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 171: /* non-transposed 32x32 */
+        make_spec(32, s);
+        s->use_boundary_tile_mask = true;
+        break;
     default:
         return -1;
     }

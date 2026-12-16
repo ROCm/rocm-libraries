@@ -221,12 +221,7 @@ def test_selectors_ignore_python_knobs(engine, knobs):
 # Spec fields Python has and the C++ spec does not, each with the missing
 # behaviour. Once a port adds the field to the binding's spec dict, the
 # field-set test fails until the entry is removed here and the field compared.
-_PY_ONLY_SPEC_FIELDS: dict[str, str] = {
-    "use_boundary_tile_mask": (
-        "uniform interior-tile mask branch (AICK-2732); the native spec has no "
-        "member until a body is adopted"
-    ),
-}
+_PY_ONLY_SPEC_FIELDS: dict[str, str] = {}
 
 # gfx942 knobs carried by the C spec struct both arches share; the gfx950
 # Python spec has no such fields.

@@ -469,6 +469,16 @@ _EXPECTED_REJECTIONS = {
         r"unexpected keyword argument 'use_additive_bias'"
         r"|use_additive_bias is not implemented on gfx942"
     ),
+    # use_boundary_tile_mask with a feature or layout its branch does not cover.
+    93: r"use_boundary_tile_mask does not support ALiBi - use_alibi=True, expected False",
+    94: (
+        r"use_boundary_tile_mask does not support the causal mask phase split - "
+        r"use_causal_mask_phase_split=True, expected False"
+    ),
+    95: (
+        r"use_boundary_tile_mask requires the transposed 32x32 or the 16x16 "
+        r"score layout - use_transposed_qk_32x32=False, expected True"
+    ),
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
 # that end mid-row on a per-page resource.
@@ -1188,6 +1198,46 @@ _EXP2_FAST_BASES = (
 )
 for _i, _base in enumerate(_EXP2_FAST_BASES):
     _CONFIGS[61 + _i] = {**_CONFIGS[_base], "use_exp2_fast": True}
+
+# --- idx75-92: use_boundary_tile_mask on. Each row is an existing config with the
+# knob on (and the causal mask phase split off where the base has it, the two are
+# mutually exclusive), so every score layout the branch covers (16x16, register-P,
+# transposed 32x32 with and without the mask-limit threshold, with and without the
+# hoisted and per-iteration row terms) and every feature the mask carries (sinks,
+# sliding window, softcap, LSE) reaches both engines' boundary branch.
+_BTM_BASES = (
+    36,  # 16x16, plain
+    0,  # 16x16, sinks, sliding window
+    2,  # 16x16, wide sliding window
+    1,  # fp16, sinks, softcap
+    7,  # 16x16, register-P
+    5,  # transposed 32x32, plain
+    13,  # transposed, LSE
+    30,  # transposed, sliding window, softcap
+    29,  # transposed, sinks
+    59,  # transposed, mask-once
+    20,  # fp16 transposed, mask limit, invariant hoist, mask-once
+    22,  # transposed, mask limit, mask-once, sinks
+    28,  # bf16 K ring, mask limit
+    31,  # mask limit, causal mask phase split (off in the row)
+    32,  # narrow, softcap, sinks, causal mask phase split (off in the row)
+    34,  # narrow, sliding window, causal mask phase split (off in the row)
+    67,  # bf16 K ring, mask limit, exp2_fast (the production pair of knobs)
+    73,  # mask limit, causal mask phase split (off in the row), exp2_fast
+)
+for _i, _base in enumerate(_BTM_BASES):
+    _CONFIGS[75 + _i] = {
+        **_CONFIGS[_base],
+        "use_boundary_tile_mask": True,
+        "use_causal_mask_phase_split": False,
+    }
+
+# --- idx93-95: the knob on a config its branch does not cover; both engines refuse
+# with the same reason (_EXPECTED_REJECTIONS): ALiBi (idx23), the causal mask phase
+# split (idx31), the non-transposed 32x32 layout (idx15).
+_CONFIGS[93] = {**_CONFIGS[23], "use_boundary_tile_mask": True}
+_CONFIGS[94] = {**_CONFIGS[31], "use_boundary_tile_mask": True}
+_CONFIGS[95] = {**_CONFIGS[15], "use_boundary_tile_mask": True}
 
 
 def _kernel(idx: int):

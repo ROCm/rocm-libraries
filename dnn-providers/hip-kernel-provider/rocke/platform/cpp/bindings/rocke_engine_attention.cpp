@@ -950,6 +950,8 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
     s.use_additive_bias
         = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_additive_bias", s.use_additive_bias);
     s.use_exp2_fast = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_exp2_fast", s.use_exp2_fast);
+    s.use_boundary_tile_mask = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_boundary_tile_mask", s.use_boundary_tile_mask);
     s.lse_head_major = t2d_lse_head_major(d, s.lse_head_major);
     s.use_conflict_free_v_store = dict_spec_flag(
         d, TILED_2D_SPEC_OWNER, "use_conflict_free_v_store", s.use_conflict_free_v_store);
@@ -1710,6 +1712,7 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     d["right_bound"] = s.right_bound;
     d["use_qblock_reverse"] = s.use_qblock_reverse;
     d["use_exp2_fast"] = s.use_exp2_fast;
+    d["use_boundary_tile_mask"] = s.use_boundary_tile_mask;
     d["emit_lse"] = s.emit_lse;
     d["lse_layout"] = s.lse_head_major ? "head_major" : "token_major";
     return d;

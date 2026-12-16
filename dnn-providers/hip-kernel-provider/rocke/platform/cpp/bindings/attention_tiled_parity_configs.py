@@ -3322,11 +3322,29 @@ GFX942_ATTENTION_TILED_2D += [
 ]
 
 # idx61-74: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
-# the same order. This stays the last GFX942_ATTENTION_TILED_2D block: the bases are
-# looked up by emitter index.
+# the same order. The knob blocks below are the last GFX942_ATTENTION_TILED_2D blocks:
+# the bases are looked up by emitter index.
 GFX942_ATTENTION_TILED_2D += [
     {**GFX942_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
     for _base in (36, 7, 15, 5, 18, 27, 28, 0, 1, 23, 24, 13, 31, 32)
+]
+
+# idx75-92: an existing row with use_boundary_tile_mask on and the causal mask phase
+# split off, the emitter's _BTM_BASES in the same order.
+GFX942_ATTENTION_TILED_2D += [
+    {
+        **GFX942_ATTENTION_TILED_2D[_base],
+        "use_boundary_tile_mask": True,
+        "use_causal_mask_phase_split": False,
+    }
+    for _base in (36, 0, 2, 1, 7, 5, 13, 30, 29, 59, 20, 22, 28, 31, 32, 34, 67, 73)
+]
+
+# idx93-95: the knob on a config its branch does not cover (ALiBi, the causal mask
+# phase split, the non-transposed 32x32 layout); both engines refuse.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[_base], "use_boundary_tile_mask": True}
+    for _base in (23, 31, 15)
 ]
 
 
@@ -4051,6 +4069,51 @@ GFX950_ATTENTION_TILED_2D += [
 GFX950_ATTENTION_TILED_2D += [
     {**GFX950_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
     for _base in (0, 29, 83, 38, 43, 48, 55, 53, 85, 78, 15, 109, 94, 64, 62, 60, 67)
+]
+
+# idx141-165: an existing row with use_boundary_tile_mask on and the mask phase
+# split off, the emitter's _BTM_BASES in the same order.
+GFX950_ATTENTION_TILED_2D += [
+    {
+        **GFX950_ATTENTION_TILED_2D[_base],
+        "use_boundary_tile_mask": True,
+        "use_mask_phase_split": False,
+    }
+    for _base in (
+        0,
+        6,
+        7,
+        97,
+        66,
+        38,
+        42,
+        60,
+        94,
+        95,
+        99,
+        100,
+        102,
+        103,
+        106,
+        43,
+        47,
+        54,
+        64,
+        90,
+        85,
+        105,
+        128,
+        132,
+        136,
+    )
+]
+
+# idx166-171: the knob on a config its branch does not cover (ALiBi, QQ bias,
+# additive bias, the mask phase split, grouped KV2, the non-transposed 32x32
+# layout); both engines refuse.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[_base], "use_boundary_tile_mask": True}
+    for _base in (16, 15, 107, 85, 33, 32)
 ]
 
 GFX942_ATTENTION_TILED_3D += [

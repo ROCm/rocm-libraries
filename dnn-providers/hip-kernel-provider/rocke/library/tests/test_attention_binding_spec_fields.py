@@ -483,11 +483,6 @@ _PROBLEM = {
 }
 
 
-# Spec fields of the Python 2D specs the C spec has no member for yet. Remove an entry
-# when its port lands; the test then compares the field.
-_PY_ONLY_2D_SPEC_FIELDS = frozenset({"use_boundary_tile_mask"})
-
-
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_selector_hook_returns_every_spec_field(engine, arch):
     hook = getattr(engine, f"{arch}_attn_tiled_spec_from_problem")
@@ -495,7 +490,7 @@ def test_selector_hook_returns_every_spec_field(engine, arch):
     python_fields = {f.name for f in fields(Gfx942Spec2D)} | {
         f.name for f in fields(Gfx950Spec2D)
     }
-    assert set(spec) == python_fields - _PY_ONLY_2D_SPEC_FIELDS
+    assert set(spec) == python_fields
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

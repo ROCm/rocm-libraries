@@ -14,6 +14,8 @@
  *       -> rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts
  *   validate_grouped_kv2_and_early_v
  *       -> rocke_attention_tiled_2d_validate_grouped_kv2_and_early_v
+ *   validate_boundary_tile_mask
+ *       -> rocke_attention_tiled_2d_validate_boundary_tile_mask
  *
  * Both write the Python ValueError text of the first broken rule to the
  * caller-owned `reason` (rocke_spec_set_reason rules: NUL-terminated, truncated
@@ -31,6 +33,27 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* One arch-specific refusal of use_boundary_tile_mask: the feature text, the spec
+ * field name and whether it is enabled (Python's `extra` tuples). */
+typedef struct rocke_attention_tiled_2d_refusal
+{
+    const char* feature;
+    const char* field;
+    bool enabled;
+} rocke_attention_tiled_2d_refusal_t;
+
+/* use_boundary_tile_mask needs a score layout and feature set its interior-tile
+ * branch covers: the transposed 32x32 or the 16x16 layout (`wide_32x32` is
+ * whether the spec runs a 32x32 MFMA atom), without ALiBi, QQ bias, grouped-KV2
+ * softmax or the arch's `extra` features. */
+bool rocke_attention_tiled_2d_validate_boundary_tile_mask(
+    const rocke_attention_tiled_2d_spec_t* spec,
+    bool wide_32x32,
+    const rocke_attention_tiled_2d_refusal_t* extra,
+    size_t num_extra,
+    char* reason,
+    size_t reason_cap);
 
 /* The transposed-softmax sub-knobs (scalar state, invariant hoist, mask-once,
  * half-local PV) each require use_transposed_qk_32x32. */

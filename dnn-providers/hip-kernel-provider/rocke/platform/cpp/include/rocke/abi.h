@@ -188,8 +188,11 @@ extern "C" {
  *     rocke_attention_dense_check_kv_segments takes the additive bias.
  * 24: rocke_attention_tiled_2d_spec_t gained use_exp2_fast in its old tail
  *     padding: size unchanged, but an old caller leaves that byte unset.
- *     rocke_unified_attn_enable_2d_exp2_fast is a new selector. */
-#define ROCKE_ABI_VERSION 24
+ *     rocke_unified_attn_enable_2d_exp2_fast is a new selector.
+ * 25: rocke_attention_tiled_2d_spec_t gained use_boundary_tile_mask in its old
+ *     tail padding: size unchanged, but an old caller leaves that byte unset.
+ *     rocke_unified_attn_enable_2d_boundary_tile_mask is a new selector. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

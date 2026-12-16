@@ -43,6 +43,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.transforms.h"
+#include "rocke/helper_rocke.instances.common.attention_tiled_2d_boundary_tile.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_internal.h"
 #include "rocke/ir.h"
 
@@ -279,6 +280,7 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
     rocke_value_t* num_tiles = rocke_b_div(B, nt_inner, rocke_b_const_i32(B, T));
 
     /* tile_start / tile_end (1226-1244). */
+    rocke_value_t* qpos_hi = NULL;
     if(SLIDING_WINDOW > 0)
     {
         /* Reuse the cached sw_const (line 1244 in the prologue), do NOT create a
@@ -287,7 +289,7 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
         rocke_value_t* qpos_hi_raw
             = rocke_b_add(B, ctx->qb_start_pos, rocke_b_const_i32(B, bm1_div_nqk));
         rocke_value_t* cur_q_minus1 = rocke_b_sub(B, ctx->cur_batch_q_len, rocke_b_const_i32(B, 1));
-        rocke_value_t* qpos_hi = rocke_b_select(
+        qpos_hi = rocke_b_select(
             B, rocke_b_cmp_lt(B, qpos_hi_raw, cur_q_minus1), qpos_hi_raw, cur_q_minus1);
         /* Python evaluates the inner sub-chain (add then sub) BEFORE the
          * b.const_i32(1) literal; bind to a temp first to force Python's
@@ -321,6 +323,39 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
     {
         ctx->tile_start = rocke_b_const_i32(B, 0);
         ctx->tile_end = num_tiles;
+    }
+
+    /* use_boundary_tile_mask: the interior range of this q-block (Python's
+     * boundary_tile_bounds call right after the tile range). The first row's last
+     * key is built before the last row's diagonal, as Python's keyword arguments
+     * are; an unbounded band (right_bound < 0) has no first-row limit. */
+    ctx->btm_lo = NULL;
+    ctx->btm_hi = NULL;
+    if(ctx->spec->use_boundary_tile_mask)
+    {
+        rocke_value_t* first_row_last_key = NULL;
+        if(RIGHT >= 0)
+        {
+            first_row_last_key = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
+            if(RIGHT > 0)
+                first_row_last_key
+                    = rocke_b_add(B, first_row_last_key, rocke_b_const_i32(B, RIGHT));
+        }
+        rocke_value_t* last_row_diag = NULL;
+        rocke_value_t* window = NULL;
+        if(SLIDING_WINDOW > 0)
+        {
+            last_row_diag = rocke_b_add(B, ctx->context_len, qpos_hi);
+            window = ctx->sw_const_v;
+        }
+        rocke_attention_tiled_2d_boundary_tile_bounds(B,
+                                                      T,
+                                                      max_seq_prefix_len,
+                                                      first_row_last_key,
+                                                      last_row_diag,
+                                                      window,
+                                                      &ctx->btm_lo,
+                                                      &ctx->btm_hi);
     }
 
     /* ---- per-warp lane decomposition (1253-1261) ----

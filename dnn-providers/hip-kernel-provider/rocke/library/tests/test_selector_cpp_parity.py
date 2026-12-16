@@ -110,6 +110,10 @@ _CHOICES_THE_GRID_CANNOT_TAKE = {
     "causal_top_left": "no grid problem has a top-left band; see the problem-field test",
     "use_i64_kv_addr": "needs a large num_kv_blocks; see the large-cache test",
     "use_sched_barrier": "needs the V double buffer (d64 only) at d128",
+    "use_boundary_tile_mask": (
+        "no gfx950 body is adopted; the gfx942 selector is compared in "
+        "test_attention_selector_cpp_parity.py"
+    ),
 }
 
 
