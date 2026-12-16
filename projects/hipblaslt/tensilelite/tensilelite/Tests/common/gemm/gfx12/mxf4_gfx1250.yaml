@@ -95,6 +95,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 32 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -171,6 +172,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 16 ] # no tail
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -247,6 +249,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 32 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -322,6 +325,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 16 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -397,6 +401,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 32 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -472,6 +477,7 @@ BenchmarkProblems:
         - SourceSwap: [true, false]
         - WavefrontSize: [32]
         - AssertSummationElementMultiple: [ 16 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

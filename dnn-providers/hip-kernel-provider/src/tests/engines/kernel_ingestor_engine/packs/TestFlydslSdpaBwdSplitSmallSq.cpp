@@ -299,6 +299,97 @@ TEST(TestFlydslSdpaBwdSplitSmallSq, PrepRowIsNeverGated)
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitSmallSq, Cdna9D256FourWaveRowIsGatedToSq64)
+{
+    for(const std::string arch : {"gfx942", "gfx90a", "gfx942:sramecc+:xnack-"})
+    {
+        auto small = rowOf(Slot::DQ, "bf16", 256, 64);
+        small.metadata["block_n"] = int64_t{32};
+        auto policy = rowOf(Slot::DQ, "bf16", 256, 128);
+        policy.metadata["block_n"] = int64_t{32};
+        auto bn16 = rowOf(Slot::DQ, "f16", 256, 64);
+        bn16.metadata["block_n"] = int64_t{16};
+        for(const int64_t seqQ : {int64_t{1}, int64_t{32}, int64_t{64}})
+        {
+            EXPECT_TRUE(serves(Slot::DQ, arch, specOf(DataType::BFLOAT16, seqQ, 256), small))
+                << arch << " Sq " << seqQ;
+            EXPECT_TRUE(serves(Slot::DQ, arch, specOf(DataType::BFLOAT16, seqQ, 256), policy))
+                << arch << " Sq " << seqQ;
+        }
+        for(const int64_t seqQ : {int64_t{65}, int64_t{256}})
+        {
+            EXPECT_FALSE(serves(Slot::DQ, arch, specOf(DataType::BFLOAT16, seqQ, 256), small))
+                << arch << " Sq " << seqQ;
+            EXPECT_TRUE(serves(Slot::DQ, arch, specOf(DataType::BFLOAT16, seqQ, 256), policy))
+                << arch << " Sq " << seqQ;
+            EXPECT_TRUE(serves(Slot::DQ, arch, specOf(DataType::HALF, seqQ, 256), bn16))
+                << arch << " Sq " << seqQ;
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitSmallSq, Gfx11SplitQRowDefersToSmallSqAtAndBelowThreshold)
+{
+    struct SplitQDtype
+    {
+        DataType graphDtype;
+        const char* dtype;
+    };
+    for(const SplitQDtype entry :
+        {SplitQDtype{DataType::HALF, "f16"}, SplitQDtype{DataType::BFLOAT16, "bf16"}})
+    {
+        auto splitQ = rowOf(Slot::DKDV, entry.dtype, SMALL_TILE, GFX11_POLICY_BLOCK_Q);
+        splitQ.metadata["split_q"] = int64_t{1};
+        splitQ.metadata["reduce_symbol"] = std::string("sdpa_bwd_split_reduce_f16");
+
+        const auto makeStarvedSpec = [graphDtype = entry.graphDtype](int64_t seqQ) {
+            auto spec = specOf(graphDtype, seqQ, 16, 16, 256);
+            spec.batch = 8;
+            spec.heads = 4;
+            spec.kvHeads = 1;
+            return spec;
+        };
+
+        for(const int64_t seqQ : {int64_t{32}, int64_t{64}, SMALL_SQ_MAX})
+        {
+            EXPECT_FALSE(serves(Slot::DKDV, "gfx1100", makeStarvedSpec(seqQ), splitQ))
+                << entry.dtype << " Sq " << seqQ;
+        }
+        for(const int64_t seqQ : {SMALL_SQ_MAX + 1, int64_t{256}})
+        {
+            EXPECT_TRUE(serves(Slot::DKDV, "gfx1100", makeStarvedSpec(seqQ), splitQ))
+                << entry.dtype << " Sq " << seqQ;
+        }
+        // Non-gfx11 arches are not held back by the gfx11 small-Sq gate.
+        EXPECT_TRUE(serves(Slot::DKDV, "gfx942", makeStarvedSpec(64), splitQ))
+            << entry.dtype << " gfx942 Sq 64";
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitSmallSq, Gfx12SplitQ512RowDefersToIntermediateWideRungs)
+{
+    auto splitQ512 = rowOf(Slot::DKDV, "bf16", 512, 64);
+    splitQ512.metadata["split_q"] = int64_t{1};
+    splitQ512.metadata["reduce_symbol"] = std::string("sdpa_bwd_split_reduce_bf16");
+
+    const auto makeWideSpec = [](int64_t headDim) {
+        auto spec = specOf(DataType::BFLOAT16, 1024, headDim, headDim, 256);
+        spec.batch = 1;
+        spec.heads = 4;
+        spec.kvHeads = 1;
+        return spec;
+    };
+
+    for(const int64_t headDim : {int64_t{300}, int64_t{320}, int64_t{384}, int64_t{448}})
+    {
+        EXPECT_FALSE(serves(Slot::DKDV, "gfx1201", makeWideSpec(headDim), splitQ512))
+            << "gfx1201 D " << headDim;
+    }
+    EXPECT_TRUE(serves(Slot::DKDV, "gfx1201", makeWideSpec(456), splitQ512));
+    EXPECT_TRUE(serves(Slot::DKDV, "gfx1201", makeWideSpec(512), splitQ512));
+    EXPECT_TRUE(serves(Slot::DKDV, "gfx942", makeWideSpec(320), splitQ512));
+}
+
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
