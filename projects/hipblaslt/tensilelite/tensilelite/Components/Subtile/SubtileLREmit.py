@@ -34,6 +34,7 @@ from .SubtileGeometry import (
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleLRLDSSwap
+from ...Common.Utilities import TILE16_LOW_PLANE_BYTES
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
 
@@ -503,7 +504,6 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   mi_m = tileInfoA.mmaTileShape[0]
   rowsPerBlock = mi_m // 2
   blockBytes = rowsPerBlock * tileInfoA.ldsRowBytes
-  c0PlaneBytes = wavesize * 16
   groupBytes = (tileInfoA.mmaTileShape[1] * 3 // 4) // (wavesize // mi_m)
   groups = wavesize // mi_m
   tmpVgpr = writer.vgprPool.checkOut(5, tag="_lraTileAssignment_fp6_tmpVgpr")
@@ -527,11 +527,11 @@ def _lraTileAssignment_fp6(writer, kernel, module):
     off0, off1 = tileInfo.sharedVgprLROffset
     if tileInfo.isPreShuffledFp6:
       module.add(VLShiftLeftB32(dst=vgpr(off0), shiftHex=hex(4), src=vgpr(laneId),
-                 comment=f"{tileInfo.tc}: c0 = 16 * lane"))
+                 comment=f"{tileInfo.tc}: 16 B plane = 16 * lane"))
       module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
                  comment=f"{tileInfo.tc}: 8 * lane"))
-      module.add(VAddU32(dst=vgpr(off1), src0=hex(c0PlaneBytes), src1=vgpr(off1),
-                 comment=f"{tileInfo.tc}: c1 = {c0PlaneBytes} + 8 * lane"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(TILE16_LOW_PLANE_BYTES), src1=vgpr(off1),
+                 comment=f"{tileInfo.tc}: 8 B plane = {TILE16_LOW_PLANE_BYTES} + 8 * lane"))
     else:
       for off in (off0, off1):
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
@@ -553,9 +553,9 @@ def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
   slot0, slot1 = addrVgprs
   if tileInfo.isPreShuffledFp6:
     module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
-                          comment="%s c0" % tag))
+                          comment="%s 16 B plane" % tag))
     module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
-                         comment="%s c1" % tag))
+                         comment="%s 8 B plane" % tag))
     return module
   for dw in range(0, 6, 2):
     module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),

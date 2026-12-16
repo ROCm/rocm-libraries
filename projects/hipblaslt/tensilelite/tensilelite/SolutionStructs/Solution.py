@@ -116,8 +116,7 @@ from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, 
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import TILE16_ROWS, isSubtileSwizzledFp6Tensor
-from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, TILE16_ROWS, isSubtileSwizzledFp6Tensor, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _splitVectorWidthCap(state, tc):

@@ -742,12 +742,12 @@ class TileInfo:
       self._check_dim(self.macroTile0, st[0] * mmaM, self.globalSubtileGrid[0], wg0, 'macroTile0')
       self._check_dim(self.macroTile1, st[1] * mmaN, self.globalSubtileGrid[1], wg1, 'macroTile1')
 
-  # --- Consistency validation ---
-
   @property
   def isPreShuffledFp6(self):
     """A pre-shuffled fp6 operand (layout: see isSubtileSwizzledFp6Tensor)."""
     return self.isPreShuffled and self.isFp6
+
+  # --- Consistency validation ---
 
   def _initLdsImage(self):
     """Byte layout of this operand's LDS image.
