@@ -10,12 +10,17 @@ It stays off for every body that was not measured, for head size 128 multi-seque
 prefill, head size 256 prefill, and any spec with softcap, ALiBi, QQ bias, additive
 bias, FP8 K/V storage, an LSE output or a non-default mask. The decision is part of
 the tiled cache key, so a knob-on and a knob-off kernel never share a launcher.
+``_MEASURED_BODIES`` lists the bodies that were measured; a grid test holds every
+knob-on resolution to that list, so a later change to the tile, combo or register-P
+selectors the predicate reads cannot move the knob onto an unmeasured body.
 Host only: arch is passed explicitly, no GPU or comgr is needed.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import itertools
+import re
 
 import builders.common.attention_spec_builder as asb
 import kernels.common.attention_unified as au
@@ -53,7 +58,7 @@ def _decode(**kw):
 # The cohorts the knob is on for: one representative resolved body each.
 _ON = {
     "d128-single-seq-interleave-bf16": _problem(),
-    "d128-single-seq-interleave-fp16": _problem(dtype="fp16"),
+    "d128-single-seq-interleave-fp16": _problem(dtype="fp16", block_size=64),
     "d128-single-seq-interleave-window": _problem(
         total_q=8192, max_seqlen_q=8192, max_seqlen_k=8192, sliding_window=4096
     ),
@@ -73,6 +78,9 @@ _ON = {
         use_sinks=True,
         sliding_window=128,
         block_size=16,
+    ),
+    "d64-sinks-no-window": _problem(
+        head_size=64, num_query_heads=64, use_sinks=True, block_size=16
     ),
     "d64-short-decode": _decode(head_size=64, num_query_heads=64),
     "d128-register-p-decode": _decode(block_size=64),
@@ -134,9 +142,61 @@ _OFF = {
     "d128-interleave-window-fp16": _problem(dtype="fp16", sliding_window=4096),
     "d128-interleave-top-left": _problem(causal_top_left=True),
     "d128-interleave-right-bound": _problem(right_bound=1),
+    "d128-interleave-window-block64-bf16": _problem(
+        block_size=64,
+        total_q=8192,
+        max_seqlen_q=8192,
+        max_seqlen_k=8192,
+        sliding_window=4096,
+    ),
+    "d128-interleave-window-group8": _problem(
+        num_query_heads=64,
+        total_q=8192,
+        max_seqlen_q=8192,
+        max_seqlen_k=8192,
+        sliding_window=4096,
+    ),
+    "d128-interleave-fp16-block16": _problem(dtype="fp16"),
+    "d128-interleave-i64-kv": _problem(num_kv_blocks=1 << 21),
+    "d64-sinks-no-window-tile128": _problem(
+        head_size=64,
+        num_query_heads=32,
+        num_kv_heads=4,
+        use_sinks=True,
+        total_q=2048,
+        max_seqlen_q=2048,
+        max_seqlen_k=4096,
+    ),
+    "d128-decode-group8": _decode(block_size=64, num_query_heads=64),
+    "d64-decode-mha": _decode(head_size=64, num_kv_heads=32),
+    "d256-decode-group4": _decode(
+        head_size=256, block_size=64, num_query_heads=32, num_kv_heads=8
+    ),
     "d128-decode-block16": _decode(),
     "d256-decode-block16": _decode(head_size=256, num_query_heads=16, num_kv_heads=2),
 }
+
+# Kernel names (without the ``rocke_uattn2d_tiled_`` prefix and the ``e2f`` tag) of
+# the bodies the A/B measured and adopted. The group size of the head size 128
+# interleave bodies is a wildcard: it was measured at 1, 4, 5, 7, 8 and 16 and the
+# knob was ahead at every one.
+_COMBO_TAIL = "w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim"
+_MEASURED_BODIES = [
+    re.compile(p)
+    for p in (
+        rf"d128_b16_t32_g\d+_bf16_{_COMBO_TAIL}_smxil1",
+        rf"d128_b64_t128_g\d+_(bf16|fp16)_{_COMBO_TAIL}_ksb_smxil1",
+        r"d128_b16_t64_g4_bf16_sw_w4_mw32_mfma32_stqk_hlpv_smxil1",
+        r"d64_b16_t32_g8_bf16_regpv",
+        r"d128_b64_t128_g4_bf16_regpv",
+        r"d256_b64_t128_g8_bf16_ksb_regpv",
+        r"d64_b16_t128_g8_bf16_sinks_sw_w4_mw32_mfma32_stqk_s1_hlpv_(earlyv|vdbuf)",
+        rf"d64_b16_t64_g8_bf16_sinks_{_COMBO_TAIL}_(earlyv|vdbuf)",
+        rf"d64_b32_t128_g8_bf16_{_COMBO_TAIL}_(earlyv|vdbuf)",
+        rf"d64_b32_t64_g8_bf16_{_COMBO_TAIL}",
+        rf"d64_b32_t64_g8_h64kv8_bf16_{_COMBO_TAIL}_fastkvdesc(_earlyv|_vdbuf)?",
+    )
+]
 
 # Features whose timing was not measured: each turns the knob off on a body it is
 # otherwise on for.
@@ -216,32 +276,83 @@ def test_combo_decision_is_the_body_not_the_length():
             assert au._enable_2d_exp2_fast(problem, "gfx950") is True
 
 
-def test_head_size_128_follows_the_resolved_body():
-    """At head size 128 the knob is exactly the measured bodies: the interleave body
-    at block size 16 / 64 (fp16 only without a window), and register-P at block
-    size 64 for one-token queries."""
-    for block_size in (16, 32, 64):
-        for seqlen in (1, 128, 512, 4096):
-            for num_seqs in (1, 2, 64):
-                for dtype in ("bf16", "fp16"):
-                    problem = _problem(
-                        block_size=block_size,
-                        num_seqs=num_seqs,
-                        total_q=seqlen * num_seqs,
-                        max_seqlen_q=seqlen,
-                        max_seqlen_k=max(seqlen, 2048),
-                        dtype=dtype,
-                    )
-                    interleave = au._enable_softmax_mfma_interleave(problem, "gfx950")
-                    register_p = (
-                        dtype == "bf16"
-                        and seqlen == 1
-                        and block_size == 64
-                        and au._enable_register_pv(problem, "gfx950")
-                    )
-                    assert au._enable_2d_exp2_fast(problem, "gfx950") is (
-                        (interleave and block_size in (16, 64)) or register_p
-                    ), (block_size, seqlen, num_seqs, dtype)
+def test_i64_kv_problem_is_really_i64():
+    assert au._enable_i64_kv_addr(_OFF["d128-interleave-i64-kv"])
+
+
+def test_knob_on_resolves_only_measured_bodies():
+    """Every 2D problem on a grid of head sizes, block sizes, group sizes, lengths,
+    sequence counts, windows and sinks that resolves the knob on lands on a body the
+    A/B measured, and every measured body is reached."""
+    heads = (
+        (64, 8),
+        (32, 8),
+        (32, 4),
+        (16, 2),
+        (32, 32),
+        (64, 4),
+        (16, 16),
+        (8, 1),
+        (128, 8),
+        (40, 40),
+        (64, 16),
+    )
+    reached = set()
+    unmeasured = {}
+    for (
+        dtype,
+        head_size,
+        block_size,
+        (nq, nkv),
+        num_seqs,
+        q,
+        k,
+        window,
+        sinks,
+        cus,
+    ) in itertools.product(
+        ("bf16", "fp16"),
+        (64, 128, 256),
+        (16, 32, 64),
+        heads,
+        (1, 4, 64),
+        (1, 16, 128, 512, 2048, 8192),
+        (256, 4096, 8192),
+        (0, 128, 4096),
+        (False, True),
+        (256, 304),
+    ):
+        if k < q:
+            continue
+        problem = au.UnifiedAttentionProblem(
+            total_q=q * num_seqs,
+            num_seqs=num_seqs,
+            num_query_heads=nq,
+            num_kv_heads=nkv,
+            head_size=head_size,
+            block_size=block_size,
+            max_seqlen_q=q,
+            max_seqlen_k=k,
+            dtype=dtype,
+            sliding_window=window,
+            use_sinks=sinks,
+            num_cus=cus,
+            num_kv_blocks=num_seqs * -(-k // block_size) + 8,
+        )
+        if problem.select_path("gfx950") != "2d":
+            continue
+        if not au._enable_2d_exp2_fast(problem, "gfx950"):
+            continue
+        spec = au._tiled_spec_from_problem(problem, "gfx950")
+        body = spec.kernel_name().removeprefix("rocke_uattn2d_tiled_")
+        body = body.removesuffix("_e2f")
+        matches = [i for i, rx in enumerate(_MEASURED_BODIES) if rx.fullmatch(body)]
+        if matches:
+            reached.add(matches[0])
+        else:
+            unmeasured[body] = problem
+    assert not unmeasured, sorted(unmeasured)
+    assert reached == set(range(len(_MEASURED_BODIES)))
 
 
 def test_knob_on_and_off_resolve_to_different_names_and_cache_keys(monkeypatch):

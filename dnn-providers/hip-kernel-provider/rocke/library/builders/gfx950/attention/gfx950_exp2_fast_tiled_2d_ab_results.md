@@ -35,7 +35,13 @@ measured configurations, not a general performance statement.
   the shape medians with a 10,000-resample bootstrap interval over shapes.
 - **Decision rule.** A cohort's default flips only if its median-ratio interval lies above 1.0
   and no shape in it has an interval wholly below 1.0. The default is turned on for the
-  resolved kernel bodies the cohort's shapes resolved to, and for no other body.
+  resolved kernel bodies the cohort's shapes resolved to, and for no other body. Two
+  properties of a body are not part of its identity here: the group size of the head size
+  128 interleave body (measured at group sizes 1, 4, 5, 7, 8 and 16, ahead at every one),
+  and the 64-bit K/V addressing flag, which no measured body used and which the selector
+  keeps off. The sliding-window body and the register-P decode bodies are on at the group
+  size they were measured at only. The selector's list of measured bodies is held by a grid
+  test (`test_knob_on_resolves_only_measured_bodies`).
 - **Cohorts.** The 2026-09-02 Solera export and the epic's bench-set list were not reachable;
   the shapes are an in-tree substitute: model-shaped single-sequence and multi-sequence prefill
   groups, the gpt-oss sink prefill rows, the unified-attention prefill bench rows (bf16 and
@@ -50,11 +56,11 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 
 | Dispatcher cohort (resolved body) | Shapes | Median ratio | 95% interval | Shapes win / neutral / loss | Default |
 |---|---|---|---|---|---|
-| Head size 128, single-sequence prefill, softmax-MFMA interleave body at block size 16 and 64, no sinks, bf16 and fp16 | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
-| Head size 128, same body, fp16 only | 38 | 1.044 | 1.041 to 1.056 | 38 / 0 / 0 | on |
-| Head size 64 prefill, bf16, group size 8: block size 32 combo (fast K/V descriptor and narrow), single-sequence block size 16 sink combo with and without a window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
+| Head size 128, single-sequence prefill, softmax-MFMA interleave body at block size 16 and 64, no sinks, bf16 and fp16 (fp16 at block size 64 only) | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
+| Head size 128, same body, fp16 only (all measured at block size 64) | 38 | 1.044 | 1.041 to 1.056 | 38 / 0 / 0 | on |
+| Head size 64 prefill, bf16, group size 8: block size 32 combo (with and without the fast K/V descriptor), single-sequence block size 16 sink combo with and without a window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
 | Head size 64, hipcc route only | 13 | 1.299 | 1.281 to 1.342 | 13 / 0 / 0 | on |
-| Register-P body, bf16, one-token decode: head size 64 at block size 16, head sizes 128 and 256 at block size 64 | 15 | 1.042 | 1.031 to 1.061 | 12 / 3 / 0 | on |
+| Register-P body, bf16, one-token decode: head size 64 at block size 16 and group size 8, head size 128 at block size 64 and group size 4, head size 256 at block size 64 and group size 8 | 15 | 1.042 | 1.031 to 1.061 | 12 / 3 / 0 | on |
 | Head size 128, multi-sequence prefill (transposed body, no interleave) | 18 | 1.005 | 0.984 to 1.010 | 11 / 0 / 7 | off |
 | Head size 256 prefill (mask phase split, hipcc) | 3 | 1.097 | 1.073 to 1.109 | 3 / 0 / 0 | off |
 
@@ -66,14 +72,18 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
   not bitwise equal to the baseline on ordinary random inputs (one bf16 ulp on a handful of
   elements, identical in every attempt), which fails the contract below.
 - **Head size 128 sliding window** is a separate two-shape bf16 measurement (block size 16,
-  window 4096) that met the rule on its own, so the sliding-window case of the interleave
-  body is on for bf16 only. fp16 with a window was not measured and stays off.
+  window 4096, group size 4) that met the rule on its own, so the sliding-window case of the
+  interleave body is on for bf16 at block size 16 and group size 4 only. fp16 with a window,
+  and a window at block size 64 or another group size, were not measured and stay off. fp16
+  at block size 16 was not measured either.
 - **Bodies the knob stays off for because they were not measured.** The head size 64 block
-  size 16 bodies that are not the single-sequence sink combo (multi-sequence prefill, the
-  16x16 P-through-LDS sink and window body, group size 1), the head size 64 block size 32
-  combo with sinks or a window, register-P prefill at any head size, one-token decode at
-  block sizes other than the measured ones, head size 128 interleave with sinks, and
-  non-default masks (top-left alignment, a right bound).
+  size 16 prefill bodies that are not the single-sequence sink combo (multi-sequence
+  prefill, the 16x16 P-through-LDS sink and window body, group size 1), the sink combo at a
+  tile size other than the measured one (64 without a window, 128 with one), the head size
+  64 block size 32 combo with sinks or a window, register-P prefill at any head size,
+  one-token decode at block sizes or group sizes other than the measured ones, head size 128
+  interleave with sinks, 64-bit K/V addressing, and non-default masks (top-left alignment, a
+  right bound).
 - **Specs the knob stays off for.** ALiBi, softcap, QQ bias, additive bias, FP8 K/V storage
   and LSE output: their numerics with the knob were checked (see below) but their timing was
   not measured, and a default flips only for a measured cohort.
@@ -102,8 +112,10 @@ are unchanged. Vector register use drops on the LLVM-direct route in most measur
 one head size 64 combo shape at the 128-register cap gains two spills and is still faster, and
 the head size 128 multi-sequence hipcc kernel uses more vector registers. Counters on six
 representative prefill shapes show vector-ALU instructions falling while MFMA instruction
-counts stay equal, so the kernels are not MFMA-bound at these shapes. The ISA diff and the
-counters cover prefill shapes of each prefill cohort; no register-P decode shape was profiled.
+counts stay equal, so the kernels are not MFMA-bound at these shapes. The ISA diff covers
+prefill shapes of each prefill cohort; the counters cover only those six shapes (no fp16
+head size 128, head size 64 AITER-row, sliding-window or head size 256 shape), and no
+register-P decode shape was profiled.
 
 ## Against the ROCm flash backend, same session
 
@@ -129,4 +141,7 @@ The share stays below the 0.75 bar for every group; the residual gap is outside 
 - FP8 K/V, ALiBi, softcap, QQ-bias, additive-bias and LSE timing, fp16 outside the head size
   128 interleave body, and fp16 decode were not measured.
 - Raw per-attempt data and the harness are kept in an approved internal record, not in this
-  repository.
+  repository. This file carries the cohort table and the ISA, counter and AOTriton summaries
+  as a result record; the ticket asked for sweep tables and ISA diffs on the ticket
+  instead, and the repository copy is a recorded deviation (the harness is not in the
+  repository either).
