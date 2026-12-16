@@ -61,20 +61,21 @@
  *   for 225-255, headPadWidth()), each
  *   a contiguous BSHD tensor (token-major when packed, its ragged multiplier its new sequence
  *   stride) declaring 16-byte alignment. Every other attribute and uid is unchanged, and
- *   so is every other tensor except the LSE of a rebased Q (below) and the tables the rebase
- *   replaces: the scale is the graph's own (a value, a tensor, or cuDNN's default of 1, never
- *   recomputed from a width), and the bias, sink, lengths, dropout and RNG dump do not depend on
- *   the head dim.
+ *   so is every other tensor except the tables the rebase or TABLE_CONVERT replaces (LSE passes
+ *   straight through): the scale is the graph's own (a value, a tensor, or cuDNN's default of 1,
+ *   never recomputed from a width), and the bias, sink, lengths, dropout and RNG dump do not
+ *   depend on the head dim.
  * - **Dispatch.** The engine's handler prepares its object for the padded graph. Each launch
  *   copies Q, K and V into the workspace (the columns past their width zeroed, so Q·K over the
  *   padding adds exactly 0 and nothing read past a row reaches a score), runs the engine's
  *   launch with Q/K/V/O's buffers pointing at the copies, and copies O's first Dv columns back.
  *   A packed operand's copies go through its token table: each sequence at its table entry, for
- *   its per-batch length when the graph gives one (`seq_len_q` for Q and O, `seq_len_kv` for K
- *   and V: cuDNN's per-batch origins, in any order and with gaps), else for the table's
- *   difference: the binding the attention kernels read, servablePackedVarlenWithLengths(), taken
- *   on the graph as given, so copies and kernels take the same lengths; no token outside a
- *   sequence is read or written (headPadLengths()).
+ *   its per-batch length when the graph gives one (`seq_len_q` / `cu_seq_len_q` for Q and O,
+ *   `seq_len_kv` / `cu_seq_len_kv` for K and V: cuDNN's per-batch origins, in any order and with
+ *   gaps), else for the table's difference (with `TABLE_CONVERT` when `mul != orig_ss`): the
+ *   binding the attention kernels read, servablePackedVarlenWithLengths(), taken on the graph as
+ *   given, so copies and kernels take the same lengths; no token outside a sequence is read or
+ *   written (headPadLengths()).
  * - **Rebase.** The workspace holds a packed operand's sequences at `b * S`, not at the graph's
  *   origins, which with gaps can pass `B * S` tokens: the workspace is sized for `B * S`
  *   tokens, so a sequence at `origin + length > B * S` would be written past it. Only the sides
@@ -86,11 +87,9 @@
  *   operand through a compact token table `[0, S, ..., B * S]`, a tensor it adds under a new
  *   uid (one per distinct original table and sequence extent: Q and K sharing a table with
  *   different extents get two) that the first copy through it writes into the workspace, and the
- *   launch hands the engine that buffer. When Q is rebased the graph's LSE, packed through Q's
- *   table, is held in the padded graph as a scratch tensor packed through Q's compact table
- *   (token-major: batch `S*H`, head 1, sequence `H`, multiplier `H`, which
- *   isPackedThrough() accepts for any `H`) and one more copy writes it out through Q's own
- *   table.
+ *   launch hands the engine that buffer. The graph's LSE passes straight through to the inner
+ *   engine unchanged with its own ragged offset table and multiplier (no `scratchStats` buffer
+ *   and no LSE copy-out launch).
  *   The copies are the `sdpa_head_pad` op's object (`flydsl/kernels_src/kernels/head_pad/`),
  *   found beside the attention kernel's directory as the RNG dump's writer is; each launches on
  *   the attention launch's stream.
@@ -117,10 +116,6 @@ inline constexpr size_t HEAD_PAD_BUFFER_ALIGN = 256;
 /// The alignment the padded operands declare: rows of a multiple of 8 elements from a
 /// 256-byte-aligned base.
 inline constexpr int64_t HEAD_PAD_DECLARED_ALIGNMENT = 16;
-/// The alignment the LSE scratch declares: one float per element, from a 256-byte-aligned base.
-inline constexpr int64_t HEAD_PAD_STATS_DECLARED_ALIGNMENT = 4;
-/// The 16-bit units the copy moves per FLOAT LSE element.
-inline constexpr int64_t HEAD_PAD_STATS_UNITS = 2;
 /// The largest y and z extent of a launch grid, hipDeviceProp_t::maxGridSize[1] and [2] on every
 /// device tried. Each copy launches `(grid_x, heads, batch)` workgroups, so the batch and the
 /// head count each fit an axis on their own; on gfx1201 the workgroups past 65535 on an axis are
@@ -133,6 +128,8 @@ inline constexpr int64_t HEAD_PAD_CHUNK = 8;
 /// dense run at `b * S + s` (the source when copying out, the destination when copying in).
 inline constexpr int32_t HEAD_PAD_COMPACT_SOURCE = 1;
 inline constexpr int32_t HEAD_PAD_COMPACT_DESTINATION = 2;
+inline constexpr int32_t HEAD_PAD_LEN_CUMULATIVE = 4;
+inline constexpr int32_t HEAD_PAD_TABLE_CONVERT = 8;
 
 /// Past this padded width and below 256, a copy is padded to 256 (headPadWidth()).
 inline constexpr int64_t HEAD_PAD_WIDE_FLOOR = 224;
@@ -232,6 +229,8 @@ struct HeadPadLengths
 {
     int64_t query = NO_SEQ_LEN;
     int64_t key = NO_SEQ_LEN;
+    bool queryCumulative = false;
+    bool keyCumulative = false;
 };
 
 /**
@@ -261,10 +260,13 @@ inline std::optional<HeadPadLengths> headPadLengths(const MatchContext& context)
         return std::nullopt;
     }
     HeadPadLengths lengths;
-    lengths.query = queryLengthsFromOffsets(binding->seqLenQ, binding->raggedOffsetQ)
+    lengths.query = queryLengthsFromOffsets(
+                        binding->seqLenQ, binding->raggedOffsetQ, binding->queryCumulative)
                         ? NO_SEQ_LEN
                         : binding->seqLenQ;
     lengths.key = binding->seqLenKv;
+    lengths.queryCumulative = binding->queryCumulative;
+    lengths.keyCumulative = binding->keyCumulative;
     return lengths;
 }
 
@@ -286,13 +288,22 @@ inline std::optional<int64_t> headPadOperandLengths(const HeadPadLengths& length
     return queryRole ? lengths.query : lengths.key;
 }
 
+inline bool headPadOperandCumulative(const HeadPadLengths& lengths,
+                                     const data_objects::SdpaAttributes& attributes,
+                                     int64_t uid)
+{
+    const bool queryRole = uid == attributes.q_tensor_uid() || uid == attributes.o_tensor_uid();
+    return queryRole ? lengths.queryCumulative : lengths.keyCumulative;
+}
+
 /**
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
  *        a positive stride whose 16-bit-unit scaling fits in int64, and the offset of its last
- *        element within int64; packed, with offsets that count tokens (its multiplier its sequence
- *        stride, as the engines require) and a positive sequence stride even for one token. A
- *        packed tensor's batch stride is not read: its sequences start at their table entries.
+ *        element within int64; packed, with `ragged_offset_multiplier >= 1` (when `mul !=
+ *        sequenceStride`, `TABLE_CONVERT` converts the table) and a positive sequence stride even
+ *        for one token. A packed tensor's batch stride is not read: its sequences start at their
+ *        table entries.
  */
 inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
 {
@@ -333,68 +344,38 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
         }
         last += *reach;
     }
-    return !packed || tensor.ragged_offset_multiplier() == strides->Get(SEQ_AXIS);
+    if(!packed)
+    {
+        return true;
+    }
+    const int64_t mul = tensor.ragged_offset_multiplier();
+    return mul >= 1 && checkedProduct({mul, *units}).has_value();
 }
 
 /// A compact token table the padded graph adds for rebased packed operands, `[0, S, ..., B * S]`
 /// in int32, and the one the copies write to the workspace.
+enum class HeadPadTableKind
+{
+    COMPACT_REBASE,
+    TABLE_CONVERT,
+};
+
 struct HeadPadTable
 {
+    HeadPadTableKind kind = HeadPadTableKind::COMPACT_REBASE;
     /// The new tensor's uid in the padded graph.
     int64_t uid = 0;
-    /// The graph's table the operands go through, and the operands' batch and sequence extents.
+    /// The graph's table the operands go through, its multiplier and sequence stride (elements),
+    /// and the operands' batch and sequence extents.
     int64_t original = 0;
+    int64_t mul = 1;
+    int64_t origSequenceStride = 0;
     int64_t batch = 0;
     int64_t sequence = 0;
     /// Its place in the workspace (headPadPlan(); 0 in HeadPadGraph::tables).
     size_t offset = 0;
     size_t bytes = 0;
 };
-
-/**
- * @brief Whether the LSE @p stats of a graph with query @p q can be held as a scratch tensor and
- *        copied out through Q's own table: a FLOAT `[B, H, Sq, 1]` device tensor packed through
- *        Q's table (isPackedStatsThrough(): token-major or head-major `(H, T)`), its head and
- *        sequence axes at a positive stride (the sequence one even for a single row) and its
- *        elements within a plane distinct, since the copy out writes each once. Its batch
- *        stride is not read: a packed sequence starts at its table entry.
- */
-inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
-                                 const data_objects::TensorAttributes& q)
-{
-    const auto* dims = stats.dims();
-    const auto* strides = stats.strides();
-    if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
-       || strides->size() != SDPA_RANK || stats.data_type() != data_objects::DataType::FLOAT
-       || stats.virtual_() || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats)
-       || !q.ragged_offset_tensor_uid().has_value() || q.dims() == nullptr
-       || q.dims()->size() != SDPA_RANK)
-    {
-        return false;
-    }
-    constexpr int64_t MAX_STATS_STRIDE = std::numeric_limits<int64_t>::max() / HEAD_PAD_STATS_UNITS;
-    for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
-    {
-        if(dims->Get(axis) != q.dims()->Get(axis))
-        {
-            return false;
-        }
-        if(axis == BATCH_AXIS)
-        {
-            continue;
-        }
-        if(axis == SEQ_AXIS || dims->Get(axis) > 1)
-        {
-            const int64_t stride = strides->Get(axis);
-            if(stride <= 0 || stride > MAX_STATS_STRIDE)
-            {
-                return false;
-            }
-        }
-    }
-    return dims->Get(HEAD_DIM_AXIS) == 1
-           && isPackedStatsThrough(stats, *q.ragged_offset_tensor_uid());
-}
 
 /// The padded graph's serialized bytes and the graph over them. Built in place and never moved:
 /// the wrapper reads the bytes the vector holds.
@@ -419,14 +400,11 @@ struct HeadPadGraph
     /// The packed operands (of Q, K, V and O) rebased onto compact origins: those the graph
     /// gives lengths for. Their tensors in this graph go through a table of `tables`.
     std::set<int64_t> rebased;
-    /// The compact token tables, each a tensor this graph adds, `[0, S, ..., B * S]`; none for a
-    /// graph with nothing rebased.
+    /// Map from operand uid to its compact table uid in `tables`.
+    std::map<int64_t, int64_t> compactTable;
+    /// The compact token tables, each a tensor this graph adds; none for a graph with nothing
+    /// rebased.
     std::vector<HeadPadTable> tables;
-    /// The LSE tensor's uid when this graph holds it as a scratch tensor packed through Q's
-    /// compact table (Q is rebased and the graph's LSE is headPadStatsCopyable()), else
-    /// NO_SEQ_LEN.
-    int64_t scratchStats = NO_SEQ_LEN;
-
     /// A context over the padded graph for the same device and ranking as @p original.
     MatchContext contextFor(const MatchContext& original) const
     {
@@ -666,66 +644,98 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
         return allocated;
     };
-    for(const int64_t uid : {qUid, kUid, vUid, oUid})
-    {
-        const auto& tensor = *findTensor(context, uid);
-        if(!tensor.ragged_offset_tensor_uid().has_value()
-           || *headPadOperandLengths(*lengths, *attributes, uid) == NO_SEQ_LEN)
-        {
-            continue;
-        }
+    const auto addTable = [&](HeadPadTableKind kind,
+                              int64_t uid,
+                              const data_objects::TensorAttributes& tensor) -> bool {
         const int64_t batch = tensor.dims()->Get(BATCH_AXIS);
         const int64_t sequence = tensor.dims()->Get(SEQ_AXIS);
-        // The table's entries are int32 token indices.
         const auto tokens = checkedProduct({batch, sequence});
         if(!tokens.has_value() || *tokens > INT32_LIMIT)
         {
-            return nullptr;
+            return false;
         }
         const int64_t original = *tensor.ragged_offset_tensor_uid();
+        const bool convert = (kind == HeadPadTableKind::TABLE_CONVERT);
+        const int64_t mul = convert ? tensor.ragged_offset_multiplier() : 1;
+        const int64_t origSs = convert ? tensor.strides()->Get(SEQ_AXIS) : 0;
         auto found = std::find_if(tables.begin(), tables.end(), [&](const HeadPadTable& table) {
-            return table.original == original && table.sequence == sequence;
+            if(table.kind != kind || table.batch != batch || table.sequence != sequence)
+            {
+                return false;
+            }
+            return !convert
+                   || (table.original == original && table.mul == mul
+                       && table.origSequenceStride == origSs);
         });
         if(found == tables.end())
         {
             const auto tableUid = allocateTableUid();
             if(!tableUid.has_value())
             {
-                return nullptr;
+                return false;
             }
-            tables.push_back(HeadPadTable{*tableUid, original, batch, sequence});
+            tables.push_back(HeadPadTable{kind, *tableUid, original, mul, origSs, batch, sequence});
             found = std::prev(tables.end());
         }
         rebased.insert(uid);
         compactTable[uid] = found->uid;
-    }
-    // The LSE of a rebased Q is written to a scratch tensor packed through Q's compact table and
-    // copied out through Q's own (HeadPadGraph::scratchStats).
-    int64_t scratchStats = NO_SEQ_LEN;
-    if(attributes->stats_tensor_uid().has_value() && compactTable.count(qUid) != 0)
+        return true;
+    };
+    for(const int64_t uid : {qUid, kUid, vUid})
     {
-        const auto* stats = findTensor(context, *attributes->stats_tensor_uid());
-        if(stats != nullptr && headPadStatsCopyable(*stats, *findTensor(context, qUid)))
+        if(rebased.count(uid) != 0)
         {
-            scratchStats = *attributes->stats_tensor_uid();
+            continue;
+        }
+        const auto& tensor = *findTensor(context, uid);
+        if(!tensor.ragged_offset_tensor_uid().has_value())
+        {
+            continue;
+        }
+        if(*headPadOperandLengths(*lengths, *attributes, uid) != NO_SEQ_LEN)
+        {
+            if(!addTable(HeadPadTableKind::COMPACT_REBASE, uid, tensor))
+            {
+                return nullptr;
+            }
+        }
+        else if(uid == qUid)
+        {
+            const auto& oTensor = *findTensor(context, oUid);
+            const bool qNeedsTc
+                = tensor.ragged_offset_multiplier() != tensor.strides()->Get(SEQ_AXIS);
+            const bool oNeedsTc
+                = oTensor.ragged_offset_multiplier() != oTensor.strides()->Get(SEQ_AXIS);
+            const bool oDistinctTable
+                = *oTensor.ragged_offset_tensor_uid() != *tensor.ragged_offset_tensor_uid();
+            if(qNeedsTc || oNeedsTc || oDistinctTable)
+            {
+                if(!addTable(HeadPadTableKind::TABLE_CONVERT, qUid, tensor))
+                {
+                    return nullptr;
+                }
+                rebased.insert(oUid);
+                compactTable[oUid] = compactTable.at(qUid);
+            }
+        }
+        else if(tensor.ragged_offset_multiplier() != tensor.strides()->Get(SEQ_AXIS))
+        {
+            if(!addTable(HeadPadTableKind::TABLE_CONVERT, uid, tensor))
+            {
+                return nullptr;
+            }
         }
     }
-    if(scratchStats != NO_SEQ_LEN)
     {
-        const auto& statsTensor = *findTensor(context, scratchStats);
-        const auto statsMetrics = headPadCopyMetrics(statsTensor.dims()->Get(BATCH_AXIS),
-                                                     statsTensor.dims()->Get(HEAD_AXIS),
-                                                     statsTensor.dims()->Get(SEQ_AXIS),
-                                                     1,
-                                                     HEAD_PAD_STATS_UNITS);
-        if(!statsMetrics.has_value()
-           || !headPadAdvanceWorkspace(workspaceBytes, statsMetrics->bytes))
+        const auto& oTensor = *findTensor(context, oUid);
+        if(oTensor.ragged_offset_tensor_uid().has_value()
+           && *headPadOperandLengths(*lengths, *attributes, oUid) != NO_SEQ_LEN
+           && rebased.count(oUid) == 0)
         {
-            const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "head pad"};
-            std::ostringstream message;
-            message << declined << "the LSE padding copy exceeds the copy's launch or size limits";
-            logDecline(message.str());
-            return nullptr;
+            if(!addTable(HeadPadTableKind::COMPACT_REBASE, oUid, oTensor))
+            {
+                return nullptr;
+            }
         }
     }
     for(const auto& table : tables)
@@ -749,18 +759,6 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
             continue;
         }
         const int64_t uid = tensor->uid;
-        if(scratchStats != NO_SEQ_LEN && uid == scratchStats)
-        {
-            // Token-major, one float per (token, head): batch S*H, head 1, sequence H, and
-            // offsets counting tokens through Q's compact table.
-            const int64_t heads = tensor->dims.at(HEAD_AXIS);
-            const int64_t sequence = tensor->dims.at(SEQ_AXIS);
-            tensor->strides = {sequence * heads, 1, heads, 1};
-            tensor->alignment = HEAD_PAD_STATS_DECLARED_ALIGNMENT;
-            tensor->ragged_offset_tensor_uid = compactTable.at(qUid);
-            tensor->ragged_offset_multiplier = heads;
-            continue;
-        }
         if(uid != qUid && uid != kUid && uid != vUid && uid != oUid)
         {
             continue;
@@ -804,8 +802,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     }
     padded->lengths = *lengths;
     padded->rebased = std::move(rebased);
+    padded->compactTable = std::move(compactTable);
     padded->tables = std::move(tables);
-    padded->scratchStats = scratchStats;
     return padded;
 }
 
@@ -933,7 +931,8 @@ inline const std::vector<KernelArgument>& headPadSignature()
                                                          {"by_value", 8, 80, ""},
                                                          {"by_value", 8, 88, ""},
                                                          {"by_value", 8, 96, ""},
-                                                         {"by_value", 8, 104, ""}};
+                                                         {"by_value", 8, 104, ""},
+                                                         {"by_value", 8, 112, ""}};
     return s_signature;
 }
 
@@ -969,6 +968,7 @@ struct HeadPadOperand
     /// The copy's `compact` argument: HEAD_PAD_COMPACT_SOURCE or _DESTINATION for the
     /// workspace side of a rebased operand, else 0.
     int32_t compact = 0;
+    int64_t offsetMul = 1;
     /// The index in HeadPadPlan::tables of the compact token table this copy writes, or -1: one
     /// copy per table, the first operand through it.
     int32_t tableIndex = -1;
@@ -981,9 +981,6 @@ struct HeadPadPlan
 {
     std::vector<HeadPadOperand> inputs;
     HeadPadOperand output;
-    /// The LSE's copy out of its scratch, when Q is rebased and the graph has an LSE
-    /// (HeadPadGraph::scratchStats).
-    std::optional<HeadPadOperand> stats;
     std::vector<HeadPadTable> tables;
     size_t innerOffset = 0;
     size_t innerBytes = 0;
@@ -992,17 +989,16 @@ struct HeadPadPlan
 
 /// The index in @p padded's tables of the compact table @p tensor (a rebased operand's graph
 /// tensor) goes through.
-inline std::optional<size_t> headPadTableIndex(const HeadPadGraph& padded,
-                                               const data_objects::TensorAttributes& tensor)
+inline std::optional<size_t> headPadTableIndex(const HeadPadGraph& padded, int64_t operandUid)
 {
-    if(!tensor.ragged_offset_tensor_uid().has_value())
+    const auto it = padded.compactTable.find(operandUid);
+    if(it == padded.compactTable.end())
     {
         return std::nullopt;
     }
     for(size_t index = 0; index < padded.tables.size(); ++index)
     {
-        if(padded.tables[index].original == *tensor.ragged_offset_tensor_uid()
-           && padded.tables[index].sequence == tensor.dims()->Get(SEQ_AXIS))
+        if(padded.tables[index].uid == it->second)
         {
             return index;
         }
@@ -1079,6 +1075,7 @@ inline HeadPadPlan
             = HeadPadLayout{layout.batch * units, layout.head * units, layout.sequence * units};
         result.bytes = metrics->bytes;
         result.planeThreads = metrics->planeThreads;
+        result.offsetMul = packed ? tensor.ragged_offset_multiplier() * units : 1;
         return result;
     };
     std::vector<bool> claimed(padded.tables.size(), false);
@@ -1103,15 +1100,25 @@ inline HeadPadPlan
         }
         if(padded.rebased.count(uid) != 0)
         {
-            // The copy in gathers each sequence to b * S; the first copy through a table
-            // writes it.
             input.compact = HEAD_PAD_COMPACT_DESTINATION;
-            const auto index = headPadTableIndex(padded, *findTensor(context, uid));
-            if(index.has_value() && !claimed[*index])
+            const auto index = headPadTableIndex(padded, uid);
+            if(index.has_value())
             {
-                claimed[*index] = true;
-                input.tableIndex = static_cast<int32_t>(*index);
+                if(padded.tables[*index].kind == HeadPadTableKind::TABLE_CONVERT)
+                {
+                    input.compact |= HEAD_PAD_TABLE_CONVERT;
+                }
+                if(!claimed[*index])
+                {
+                    claimed[*index] = true;
+                    input.tableIndex = static_cast<int32_t>(*index);
+                }
             }
+        }
+        if(input.rowOffset >= 0 && input.lengths >= 0
+           && headPadOperandCumulative(padded.lengths, *attributes, uid))
+        {
+            input.compact |= HEAD_PAD_LEN_CUMULATIVE;
         }
         plan.inputs.push_back(input);
     }
@@ -1120,6 +1127,16 @@ inline HeadPadPlan
     if(padded.rebased.count(oUid) != 0)
     {
         plan.output.compact = HEAD_PAD_COMPACT_SOURCE;
+        const auto index = headPadTableIndex(padded, oUid);
+        if(index.has_value() && padded.tables[*index].kind == HeadPadTableKind::TABLE_CONVERT)
+        {
+            plan.output.compact |= HEAD_PAD_TABLE_CONVERT;
+            plan.output.tableIndex = static_cast<int32_t>(*index);
+        }
+    }
+    if(plan.output.rowOffset >= 0 && plan.output.lengths >= 0 && padded.lengths.queryCumulative)
+    {
+        plan.output.compact |= HEAD_PAD_LEN_CUMULATIVE;
     }
     // Only O's own columns are copied back.
     plan.output.planeThreads = headPadPlaneThreads(plan.output.sequence, plan.output.units).value();
@@ -1128,58 +1145,6 @@ inline HeadPadPlan
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             "flydsl_sdpa head pad: workspace size exceeds size_t limit");
-    }
-
-    // The LSE of a rebased Q: a scratch tensor of one float per (token, head), token-major at
-    // b * Sq + s, copied out through Q's own table.
-    if(padded.scratchStats != NO_SEQ_LEN)
-    {
-        const auto& tensor = *findTensor(context, padded.scratchStats);
-        const auto* dims = tensor.dims();
-        const auto* strides = tensor.strides();
-        const int64_t batch = dims->Get(BATCH_AXIS);
-        const int64_t heads = dims->Get(HEAD_AXIS);
-        const int64_t sequence = dims->Get(SEQ_AXIS);
-        const auto metrics = headPadCopyMetrics(batch, heads, sequence, 1, HEAD_PAD_STATS_UNITS);
-        if(!metrics.has_value())
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "flydsl_sdpa head pad: the LSE is too large for the padding copy");
-        }
-        // The LSE is packed: its batch stride is not read, its sequence stride is real, every
-        // other axis of one has none.
-        const auto stride = [&](uint32_t axis) {
-            return axis == BATCH_AXIS || (dims->Get(axis) == 1 && axis != SEQ_AXIS)
-                       ? int64_t{0}
-                       : strides->Get(axis) * HEAD_PAD_STATS_UNITS;
-        };
-        HeadPadOperand stats;
-        stats.uid = padded.scratchStats;
-        stats.rowOffset = tensor.ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-        stats.lengths = padded.lengths.query;
-        stats.batch = static_cast<int32_t>(batch);
-        stats.heads = static_cast<int32_t>(heads);
-        stats.sequence = static_cast<int32_t>(sequence);
-        stats.units = static_cast<int32_t>(HEAD_PAD_STATS_UNITS);
-        stats.paddedUnits = static_cast<int32_t>(HEAD_PAD_STATS_UNITS);
-        stats.strideBatch = stride(BATCH_AXIS);
-        stats.strideHead = stride(HEAD_AXIS);
-        stats.strideSequence = stride(SEQ_AXIS);
-        stats.padded = HeadPadLayout{sequence * heads * HEAD_PAD_STATS_UNITS,
-                                     HEAD_PAD_STATS_UNITS,
-                                     heads * HEAD_PAD_STATS_UNITS};
-        stats.offset = offset;
-        stats.bytes = metrics->bytes;
-        stats.planeThreads = metrics->planeThreads;
-        stats.compact = HEAD_PAD_COMPACT_SOURCE;
-        if(!headPadAdvanceWorkspace(offset, stats.bytes))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "flydsl_sdpa head pad: workspace size exceeds size_t limit");
-        }
-        plan.stats = stats;
     }
 
     // The compact token tables, B + 1 int32 entries each; every one has a copy that writes it.
@@ -1252,8 +1217,7 @@ public:
         return _plan;
     }
 
-    /// The copy for each of the plan's inputs, in order, then O's, then the LSE's when the plan
-    /// has one.
+    /// The copy for each of the plan's inputs, in order, then O's.
     const IngestorKernelCode& copy(size_t index) const
     {
         return _copies.at(index);
@@ -1349,10 +1313,6 @@ public:
             addCopy(input);
         }
         addCopy(plan.output);
-        if(plan.stats.has_value())
-        {
-            addCopy(*plan.stats);
-        }
         return std::make_unique<HeadPadPrepared>(
             std::move(inner), std::move(plan), std::move(copies));
     }
@@ -1432,17 +1392,12 @@ public:
                                                                input.strideSequence,
                                                                input.padded.batch,
                                                                input.padded.head,
-                                                               input.padded.sequence);
+                                                               input.padded.sequence,
+                                                               input.offsetMul);
             redirect(input.uid, copy);
         }
         void* outputCopy = base + plan.output.offset;
         redirect(plan.output.uid, outputCopy);
-        void* statsCopy = nullptr;
-        if(plan.stats.has_value())
-        {
-            statsCopy = base + plan.stats->offset;
-            redirect(plan.stats->uid, statsCopy);
-        }
         // The compact tables win over any extra caller buffer with the same uid: table uids are
         // absent from the graph, so such an entry is no tensor of the graph, and the buffer
         // lookup takes the first match.
@@ -1466,35 +1421,33 @@ public:
                       buffers.data(),
                       static_cast<uint32_t>(buffers.size()),
                       base + plan.innerOffset);
-        // O's own columns back, and the LSE of a rebased Q, from the workspace.
+        // O's own columns back from the workspace (LSE passes straight through to inner engines).
         const auto copyBack = [&](size_t index, const HeadPadOperand& operand, void* source) {
             void* destination
                 = hipdnn_plugin_sdk::findDeviceBuffer(operand.uid, deviceBuffers, numDeviceBuffers)
                       .ptr;
-            padded->copy(index).kernelForStream(stream).launch(stream,
-                                                               source,
-                                                               destination,
-                                                               rowOffset(operand),
-                                                               lengths(operand),
-                                                               noTable,
-                                                               operand.batch,
-                                                               operand.heads,
-                                                               operand.sequence,
-                                                               operand.units,
-                                                               operand.units,
-                                                               operand.compact,
-                                                               operand.padded.batch,
-                                                               operand.padded.head,
-                                                               operand.padded.sequence,
-                                                               operand.strideBatch,
-                                                               operand.strideHead,
-                                                               operand.strideSequence);
+            padded->copy(index).kernelForStream(stream).launch(
+                stream,
+                source,
+                destination,
+                rowOffset(operand),
+                lengths(operand),
+                (operand.compact & HEAD_PAD_TABLE_CONVERT) != 0 ? tableOut(operand) : noTable,
+                operand.batch,
+                operand.heads,
+                operand.sequence,
+                operand.units,
+                operand.units,
+                operand.compact,
+                operand.padded.batch,
+                operand.padded.head,
+                operand.padded.sequence,
+                operand.strideBatch,
+                operand.strideHead,
+                operand.strideSequence,
+                operand.offsetMul);
         };
         copyBack(plan.inputs.size(), plan.output, outputCopy);
-        if(plan.stats.has_value())
-        {
-            copyBack(plan.inputs.size() + 1, *plan.stats, statsCopy);
-        }
     }
 
 private:

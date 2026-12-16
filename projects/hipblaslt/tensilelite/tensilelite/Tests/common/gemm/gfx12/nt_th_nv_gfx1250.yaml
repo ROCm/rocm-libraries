@@ -75,6 +75,7 @@ BenchmarkProblems:
             - NonTemporalD: [0, 1, 2, 3]
               TemporalHintD: [0, 1, 4, 7]
               NonVolatileD: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
