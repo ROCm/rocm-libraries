@@ -111,8 +111,14 @@ class CostModel:
                 elif kernel["MIInputPerThreadMetadata"] == 8:
                     m = 6
             elif kernel["MIInputPerThreadMetadata"] == 4:
-                m = 3
-            elif kernel["MIInputPerThreadMetadata"] == 8:
+                # ds_load_tr_b64_b8 delivers the metadata already transposed, so there is no
+                # software pack to schedule, and widerLDSTrMetadata emits none either: the odd
+                # iteration's MFMA reads the even iteration's high VGPR in place.
+                if not kernel.get("enableLDSTrMetadata", False):
+                    m = 3
+                elif kernel.get("widerLDSTrMetadata", 0):
+                    m = 0
+            elif kernel["MIInputPerThreadMetadata"] == 8 and not kernel.get("enableLDSTrMetadata", False):
                 m = 6
         return m
 
