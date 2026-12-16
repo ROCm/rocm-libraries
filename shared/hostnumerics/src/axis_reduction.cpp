@@ -15,8 +15,6 @@ namespace roc::hostnumerics {
 namespace {
 enum class Operation { Sum, Mean, Maximum };
 
-// Accumulate in double. Float32 values and counts below 2^53 convert exactly, so a
-// Float32 sum or mean rounds only once, when it is converted back to Float32.
 template <typename T>
 Tensor reduce(const Tensor& input, size_t axis, bool keepDims, Operation op) {
     constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
@@ -46,6 +44,8 @@ Tensor reduce(const Tensor& input, size_t axis, bool keepDims, Operation op) {
                 }
             }
             if (op == Operation::Mean) value /= static_cast<double>(count);
+            // storeFrom rejects a finite double beyond the Float32 range. Narrowing
+            // first rounds it to infinity instead.
             result.storeFrom(destination, static_cast<T>(value), conversion);
         });
     return keepDims ? result.expandDims(axis) : result;
