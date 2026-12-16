@@ -9,6 +9,8 @@
 // so both describe the same input.
 
 #include <Tensile/ContractionProblem.hpp>
+#include <cstdlib>
+#include <cstring>
 
 namespace rocblaslt
 {
@@ -20,7 +22,20 @@ namespace rocblaslt
                                 bool                                 padScaleTensorFreeDim,
                                 bool                                 scalesArePacked = true)
     {
-        problem.setMXScaleA(mxType, mxBlock, {}, padScaleTensorFreeDim);
+        // AIHPBLAS-5999-compact-scales.host: the accepted prototypes pass
+        // compact, unswizzled 32x32 weight scales through the existing API.
+        const char* compact = std::getenv("MXOPT_AIHPBLAS_5999_COMPACT_SCALES_HOST");
+        if(compact && std::strcmp(compact, "1") == 0 && mxBlock == 32
+           && mxType == rocisa::DataType::E8
+           && ((problem.boundSize(0) == 1280
+                && (problem.freeSizeA(0) == 4096 || problem.freeSizeA(0) == 8192))
+               || (problem.boundSize(0) == 2048 && problem.freeSizeA(0) == 5120)
+               || (problem.boundSize(0) == 6144 && problem.freeSizeA(0) == 25600)
+               || (problem.boundSize(0) == 5120
+                   && (problem.freeSizeA(0) == 1152 || problem.freeSizeA(0) == 1792))))
+            problem.setMXScaleA(mxType, mxBlock, {}, false, 32);
+        else
+            problem.setMXScaleA(mxType, mxBlock, {}, padScaleTensorFreeDim);
         problem.setCustomKernelMXScaleAIsPacked(scalesArePacked);
     }
 
