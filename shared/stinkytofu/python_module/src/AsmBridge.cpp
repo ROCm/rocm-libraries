@@ -574,6 +574,15 @@ void validateRegisterRange(const StinkyRegister& operand, const ArchHelper::Arch
         fail(itemIndex, location +
                             " must already be low-bit materialized; Register.offset must be zero");
 
+    // A virtual register has no number to check: the pipeline's VRegPlacementPass resolves it
+    // against the VRegTable its producer attaches (stinkytofu.VRegTable). emit_asm prints
+    // without the pipeline, so it takes none.
+    if (operand.isVirtualReg()) {
+        if (tAsmBuilderMethod == nullptr)
+            fail(itemIndex, location + " is a virtual register, which emit_asm cannot print");
+        return;
+    }
+
     const uint64_t end = static_cast<uint64_t>(operand.reg.idx) + operand.reg.num;
     if (operand.reg.type == RegType::V && end > archInfo.maxVGPR &&
         !allowAuditedVgprBoundaryCrossing)

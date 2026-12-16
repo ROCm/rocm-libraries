@@ -61,6 +61,7 @@ using namespace stinkytofu;
 // Forward declaration for logical count bindings
 void init_logical_count(nb::module_& m);
 void init_asm_bridge(nb::module_& m);
+void init_vreg_table(nb::module_& m);
 
 NB_MODULE(_stinkytofu, m) {
     BackendRegistry::registerAllBackends();
@@ -68,6 +69,7 @@ NB_MODULE(_stinkytofu, m) {
     m.doc() = "StinkyTofu: High-Level IR for AMDGPU Assembly Generation (internal C++ module)";
 
     init_asm_bridge(m);
+    init_vreg_table(m);
 
     // ========================================================================
     // Bind StinkyAsmModule Class

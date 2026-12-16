@@ -48,6 +48,7 @@ target_sources(stinkytofu_objs PRIVATE
     TDMLoadWaveSyncPass.cpp
     RaiseVgprMsbPass.cpp
     RemoveDelayAluPass.cpp
+    VRegPlacementPass.cpp
     RemoveInstructionPass.cpp
     InsertDelayAluPass.cpp
     LoopRegionRemarkPass.cpp

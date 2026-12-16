@@ -65,6 +65,7 @@
 #include "stinkytofu/transforms/asm/SetMatrixReusePass.hpp"
 #include "stinkytofu/transforms/asm/StinkyBuildImplicitDependencyPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyMergeBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyRemoveNopPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyRemoveWaitCntPass.hpp"
@@ -167,6 +168,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     const StinkyAsmModule::ModuleOptions::KeepAuthoredParts& keep = *keepAuthored;
 
     configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
+
+    // First, so that every pass below sees physical registers only (entry only: the producer
+    // attaches the VRegTable to the entry function).
+    mpm.addPass(createMainOnlyAdaptor(createVRegPlacementPass()));
 
     if (runScheduler || moduleOptions.EnableESM2) {
         // strip delay_alu before scheduling (whole-kernel: entry + callable
