@@ -41,7 +41,7 @@ Everything below runs from the provider's `flydsl/` directory.
 | Python | 3.12 | — |
 | `flydsl` | **0.6.0** (pip wheel; bundled `_mlir/_rocm` + in-process LLD 24.0.0) | `generators/_flydsl_env.py` `FLYDSL_VERSION` |
 | FlyDSL kernel sources | commit `89ad52fbbb9e…` (`v0.3.4.1-19-g89ad52f`) | `_flydsl_env.py` `FLYDSL_KERNELS_*`, and vendored under `kernels_src/` |
-| ROCm | **10.3.0** (single `ROCM_PATH` for all ops; FlyDSL links objects in-process with its bundled LLD 24.0.0, so `$ROCM_PATH` supplies `llvm-objdump` and the provenance version string recorded in manifests) | read at runtime from `$ROCM_PATH/.info/version` |
+| ROCm | **10.3.0** (baseline ops: `rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`) and **10.2.0** (all 40 regenerated arch manifests: `rmsnorm_bwd`, all 6 SDPA forward ops, and all 5 SDPA backward ops; FlyDSL 0.6.0 links objects in-process with its bundled LLD 24.0.0, so `$ROCM_PATH` supplies `llvm-objdump` and the provenance `rocm_version` string recorded in manifests) | read at runtime from `$ROCM_PATH/.info/version` |
 | LLVM tools (`llvm-objdump`) | the `sdpa_bwd_*` gate and `tools/analyze.py` take them from `$LLVM_BIN`, else `$ROCM_PATH/llvm/bin` | `tools/analyze.py` `llvm_bin()` |
 | `torch` | any CPU or ROCm build (the tree was built with `2.15.0+cpu`) | imported by the vendored kernel sources |
 | `msgpack` | any (the tree was built with `1.2.4`) | reads the AMDGPU metadata note out of each object |
@@ -68,7 +68,7 @@ procedure you paste runs against your toolchain rather than someone else's:
 ```bash
 PY=${PY:?the interpreter holding the pinned flydsl wheel}
 CONTENT=../src/engines/kernel_ingestor_engine/descriptors/FlyDSL
-export ROCM_PATH=${ROCM_PATH:-/opt/rocm}   # 10.3.0 install, for all ops
+export ROCM_PATH=${ROCM_PATH:-/opt/rocm}   # 10.3.0 install (baseline ops); regenerated ops record 10.2.0
 export REGEN_OUT=${REGEN_OUT:-/tmp/flydsl-regen}
 export REF_ROOT=${REF_ROOT:-/tmp/flydsl-regen-pins}   # the pinned objects, one directory per arch
 ```
@@ -83,7 +83,7 @@ and a bare `python3` without it would fail later, at the first import, rather
 than here. `assert_flydsl_version()` then refuses any wheel but the pinned one.
 
 The tree as committed was produced with Python 3.12.3, `flydsl` 0.6.0 (bundled in-process
-LLD 24.0.0), `torch` 2.15.0+cpu, and ROCm 10.3.0 (`ROCM_PATH=/opt/rocm` across all ops).
+LLD 24.0.0), `torch` 2.15.0+cpu, and ROCm 10.3.0 for baseline ops (`rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`; `ROCM_PATH=/opt/rocm`; regenerated `rmsnorm_bwd` and SDPA forward/backward ops record ROCm 10.2.0 in their manifests).
 Those versions are the contract; where they live on disk is not.
 `ROCM_PATH` matters beyond finding the compiler: `rocm_version()` reads
 `$ROCM_PATH/.info/version` and writes it into `manifest.json` and `<arch>.SOURCE.md`.
@@ -120,23 +120,22 @@ Each target has its own ops; pick one row and set `ARCH` and `OPS` from it:
 
 | `ARCH` | `OPS` | Objects |
 |---|---|---|
-| `gfx11-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 1,108 (90 + 63 + 312 + 116 + 1 + 1 + 33 + 250 + 242; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
-| `gfx12-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 1,385 (90 + 63 + 192 + 116 + 256 + 1 + 1 + 42 + 328 + 296; the dQ op also writes the same 8 companions as gfx11-generic, which the comparison below does not count) |
-| `gfx950` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 3,153 (90 + 63 + 252 + 26 + 24 + 1 + 1 + 86 + 2 + 1,329 + 954 + 325) |
-| `gfx942` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 962 (90 + 63 + 282 + 24 + 1 + 1 + 33 + 238 + 230; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
-| `gfx90a` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 970 (90 + 63 + 290 + 24 + 1 + 1 + 33 + 238 + 230; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
-
+| `gfx11-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq` | 1,210 (90 + 63 + 352 + 116 + 1 + 1 + 66 + 3 + 274 + 244; `sdpa_bwd_dq` also writes 10 companions — 3 standalone `dbias_reduce`, 3 `tailzero`, 2 `tailzero_hv`, 2 `split_reduce` — and `sdpa_bwd_dkdv` writes 2 `split_reduce` companions, 12 companion `.hsaco` files on disk that the instance comparison below does not count) |
+| `gfx12-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq` | 1,508 (90 + 63 + 218 + 116 + 278 + 1 + 1 + 84 + 3 + 356 + 298; `sdpa_bwd_dq` also writes 10 companions and `sdpa_bwd_dkdv` writes 2 `split_reduce` companions, 12 companion `.hsaco` files on disk that the instance comparison below does not count) |
+| `gfx950` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 3,329 (90 + 63 + 336 + 56 + 32 + 1 + 1 + 108 + 3 + 1,351 + 954 + 334; `sdpa_bwd_dq` also writes 5 tail-zero companions — 3 `tailzero`, 2 `tailzero_hv` — and `sdpa_bwd_dkdv` writes 2 `split_reduce` companions, 7 companion `.hsaco` files on disk that the instance comparison below does not count) |
+| `gfx942` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 1,180 (90 + 63 + 362 + 32 + 1 + 1 + 66 + 3 + 278 + 236 + 48; `sdpa_bwd_dq` also writes 10 companions — 3 standalone `dbias_reduce`, 3 `tailzero`, 2 `tailzero_hv`, 2 `split_reduce` — and `sdpa_bwd_dkdv` writes 2 `split_reduce` companions, 12 companion `.hsaco` files on disk that the instance comparison below does not count) |
+| `gfx90a` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 1,183 (90 + 63 + 360 + 32 + 1 + 1 + 66 + 3 + 278 + 241 + 48; `sdpa_bwd_dq` also writes 10 companions — 3 standalone `dbias_reduce`, 3 `tailzero`, 2 `tailzero_hv`, 2 `split_reduce` — and `sdpa_bwd_dkdv` writes 2 `split_reduce` companions, 12 companion `.hsaco` files on disk that the instance comparison below does not count) |
 `sdpa_bwd_dbias_reduce` ships no content (its kernel rides inside the dQ and merged objects), so no `OPS` list names it; its
 generator only builds the standalone reduce pins that the S1 gates compare against.
 
-`sdpa_bwd_dsink_reduce` (gfx950 only) ships its two objects (bf16, f16) in a content folder of its own, with no descriptors of its
+`sdpa_bwd_dsink_reduce` (all 5 arches) ships its three objects (bf16, f16, fp32) in a content folder of its own, with no descriptors of its
 own: they are the second launch (`dsink_reduce`) of the sink-twin prep rows (`sink=1`), which `gen_descriptors.py` packs as
-`gfx950.sink.kdp.json` (dispatch `hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch`). The prep manifest lists no companion for
+`<arch>.sink.kdp.json` (dispatch `hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch`). The prep manifest lists no companion for
 them, so prep's objects, manifest and digest do not depend on this op. Its generator takes no reference directory, and its objects
-must be the pins of `tests/data/sdpa_bwd_reference.csv`.
+must be the pins of the arch's reference CSV (`tests/data/sdpa_bwd_reference.csv`, `sdpa_bwd_gfx942_reference.csv`, `sdpa_bwd_gfx90a_reference.csv`, `sdpa_bwd_gfx11_reference.csv`, `sdpa_bwd_gfx12_reference.csv`).
 
 `sdpa_bwd_tailzero` ships no content of its own either: its objects (gfx950, gfx11-generic, gfx12-generic, gfx942 and gfx90a, each f16, bf16, fp32) and its two
-V-head objects (role `tailzero_hv`, one per arch; the f16 and bf16 entries name the same bytes; gfx12-generic, gfx942 and gfx90a list the same eight companions as gfx11-generic) are
+V-head objects (role `tailzero_hv`, one per arch; the f16 and bf16 entries name the same bytes; gfx11-generic, gfx12-generic, gfx942 and gfx90a list 10 companions in dQ and 2 `split_reduce` companions in dK/dV, while gfx950 lists 5 tail-zero companions in dQ and 2 `split_reduce` companions in dK/dV) are
 companions built by the dQ generator and listed by the merged one (§3, *Companions*).
 
 The f32-bias, 16-bit direct-bias dQ and split K/V head rows (79 on gfx950, 72 on gfx11-generic, gfx12-generic, gfx942 and gfx90a; gfx12-generic has no split K/V head variants above head dim 128) are ordinary rows of these ops: each is a sweep pin or ships under the
@@ -144,7 +143,7 @@ nondeterminism policy below. The rows with separate V heads (`u2`) are their own
 `<arch>.dq_u2.kdp.json` (V-head dQ), and the rows that store dB through a reduce are `<arch>.reduce.kdp.json` of dQ and merged, written by `gen_descriptors.py`; what they serve is in [COVERAGE.md §9.2](COVERAGE.md).
 
 ```bash
-ARCH=gfx11-generic OPS="rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq"
+ARCH=gfx11-generic OPS="rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq"
 # gfx12-generic: ARCH=gfx12-generic, with sdpa_aiw after sdpa_rdna_decode in OPS
 
 # The pins of the backward ops: the shipped objects the arch's reference CSV names, copied out of
@@ -194,7 +193,7 @@ the two exceptions, `tests/data/sdpa_bwd_pin_functions.csv` records the sha256 o
 `tools/sdpa_bwd_compare.py` read in place of the object. The tool fails on any other pin without an object. The same S1 tool also has a
 sweep mode (`--sweep-repo`, `--selection`) for authoring a new catalogue. That step needs an AMD-internal sweep repository that this
 repository does not include and is not publicly reproducible; it writes the `_instances.py` tables, the reference CSVs and the digest file this tree holds.
-Regenerating the shipped pins is the public path above and needs none of it. A gfx11-generic or gfx12-generic object is not gated like a gfx950 one: it must be its pin byte for byte (a row of the nondeterministic list ships its pin), with no exception rows, and the dQ generator also writes the eight companions of its manifest (three standalone dBias reduce objects and five tail-zero objects).
+Regenerating the shipped pins is the public path above and needs none of it. A gfx11-generic or gfx12-generic object is not gated like a gfx950 one: it must be its pin byte for byte (a row of the nondeterministic list ships its pin), with no exception rows; the dQ generator also writes the 10 companions of its manifest (3 standalone dBias reduce, 5 tail-zero, and 2 `split_reduce` objects), and the dK/dV generator writes its 2 `split_reduce` companions.
 
 `tools/sdpa_bwd_tables_from_sweep.py` installs a pruned catalogue: a pin whose object another pin of the same arch and op also pins, with a Spec equal apart from `floor` and a served head-dim range that contains its own, is not installed (equal ranges keep the smaller hash). The tables and the reference CSV hold the pins that remain, and the tool prints the dropped rows. The tool installs no nondeterministic list.
 
@@ -205,8 +204,8 @@ Regenerating the shipped pins is the public path above and needs none of it. A g
 A row that builds differently across the sample is a nondeterministic row: list it by the policy above before it ships.
 
 **Nondeterministic builds & pinned exceptions.** Both `tests/data/sdpa_bwd_nondeterministic.csv`
-and `tests/data/sdpa_bwd_pinned_exceptions.csv` currently hold **0 rows**: all 4,904 backward pins
-across all 5 arches build deterministically across 2× fresh-process sweeps, and all 3,707 CDNA pins
+and `tests/data/sdpa_bwd_pinned_exceptions.csv` currently hold **0 rows**: all 5,360 backward pins
+across all 5 arches build deterministically across 2× fresh-process sweeps, and all 4,026 CDNA pins
 (`gfx950`, `gfx942`, `gfx90a`) record `rmir_scan == clean`. Both tables and their schema/gate hooks
 remain active in `generators/_sdpa_bwd_nondet.py` and `generators/_sdpa_bwd_cdna_build.py` so any
 future nondeterministic row or R-MIR finding fails loudly unless explicitly recorded. To refresh all
@@ -315,7 +314,7 @@ done
 $PY tools/check_trans_hazards.py --content-dir $CONTENT
 ```
 
-The SDPA backward ops (prep, dK/dV, dQ and, on gfx950, merged) use the same `ROCM_PATH` (10.3.0)
+The SDPA backward ops (prep, dK/dV, dQ and, on CDNA, merged) use `ROCM_PATH` (backward objects regenerated locally under ROCm 10.2.0)
 and take the arch's pinned-object dir (built from the content before it moves, as §2 does). A generator writes
 `<op>/<arch>/` under `--out-dir` and requires that directory to be empty, so move the old content aside to `$STORED` (`dvc checkout`
 restores it). Full worker counts (`FLYDSL_GEN_JOBS`) work cleanly across all ops including `gfx950` dQ.
@@ -325,8 +324,8 @@ A catalogue change (a new or repinned row) has no shipped object to copy: the ma
 STORED=$(mktemp -d)   # keep it until the regenerated content is committed
 for ARCH in gfx950 gfx11-generic gfx12-generic gfx90a gfx942; do
   case $ARCH in
-    gfx950)        OPS="sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged" ;;
-    gfx11-generic|gfx12-generic|gfx90a|gfx942) OPS="sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq" ;;
+    gfx950|gfx942|gfx90a)        OPS="sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged" ;;
+    gfx11-generic|gfx12-generic) OPS="sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq" ;;
   esac
   REFERENCE_DIR=$(mktemp -d)/$ARCH   # a fresh path: the S1 tool refuses an existing directory, and §2 already built $REF_ROOT/$ARCH
   $PY tools/sdpa_bwd_s1.py --from-content "$CONTENT" --arch $ARCH --reference-dir "$REFERENCE_DIR"   # before the content moves
@@ -339,14 +338,14 @@ for ARCH in gfx950 gfx11-generic gfx12-generic gfx90a gfx942; do
 done
 ```
 
-**The dSink reduce** (gfx950). The two `sdpa_bwd_dsink_reduce` objects are built by their own generator, which takes no reference
+**The dSink reduce** (all 5 arches). The three `sdpa_bwd_dsink_reduce` objects per arch are built by their own generator, which takes no reference
 directory and no `--stored-dir`, into a content folder of their own; `gen_descriptors.py` then names them from the prep sink-twin rows.
 Rebuilding them restamps only that op, never `sdpa_bwd_prep`. Run it before `gen_descriptors.py`, which refuses a sink-twin prep row
 whose dtype has no object:
 
 ```bash
-mv "$CONTENT/sdpa_bwd_dsink_reduce/gfx950" "$STORED/sdpa_bwd_dsink_reduce-gfx950" 2>/dev/null || true   # the run needs an empty output directory
-PYTHONDONTWRITEBYTECODE=1 $PY -m generators.gen_sdpa_bwd_dsink_reduce --arch gfx950 --out-dir "$CONTENT"
+mv "$CONTENT/sdpa_bwd_dsink_reduce/$ARCH" "$STORED/sdpa_bwd_dsink_reduce-$ARCH" 2>/dev/null || true   # the run needs an empty output directory
+PYTHONDONTWRITEBYTECODE=1 $PY -m generators.gen_sdpa_bwd_dsink_reduce --arch "$ARCH" --out-dir "$CONTENT"
 ```
 
 **Companions.** A dQ or merged row launches a tail-zero object after its gradient launches when the graph has a
@@ -356,9 +355,8 @@ PYTHONDONTWRITEBYTECODE=1 $PY -m generators.gen_sdpa_bwd_dsink_reduce --arch gfx
 generator builds nothing and lists the dQ manifest's entries (it stops if they or their objects are missing or altered), so
 **generate `sdpa_bwd_dq` before `sdpa_bwd_merged`** into the same content root (the `OPS` order above does); the
 `spec` of an entry is `<role>,<dtype>` (`tailzero,f16`, with `;arch=gfx11-generic` or `;arch=gfx12-generic` on the generic arches), and
-`gen_descriptors.py` keys companions by `(dtype, role)`. Each tail-zero object is kept once, in the dQ arch folder (gfx11-generic and gfx12-generic
-dQ hold `dbias_reduce` and `tailzero` companions, gfx950 dQ holds `tailzero`; gfx942 and gfx90a dQ hold `dbias_reduce` and `tailzero`, the 16-bit tail-zero objects built from the gfx11 kernel and the fp32 one from the gfx950 kernel); the merged manifest's `tailzero.file`
-points to `../../sdpa_bwd_dq/gfx950/<file>` and the packer deduplicates by resolved path. A gfx950 row, and a gfx942/gfx90a `combined` fp32 row, that names a
+`gen_descriptors.py` keys companions by `(dtype, role)`. Each tail-zero object is kept once, in the dQ arch folder (gfx11-generic, gfx12-generic, gfx942 and gfx90a dQ hold `dbias_reduce`, `tailzero`, and `split_reduce` companions — with the 16-bit tail-zero objects on gfx942/gfx90a built from the gfx11 kernel and the fp32 one from the gfx950 kernel — while gfx950 dQ holds `tailzero` only, and `sdpa_bwd_dkdv` holds its 2 `split_reduce` companions on all 5 arches); the merged manifest's `tailzero.file`
+points to `../../sdpa_bwd_dq/<arch>/<file>` (for `gfx950`, `gfx942`, and `gfx90a`) and the packer deduplicates by resolved path. A gfx950 row, and a gfx942/gfx90a `combined` fp32 row, that names a
 `reduce_symbol` has no reduce companion: its `dbias_reduce` entry names the row's own object and that symbol. The
 launch-name sets of the rows follow: dQ `{dq, tailzero}`, dB-storing dQ `{dq, dbias_reduce, tailzero}` (the `reduce`
 pack), merged `{merged, tailzero}`, dB-storing merged `{merged, dbias_reduce, tailzero}` (its `reduce` pack);
@@ -405,7 +403,7 @@ stamping the object for `gfx11-generic`. The manifest's toolchain block records 
 `amdgpu-sched-strategy=iterative-ilp` on `head_dim == 128` non-causal
 `block_m == 64` rows, keeps default LLVM options on `bf16`
 `head_dim_max == 128` `has_bias` rows, and sets
-`amdgpu-use-amdgpu-trackers=True` on the remaining rows (fitting all 312
+`amdgpu-use-amdgpu-trackers=True` on the remaining rows (fitting all 352
 objects with 0 VGPR spills); `gen_sdpa_rdna_decode` uses
 `amdgpu-use-amdgpu-trackers=True` on `head_dim_max == 512` rows only.
 
