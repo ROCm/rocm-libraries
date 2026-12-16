@@ -1400,6 +1400,14 @@ namespace TensileLite
                     clusterDim = dim->integers();
                 if(clusterDim.size() < 2)
                     state["ClusterDim"].fail("a list of 2 values");
+                // A runtime-ClusterDim kernel can launch with any shape of its set: the offset
+                // limit must hold for the largest extent of each axis.
+                if(auto runtimeMode = int(state.integer("ClusterDimRuntime", 0)))
+                {
+                    auto const extents = ClusterDimRuntime::maxExtents(runtimeMode);
+                    clusterDim[0]      = std::max<int64_t>(clusterDim[0], extents.x);
+                    clusterDim[1]      = std::max<int64_t>(clusterDim[1], extents.y);
+                }
                 // Python's problemType.get(key, fallback) or fallback.
                 auto orFallback = [&problem](char const* key, int64_t fallback) {
                     auto const* value = problem.find(key);
@@ -1750,6 +1758,7 @@ namespace TensileLite
             s.TDMFuse              = int(d.integer("TDMFuse", 0));
             s.Multicast            = int(d.truthy("Multicast", false));
             assignSequence(d["ClusterDim"], s.clusterDim);
+            s.clusterDimRuntime = int(d.integer("ClusterDimRuntime", 0));
             // Rejects the StreamKAtomic of a state that is not StreamK.
             s.validateExecutionPolicy();
             return s;

@@ -2266,6 +2266,19 @@ namespace TensileLite
         numWorkGroups.y = divideUp(numWorkGroups.y, sizeMapping.macroTile.y);
     }
 
+    dim3 ContractionSolution::clusterDimFor(Problem const& problem) const
+    {
+        if(sizeMapping.clusterDimRuntime == ClusterDimRuntime::ModeNone)
+            return sizeMapping.clusterDim;
+
+        const auto& params = problem.getParams();
+        return ClusterDimRuntime::resolve(sizeMapping.clusterDimRuntime,
+                                          dim3{params.clusterDimRequestX(),
+                                               params.clusterDimRequestY(),
+                                               1},
+                                          kernelName);
+    }
+
     dim3 ContractionSolution::clusterLaunchGrid(Problem const&  problem,
                                                 Hardware const& hardware) const
     {
@@ -2278,23 +2291,25 @@ namespace TensileLite
         if(gsu > 0)
             grid.y = checkedMultiply(grid.y, static_cast<size_t>(gsu));
 
-        grid.x = RoundUpToMultiple(grid.x, sizeMapping.clusterDim.x);
-        grid.y = RoundUpToMultiple(grid.y, sizeMapping.clusterDim.y);
-        addA2AGemmTailRows(grid, problem, sizeMapping.clusterDim);
+        const dim3 clusterDim = clusterDimFor(problem);
+        grid.x = RoundUpToMultiple(grid.x, clusterDim.x);
+        grid.y = RoundUpToMultiple(grid.y, clusterDim.y);
+        addA2AGemmTailRows(grid, problem, clusterDim);
         return grid;
     }
 
     bool ContractionSolution::clusterLaunchGridFits(Problem const&  problem,
                                                     Hardware const& hardware) const
     {
-        bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        const dim3 clusterDim = clusterDimFor(problem);
+        bool enableCluster = (clusterDim.x > 1 || clusterDim.y > 1);
         if(!enableCluster || sizeMapping.isPersistent())
             return true;
 
         // The limit counts clusters. grid.y is already a whole number of
         // clusters, and clusterDim.z is 1, so grid.z is the cluster count in z.
         dim3 grid = clusterLaunchGrid(problem, hardware);
-        return divideUp(grid.y, sizeMapping.clusterDim.y) <= KernelInvocation::MaxClusterGridDimYZ
+        return divideUp(grid.y, clusterDim.y) <= KernelInvocation::MaxClusterGridDimYZ
                && grid.z <= KernelInvocation::MaxClusterGridDimYZ;
     }
 
@@ -2311,7 +2326,7 @@ namespace TensileLite
         {
             dim3 workGroupSize, tiles;
             solution.calculateGrid(workGroupSize, tiles, problem);
-            const auto& c = solution.sizeMapping.clusterDim;
+            const dim3 c = solution.clusterDimFor(problem);
             const dim3 blocks{divideUp(tiles.x, c.x), divideUp(tiles.y, c.y), tiles.z};
             return {tiles, blocks,
                     checkedMultiply(checkedMultiply(tiles.x, tiles.y), tiles.z),
@@ -2351,6 +2366,8 @@ namespace TensileLite
 
         rv.kernelName = kernelName;
 
+        const dim3 clusterDim = clusterDimFor(problem);
+
         calculateGrid(rv.workGroupSize, rv.numWorkGroups, problem);
 
         dim3 problemNumGroupTiles = rv.numWorkGroups;
@@ -2364,13 +2381,13 @@ namespace TensileLite
         {
             if(usesStreamKSpatialCluster()
                || (sizeMapping.isPersistentDataParallel()
-                   && (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1)))
+                   && (clusterDim.x > 1 || clusterDim.y > 1)))
             {
                 if(usesStreamKSpatialCluster() && !launch.clusterSchedule.enabled)
                     throw std::runtime_error("Missing resolved StreamK cluster schedule");
                 const size_t clusters = usesStreamKSpatialCluster() ? launch.grid
-                    : launch.grid / checkedMultiply(sizeMapping.clusterDim.x, sizeMapping.clusterDim.y);
-                rv.numWorkGroups = spatialClusterLaunch(clusters, sizeMapping.clusterDim);
+                    : launch.grid / checkedMultiply(clusterDim.x, clusterDim.y);
+                rv.numWorkGroups = spatialClusterLaunch(clusters, clusterDim);
             }
             else
             {
@@ -2382,14 +2399,14 @@ namespace TensileLite
                 // needs no partial workspace. Extra physical workgroups hit the
                 // static kernel's no-work exit; do not change its logical grid.
                 if(sizeMapping.isStreamK() && sizeMapping.hasStaticAssignment()
-                   && sizeMapping.clusterDim.x > 1 && sizeMapping.clusterDim.y == 1
+                   && clusterDim.x > 1 && clusterDim.y == 1
                    && launch.grid == launch.totalTiles)
                     rv.numWorkGroups.x = RoundUpToMultiple(rv.numWorkGroups.x,
-                                                           sizeMapping.clusterDim.x);
+                                                           clusterDim.x);
             }
         }
 
-        bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        bool enableCluster = (clusterDim.x > 1 || clusterDim.y > 1);
         if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep()
            && (sizeMapping.isPersistent() || rv.numWorkGroups.z != 1
                || (enableCluster ? gsu > 1 || problem.transposeC01()
@@ -2397,7 +2414,7 @@ namespace TensileLite
             throw std::runtime_error("[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
         if(!enableCluster)
         {
-            addA2AGemmTailRows(rv.numWorkGroups, problem, sizeMapping.clusterDim);
+            addA2AGemmTailRows(rv.numWorkGroups, problem, clusterDim);
             if(internalArgsSupport.version >= 1)
             {
                 rv.numWorkGroups.x *= (rv.numWorkGroups.y * rv.numWorkGroups.z);
@@ -2406,7 +2423,7 @@ namespace TensileLite
             }
         }
 
-        rv.clusterDim = sizeMapping.clusterDim;
+        rv.clusterDim = clusterDim;
 
         // The HIP driver rejects a cluster launch whose grid is not divisible by
         // clusterDim, so round the tile-space grid of a non-persistent kernel up.
@@ -2847,14 +2864,15 @@ namespace TensileLite
                                                  customKernel.grid.z,
                                                  "] launches one GSU slice per tile"));
 
-        bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        const dim3 clusterDim = clusterDimFor(problem);
+        bool enableCluster = (clusterDim.x > 1 || clusterDim.y > 1);
         if(internalArgsSupport.persistentLoopArgsVersion == 1 && enableCluster)
         {
             // DataParallel version-1 cluster kernels fold hardware clusters into
             // cluster ranks. Match the generated-kernel launch.
             const size_t clusters = launch.grid
-                / checkedMultiply(sizeMapping.clusterDim.x, sizeMapping.clusterDim.y);
-            rv.numWorkGroups = spatialClusterLaunch(clusters, sizeMapping.clusterDim);
+                / checkedMultiply(clusterDim.x, clusterDim.y);
+            rv.numWorkGroups = spatialClusterLaunch(clusters, clusterDim);
         }
         bool hasNumWorkGroupsArg = std::any_of(
             customKernel.args.begin(), customKernel.args.end(),
@@ -2871,7 +2889,7 @@ namespace TensileLite
             std::cout << "Num work groups: " << rv.numWorkGroups.x << ", " << rv.numWorkGroups.y << ", " << rv.numWorkGroups.z << std::endl;
         }
 
-        rv.clusterDim = sizeMapping.clusterDim;
+        rv.clusterDim = clusterDim;
 
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
@@ -5125,10 +5143,16 @@ namespace TensileLite
         const int version = internalArgsSupport.persistentLoopArgsVersion;
         if(usesStreamKSpatialCluster())
         {
-            const auto& c = sizeMapping.clusterDim;
-            const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
-                && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
-                && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+            // A runtime-ClusterDim kernel launches with any shape of its set: all must fit.
+            std::vector<dim3> shapes
+                = ClusterDimRuntime::shapes(sizeMapping.clusterDimRuntime);
+            if(shapes.empty())
+                shapes.push_back(sizeMapping.clusterDim);
+            const bool supportedShape = std::all_of(shapes.begin(), shapes.end(), [](dim3 const& c) {
+                return c.z == 1 && c.x > 0 && c.x < 16
+                    && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
+                    && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+            });
             if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
                || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
                || !supportedShape)
@@ -7640,7 +7664,8 @@ namespace TensileLite
             if(self.sizeMapping.isPersistentDataParallel())
             {
                 if(outSelectedGrid) *outSelectedGrid = grid;
-                if(self.sizeMapping.clusterDim.x > 1 || self.sizeMapping.clusterDim.y > 1)
+                const dim3 clusterDim = self.clusterDimFor(problem);
+                if(clusterDim.x > 1 || clusterDim.y > 1)
                 {
                     const auto geometry = spatialClusterGeometry(self, problem);
                     const size_t blocks = geometry.totalBlocks;
@@ -7675,10 +7700,10 @@ namespace TensileLite
             // layouts and handwritten kernels retain their own launch contracts.
             const size_t clusterWidth
                 = self.sizeMapping.isStreamK() && self.sizeMapping.hasStaticAssignment()
-                          && self.sizeMapping.clusterDim.y == 1
-                          && self.sizeMapping.clusterDim.x > 1
+                          && self.clusterDimFor(problem).y == 1
+                          && self.clusterDimFor(problem).x > 1
                           && (self.customKernel.name.empty() || self.customKernel.generated)
-                      ? self.sizeMapping.clusterDim.x : 1;
+                      ? self.clusterDimFor(problem).x : 1;
             auto alignWorkerGrid = [clusterWidth, &self](size_t workers) {
                 if(clusterWidth > 1 && workers < clusterWidth)
                     throw std::invalid_argument(concatenate(

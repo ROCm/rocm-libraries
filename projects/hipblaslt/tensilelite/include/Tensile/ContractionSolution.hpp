@@ -48,6 +48,7 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
+#include <Tensile/ClusterDimRuntime.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
@@ -261,6 +262,10 @@ namespace TensileLite
         bool                    BufferLoad       = true;
         bool                    BufferStore      = true;
         dim3                    clusterDim{1, 1, 1};
+        // 0: clusterDim is a compile-time constant. Otherwise the kernel reads its cluster shape from the
+        // launch and supports the set ClusterDimRuntime::shapes(clusterDimRuntime); clusterDim is then
+        // the representative of that set. Use ContractionSolution::clusterDimFor for the launch's shape.
+        int                     clusterDimRuntime                      = 0;
         int                     CUOccupancy                            = 0;
         int                     customMainLoopScheduling               = 0;
         size_t                  depthU                                 = 0;
@@ -682,6 +687,11 @@ namespace TensileLite
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
+        // Cluster shape this problem launches with: sizeMapping.clusterDim for a compile-time
+        // ClusterDim; for a runtime-ClusterDim solution the problem's request, else
+        // TENSILE_CLUSTER_DIM, else the representative shape. Throws when the shape is not in the
+        // solution's set.
+        dim3                 clusterDimFor(Problem const& problem) const;
         // Workgroup grid that generateSingleCall hands to the cluster launch of a
         // non-persistent kernel with clusterDim > 1. Not meaningful otherwise.
         dim3                 clusterLaunchGrid(Problem const& problem, Hardware const& hardware) const;

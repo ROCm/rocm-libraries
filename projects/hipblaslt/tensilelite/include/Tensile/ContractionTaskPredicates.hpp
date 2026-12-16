@@ -114,7 +114,7 @@ namespace TensileLite
                             dim3 grid = task.solution.clusterLaunchGrid(task.problem, task.hardware);
                             // grid.y is a whole number of clusters; clusterDim.z is 1.
                             details << ", clusters y="
-                                    << grid.y / task.solution.sizeMapping.clusterDim.y
+                                    << grid.y / task.solution.clusterDimFor(task.problem).y
                                     << " z=" << grid.z
                                     << " <= max=" << KernelInvocation::MaxClusterGridDimYZ;
                         }
