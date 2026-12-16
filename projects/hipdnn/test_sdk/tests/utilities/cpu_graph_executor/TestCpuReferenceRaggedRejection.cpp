@@ -1,0 +1,231 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+// Verifies that the CPU reference plan builders reject graphs containing a ragged
+// tensor they do not support. The check lives in each plan builder's isApplicable
+// (see CHECK_NO_RAGGED_TENSORS in PlanUtils.hpp); here we exercise it end-to-end
+// through CpuReferenceGraphExecutor::isApplicable, which dispatches to the
+// correct builder for each node. For SDPA forward the helper makes one primary ragged and leaves
+// the others dense, which neither the dense nor the ragged SDPA plan accepts.
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include <flatbuffers/flatbuffers.h>
+#include <gtest/gtest.h>
+
+#include <hipdnn_frontend/Graph.hpp>
+#include <hipdnn_frontend/Utilities.hpp>
+#include <hipdnn_frontend/attributes/TensorAttributes.hpp>
+
+#include "BatchnormGraphUtils.hpp"
+#include "BatchnormTensorBundles.hpp"
+#include "BlockScaleDequantizeGraphUtils.hpp"
+#include "ConvolutionGraphUtils.hpp"
+#include "ConvolutionTensorBundles.hpp"
+#include "LayernormGraphUtils.hpp"
+#include "MatmulGraphUtils.hpp"
+#include "MatmulTensorBundles.hpp"
+#include "MoeGroupedMatmulBwdGraphUtils.hpp"
+#include "MoeGroupedMatmulBwdTensorBundles.hpp"
+#include "MoeGroupedMatmulGraphUtils.hpp"
+#include "MoeGroupedMatmulTensorBundles.hpp"
+#include "PointwiseGraphUtils.hpp"
+#include "RMSNormGraphUtils.hpp"
+#include "ReductionGraphUtils.hpp"
+#include "ReductionTensorBundles.hpp"
+#ifdef HIPDNN_ENABLE_SDPA
+#include "SdpaGraphUtils.hpp"
+#include "SdpaTensorBundles.hpp"
+#endif
+
+#include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
+
+using namespace hipdnn_test_sdk::utilities;
+using namespace hipdnn_flatbuffers_sdk::data_objects;
+using namespace hipdnn_data_sdk::utilities;
+using namespace hipdnn_sdk_test_utils;
+
+namespace
+{
+
+// Validates and serializes a frontend graph.
+std::vector<uint8_t> serialize(const std::shared_ptr<hipdnn_frontend::graph::Graph>& graph)
+{
+    const auto result = graph->validate();
+    EXPECT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
+
+    auto [serializedGraph, serErr] = graph->to_binary();
+    EXPECT_TRUE(serErr.is_good()) << serErr.get_message();
+    return serializedGraph;
+}
+
+// Asserts that an otherwise-applicable graph becomes not-applicable once it
+// contains a ragged tensor. The baseline assertion guards against the negative
+// result coming from an unrelated mismatch.
+void expectRaggedTensorRejected(const std::vector<uint8_t>& serializedGraph)
+{
+    CpuReferenceGraphExecutor executor;
+
+    ASSERT_TRUE(
+        executor.isApplicable(const_cast<uint8_t*>(serializedGraph.data()), serializedGraph.size()))
+        << "Baseline (non-ragged) graph should be applicable";
+
+    const auto raggedGraph = makeGraphWithRaggedTensor(serializedGraph.data());
+    EXPECT_FALSE(executor.isApplicable(raggedGraph.GetBufferPointer(), raggedGraph.GetSize()))
+        << "Graph containing a ragged tensor must be rejected";
+}
+
+} // namespace
+
+TEST(TestCpuReferenceRaggedRejection, ConvolutionFwd)
+{
+    ConvolutionFwdTensorBundle<float> bundle(
+        {1, 1, 2, 2}, {1, 1, 1, 1}, {1, 1, 2, 2}, 1, TensorLayout::NCHW);
+    auto [graph, variantPack] = buildConvolutionFwdGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, ConvolutionBwd)
+{
+    ConvolutionBwdTensorBundle<float> bundle(
+        {1, 1, 2, 2}, {1, 1, 1, 1}, {1, 1, 2, 2}, 1, TensorLayout::NCHW);
+    auto [graph, variantPack] = buildConvolutionBwdGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, ConvolutionWrw)
+{
+    ConvolutionWrwTensorBundle<float> bundle(
+        {1, 1, 2, 2}, {1, 1, 1, 1}, {1, 1, 2, 2}, 1, TensorLayout::NCHW);
+    auto [graph, variantPack] = buildConvolutionWrwGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, BatchnormFwdInference)
+{
+    const auto graph = buildBatchnormFwdInferenceGraph(DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       {1, 3, 14, 14},
+                                                       TensorLayout::NCHW,
+                                                       true);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, BatchnormBwd)
+{
+    BatchnormBwdTensorBundle<float, float, float> bundle({1, 3, 14, 14}, 1, TensorLayout::NCHW);
+    auto [graph, variantPack] = buildBatchnormBwdGraph(
+        bundle, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, BatchnormTrain)
+{
+    BatchnormTrainTensorBundle<float, float, float> bundle(
+        {1, 3, 14, 14}, 1, TensorLayout::NCHW, false);
+    auto [graph, variantPack] = buildBatchnormTrainGraph(
+        bundle, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, false);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, Matmul)
+{
+    MatmulTensorBundle<float> bundle({2, 5, 3}, {2, 3, 4}, {2, 5, 4}, false, false, 1);
+    auto [graph, variantPack] = buildMatmulGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, MoeGroupedMatmul)
+{
+    MoeGroupedMatmulTensorBundle<float> bundle(2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0);
+    auto [graph, variantPack]
+        = buildMoeGroupedMatmulGraph(bundle, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, MoeGroupedMatmulBwd)
+{
+    MoeGroupedMatmulBwdTensorBundle<float> bundle(2, 3, 4, 8);
+    auto [graph, variantPack]
+        = buildMoeGroupedMatmulBwdGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, Pointwise)
+{
+    auto [graph, bundle, variantPack]
+        = buildPointwiseBinaryGraph({1, 3, 2, 2},
+                                    {1, 3, 2, 2},
+                                    {1, 3, 2, 2},
+                                    DataType::FLOAT,
+                                    DataType::FLOAT,
+                                    DataType::FLOAT,
+                                    DataType::FLOAT,
+                                    hipdnn_frontend::PointwiseMode::ADD,
+                                    1,
+                                    TensorLayout::NCHW);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, Layernorm)
+{
+    const auto graph = buildLayernormFpropGraph(DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                {1, 3, 14, 14},
+                                                2, // normalize over last 2 dims
+                                                TensorLayout::NCHW);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, RMSNormFwd)
+{
+    const auto graph = buildRMSNormFwdGraph(
+        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, {1, 3, 14, 14}, TensorLayout::NCHW);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, RMSNormBwd)
+{
+    const auto graph = buildRMSNormBwdGraph(
+        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, {1, 3, 14, 14}, TensorLayout::NCHW);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, Reduction)
+{
+    ReductionTensorBundle<float> bundle({2, 3, 4, 4}, {2, 3, 1, 1}, 1);
+    auto [graph, variantPack] = buildReductionGraph(bundle, DataType::FLOAT, DataType::FLOAT);
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+TEST(TestCpuReferenceRaggedRejection, BlockScaleDequantize)
+{
+    BlockScaleDequantizeTensorBundle<float, float> bundle({2, 32, 32, 64}, {2, 32, 32, 2});
+    auto [graph, variantPack] = buildBlockScaleDequantizeGraph(bundle,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               DataType::FLOAT,
+                                                               std::vector<int32_t>{32});
+    expectRaggedTensorRejected(serialize(graph));
+}
+
+#ifdef HIPDNN_ENABLE_SDPA
+TEST(TestCpuReferenceRaggedRejection, SdpaFwdPartlyRaggedNodeDeclined)
+{
+    // The helper makes Q ragged and leaves K, V and O dense. The executor must decline the node.
+    SdpaFwdTensorBundle<hipdnn_data_sdk::types::bfloat16> bundle(
+        {1, 2, 4, 8}, {1, 2, 4, 8}, {1, 2, 4, 8});
+    auto [graph, variantPack] = buildSdpaFwdGraph(bundle, DataType::BFLOAT16);
+    expectRaggedTensorRejected(serialize(graph));
+}
+#endif

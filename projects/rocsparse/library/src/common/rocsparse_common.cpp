@@ -1,0 +1,450 @@
+/*! \file */
+/* ************************************************************************
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ * ************************************************************************ */
+
+#include "rocsparse_common.h"
+#include "rocsparse_common.hpp"
+#include "rocsparse_grid.hpp"
+#include "rocsparse_utility.hpp"
+
+#include <hip/hip_runtime.h>
+
+namespace rocsparse
+{
+    //
+    // AISPARSE-699. Two invariants hold for the 2-D and axpby kernels below.
+    //
+    // 1. A dense element count is the product of two index-typed extents, so it must
+    //    be formed in int64_t. The int32_t product overflows at m = n = 46341, which
+    //    is 8.6 GB in single precision and therefore reachable on one MI300X. The
+    //    host already sized the grid from the 64-bit product, but the kernels
+    //    recomputed the same product in the template index type I for their bounds
+    //    check, so the guard rejected every thread of an otherwise correct grid and
+    //    the matrix was left untouched.
+    //
+    // 2. The flattened element index has to be 64-bit too. Widening the bound alone
+    //    achieves nothing: hipBlockIdx_x * BLOCKSIZE is unsigned-int arithmetic that
+    //    wraps at 2^32 whatever I is, and narrowing the result into a 32-bit I wraps
+    //    sooner still.
+    //
+    // Every grid-stride trip count depends only on hipBlockIdx_x, hipGridDim_x,
+    // BLOCKSIZE and the element count, all block uniform, so all threads of a block
+    // run the same number of iterations.
+    //
+
+    template <typename I, typename A, typename T>
+    ROCSPARSE_DEVICE_ILF void scale_2d_device(
+        int64_t gid, I m, I n, int64_t ld, T value, A* __restrict__ array, rocsparse_order order)
+    {
+        const int64_t wid = (order == rocsparse_order_column) ? gid / m : gid / n;
+        const int64_t lid = (order == rocsparse_order_column) ? gid % m : gid % n;
+
+        if(value == static_cast<T>(0))
+        {
+            array[lid + ld * wid] = static_cast<A>(0);
+        }
+        else
+        {
+            array[lid + ld * wid] *= value;
+        }
+    }
+
+    template <uint32_t BLOCKSIZE, typename I, typename T>
+    ROCSPARSE_KERNEL(BLOCKSIZE)
+    void valset_2d_kernel(I m, I n, int64_t ld, T value, T* array, rocsparse_order order)
+    {
+        // Character for character the expression the host used to size grid.x.
+        const int64_t nelm = static_cast<int64_t>(m) * n;
+
+        for(int64_t base = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE; base < nelm;
+            base += static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE)
+        {
+            const int64_t gid = base + hipThreadIdx_x;
+            if(gid < nelm)
+            {
+                const int64_t wid = (order == rocsparse_order_column) ? gid / m : gid / n;
+                const int64_t lid = (order == rocsparse_order_column) ? gid % m : gid % n;
+
+                array[lid + ld * wid] = value;
+            }
+        }
+    }
+
+    template <uint32_t BLOCKSIZE, bool GRID_STRIDE, typename I, typename A, typename T>
+    ROCSPARSE_KERNEL(BLOCKSIZE)
+    void scale_kernel(I length,
+                      ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, scalar),
+                      A* __restrict__ array,
+                      bool is_host_mode)
+    {
+        ROCSPARSE_DEVICE_HOST_SCALAR_GET(scalar);
+        if(scalar == static_cast<T>(1))
+        {
+            return;
+        }
+
+        const int64_t stride = static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE;
+
+        for(int64_t gid = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE + hipThreadIdx_x;
+            gid < length;
+            gid += stride)
+        {
+            if(scalar == static_cast<T>(0))
+            {
+                array[gid] = static_cast<A>(0);
+            }
+            else
+            {
+                array[gid] *= scalar;
+            }
+
+            if constexpr(!GRID_STRIDE)
+            {
+                break;
+            }
+        }
+    }
+
+    template <uint32_t BLOCKSIZE, typename I, typename X, typename Y, typename T>
+    ROCSPARSE_KERNEL(BLOCKSIZE)
+    void axpby_batched_kernel(I               length,
+                              rocsparse_int   num_extra,
+                              const T*        gamma_values,
+                              const X* const* x_arrays,
+                              ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
+                              Y* __restrict__ y_array,
+                              bool is_host_mode)
+    {
+        ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
+
+        // length is a single extent rather than a product, so it cannot overflow the
+        // way m * n can. It is widened so that the index arithmetic cannot wrap and
+        // so that this kernel shares one indexing idiom with the 2-D ones.
+        const int64_t len = static_cast<int64_t>(length);
+
+        for(int64_t base = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE; base < len;
+            base += static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE)
+        {
+            const int64_t gid = base + hipThreadIdx_x;
+            if(gid < len)
+            {
+                T tmp = static_cast<T>(0);
+                if(beta != static_cast<T>(0))
+                {
+                    tmp = fma(beta, static_cast<T>(y_array[gid]), tmp);
+                }
+
+                // Add contributions from all extra vectors, each with its own gamma
+                for(rocsparse_int i = 0; i < num_extra; ++i)
+                {
+                    T gamma = gamma_values[i]; // gamma is a scalar value from the array
+                    if(gamma != static_cast<T>(0))
+                    {
+                        tmp = rocsparse::fma<T>(
+                            gamma, rocsparse::nontemporal_load(x_arrays[i] + gid), tmp);
+                    }
+                }
+
+                y_array[gid] = static_cast<Y>(tmp);
+            }
+        }
+    }
+
+    template <uint32_t BLOCKSIZE, typename I, typename A, typename T>
+    ROCSPARSE_KERNEL(BLOCKSIZE)
+    void scale_2d_kernel(I       m,
+                         I       n,
+                         int64_t ld,
+                         int64_t batch_count,
+                         int64_t stride,
+                         ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, scalar),
+                         A* __restrict__ array,
+                         rocsparse_order order,
+                         bool            is_host_mode)
+    {
+        ROCSPARSE_DEVICE_HOST_SCALAR_GET(scalar);
+        if(scalar == static_cast<T>(1))
+        {
+            return;
+        }
+
+        // Character for character the expression the host used to size grid.x.
+        const int64_t nelm = static_cast<int64_t>(m) * n;
+
+        for(int64_t batch = hipBlockIdx_y; batch < batch_count; batch += hipGridDim_y)
+        {
+            A* batch_array = rocsparse::load_pointer(array, batch, stride);
+
+            for(int64_t base = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE; base < nelm;
+                base += static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE)
+            {
+                const int64_t gid = base + hipThreadIdx_x;
+                if(gid < nelm)
+                {
+                    rocsparse::scale_2d_device(gid, m, n, ld, scalar, batch_array, order);
+                }
+            }
+        }
+    }
+}
+
+template <typename I, typename T>
+rocsparse_status rocsparse::valset_2d(
+    rocsparse_handle handle, I m, I n, int64_t ld, T value, T* array, rocsparse_order order)
+{
+    // 64-bit element count, shared with the kernel bound (AISPARSE-699).
+    const int64_t nelm = static_cast<int64_t>(m) * n;
+
+    RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+        (rocsparse::valset_2d_kernel<256>),
+        dim3(rocsparse::get_grid_size_x(handle, (nelm - 1) / 256 + 1, 256)),
+        dim3(256),
+        0,
+        handle->stream,
+        m,
+        n,
+        ld,
+        value,
+        array,
+        order);
+
+    return rocsparse_status_success;
+}
+
+template <typename I, typename A, typename T>
+rocsparse_status rocsparse::scale_array(rocsparse_handle       handle,
+                                        I                      length,
+                                        rocsparse_pointer_mode pointer_mode,
+                                        const T*               scalar_device_host,
+                                        A*                     array)
+{
+    if(length > 0)
+    {
+        const bool on_host = pointer_mode == rocsparse_pointer_mode_host;
+        if(on_host && *scalar_device_host == static_cast<T>(0))
+        {
+            RETURN_IF_HIP_ERROR(
+                rocsparse_hipMemsetAsync(array, 0, sizeof(A) * length, handle->stream));
+        }
+        else if((on_host && *scalar_device_host != static_cast<T>(1)) || on_host == false)
+        {
+#define LAUNCH_SCALE(GRID_STRIDE)                                                \
+    RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(                                          \
+        (rocsparse::scale_kernel<256, GRID_STRIDE>),                             \
+        dim3(grid_size),                                                         \
+        dim3(256),                                                               \
+        0,                                                                       \
+        handle->stream,                                                          \
+        length,                                                                  \
+        ROCSPARSE_SCALAR_HOST_DEVICE_ARGUMENT(pointer_mode, scalar_device_host), \
+        array,                                                                   \
+        on_host)
+
+            // Only a clamped grid needs the grid-stride loop.
+            const int64_t  num_blocks = (static_cast<int64_t>(length) - 1) / 256 + 1;
+            const uint32_t grid_size  = rocsparse::get_grid_size_x(handle, num_blocks, 256);
+            if(grid_size < num_blocks)
+            {
+                LAUNCH_SCALE(true);
+            }
+            else
+            {
+                LAUNCH_SCALE(false);
+            }
+#undef LAUNCH_SCALE
+        }
+    }
+    return rocsparse_status_success;
+}
+
+template <typename I, typename A, typename T>
+rocsparse_status
+    rocsparse::scale_array(rocsparse_handle handle, I length, const T* scalar_device_host, A* array)
+{
+    return rocsparse::scale_array(handle, length, handle->pointer_mode, scalar_device_host, array);
+}
+
+template <typename I, typename X, typename Y, typename T>
+rocsparse_status rocsparse::axpby_array_batched(rocsparse_handle handle,
+                                                I                length,
+                                                rocsparse_int    num_extra,
+                                                const T*         gamma_device_host,
+                                                const X**        x_arrays,
+                                                const T*         beta_device_host,
+                                                Y*               y_array)
+{
+    if(length > 0 && num_extra > 0)
+    {
+        RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+            (rocsparse::axpby_batched_kernel<256>),
+            dim3(rocsparse::get_grid_size_x(
+                handle, (static_cast<int64_t>(length) - 1) / 256 + 1, 256)),
+            dim3(256),
+            0,
+            handle->stream,
+            length,
+            num_extra,
+            gamma_device_host,
+            x_arrays,
+            ROCSPARSE_DEVICE_HOST_SCALAR_ARGS(handle, beta_device_host),
+            y_array,
+            handle->pointer_mode == rocsparse_pointer_mode_host);
+    }
+    else if(length > 0 && num_extra == 0)
+    {
+        // If no extra vectors, just scale y by beta
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::scale_array(handle, length, beta_device_host, y_array));
+    }
+    return rocsparse_status_success;
+}
+
+template <typename I, typename A, typename T>
+rocsparse_status rocsparse::scale_2d_array(rocsparse_handle handle,
+                                           I                m,
+                                           I                n,
+                                           int64_t          ld,
+                                           int64_t          batch_count,
+                                           int64_t          stride,
+                                           const T*         scalar_device_host,
+                                           A*               array,
+                                           rocsparse_order  order)
+{
+    const bool on_host = handle->pointer_mode == rocsparse_pointer_mode_host;
+    if((on_host && *scalar_device_host != 1) || on_host == false)
+    {
+        // 64-bit element count, shared with the kernel bound (AISPARSE-699).
+        const int64_t nelm = static_cast<int64_t>(m) * n;
+
+        RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+            (rocsparse::scale_2d_kernel<256>),
+            dim3(rocsparse::get_grid_size_x(handle, (nelm - 1) / 256 + 1, 256),
+                 rocsparse::get_grid_size_y(handle, batch_count)),
+            dim3(256),
+            0,
+            handle->stream,
+            m,
+            n,
+            ld,
+            batch_count,
+            stride,
+            ROCSPARSE_DEVICE_HOST_SCALAR_ARGS(handle, scalar_device_host),
+            array,
+            order,
+            handle->pointer_mode == rocsparse_pointer_mode_host);
+    }
+    return rocsparse_status_success;
+}
+
+#define INSTANTIATE(ITYPE, TTYPE)                                           \
+    template rocsparse_status rocsparse::valset_2d(rocsparse_handle handle, \
+                                                   ITYPE            m,      \
+                                                   ITYPE            n,      \
+                                                   int64_t          ld,     \
+                                                   TTYPE            value,  \
+                                                   TTYPE*           array,  \
+                                                   rocsparse_order  order);
+
+INSTANTIATE(int32_t, _Float16);
+INSTANTIATE(int32_t, rocsparse_bfloat16);
+INSTANTIATE(int32_t, float);
+INSTANTIATE(int32_t, double);
+INSTANTIATE(int32_t, rocsparse_float_complex);
+INSTANTIATE(int32_t, rocsparse_double_complex);
+
+INSTANTIATE(int64_t, _Float16);
+INSTANTIATE(int64_t, rocsparse_bfloat16);
+INSTANTIATE(int64_t, float);
+INSTANTIATE(int64_t, double);
+INSTANTIATE(int64_t, rocsparse_float_complex);
+INSTANTIATE(int64_t, rocsparse_double_complex);
+#undef INSTANTIATE
+
+#define INSTANTIATE(ITYPE, ATYPE, TTYPE)                                                          \
+    template rocsparse_status rocsparse::scale_array(                                             \
+        rocsparse_handle handle, ITYPE length, const TTYPE* scalar_device_host, ATYPE* array);    \
+    template rocsparse_status rocsparse::scale_array(rocsparse_handle       handle,               \
+                                                     ITYPE                  length,               \
+                                                     rocsparse_pointer_mode pointer_mode,         \
+                                                     const TTYPE*           scalar_device_host,   \
+                                                     ATYPE*                 array);                               \
+    template rocsparse_status rocsparse::axpby_array_batched(rocsparse_handle handle,             \
+                                                             ITYPE            length,             \
+                                                             rocsparse_int    num_extra,          \
+                                                             const TTYPE*     gamma_device_array, \
+                                                             const ATYPE**    x_arrays,           \
+                                                             const TTYPE*     beta_device_host,   \
+                                                             ATYPE*           y_array);
+
+INSTANTIATE(int32_t, rocsparse_bfloat16, float);
+INSTANTIATE(int32_t, _Float16, float);
+INSTANTIATE(int32_t, float, _Float16);
+INSTANTIATE(int32_t, float, rocsparse_bfloat16);
+INSTANTIATE(int32_t, int32_t, int32_t);
+INSTANTIATE(int32_t, float, float);
+INSTANTIATE(int32_t, double, double);
+INSTANTIATE(int32_t, rocsparse_float_complex, rocsparse_float_complex);
+INSTANTIATE(int32_t, rocsparse_double_complex, rocsparse_double_complex);
+
+INSTANTIATE(int64_t, rocsparse_bfloat16, float);
+INSTANTIATE(int64_t, _Float16, float);
+INSTANTIATE(int64_t, float, _Float16);
+INSTANTIATE(int64_t, float, rocsparse_bfloat16);
+INSTANTIATE(int64_t, int32_t, int32_t);
+INSTANTIATE(int64_t, float, float);
+INSTANTIATE(int64_t, double, double);
+INSTANTIATE(int64_t, rocsparse_float_complex, rocsparse_float_complex);
+INSTANTIATE(int64_t, rocsparse_double_complex, rocsparse_double_complex);
+#undef INSTANTIATE
+
+#define INSTANTIATE(I, A, T)                                                                 \
+    template rocsparse_status rocsparse::scale_2d_array(rocsparse_handle handle,             \
+                                                        I                m,                  \
+                                                        I                n,                  \
+                                                        int64_t          ld,                 \
+                                                        int64_t          batch_count,        \
+                                                        int64_t          stride,             \
+                                                        const T*         scalar_device_host, \
+                                                        A*               array,              \
+                                                        rocsparse_order  order);
+
+INSTANTIATE(int32_t, _Float16, _Float16);
+INSTANTIATE(int32_t, _Float16, float);
+INSTANTIATE(int32_t, rocsparse_bfloat16, rocsparse_bfloat16);
+INSTANTIATE(int32_t, rocsparse_bfloat16, float);
+INSTANTIATE(int32_t, int32_t, int32_t);
+INSTANTIATE(int32_t, float, float);
+INSTANTIATE(int32_t, double, double);
+INSTANTIATE(int32_t, rocsparse_float_complex, rocsparse_float_complex);
+INSTANTIATE(int32_t, rocsparse_double_complex, rocsparse_double_complex);
+
+INSTANTIATE(int64_t, _Float16, _Float16);
+INSTANTIATE(int64_t, _Float16, float);
+INSTANTIATE(int64_t, rocsparse_bfloat16, rocsparse_bfloat16);
+INSTANTIATE(int64_t, rocsparse_bfloat16, float);
+INSTANTIATE(int64_t, int32_t, int32_t);
+INSTANTIATE(int64_t, float, float);
+INSTANTIATE(int64_t, double, double);
+INSTANTIATE(int64_t, rocsparse_float_complex, rocsparse_float_complex);
+INSTANTIATE(int64_t, rocsparse_double_complex, rocsparse_double_complex);
+#undef INSTANTIATE

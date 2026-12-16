@@ -1,0 +1,23 @@
+kernel @emit_test() {
+  %tid_1 = gpu.thread_id {axis = "x"} : i32
+  %bid_2 = gpu.block_id {axis = "x"} : i32
+  %c_3 = arith.constant {ity = "i32", value = 16} : i32
+  %mul_4 = arith.mul %bid_2, %c_3 : i32
+  %range_5 = arith.assume_range %mul_4 {ge = 0, lt = 256, multiple_of = 1, residue = 0} : i32
+  %bid_6 = gpu.block_id {axis = "y"} : i32
+  %c_7 = arith.constant {ity = "i32", value = 16} : i32
+  %mul_8 = arith.mul %bid_6, %c_7 : i32
+  %range_9 = arith.assume_range %mul_8 {ge = 0, lt = 256, multiple_of = 1, residue = 0} : i32
+  %c_10 = arith.constant {ity = "i32", value = 16} : i32
+  %div_11 = arith.div %tid_1, %c_10 : i32
+  %add_12 = arith.add %range_5, %div_11 : i32
+  %c_13 = arith.constant {ity = "i32", value = 3} : i32
+  %add_14 = arith.add %add_12, %c_13 : i32
+  %c_15 = arith.constant {ity = "i32", value = 16} : i32
+  %mod_16 = arith.mod %tid_1, %c_15 : i32
+  %add_17 = arith.add %range_9, %mod_16 : i32
+  %c_18 = arith.constant {ity = "i32", value = 256} : i32
+  %mul_19 = arith.mul %div_11, %c_18 : i32
+  %mul_20 = arith.mul %range_5, %c_18 : i32
+  %add_21 = arith.add %mul_19, %mod_16 : i32
+}

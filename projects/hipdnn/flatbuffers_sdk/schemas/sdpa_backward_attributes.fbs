@@ -1,0 +1,67 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+include "sdpa_attributes.fbs";
+
+// See graph.fbs for the semantics of these annotations.
+attribute "cache_uid";
+attribute "work_data_dependent";
+
+namespace hipdnn_flatbuffers_sdk.data_objects;
+
+table SdpaBackwardAttributes {
+    // Required input tensor UIDs
+    q_tensor_uid:              long (cache_uid);
+    k_tensor_uid:              long (cache_uid);
+    v_tensor_uid:              long (cache_uid);
+    o_tensor_uid:              long (cache_uid);
+    do_tensor_uid:             long (cache_uid);
+    stats_tensor_uid:          long (cache_uid);
+
+    // Required output tensor UIDs
+    dq_tensor_uid:             long (cache_uid);
+    dk_tensor_uid:             long (cache_uid);
+    dv_tensor_uid:             long (cache_uid);
+
+    // Optional input tensor UIDs
+    scale_tensor_uid:          long = null (cache_uid);  // Attention scale tensor (Attn_scale)
+    // Not work_data_dependent, as in SdpaAttributes: the bias is applied to every score.
+    attn_mask_tensor_uid:      long = null (cache_uid);  // Additive attention bias (Bias)
+    // Per-batch valid lengths decide the score count, as in SdpaAttributes.
+    seq_len_q_tensor_uid:      long = null (cache_uid, work_data_dependent);
+    seq_len_kv_tensor_uid:     long = null (cache_uid, work_data_dependent);
+    seed_tensor_uid:           long = null (cache_uid);  // Dropout seed
+    offset_tensor_uid:         long = null (cache_uid);  // Dropout offset
+    dropout_mask_tensor_uid:   long = null (cache_uid);
+    dropout_scale_tensor_uid:  long = null (cache_uid);
+    dropout_scale_inv_tensor_uid: long = null (cache_uid);
+
+    // Optional output tensor UIDs
+    dbias_tensor_uid:          long = null (cache_uid);  // Gradient of additive attention bias
+
+    // Boolean flags
+    alibi_mask:                bool = false;
+    padding_mask:              bool = false;
+    causal_mask:               bool = false;              // Deprecated
+    causal_mask_bottom_right:  bool = false;              // Deprecated
+
+    // Scalar attributes
+    dropout_probability:       float = null;
+    attn_scale_value:          float = null;
+    // Keys kept per query row, including the diagonal; -1 is unbounded, 0 is rejected.
+    left_bound:                long = null;
+    right_bound:               long = null;
+
+    // Enum attributes
+    diagonal_alignment:        DiagonalAlignment = TOP_LEFT;
+
+    // Fields below: introduced in hipdnn_flatbuffers_sdk 0.3.0.
+    // Attention sink (cuDNN set_sink_token / set_dsink_token) and the Philox keep-mask dump (set_rng_dump).
+    sink_token_tensor_uid:     long = null (cache_uid);   // input: FLOAT, or BFLOAT16/HALF equal to Q's type [1, H_q, 1, 1]
+    dsink_token_tensor_uid:    long = null (cache_uid);   // output: the sink's type [1, H_q, 1, 1]
+    rng_dump_tensor_uid:       long = null (cache_uid);   // output: FLOAT [B, H_q, S_q, S_kv]
+    // cuDNN set_deterministic_algorithm / set_max_total_seq_len_q/kv (the packed Q and K/V token spans).
+    is_deterministic_algorithm: bool = false;
+    max_total_seq_len_q:       long = null;
+    max_total_seq_len_kv:      long = null;
+}

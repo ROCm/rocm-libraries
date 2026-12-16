@@ -1,0 +1,206 @@
+/*******************************************************************************
+ *
+ * MIT License
+ *
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ *******************************************************************************/
+
+#include <cassert>
+#include <fstream>
+
+#include "backends/common/backend.hpp"
+#include "data_types.hpp"
+#include "hash.hpp"
+#include "plan_cache.hpp"
+#include "plan_cache_key.hpp"
+#include "util.hpp"
+
+namespace hiptensor
+{
+    /////// Class PlanCache ////////////////////////
+
+    PlanCache::PlanCache()
+        : mMaxCachelines(128)
+    {
+    }
+
+    PlanCache::HashId PlanCache::getHashID(hiptensorOperationDescriptor_t desc,
+                                           std::string const&             backendName)
+    {
+        return backendName == backend::kCkBackendName ? legacyPlanCacheKey(desc)
+                                                      : fullPlanCacheKey(desc, backendName);
+    }
+
+    PlanCache::Uid PlanCache::querySolutionUid(hiptensorOperationDescriptor_t desc,
+                                               std::string const&             backend)
+    {
+        std::scoped_lock lock(mMutex);
+
+        PlanCache::HashId hashID      = getHashID(desc, backend);
+        PlanCache::Uid    solutionUid = getSolutionID(hashID);
+        //Update cache line used time
+        if(solutionUid > 0ull)
+            updateCachelineTime(hashID);
+
+        return solutionUid;
+    }
+
+    void PlanCache::addCacheLine(HashId hashId, Uid sol_id)
+    {
+        std::scoped_lock lock(mMutex);
+
+        assert(mMaxCachelines > 0);
+
+        //If a new cache line would exceed the maximum size, then remove the LRU(least-recently-used) record.
+        //An existing cache line is updated in place and needs no room.
+        if(!mPlanCacheLines.contains(hashId))
+        {
+            while(mPlanCacheLines.size() >= mMaxCachelines && !mPqUidUsedTimes.empty())
+            {
+                std::pair<HashId, time_point> lru_item = mPqUidUsedTimes.top();
+                mPqUidUsedTimes.pop();
+
+                mPlanCacheLines.erase(lru_item.first);
+            }
+        }
+
+        //Add the cache line
+        mPlanCacheLines[hashId] = sol_id;
+
+        //Also add the cache line generation time to a min heap
+        updateCachelineTime(hashId);
+    }
+
+    void PlanCache::updateCachelineTime(HashId hashId)
+    {
+        time_point current_time = std::chrono::system_clock::now();
+        if(!mPqUidUsedTimes.updateItem(hashId, current_time))
+            mPqUidUsedTimes.push(hashId, current_time);
+
+        assert(mPqUidUsedTimes.size() == mPlanCacheLines.size());
+    }
+
+    void PlanCache::resize(uint32_t numEntries)
+    {
+        std::scoped_lock lock(mMutex);
+
+        if(numEntries < 1u)
+            return;
+
+        mMaxCachelines = numEntries;
+
+        //If the table size exceeds the maximum size, then remove extra LRU(least-recently-used) records
+        while(mPqUidUsedTimes.size() > mMaxCachelines)
+        {
+            std::pair<HashId, time_point> lru_item = mPqUidUsedTimes.top();
+            mPqUidUsedTimes.pop();
+
+            mPlanCacheLines.erase(lru_item.first);
+        }
+    }
+
+    PlanCache::Uid PlanCache::getSolutionID(HashId hashId)
+    {
+        if(mPlanCacheLines.find(hashId) != mPlanCacheLines.end())
+            return mPlanCacheLines[hashId];
+        return 0ull;
+    }
+
+    hiptensorStatus_t PlanCache::writeFile(const char fileName[])
+    {
+        std::scoped_lock lock(mMutex);
+
+        std::ofstream fstream(fileName, std::ios::out | std::ios::binary);
+        if(!fstream.is_open())
+        {
+            return HIPTENSOR_STATUS_IO_ERROR;
+        }
+
+        fstream.write(reinterpret_cast<char*>(&mMaxCachelines), sizeof(mMaxCachelines));
+        std::size_t size = mPlanCacheLines.size();
+        fstream.write(reinterpret_cast<char*>(&size), sizeof(size));
+        PlanCache::HashId hashId;
+        PlanCache::Uid    uId;
+        for(auto item : mPlanCacheLines)
+        {
+            hashId = item.first;
+            uId    = item.second;
+            fstream.write(reinterpret_cast<char*>(&hashId), sizeof(hashId));
+            fstream.write(reinterpret_cast<char*>(&uId), sizeof(uId));
+        }
+
+        auto usedTimes = mPqUidUsedTimes.sorted();
+        size           = usedTimes.size();
+        fstream.write(reinterpret_cast<char*>(&size), sizeof(size));
+        for(auto& mPair : usedTimes)
+        {
+            fstream.write(reinterpret_cast<char*>(&mPair.first), sizeof(mPair.first));
+            fstream.write(reinterpret_cast<char*>(&mPair.second), sizeof(mPair.second));
+        }
+
+        fstream.close();
+
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+    hiptensorStatus_t PlanCache::readFile(const char fileName[])
+    {
+        std::scoped_lock lock(mMutex);
+
+        std::ifstream fstream(fileName, std::ios::in | std::ios::binary);
+        if(!fstream.is_open())
+        {
+            return HIPTENSOR_STATUS_IO_ERROR;
+        }
+
+        fstream.read(reinterpret_cast<char*>(&mMaxCachelines), sizeof(mMaxCachelines));
+
+        std::size_t size = 0;
+
+        mPlanCacheLines.clear();
+        fstream.read(reinterpret_cast<char*>(&size), sizeof(size));
+        PlanCache::HashId hashId;
+        PlanCache::Uid    uId;
+        for(int num = 0; num < size; num++)
+        {
+            fstream.read(reinterpret_cast<char*>(&hashId), sizeof(hashId));
+            fstream.read(reinterpret_cast<char*>(&uId), sizeof(uId));
+            mPlanCacheLines.insert({hashId, uId});
+        }
+
+        fstream.read(reinterpret_cast<char*>(&size), sizeof(size));
+        std::pair<HashId, time_point> mPair;
+        while(!mPqUidUsedTimes.empty())
+            mPqUidUsedTimes.pop();
+        for(int num = 0; num < size; num++)
+        {
+            fstream.read(reinterpret_cast<char*>(&mPair.first), sizeof(mPair.first));
+            fstream.read(reinterpret_cast<char*>(&mPair.second), sizeof(mPair.second));
+            mPqUidUsedTimes.push(mPair.first, mPair.second);
+        }
+
+        fstream.close();
+
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+} // namespace hiptensor

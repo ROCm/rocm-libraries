@@ -1,0 +1,58 @@
+# rocKE - rocke Python authoring frontend for the rocKE C++ kernel engine.
+#
+# This declares the pure-Python package `rocke` (rooted at python/rocke) so it
+# can be installed/editable-installed:  pip install -e .   (run from rocke/platform/)
+# The bare workflow still works too:    PYTHONPATH=<rocke/platform>/python  ->  import rocke
+#
+# The C++ engine (cpp/ -> librocke_core.a) and its `rocke_engine` pybind binding are
+# built via CMake, not pip (see BUILD.md); they are intentionally NOT part of
+# this wheel.
+
+[build-system]
+# setuptools 64 is the first with editable builds (cmake/make_pyenv.py holds the
+# same floor). wheel is needed to build a wheel with a setuptools older than
+# 70.1, which a constrained build environment can still pick.
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rocke"
+version = "0.1.0"
+description = "rocKE: Python authoring frontend for the rocKE AMDGPU kernel engine"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+# torch is not a dependency; a remaining use takes the ROCm build matching the
+# system ROCm, installed separately (see AGENTS.md).
+dev = [
+    # pytest 9 runs subtests itself; rocke.tests.sweep_guard needs its
+    # subtest reports.
+    "pytest>=9.0",
+    "pytest-timeout>=2.4",
+    # Independent low-bit numerical reference types:
+    "ml_dtypes>=0.5.0",
+    "pybind11>=3.0",
+    # The heuristics tests' own packages are not rocKE dependencies: see
+    # rocke/heuristics/tests/requirements.txt.
+]
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["rocke*"]
+
+[tool.setuptools.package-data]
+# The tensor_transforms emit tests compare the printed IR with these goldens.
+# The heuristics tests read their own requirements file.
+rocke = [
+    "**/*.json",
+    "tests/helpers/tiling/tensor_transforms/golden/*.txt",
+    "heuristics/tests/requirements.txt",
+]

@@ -1,0 +1,65 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+target_sources(stinkytofu_objs PRIVATE
+    InstructionSizeCosting.cpp
+    AccumulateInstructionSizePass.cpp
+    SwPrefetchRelCommon.cpp
+    SwInstructionPrefetchRelStaticPass.cpp
+    SwInstructionPrefetchRelDynamicPass.cpp
+    SwInstructionPrefetchAbsStaticPass.cpp
+    SwInstructionPrefetchAbsDynamicPass.cpp
+    PhiPlacement.cpp
+    BuildDefUseChain.cpp
+    DefUseAnalysisCleanup.cpp
+    CFGBuilderPass.cpp
+    FlattenCFGPass.cpp
+    GirFrameContractImportPass.cpp
+    StinkyUnreachableBlockElimPass.cpp
+    LongBranchLoweringPass.cpp
+    PeepholeOptimizationPass.cpp
+    DeadCodeEliminationPass.cpp
+    RedundantMovEliminationPass.cpp
+    AsmMovePropagationPass.cpp
+    LegalizationUtils.cpp
+    ExecMaskGrouping.cpp
+    TieExecMaskedWritesPass.cpp
+    StinkyDAGSchedulerPass.cpp
+    dag/RegionDAG.cpp
+    dag/SchedulingKnobHeuristics.cpp
+    StinkyMergeBarrierPass.cpp
+    SetMatrixReusePass.cpp
+    StinkyWaitCntInsertionPass.cpp
+    GirFencePlacementPass.cpp
+    Gfx1250XnackHazardPass.cpp
+    waitcnt/WaitDataflow.cpp
+    waitcnt/GirFrameCounterFlow.cpp
+    waitcnt/ShallowPredPromotion.cpp
+    waitcnt/WmmaRunWaitMerge.cpp
+    StinkyRemoveWaitCntPass.cpp
+    RemoveDscntPass.cpp
+    StinkyRemoveNopPass.cpp
+    StinkyBuildImplicitDependencyPass.cpp
+    RegionClonePass.cpp
+    MemTokenConsistencyCheckPass.cpp
+    InsertVgprMsbPass.cpp
+    InsertInitialUnclausedVmemPass.cpp
+    InsertClusterBarrierPass.cpp
+    TDMLoadWaveSyncPass.cpp
+    RaiseVgprMsbPass.cpp
+    RemoveDelayAluPass.cpp
+    RemoveInstructionPass.cpp
+    InsertDelayAluPass.cpp
+    LoopRegionRemarkPass.cpp
+    RemoveWaitAluPass.cpp
+    PrefetchBridgeSubstitutionPass.cpp
+    InsertWaitAluPass.cpp
+    EstimateAsmCyclesPass.cpp
+    InsertCoexecHazardPass.cpp
+    EpilogueStoreSinkPass.cpp
+    StinkyWmmaVgprReorderPass.cpp
+    FlattenCalleesPass.cpp
+)
+
+add_subdirectory(ra)
+add_subdirectory(ssa)

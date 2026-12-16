@@ -1,0 +1,396 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Multi-Arch CI for rocm-libraries
+#
+# This workflow replicates TheRock's multi-arch CI pipeline by calling
+# TheRock's reusable workflows directly. It provides sharded, multi-stage
+# builds with per-architecture testing.
+#
+# - Uses TheRock's multi-arch sharded build pipeline (foundation -> compiler-runtime -> math-libs)
+# - Supports prebuilt stages to skip certain build stages
+# - Parallelizes across GPU architectures
+
+name: TheRock Multi-Arch CI
+
+# TheRock ref: pinned to ROCm/TheRock commit 6556692441938aa778423281e998f54c116b38cd.
+# NOTE: update all `@<ref>` refs and `ref:` inputs together when switching.
+
+on:
+  push:
+    branches:
+      - develop
+      - release/therock-*
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      # Draft pull requests skip builds and tests, so run CI as soon as one is
+      # marked ready for review instead of waiting for the next push.
+      - ready_for_review
+      # Converting back to draft starts a run that skips the build and test
+      # jobs, which cancels any in-flight run through the concurrency group.
+      - converted_to_draft
+      - labeled
+      - unlabeled
+  workflow_dispatch:
+    inputs:
+      linux_amdgpu_families:
+        type: string
+        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family."
+        default: ""
+      windows_amdgpu_families:
+        type: string
+        description: "Comma-separated Windows GPU families to build and test, ex: gfx110X,gfx120X. Use 'none' to skip Windows or 'all' for every family."
+        default: ""
+      pr_labels:
+        type: string
+        description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick). On pull_request events the labels come from the event payload instead."
+        default: ""
+      prebuilt_stages:
+        type: string
+        default: ""
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+      baseline_run_id:
+        type: string
+        default: ""
+        description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+      baseline_repository:
+        type: string
+        default: ""
+        description: "Repository to query for baseline_run_id. Defaults to github.repository for workflow_dispatch."
+      build_python_packages:
+        type: boolean
+        default: false
+        description: "Build ROCm Python packages"
+      build_pytorch:
+        type: boolean
+        default: false
+        description: "Build PyTorch wheels"
+      build_jax:
+        type: boolean
+        default: false
+        description: "Build JAX wheels"
+      build_native_linux:
+        type: boolean
+        default: false
+        description: "Build native Linux packages and run install tests"
+      build_native_windows:
+        type: boolean
+        default: false
+        description: "Build native Windows MSI packages and run install tests"
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # A PR number if a pull request and otherwise the commit hash. This cancels
+  # queued and in-progress runs for the same PR (presubmit) or commit
+  # (postsubmit). The workflow name is prepended to avoid conflicts between
+  # different workflows.
+  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  ci-env:
+    name: Load CI Environment
+    runs-on: ubuntu-24.04
+    outputs:
+      # Use the manually supplied or bot-maintained baseline. An empty value
+      # causes artifact reuse to be disabled and triggers a full stage build.
+      baseline-run-id: ${{ inputs.baseline_run_id || steps.ci-env.outputs.baseline-run-id }}
+      linux-runner: ${{ steps.ci-env.outputs.linux-runner }}
+      therock-ref: ${{ steps.ci-env.outputs.therock-ref }}
+    steps:
+      - name: Checkout ci-env action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github/actions/ci-env
+          sparse-checkout-cone-mode: true
+
+      - name: Load CI environment
+        id: ci-env
+        uses: ./.github/actions/ci-env
+
+  ci_overrides:
+    name: Resolve CI Overrides
+    runs-on: ubuntu-24.04
+    outputs:
+      # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove once
+      # TheRock#8985 lands the formal mechanism for per-family presubmit test
+      # selection.
+      family_overrides: ${{ steps.ci-overrides.outputs.family_overrides }}
+      # RPP owns the cv-libs stage, so cv-libs must be rebuilt instead of copied
+      # from the baseline whenever projects/rpp changes.
+      rpp_changed: ${{ steps.ci-overrides.outputs.rpp_changed }}
+    steps:
+      # Keyed on the changed paths rather than a derived project list: the
+      # latter is a classification that can widen to every configured project
+      # or collapse to empty, neither of which means "this change touched
+      # hipBLASLt" (or hipSPARSELt, or RPP).
+      - name: Resolve CI overrides from changed paths
+        id: ci-overrides
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Changed paths for this event. workflow_dispatch has no diff to
+          # inspect, so the list stays empty and every override stays off.
+          files=""
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
+                      --jq '.[].filename')
+          elif [[ "${EVENT_NAME}" == "push" && "${BEFORE_SHA}" == *[!0]* ]]; then
+            # A branch-creation push reports an all-zero (or empty) "before"
+            # SHA, which is not a comparable range.
+            files=$(gh api --paginate "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" \
+                      --jq '.files[].filename')
+          fi
+
+          # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove
+          # once TheRock#8985 lands the formal mechanism for per-family
+          # presubmit test selection.
+          overrides='{}'
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            labels=()
+            # hipBLASLt builds on Origami and StinkyTofu, so a change to either
+            # also runs its tests, the same as on gfx94X.
+            if grep -qE '^(projects/hipblaslt|shared/origami|shared/stinkytofu)/' <<< "${files}"; then
+              labels+=('"test:hipblaslt"')
+            fi
+            # hipSPARSELt builds on hipBLASLt, TensileLite, Origami and
+            # StinkyTofu, so a change to any of them also runs its tests. These
+            # are the paths that trigger Math CI's hipSPARSELt precheckin job.
+            if grep -qE '^(projects/hipsparselt|projects/hipblaslt|shared/origami|shared/stinkytofu)/' <<< "${files}"; then
+              labels+=('"test:hipsparselt"')
+            fi
+            if (( ${#labels[@]} > 0 )); then
+              label_list=$(IFS=,; echo "${labels[*]}")
+              overrides="{\"gfx950\":{\"linux\":{\"tests_on_trigger\":[\"presubmit\"],\"test_labels_for_family\":[${label_list}]}}}"
+            fi
+          fi
+          echo "Resolved family_overrides: ${overrides}"
+          echo "family_overrides=${overrides}" >> "$GITHUB_OUTPUT"
+
+          rpp_changed=false
+          if grep -q '^projects/rpp/' <<< "${files}"; then
+            rpp_changed=true
+          fi
+          echo "Resolved rpp_changed: ${rpp_changed}"
+          echo "rpp_changed=${rpp_changed}" >> "$GITHUB_OUTPUT"
+
+  setup:
+    needs: [ci-env, ci_overrides]
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    with:
+      build_variant: "release"
+      # Limit GPU families for rocm-libraries CI.
+      # gfx125X (CDNA5/gfx1250) is included build-only on every PR/push: TheRock
+      # runs its tests only on nightly because MI455 runners are scarce (see
+      # amdgpu_family_matrix.py in TheRock, family key "gfx125x":
+      # tests_on_trigger).
+      #
+      # An empty input means "not specified" here and falls back to these
+      # defaults, including on workflow_dispatch. To skip a platform entirely,
+      # pass 'none', which setup_multi_arch.yml resolves to an empty build
+      # config.
+      # gfx90a is built on pull requests and pushes so the MIOpen rocjitsu dbsync check can run
+      # for it and build failures are attributed to the commit that caused them. Its GPU tests
+      # stay gated by TheRock's family config (nightly only), so on a PR or push only CPU-lane
+      # components such as miopen-dbsync run for gfx90a.
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950,gfx125X,gfx90a' }}
+      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'gfx110X' }}
+      pr_labels: ${{ inputs.pr_labels || '' }}
+      # Copy stages with sources outside rocm-libraries from TheRock baseline.
+      # Rebuild math-libs, which also includes the ML libraries.
+      # RPP owns cv-libs, so rebuild that stage when projects/rpp changes.
+      # Copy prebuilt stages only when the resolved reuse policy provides a
+      # baseline run ID. Otherwise, leave this empty for a full stage build.
+      prebuilt_stages: >-
+        ${{
+          needs.ci-env.outputs.baseline-run-id != '' &&
+          (
+            inputs.prebuilt_stages ||
+            (
+              needs.ci_overrides.outputs.rpp_changed == 'true' &&
+              'compiler-runtime,emulation,runtime-tests,comm-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg' ||
+              'compiler-runtime,emulation,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg'
+            )
+          ) || ''
+        }}
+      # Use the baseline selected by the artifact reuse policy above.
+      baseline_run_id: ${{ needs.ci-env.outputs.baseline-run-id }}
+      baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
+      build_python_packages: ${{ inputs.build_python_packages || false }}
+      build_pytorch: ${{ inputs.build_pytorch || false }}
+      build_jax: ${{ inputs.build_jax || false }}
+      # Preserve manual workflow_dispatch control and enable native package
+      # builds for pull requests carrying the opt-in label.
+      build_native_linux: ${{ inputs.build_native_linux || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:native-linux-packages')) }}
+      build_native_windows: ${{ inputs.build_native_windows || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:native-windows-packages')) }}
+      # A missing baseline disables artifact reuse and causes TheRock to
+      # perform a full stage build.
+      stage_reuse_mode: >-
+        ${{
+          needs.ci-env.outputs.baseline-run-id != '' &&
+          'reuse-stage' ||
+          'off'
+        }}
+      repository: ROCm/TheRock
+      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+      # Pass external repo info for stage-impact analysis.
+      external_repo: >-
+        {
+          "repository": "${{ github.repository }}",
+          "ref": "${{ github.sha }}",
+          "base_sha": "${{ github.event.pull_request.base.sha || github.event.before }}",
+          "head_sha": "${{ github.sha }}",
+          "pr_number": ${{ github.event.pull_request.number || 'null' }},
+          "event_name": "${{ github.event_name }}",
+          "skip_ci_config": ".github/skip-ci-config.toml",
+          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}
+        }
+
+  linux_build_and_test:
+    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
+    needs: [setup]
+    if: >-
+      ${{
+        needs.setup.outputs.linux_build_config != '' &&
+        needs.setup.outputs.enable_build_jobs == 'true'
+      }}
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    secrets: inherit
+    with:
+      build_config: ${{ needs.setup.outputs.linux_build_config }}
+      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
+      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
+      test_type: ${{ needs.setup.outputs.test_type }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      # TheRock's determine_rocm_test_dependencies.py natively resolves
+      # shared/* monorepo subtrees (shared/stinkytofu, shared/tensile,
+      # shared/origami, shared/mxdatagenerator, shared/rocroller) into the
+      # right consumer set, so changed_projects is passed straight through
+      # without a rocm-libraries-side translation step.
+      # See ROCm/rocm-libraries#11784 for the retired stopgap this replaces.
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
+      repository: ROCm/TheRock
+      # Concrete SHA resolved once by setup; do not re-resolve main here.
+      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    permissions:
+      contents: read
+      id-token: write
+
+  windows_build_and_test:
+    name: Windows::${{ fromJSON(needs.setup.outputs.windows_build_config || '{}').build_variant_label || 'skip' }}
+    needs: [setup]
+    if: >-
+      ${{
+        needs.setup.outputs.windows_build_config != '' &&
+        needs.setup.outputs.enable_build_jobs == 'true'
+      }}
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    secrets: inherit
+    with:
+      build_config: ${{ needs.setup.outputs.windows_build_config }}
+      test_labels: ${{ needs.setup.outputs.windows_test_labels }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
+      test_type: ${{ needs.setup.outputs.test_type }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
+      repository: ROCm/TheRock
+      # Concrete SHA resolved once by setup; do not re-resolve main here.
+      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    permissions:
+      contents: read
+      id-token: write
+
+  notify_teams_on_failure:
+    name: Notify Teams Channel on Failure
+    # Build and test jobs run inside TheRock's reusable workflows, so
+    # notify_teams.py reports each failed Linux::/Windows:: job of this run
+    # from here, routing to the MIOpen / hipDNN channels by PR title tag
+    # ([miopen], [hipdnn], [miopenprovider]) or component name.
+    # The Teams flow looks up each message by PR number, so runs without a PR
+    # (push, dispatch) are not reported.
+    needs: [setup, linux_build_and_test, windows_build_and_test]
+    # A notification problem must never fail the PR.
+    continue-on-error: true
+    if: >-
+      ${{
+        always() &&
+        github.event_name == 'pull_request' &&
+        (
+          needs.linux_build_and_test.result == 'failure' ||
+          needs.windows_build_and_test.result == 'failure'
+        )
+      }}
+    runs-on: ubuntu-24.04
+    # Secrets are not available to every PR (forks, Dependabot), and a fork
+    # flag does not tell whether they are (e.g. ROCm/llvm-project is a fork
+    # with secrets). An unset secret is an empty string, and the secrets
+    # context is not allowed in jobs.<id>.if, so expose the webhooks as job
+    # env and gate the step on them.
+    env:
+      MIOPEN_WEBHOOK_URL: ${{ secrets.MIOPEN_CI_WEBHOOK_URL }}
+      HIPDNN_WEBHOOK_URL: ${{ secrets.HIPDNN_CI_WEBHOOK_URL }}
+    steps:
+      - name: Checkout notify script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github/scripts/notify_teams.py
+          sparse-checkout-cone-mode: false
+
+      - name: Notify Teams for failed build and test jobs
+        if: env.MIOPEN_WEBHOOK_URL != '' || env.HIPDNN_WEBHOOK_URL != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          CHANGED_PROJECTS: ${{ needs.setup.outputs.changed_projects }}
+        run: |
+          python3 .github/scripts/notify_teams.py \
+            --failed-jobs-from-run \
+            --webhook-urls "{\"miopen\":\"${MIOPEN_WEBHOOK_URL}\",\"hipdnn\":\"${HIPDNN_WEBHOOK_URL}\"}" \
+            --pr-number "${PR_NUMBER}" \
+            --pr-title "${PR_TITLE}" \
+            --component-name "${CHANGED_PROJECTS}"
+
+  multi_arch_ci_summary:
+    name: Multi-Arch CI Summary
+    if: always()
+    needs:
+      - ci-env
+      - ci_overrides
+      - setup
+      - linux_build_and_test
+      - windows_build_and_test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout TheRock repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: "ROCm/TheRock"
+          # Concrete SHA resolved once by setup; do not re-resolve main here.
+          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+          sparse-checkout: build_tools/github_actions
+          sparse-checkout-cone-mode: true
+
+      - name: Evaluate workflow results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python build_tools/github_actions/workflow_summary.py \
+            --needs-json '${{ toJSON(needs) }}'

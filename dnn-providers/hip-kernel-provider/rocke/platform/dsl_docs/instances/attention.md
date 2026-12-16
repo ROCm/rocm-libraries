@@ -1,0 +1,612 @@
+# Attention Instances
+
+The attention kernels are the SDPA/MHA product and live under `library/`
+(post-#8977 split): kernel defs in `library/kernels/`, verify/parity/bench
+drivers in `library/builders/`, dispatch in `library/dispatch/`. The reusable
+attention **helper** layer stays in `platform/` (`library → platform` one-way).
+
+Production tiled matrix-core, paged-KV decode:
+- `library/kernels/common/attention_unified.py`
+- `library/kernels/gfx950/attention_tiled_2d.py`, `library/kernels/gfx942/attention_tiled_2d.py`, `library/kernels/gfx1250/attention_tiled_2d.py`
+- `library/kernels/gfx950/attention_tiled_3d.py`, `library/kernels/gfx942/attention_tiled_3d.py`, `library/kernels/gfx1250/attention_tiled_3d.py`
+- `library/kernels/gfx950/attention_tiled_2d_fastkv_regp.py` -- fast paged-KV + register-resident P (gfx950)
+- `library/kernels/gfx950/attention_dense.py` -- dense flash prefill (contiguous or paged K/V); block orders and
+  grid choice: [case study](../architecture/attention_thread_block_mapping_case_study.md).
+  Optional fp8 e4m3 (OCP) K/V (`kv_storage_dtype="fp8e4m3"`) with per-tensor `k_scale` /
+  `v_scale`, dequantized on load into the bf16/fp16 compute path; default-order grid body
+  only, aligned contiguous (non-paged) KV, no sinks
+- `library/kernels/common/fmha_mfma.py` (unified MFMA/WMMA forward, MFMA on CDNA / WMMA on RDNA).
+  Opt-in `FmhaMfmaSpec.free_stride` adds per-tensor batch strides and rebases Q/K/V/O per batch
+  (`global_ptr_add`), so one kernel reads BSHD, BHSD, general strides and packed QKV. Default off and
+  byte-identical. The builder has no C++ mirror yet, though both lowerers emit it identically, so
+  the default backend serves it. Host strides: `_sdpa_fwd_strides.py`.
+- `platform/python/rocke/helpers/attention.py`
+
+ FMHA expansion (CK Tile `01_fmha` family parity), all under `library/kernels/common/`:
+- `_fmha_common.py` -- shared FmhaCommonSpec + scalar-inner body
+- `_fmha_warp_body.py` -- shared warp-tiled inner body
+- `fmha_varlen.py` -- 01_fmha varlen
+- `fmha_appendkv.py` -- 01_fmha appendkv (with optional rotary)
+- `fmha_paged_prefill.py` -- 01_fmha pagedkv_prefill
+- `fmha_splitkv_decode.py` -- 01_fmha splitkv (segment + reduce)
+- `fmha_head_grouping.py` -- 01_fmha head_grouping (GQA / MQA)
+- `fmha_bwd.py` -- 01_fmha bwd (dQ / dK / dV atomic)
+- `fmha_fwd_fp8.py` -- 01_fmha fp8 (per-tensor scales)
+
+RDNA / gfx1250 WMMA forward:
+- `library/kernels/gfx1151/wmma_fmha_fwd_v2.py` -- gfx11 / gfx12 multi-wave WMMA prefill
+  (one query row per lane, transposed S/PV, shared padded LDS K/V; runtime shapes,
+  head counts incl. a separate V head count, head widths, masks and bias strides;
+  baked features: softcap, attention sinks, ALiBi, QQ-bias, OCP E4M3FN K/V, ragged and
+  paged (power-of-two page; separate K and V block tables, which may be one table) layouts,
+  a batch-strided Q against a paged cache (`dense_q`)
+  and per-sequence live query counts (`seqused_q`); body in
+  `platform/python/rocke/helpers/rdna_attention.py`)
+- `library/kernels/gfx1151/wmma_fmha_decode.py` -- gfx11 / gfx12 split-KV, GQA-packed WMMA
+  decode (Sq up to a few 16-row tiles: decode, speculative decode, cross attention); runtime
+  split count with a fused or separate merge (`build_wmma_fmha_decode_module` ships decode +
+  merge as one code object), runtime head counts incl. a separate V head count, head widths,
+  masks and bias strides; the same baked features as the prefill; host helpers for split
+  count, grids and workspace mirrored in C (`instance_gfx1151_wmma_fmha_decode.h`)
+- `library/kernels/gfx1250/wmma_attention_fwd.py`, `library/kernels/gfx1250/_wmma_attention_common.py`
+
+Helpers (all under `platform/python/rocke/helpers/`):
+- `rotary.py` -- RoPE (interleaved + half layouts)
+- `rng.py` -- Philox4x32-10 RNG for dropout
+- `attention.py` (ext) -- alibi_bias_log2, alibi_bias_matrix, custom_mask
+- `mfma_attention.py`, `mfma_attention_bwd.py` -- dtype-specific MFMA dispatch; `wmma_attention.py` -- the wave32 WMMA forward body (re-exported from `mfma_attention.py`)
+
+ Sage + sparse attention (CK Tile `49_sageattention`, `50_sparse_attn`), under `library/kernels/common/`:
+- `sage_attention.py` -- 4 quant variants (fp16/bf16, fp8-bf16, i8-fp8, i4-fp8)
+- `sparse_attention.py` -- jenga + VSA sparse fwd
+
+Helpers (under `platform/python/rocke/helpers/`):
+- `qk_scale.py` -- per-head / per-block Q+K scale loaders
+- `codebook.py` -- i8 / i4 -> fp8 codebook dequant chains
+- `sparse_iter.py` -- block-sparse bitmap + VSA LUT K-iterators
+
+The shipped stack supports scalar correctness kernels, tiled 2D matrix-core
+kernels, and tiled 3D split-KV pipelines; scalar-inner kernels for every FMHA
+variant CK Tile ships in `01_fmha`; Sage attention (four quant variants sharing
+one builder); and two sparse attention kernels (Jenga block-sparse + VSA
+variable-size). Per-variant spec surfaces mirror the pattern used for StreamK /
+block-scale GEMM.
+
+Arch coverage: the cross-arch builders live in `library/kernels/common/` and the
+arch-specialized tiled bodies in `library/kernels/gfx942/`,
+`library/kernels/gfx950/`, and `library/kernels/gfx1250/` (the gfx950 tiled-2D
+kernel uses the wide-K MFMA atoms + `ds_read_*_tr_*`; gfx942 uses the narrow
+16x16x16 atom; gfx1250 uses wave32 WMMA). The tiled FMHA forward
+(`build_fmha_fwd_mfma`) emits one unified body that lowers to **MFMA on CDNA
+(gfx942 / gfx950, wave64)** or **WMMA on RDNA (gfx1151 / gfx1201 RDNA4,
+wave32)** by selecting the atom family from the target's MMA catalog; the
+scalar unified 2D/3D kernels compile across the supported arches.
+
+## Main Concepts
+
+The gfx942/gfx950 tiled 3D decode kernels also accept non-paged, strided KV
+through `kv_layout="strided"`. See the
+[input contract and adapter usage](../../../docs/strided-kv-decode.md)
+for BHSD/BSHD views, bounded outer strides, per-sequence lengths, and validation.
+
+`UnifiedAttentionProblem` describes the problem and selects between paths.
+
+The runtime entry point:
+
+```text
+run_unified_attention_torch(...)
+```
+
+Path selection:
+
+```text
+auto -> prefer tiled 3D for long-context decode
+ -> use tiled 2D where appropriate
+ -> scalar 2D for simple correctness/reference paths
+```
+
+The runtime caches HSACO and launchers by semantic problem keys. This matters because attention benchmarks should not include recompilation or module-load costs.
+
+## Attention Features
+
+Current coverage (verified via `library/builders/gfx950/attention/prefill/parity_unified_attention.py` `default` scenario set):
+
+- causal masking (`rocke.helpers.attention::causal_mask`);
+- sliding window (`sliding_window_mask`);
+- softcap (`apply_softcap_log2`, `apply_softcap_scalar`);
+- sinks;
+- ALiBi (positional bias);
+- QQ bias (query-query bias);
+- fp16 and bf16 storage;
+- head sizes 64, 128, and 256;
+- block_size 16 and 64;
+- paged KV cache (transform DAG `indirect + unmerge` for `block_tables`);
+- FP8 K/V cache via `UnifiedAttentionProblem.use_fp8` (per-tensor `k_scale` / `v_scale`, cache stored as `fp8e4m3`) with output scale/clamp;
+- 2D scalar correctness kernel + 2D MFMA tiled kernel;
+- 3D split-KV (segment + reduce pipeline).
+
+Additive attention bias (`UnifiedAttentionProblem.use_additive_bias`): an fp32
+`[B, H, Sq, Sk]` bias added to the scores after softcap, like ALiBi/QQ bias
+(`softcap(QK * scale) + bias`), broadcastable over B and/or H via a
+zero stride, indexed by the query head under GQA. Forward only, **gfx950 only**
+(tiled 2D and 3D split-KV, Python engine); other arches report it unsupported
+through `supports_native_unified_attention_tiled` / `_3d_tiled`. Verified by the
+on-GPU numeric lane
+[test_attention_additive_bias_gfx950_numeric.py](../../../library/tests/test_attention_additive_bias_gfx950_numeric.py)
+rather than the parity scenario set above; knob semantics are in the
+[builders/common Knob reference](../../../library/builders/common/README.md#knob-reference).
+
+bf16 attention uses the `mfma_f32_16x16x16_bf16` op via the `_1k` LLVM variant (with `<4 x i16>` operands; the plain `bf16.16x16x16` intrinsic does not exist on this target).
+
+CK Tile ``01_fmha`` family parity:
+- variable-length packed-batch fwd (`fmha_varlen.py`);
+- KV-cache append with optional rotary apply (`fmha_appendkv.py`);
+- paged-KV prefill (`fmha_paged_prefill.py`);
+- two-launch split-KV decode (`fmha_splitkv_decode.py`);
+- GQA / MQA (`fmha_head_grouping.py`);
+- backward dQ / dK / dV with atomic fp32 accumulate (`fmha_bwd.py`);
+- FP8 KV cache with per-tensor `k_scale` / `v_scale` (`fmha_fwd_fp8.py`);
+- additional mask families: alibi-bias-log2, alibi-bias-matrix, custom-mask (i8);
+- rotary position embedding helpers: interleaved + LLaMA-half layouts;
+- Philox4x32-10 RNG for dropout (CK Tile bit-for-bit compatible).
+
+ kernels are v1 scalar-inner correctness oracles -- the body is shared
+across every variant via `_fmha_common.fmha_fwd_inner_body`. The v2 MFMA
+hoists drop in via the same spec surface; the production tiled MFMA bodies
+already live in `attention_tiled_2d.py` / `attention_tiled_3d.py` and will be
+hoisted under the same `FmhaCommonSpec` in v2.
+
+The FP8 path uses the existing `cvt_fp8_to_f32` / `cvt_bf8_to_f32`
+intrinsics and per-tensor scales. Per-block / per-head Q+K scales arrive
+via `rocke.helpers.qk_scale` and are wired into `kernels.common.sage_attention`.
+
+CK Tile ``49_sageattention``, ``50_sparse_attn``:
+- Sage attention fwd with four ``quant_mode`` variants:
+ - ``"fp16_bf16"`` -- baseline (pipeline validation path).
+ - ``"fp8_bf16"`` -- fp8e4m3 K/V + per-block scales (real Sage).
+ - ``"i8_fp8_bf16"`` -- i8 K/V; codebook re-materialises fp8 per element.
+ - ``"i4_fp8_bf16"`` -- packed i4 K/V (two nibbles per byte) + 16-entry codebook.
+- Block-sparse attention (``jenga_sparse_attention``) -- one-hot
+ ``Mask[q_block, k_block]`` bitmap drives a per-K-block ``scf.if`` guard.
+- Variable-size attention (``vsa_sparse_attention``) -- per-q LUT
+ ``BlockLut[q_block, slot]`` of length ``BlockCount[q_block]``.
+- Per-head / per-block QK scale loaders shared across the Sage family.
+- i8 / i4 codebook dequant chains shared with the Sage int variants.
+- Block-sparse / VSA K-iterators shared between the two sparse kernels.
+
+## Helper Layer
+
+File:
+
+```text
+platform/python/rocke/helpers/attention.py
+```
+
+Important helper ideas:
+
+- online softmax state;
+- paged KV descriptor;
+- query/output descriptors;
+- config selection for 2D and 3D;
+- warp XOR reductions for max/sum;
+- softcap in log2 space;
+- causal and sliding-window masks;
+- dtype-specific MFMA dispatch helpers.
+
+Attention uses both raw IR and descriptors. Addressing is descriptor-friendly; butterfly reductions and some per-warp control patterns are specialized enough to stay closer to raw IR.
+
+## MFMA / WMMA Forward Body Extension Points
+
+Files:
+
+```text
+platform/python/rocke/helpers/mfma_attention.py        # MFMA forward inner body (dispatches to the WMMA body on wave32)
+platform/python/rocke/helpers/wmma_attention.py        # WMMA (wave32) forward inner body
+platform/python/rocke/helpers/_attention_shared.py     # row reduce / K-tile size / dtype map shared by both
+platform/python/rocke/helpers/attention_fwd_ext.py     # the extension carrier and its emitters
+platform/python/rocke/helpers/attention_band.py        # runtime two-sided band (shell-side)
+```
+
+`mfma_attention_fwd_inner_body` (which dispatches to the WMMA body on gfx11 / gfx12) takes one extra
+keyword-only argument, `ext: Optional[AttnFwdExt] = None`. With `ext=None` (or an `AttnFwdExt()` with every
+field at its default) the emitted IR is byte-identical to a build that does not know about the argument, so
+existing kernels, kernel names and cache keys are unchanged. The existing hook conventions
+(`extra_score_transform` in the body, the three-argument form in the warp body, the C function-pointer form in
+the C++ twin) are untouched; the new options are Python-only and opt-in.
+
+```python
+AttnFwdExt(
+    score_hook=None,        # (b, score, ScoreCoord) -> score
+    seqlen_q=None,          # i32 runtime query length
+    guard_seqlen_k=False,   # runtime key-length tail guard
+    epilogue_hook=None,     # (b, RowEpilogue) -> Optional[i1]
+)
+```
+
+- `score_hook` runs once per accumulator slot (four on MFMA, eight on WMMA) after the `scale_log2` multiply and
+  the legacy `extra_score_transform`, before the key-tail select and the body's own mask. `ScoreCoord` carries
+  `q_row` and `k_col` (i32, in-sequence), the raw K-loop value `kt`, the `slot`, and `q_valid` / `k_valid`
+  (i1, `None` unless the matching guard is enabled). Scores are in the log2 domain: an additive natural-log
+  bias must be multiplied by `LOG2E`. Loads inside the hook must be guarded by `q_valid` / `k_valid`.
+- `seqlen_q` clamps Q addresses (the in-sequence row is pulled back; the overshoot is subtracted from the
+  physical row, so callers that fold the batch into `q_tile_base` and pass `q_pos_base` can use it) and wraps
+  the O store in `scf.if(q_row < seqlen_q)`, so rows past the sequence are never read or written.
+- `guard_seqlen_k` uses a ceiling K trip count, clamps the K and V row addresses to the last valid key and
+  masks key columns past `seqlen_k` with `-inf`. A caller that supplies `k_tile_stop` must supply a ceiling.
+- `epilogue_hook` runs once per row slot after the K loop with a `RowEpilogue`: `q_row`, `m_log2` (running max,
+  log2 domain), `l` (running sum), `row_valid`, `in_range`, and `is_row_leader` (true on exactly one lane of
+  the row, for single-writer stores). `natural_lse_from_log2_stats` gives `LN2 * (m_log2 + log2(l))`. When the
+  hook returns an i1 it is ANDed into the output-store validity. When `seqlen_q` or `epilogue_hook` is set the
+  body stores O itself (invalid rows store exactly `0.0`, by select) and returns; the LSE is written by the hook.
+
+Validity contract. A row is valid when its running max rose above `ROW_VALID_SENTINEL` (`-1e29`; the max
+starts at `-1e30`) and the row is inside `seqlen_q`. This does not depend on `l`. Cells masked by a hook must
+be filled with a true `-inf` (or a value at or below `-1e30`); with a milder finite fill the hook must return a
+validity predicate derived from its mask or bounds. The body's own mask keeps its finite `-1e30` fill.
+
+Not supported with `ext`: fp8 / bf8 K/V storage (raises `ValueError` before any emission) and the wide-atom
+paths.
+
+`attention_band.py` is a utility for the shell that owns the hooks; the bodies never call it.
+`AttnRuntimeBounds(seqlen_q, seqlen_k, diag_offset=0, left_bound=-1, right_bound=-1)` accepts Python ints or
+i32 values; `BandEmitter` provides `row_band`, `col_in`, `cell_keep`, `k_tile_range` and `k_tile_count_ceil`.
+
+    keep(q, k) = k < seqlen_k
+             and (right < 0 or k <= q + diag_offset + right)
+             and (left  < 0 or k >= q + diag_offset - left)
+
+`diag_offset` is `0` for a top-left diagonal and `seqlen_k - seqlen_q` for bottom-right. A row is valid when it
+is inside `seqlen_q` and its band clipped to `[0, seqlen_k)` is non-empty. Bounds must stay below `2**30`.
+
+Batch strides need no body support: a shell rebases the Q/K/V/O pointers by a 64-bit byte offset
+(`global_ptr_add`) and passes per-slab strides. Rebased byte offsets must keep the vector-load alignment the
+parameters declare.
+
+Tests: `platform/tests/instances/test_attention_fwd_ext_ir.py`, `test_attention_band_ir.py` (offline) and
+`test_attention_fwd_ext_numeric.py` (device, probe shell `_attention_fwd_ext_harness.py`).
+
+## LSE Store (Forward Epilogue)
+
+`kernels/common/_lse_store.py` provides epilogue-hook factories that store the log-sum-exp of each query row from the
+MFMA / WMMA forward body (see the hook contract above). They are Python-only and opt-in: nothing changes unless the hook is
+passed through `AttnFwdExt.epilogue_hook`.
+
+Convention:
+
+- natural log: `LSE = (m_log2 + log2(l)) * ln(2)`, with `m_log2` the running max in the log2 domain and `l` the running sum of
+  `exp2(s - m_log2)`;
+- stored as FP32;
+- `-inf` for a row with no kept key. Dead rows are decided from the body's row validity (running-max sentinel and
+  `q_row < seqlen_q`) plus the optional `extra_valid` predicate the caller supplies -- never from `l`;
+- rows `>= seqlen_q` are not written; nothing is allocated (no LDS, no scratch).
+
+```python
+from kernels.common._lse_store import make_mfma_lse_epilogue, make_wmma_lse_epilogue
+
+hook = make_mfma_lse_epilogue(          # make_wmma_lse_epilogue for the WMMA body
+    b, lse_ptr, head_idx=head,
+    row_stride=1, head_stride=seqlen_q,  # [B, H_q, S_q, 1]; batch via batch_idx/batch_stride
+    extra_valid=None,                    # optional (b, RowEpilogue) -> i1, also returned to the body
+)
+ext = AttnFwdExt(seqlen_q=seqlen_q, epilogue_hook=hook, ...)
+```
+
+Element index of a row is `(row_base + q_row) * row_stride + head_idx * head_stride`; strides are ints or i32 values. For a
+packed `[T_q, H_q, 1]` output use `row_stride=H_q`, `head_stride=1` and `row_base` = first token of the sequence. With
+`batch_idx` and `batch_stride` the pointer is rebased once with a 64-bit byte offset. The MFMA accumulator replicates a row
+across 16 lanes (4 row slots per lane) and the WMMA accumulator gives a lane 8 row slots; the body passes `is_row_leader`
+(one lane per row), so each row is stored exactly once. The factories only differ in the slot count they accept.
+
+## Scalar 2D Kernel
+
+File:
+
+```text
+library/kernels/common/attention_unified.py
+```
+
+Concept:
+
+```text
+one workgroup computes one output scalar or narrow output unit for a query/head/dim coordinate
+```
+
+This is not the fastest path. It is valuable because it is direct and easier to validate.
+
+Step by step:
+
+```text
+1. Decode workgroup IDs into query token, query head, and dimension.
+2. Read sequence metadata such as cu_q and KV lengths.
+3. Locate the query vector Q.
+4. Initialize online softmax state:
+ m = -inf
+ l = 0
+ acc = 0
+5. Loop over all valid KV tokens for this query.
+6. For each KV token:
+ - resolve paged KV physical block through block table;
+ - load K element(s);
+ - accumulate qk dot in f32;
+ - apply scale;
+ - apply optional softcap;
+ - apply causal/sliding/window masks;
+ - update online softmax max m;
+ - update denominator l;
+ - load V;
+ - update weighted accumulator.
+7. Normalize acc by l.
+8. Convert to output dtype.
+9. Store output.
+```
+
+Correctness-sensitive details:
+
+- the online softmax update must rescale prior accumulator when a new max appears;
+- mask order must match reference semantics;
+- paged KV table lookup must be part of address computation, not a post-hoc pointer adjustment;
+- output should be compared against the AITER/PyTorch reference with dtype-appropriate tolerances.
+
+## Tiled 2D Kernel
+
+File:
+
+```text
+library/kernels/gfx950/attention_tiled_2d.py  (variants: library/kernels/gfx942/attention_tiled_2d.py, library/kernels/gfx1250/attention_tiled_2d.py)
+```
+
+Concept:
+
+```text
+one CTA covers a Q block and one KV head
+```
+
+High-level stages:
+
+```text
+1. Stage Q into LDS.
+2. Iterate over K/V tiles.
+3. Compute QK with MFMA.
+4. Apply softcap, then masks and bias.
+5. Online softmax reduce per row.
+6. Compute P*V with MFMA.
+7. Store output with coalesced vector stores.
+```
+
+Detailed flow:
+
+```text
+1. Workgroup IDs identify:
+ - query block;
+ - KV head;
+ - batch/sequence context.
+
+2. Load query tile:
+ - descriptor maps query token/head/dim to Q memory;
+ - threads cooperatively stage Q into LDS;
+ - invalid query rows are masked.
+
+3. For each KV tile:
+ - use paged-KV descriptor to map logical token to physical block;
+ - async-load or buffer-load K tile;
+ - load V tile as needed;
+ - wait/sync before LDS reads.
+
+4. QK:
+ - read Q and K fragments from LDS;
+ - issue MFMA for q x k;
+ - produce f32 score fragments.
+
+5. Score processing:
+ - apply scale;
+ - apply softcap when configured;
+ - apply causal and sliding-window masks (invalid positions become -inf);
+ - add ALiBi/QQ bias if configured;
+ - add the additive bias if configured (gfx950).
+
+ The biases are added after the softcap, so the score is
+ `softcap(QK * scale) + bias`.
+
+6. Online softmax:
+ - reduce row max across lanes/waves;
+ - compute exp2(score - max);
+ - reduce row sum;
+ - rescale previous accumulator and denominator;
+ - update state.
+
+7. P*V:
+ - probabilities are staged/arranged for MFMA;
+ - V fragments are read, often with transpose-friendly LDS patterns;
+ - accumulate f32 output fragments.
+
+8. Output:
+ - normalize by denominator;
+ - convert to fp16/bf16;
+ - cshuffle-like or vectorized store to output descriptor.
+```
+
+Tiled 2D is useful for chunked prefill, sliding-window rows, and moderate contexts. It can under-occupy for long single-token decode compared with split-KV 3D.
+
+## Tiled 3D Split-KV Kernel
+
+Files:
+
+```text
+library/kernels/gfx950/attention_tiled_3d.py  (variants: library/kernels/gfx942/attention_tiled_3d.py, library/kernels/gfx1250/attention_tiled_3d.py)
+```
+
+The 3D path has two stages:
+
+```text
+segment kernel
+reduce kernel
+```
+
+Runtime uses `PipelineLauncher` to launch both on one stream with managed workspaces.
+
+## 3D Segment Kernel
+
+Grid:
+
+```text
+grid_x = total query blocks
+         (gfx942/gfx950, every sequence decoding: num_seqs; use_decode_grid)
+grid_y = KV heads
+grid_z = KV segments
+```
+
+Each workgroup processes one KV segment for one query block/head.
+
+Step by step:
+
+```text
+1. Decode q block, kv head, and segment index.
+2. Determine segment KV token range.
+3. Stage Q (gfx942/gfx950: in LDS, then read into registers once).
+4. Iterate only over KV tiles in this segment.
+5. Compute QK with MFMA (gfx942/gfx950: S^T = K Q^T, so each lane owns
+   one query row).
+6. Apply softcap, then masks and bias.
+7. Maintain online softmax state for this segment (gfx942/gfx950: one
+   m / l pair per lane):
+ - seg_max
+ - seg_expsum
+ - seg_output accumulator
+8. Write segment output workspace:
+ - segm_output in f32
+ - segm_max
+ - segm_expsum
+```
+
+The segment kernel does not produce the final normalized output when multiple segments exist. It produces numerically stable partials.
+
+On gfx942 and gfx950 the transposed S^T layout keeps P in registers as the B operand of the PV MFMA (O^T = V^T P^T), so no P tile goes through LDS. The derivation, the differences between the two architectures, and how many segments a decode launch uses are in [gfx950 ALGORITHM.md §5.1](../../../library/builders/gfx950/attention/ALGORITHM.md#51-inside-the-segment-kernel) and [§6.1](../../../library/builders/gfx950/attention/ALGORITHM.md#61-how-many-segments-the-decode-split-rule), and in [gfx942 ALGORITHM.md §8](../../../library/builders/gfx942/attention/ALGORITHM.md#8-the-decode-path-3d-split-kv).
+
+## 3D Reduce Kernel
+
+Grid:
+
+```text
+grid_x = total query tokens
+grid_y = query heads
+grid_z = 1
+```
+
+Step by step:
+
+```text
+1. Load all segment maxima for the query/head.
+2. Compute overall maximum:
+ overall_m = max(seg_m)
+3. For each segment:
+ - weight = exp2(seg_m - overall_m)
+ - denominator contribution = seg_expsum * weight
+ - output contribution = seg_output * weight
+4. Sum denominator and weighted output across segments.
+5. Normalize:
+ out = weighted_output / denominator
+6. Convert to output dtype.
+7. Store final output.
+```
+
+This is the standard numerically stable split-softmax combine.
+
+## Workspace
+
+The 3D path uses persistent workspace specs:
+
+```text
+segm_output
+segm_max
+segm_expsum
+```
+
+`WorkspacePool` keeps torch tensors alive across launches and avoids allocator lifetime races.
+
+## Paged KV Addressing
+
+Paged KV cache address calculation is non-affine because logical KV blocks map through `block_tables`.
+
+Descriptor shape:
+
+```text
+logical token/block
+ -> indirect table lookup
+ -> physical block
+ -> token within block
+ -> kv head
+ -> dimension
+ -> byte offset
+```
+
+The transform DAG uses `indirect(...)` and `unmerge(...)` so page-table lookup is part of the descriptor rather than scattered through the kernel.
+
+## Online Softmax
+
+The stable update is conceptually:
+
+```text
+new_m = max(old_m, score_max)
+old_scale = exp2(old_m - new_m)
+score_scale = exp2(score - new_m)
+new_l = old_l * old_scale + sum(score_scale)
+new_acc = old_acc * old_scale + sum(score_scale * V)
+```
+
+This avoids materializing the full attention matrix and keeps numerical behavior stable across long sequences.
+
+## Attention Runtime Path
+
+Runtime path:
+
+```text
+1. Build semantic key from problem/config.
+2. Check HSACO/launcher cache.
+3. If missing, build KernelDef and compile_kernel.
+4. Create KernelLauncher or PipelineLauncher.
+5. Allocate or reuse workspace.
+6. Resolve torch stream.
+7. Launch selected path.
+8. Optionally time with HIP events.
+```
+
+This is why benchmark methodology matters: first-run compile and cache creation are not kernel steady-state.
+
+## Runtime Param Fields
+
+Step 1 above builds the key from the spec. By default *every* spec field participates, so each distinct batch/seqlen combination compiles its own kernel — the AOT instance explosion.
+
+A **runtime param field** is a spec field the kernel body reads as a kernel argument instead of baking into the body. The spec declares them by overriding `runtime_param_fields`, and `attention_dense_cache_key` excludes exactly those fields from the key, so one compiled binary serves every value of them:
+
+```text
+attention_dense_cache_key(spec, arch) -> (arch, type(spec), <fields not in runtime_param_fields> + <block order>)
+```
+
+The block order the kernel uses is keyed explicitly because auto may pick it from shape fields the key drops.
+
+The declaration lives on the spec that owns the body, not in the shared key function, because the two must agree: declaring a field the body still bakes is a cache collision — different problems served by the wrong binary. `library/tests/test_attention_builds.py::TestAttentionDenseRuntimeShapeCollision` guards that direction by asserting specs sharing a key lower to identical IR.
+
+Both dense kernels opt in, `library/kernels/gfx942/attention_dense.py` and `library/kernels/gfx950/attention_dense.py`, on their default and persistent grids (sliding window included), declaring `("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")`. Sub-modes that still bake the shape into the body declare nothing and keep per-shape identity: ragged, varlen and paged on both arches, and on gfx950 also bottom-right causal with unequal Q/K lengths and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their CTA count is a formula of the shape). Equal-length bottom-right adds no extra shape specialization. The persistent body also takes a host-computed fast-division magic/shift pair per work-decode divisor, after those five (`runtime_kernarg_fields`); the pairs are derived from the declared fields, so they do not enter the key. Every other family declares nothing, so its identity is unchanged.
+
+A spec on the runtime path also drops the `sq`/`sk` tokens from its symbol name, since one symbol now covers all shapes; the gfx942 spec likewise drops `hq`/`kv`. See `## Runtime Assumptions` in [runtime/limitations.md](../runtime/limitations.md) for why partial specialization (baking `batch` while keeping the seqlens runtime) is not safe to ship yet.
+
+### Shape validity moves from compile time to launch time
+
+Declaring a field runtime also moves *when* its validity can be checked. A baked shape is a constant the builder can inspect at emission; a runtime shape is a device-side `mul` of two kernargs, so there is nothing in the IR to look at — and because the field no longer splits the cache key, a check that only ran on a cache miss would be skipped for every later shape served by the same binary.
+
+So shape validity belongs in `supports_attention_dense`, which runs **per launch**: `run_attention_dense` calls it before the launcher-cache lookup, on a spec still carrying the real shape. The checks that are properties of the base spec — dataclass re-validation, positive extents, `block_m % block_n`, and the 32-bit K/V and Q/O extent bounds — live in one shared `check_dense_spec_preflight` in `library/kernels/common/attention_dense_spec.py`, which each arch's `supports_attention_dense` calls before adding its own scope. A check belongs there only if it reads base-spec fields **and** its verdict is the same for every dense body; the LDS budget, dtype/head-size sets, mode rejections, and private knobs all stay per-arch.
+
+The 32-bit bound is **signed**: offsets are built from IRBuilder `add`/`mul`, which lower to `add nsw` / `mul nsw` i32, where overflow is UB rather than a wrap. The buffer-resource `num_records` field is unsigned in hardware, but it is emitted through `const_i32` with no range check and the voffset feeding it is signed, so 2³¹ binds on both paths.
+
+## Attention Failure Modes
+
+- Comparing 2D CK against 3D Triton or vice versa without labeling algorithm.
+- Timing Triton and CK with different event/stream mechanisms.
+- Missing stream synchronization with torch allocator.
+- Workspace tensors freed before asynchronous kernels complete.
+- Segment reduce uses unstable softmax combine.
+- Causal/sliding masks applied after softmax update instead of before.
+- Paged KV table stride or block size mismatch.
+- Head mapping wrong for grouped-query attention.
+- 3D segment count too small or too large for occupancy.
+- Vectorized output store crosses invalid query/head/dim tail.

@@ -1,0 +1,1102 @@
+/*******************************************************************************
+ *
+ * MIT License
+ *
+ * Copyright (c) 2025 Advanced Micro Devices, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ *******************************************************************************/
+
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <miopen/conv/heuristics/ai_heuristics.hpp>
+#include <miopen/conv/heuristics/ai_candidate_selection.hpp>
+#include <miopen/conv/heuristics/ai_conv_nd_kernel_tuning_utils.hpp>
+#include <miopen/conv/problem_description.hpp>
+#include <miopen/tensor.hpp>
+#include <miopen/convolution.hpp>
+#include <miopen/filesystem.hpp>
+#include <miopen/handle.hpp>
+#include <miopen/solver/problem_description_interpreter.hpp>
+#include <miopen/conv/solvers.hpp>
+#include <miopen/solver/ck_impl_lib_loader.hpp>
+#include <miopen/filesystem.hpp>
+
+#if MIOPEN_ENABLE_AI_KERNEL_TUNING
+using namespace miopen::solver::conv;
+using namespace miopen::ai::tuning::candidate_selection;
+
+namespace {
+
+// Helper: layout string to code for ND (must match GetFeaturesND)
+int LayoutStringToCode(const std::string& layout, bool is3d)
+{
+    if(is3d)
+    {
+        if(layout == "NCDHW")
+            return 0;
+        if(layout == "NDHWC")
+            return 1;
+    }
+    else
+    {
+        if(layout == "NCHW")
+            return 0;
+        if(layout == "NHWC")
+            return 1;
+    }
+    return -1; // Unknown
+}
+
+// Helper: reusable 2D problem description
+miopen::conv::ProblemDescription GetReusable2DProblemDescription(
+    miopenDataType_t dataType         = miopenFloat,
+    miopen::conv::Direction direction = miopen::conv::Direction::BackwardWeights)
+{
+    std::vector<int> in_lengths      = {1, 512, 130, 66};
+    std::vector<int> weights_lengths = {256, 512, 3, 3};
+    std::vector<int> out_lengths     = {1, 256, 128, 64};
+
+    miopen::TensorDescriptor in_desc(dataType, in_lengths);
+    miopen::TensorDescriptor weights_desc(dataType, weights_lengths);
+    miopen::TensorDescriptor out_desc(dataType, out_lengths);
+
+    std::vector<int> pads              = {0, 0};
+    std::vector<int> strides           = {1, 1};
+    std::vector<int> dilations         = {1, 1};
+    std::vector<int> trans_output_pads = {0, 0};
+
+    miopen::ConvolutionDescriptor conv_desc(
+        2, miopenConvolution, miopenPaddingDefault, pads, strides, dilations, trans_output_pads);
+
+    return miopen::conv::ProblemDescription(in_desc, weights_desc, out_desc, conv_desc, direction);
+}
+
+// Helper: reusable 3D problem description
+miopen::conv::ProblemDescription GetReusable3DProblemDescription(
+    miopenDataType_t dataType         = miopenFloat,
+    miopen::conv::Direction direction = miopen::conv::Direction::BackwardWeights)
+{
+    std::vector<int> in_lengths      = {1, 512, 11, 130, 66};
+    std::vector<int> weights_lengths = {256, 512, 3, 3, 3};
+    std::vector<int> out_lengths     = {1, 256, 9, 128, 64};
+
+    miopen::TensorDescriptor in_desc(dataType, in_lengths);
+    miopen::TensorDescriptor weights_desc(dataType, weights_lengths);
+    miopen::TensorDescriptor out_desc(dataType, out_lengths);
+
+    std::vector<int> pads              = {0, 0, 0};
+    std::vector<int> strides           = {1, 1, 1};
+    std::vector<int> dilations         = {1, 1, 1};
+    std::vector<int> trans_output_pads = {0, 0, 0};
+
+    miopen::ConvolutionDescriptor conv_desc(
+        3, miopenConvolution, miopenPaddingDefault, pads, strides, dilations, trans_output_pads);
+
+    return miopen::conv::ProblemDescription(in_desc, weights_desc, out_desc, conv_desc, direction);
+}
+
+// Helper: check GetFeaturesND map values
+void CheckGetFeaturesND_MapValues(const std::map<std::string, float>& features,
+                                  const miopen::conv::ProblemDescription& problem,
+                                  miopen::conv::Direction direction,
+                                  bool is3d)
+{
+    std::map<std::string, float> expected;
+    expected["spatial_dim"] = is3d ? 3.0f : 2.0f;
+    expected["in_channels"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetInputChannelC(problem));
+
+    if(is3d)
+    {
+        expected["in_d"] =
+            static_cast<float>(miopen::solver::ProblemInterpreter::GetInputDepthDi(problem));
+    }
+    expected["in_h"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetInputHeightHi(problem));
+    expected["in_w"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetInputWidthWi(problem));
+
+    expected["out_channels"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetOutputChannelK(problem));
+    if(is3d)
+    {
+        expected["out_d"] =
+            static_cast<float>(miopen::solver::ProblemInterpreter::GetOutputDepthDo(problem));
+    }
+    expected["out_h"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetOutputHeightHo(problem));
+    expected["out_w"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetOutputWidthWo(problem));
+
+    if(is3d)
+    {
+        expected["fil_d"] =
+            static_cast<float>(miopen::solver::ProblemInterpreter::GetFilterDepthZ(problem));
+    }
+    expected["fil_h"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetFilterHeightY(problem));
+    expected["fil_w"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetFilterWidthX(problem));
+
+    if(is3d)
+    {
+        expected["pad_d"] =
+            static_cast<float>(miopen::solver::ProblemInterpreter::GetInputLeftPadD(problem));
+    }
+    expected["pad_h"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetInputLeftPadH(problem));
+    expected["pad_w"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetInputLeftPadW(problem));
+
+    if(is3d)
+    {
+        expected["conv_stride_d"] = static_cast<float>(
+            miopen::solver::ProblemInterpreter::GetAdjustedConvolutionStrideD(problem));
+    }
+    expected["conv_stride_h"] = static_cast<float>(
+        miopen::solver::ProblemInterpreter::GetAdjustedConvolutionStrideH(problem));
+    expected["conv_stride_w"] = static_cast<float>(
+        miopen::solver::ProblemInterpreter::GetAdjustedConvolutionStrideW(problem));
+
+    // dilation_d is supplied in both 2D and 3D (see GetFeaturesND), so check it unconditionally.
+    expected["dilation_d"] = static_cast<float>(problem.GetDilationD());
+    expected["dilation_h"] = static_cast<float>(problem.GetDilationH());
+    expected["dilation_w"] = static_cast<float>(problem.GetDilationW());
+
+    expected["batchsize"] =
+        static_cast<float>(miopen::solver::ProblemInterpreter::GetBatchN(problem));
+    expected["bias"]      = static_cast<float>(problem.GetBias());
+    expected["in_layout"] = static_cast<float>(
+        LayoutStringToCode(miopen::solver::ProblemInterpreter::GetInputLayout(problem), is3d));
+    expected["fil_layout"] = static_cast<float>(
+        LayoutStringToCode(miopen::solver::ProblemInterpreter::GetFilterLayout(problem), is3d));
+    expected["out_layout"] = static_cast<float>(
+        LayoutStringToCode(miopen::solver::ProblemInterpreter::GetOutputLayout(problem), is3d));
+    expected["precision"] = static_cast<float>(problem.GetInDataType());
+    expected["direction"] =
+        static_cast<float>(direction == miopen::conv::Direction::Forward           ? 0.0f
+                           : direction == miopen::conv::Direction::BackwardData    ? 1.0f
+                           : direction == miopen::conv::Direction::BackwardWeights ? 2.0f
+                                                                                   : -1.0f);
+    expected["group_count"] = static_cast<float>(problem.GetGroupCount());
+
+    for(const auto& kv : expected)
+    {
+        ASSERT_TRUE(features.count(kv.first)) << "Missing key: " << kv.first;
+        EXPECT_FLOAT_EQ(features.at(kv.first), kv.second) << "Mismatch for key: " << kv.first;
+    }
+}
+
+// Helper: check if model files exist for architecture
+bool CheckModelFilesExist(const std::string& arch, const std::string& solver_name)
+{
+    std::string db_path = miopen::GetSystemDbPath().string();
+    auto metadata       = db_path + "/" + arch + "_" + solver_name + "_metadata.tn.model";
+    auto input_encoder  = db_path + "/" + arch + "_" + solver_name + "_input_encoder.tn.model";
+    return miopen::fs::exists(metadata) && miopen::fs::exists(input_encoder);
+}
+
+// Test parameters combining dimension and data type/direction
+struct ConvNDKernelTuningTestParam
+{
+    int spatial_dim;
+    miopenDataType_t data_type;
+    miopen::conv::Direction direction;
+    std::string test_name;
+};
+
+// Test case generators
+std::vector<ConvNDKernelTuningTestParam> GenSmokeTestCases()
+{
+    return {
+        {2, miopenFloat, miopen::conv::Direction::Forward, "Conv2D_Fwd"},
+        {2, miopenFloat, miopen::conv::Direction::BackwardWeights, "Conv2D_Wrw"},
+        {3, miopenFloat, miopen::conv::Direction::Forward, "Conv3D_Fwd"},
+        {3, miopenFloat, miopen::conv::Direction::BackwardWeights, "Conv3D_Wrw"},
+    };
+}
+
+std::vector<ConvNDKernelTuningTestParam> GenFullTestCases()
+{
+    return {
+        {2, miopenFloat, miopen::conv::Direction::Forward, "Conv2D_Fwd"},
+        {2, miopenFloat, miopen::conv::Direction::BackwardData, "Conv2D_Bwd"},
+        {2, miopenFloat, miopen::conv::Direction::BackwardWeights, "Conv2D_Wrw"},
+        {2, miopenHalf, miopen::conv::Direction::BackwardWeights, "Conv2D_Half"},
+        {2, miopenBFloat16, miopen::conv::Direction::BackwardWeights, "Conv2D_BFloat16"},
+        {3, miopenFloat, miopen::conv::Direction::Forward, "Conv3D_Fwd"},
+        {3, miopenFloat, miopen::conv::Direction::BackwardData, "Conv3D_Bwd"},
+        {3, miopenFloat, miopen::conv::Direction::BackwardWeights, "Conv3D_Wrw"},
+        {3, miopenHalf, miopen::conv::Direction::BackwardWeights, "Conv3D_Half"},
+        {3, miopenBFloat16, miopen::conv::Direction::BackwardWeights, "Conv3D_BFloat16"},
+    };
+}
+
+// Test name generator
+std::string
+ConvNDKernelTuningTestName(const ::testing::TestParamInfo<ConvNDKernelTuningTestParam>& info)
+{
+    return info.param.test_name;
+}
+
+// Helper function for metadata encoding validation
+// Validates that all CK kernel instances can be encoded without errors
+
+} // anonymous namespace
+
+// ------------------- Base Test Fixture -------------------
+
+class GPU_ConvNDKernelTuning_Base : public ::testing::Test
+{
+protected:
+    miopen::Handle handle;
+    miopen::ExecutionContext ctx;
+    std::string device_arch;
+    int spatial_dim = 3;
+    std::string solver_name;
+
+    void SetUp() override
+    {
+        // Early exit for architecture compatibility
+        device_arch = handle.GetDeviceName();
+        ctx         = miopen::ExecutionContext(&handle);
+
+        // Solver name will be set by derived classes
+    }
+
+    virtual bool RequiresAIModels() const { return false; }
+
+    // Get solver name based on spatial dimension and direction
+    std::string GetSolverName(int dim, miopen::conv::Direction dir) const
+    {
+        std::string prefix = (dim == 3) ? "ConvHipImplicitGemm3DGroup" : "ConvHipImplicitGemmGroup";
+        std::string suffix = "UnknownXdlops";
+        switch(dir)
+        {
+        case miopen::conv::Direction::Forward: suffix = "FwdXdlops"; break;
+        case miopen::conv::Direction::BackwardData: suffix = "BwdXdlops"; break;
+        case miopen::conv::Direction::BackwardWeights: suffix = "WrwXdlops"; break;
+        }
+        return prefix + suffix;
+    }
+};
+
+// ------------------- Platform-Agnostic Tests -------------------
+
+// ===============================================================================
+// SolverHeuristicConfig Tests
+// ===============================================================================
+
+class CPU_SolverHeuristicConfig_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, IsValidSplitK_PowerOfTwo)
+{
+    // Create a config that uses split_k with range 1-128
+    SolverHeuristicConfig cfg{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+
+    // Valid power-of-2 values
+    EXPECT_TRUE(cfg.IsValidSplitK(1));
+    EXPECT_TRUE(cfg.IsValidSplitK(2));
+    EXPECT_TRUE(cfg.IsValidSplitK(4));
+    EXPECT_TRUE(cfg.IsValidSplitK(8));
+    EXPECT_TRUE(cfg.IsValidSplitK(16));
+    EXPECT_TRUE(cfg.IsValidSplitK(32));
+    EXPECT_TRUE(cfg.IsValidSplitK(64));
+    EXPECT_TRUE(cfg.IsValidSplitK(128));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, IsValidSplitK_NonPowerOfTwo)
+{
+    SolverHeuristicConfig cfg{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+
+    // Invalid non-power-of-2 values within range
+    EXPECT_FALSE(cfg.IsValidSplitK(3));
+    EXPECT_FALSE(cfg.IsValidSplitK(5));
+    EXPECT_FALSE(cfg.IsValidSplitK(6));
+    EXPECT_FALSE(cfg.IsValidSplitK(7));
+    EXPECT_FALSE(cfg.IsValidSplitK(12));
+    EXPECT_FALSE(cfg.IsValidSplitK(100));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, IsValidSplitK_OutOfRange)
+{
+    SolverHeuristicConfig cfg{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+
+    // Out of range values (even if power of 2)
+    EXPECT_FALSE(cfg.IsValidSplitK(0));
+    EXPECT_FALSE(cfg.IsValidSplitK(256));
+    EXPECT_FALSE(cfg.IsValidSplitK(512));
+    EXPECT_FALSE(cfg.IsValidSplitK(-1)); // Not autodeduce since not supported
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, IsValidSplitK_AutoDeduce)
+{
+    // Config that supports autodeduce
+    SolverHeuristicConfig cfg_with_auto{"TestSolver", "TestSolverKTN", 2, true, 1, 128, true, true};
+    EXPECT_TRUE(cfg_with_auto.IsValidSplitK(CkSplitkAutoDeduce));
+
+    // Config that doesn't support autodeduce
+    SolverHeuristicConfig cfg_no_auto{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+    EXPECT_FALSE(cfg_no_auto.IsValidSplitK(CkSplitkAutoDeduce));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, IsValidSplitK_NoSplitKSolver)
+{
+    // Config for solver that doesn't use split_k (like Forward)
+    SolverHeuristicConfig cfg{"TestSolver", "TestSolverKTN", 2, false, 0, 0, false, true};
+
+    // Only 0 is valid for non-split_k solvers
+    EXPECT_TRUE(cfg.IsValidSplitK(0));
+    EXPECT_FALSE(cfg.IsValidSplitK(1));
+    EXPECT_FALSE(cfg.IsValidSplitK(2));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, PassesSplitKGate_NonSplitKAcceptsBareCandidate)
+{
+    // Non-split-k solver (Forward / 3D-Fwd / 3D-Bwd): a bare kernel id yields split_k 1. The lazy
+    // walk's gate must NOT reject it -- IsValidSplitK accepts only 0 for these solvers, so gating
+    // them on it rejected every candidate and silently disabled the AI pick. Regression guard.
+    SolverHeuristicConfig fwd{"TestSolver", "TestSolverKTN", 2, false, 0, 0, false, true};
+    EXPECT_TRUE(fwd.PassesSplitKGate(/*is_deterministic=*/false, /*split_k=*/1));
+    EXPECT_TRUE(fwd.PassesSplitKGate(/*is_deterministic=*/true, /*split_k=*/1));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, PassesSplitKGate_SplitKValidatesValue)
+{
+    SolverHeuristicConfig wrw{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+    EXPECT_TRUE(wrw.PassesSplitKGate(false, 8));    // power-of-two in range
+    EXPECT_FALSE(wrw.PassesSplitKGate(false, 3));   // not a power of two
+    EXPECT_FALSE(wrw.PassesSplitKGate(false, 256)); // out of range
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, PassesSplitKGate_DeterministicForcesUnitSplitK)
+{
+    SolverHeuristicConfig wrw{"TestSolver", "TestSolverKTN", 2, true, 1, 128, false, true};
+    EXPECT_TRUE(wrw.PassesSplitKGate(/*is_deterministic=*/true, 1));
+    EXPECT_FALSE(wrw.PassesSplitKGate(/*is_deterministic=*/true, 8));
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, GetSolverNameForArch_gfx90a)
+{
+    SolverHeuristicConfig cfg{"ConvHipImplicitGemmGroupBwdXdlops",
+                              "ConvHipIgemmGroupXdlops",
+                              2,
+                              true,
+                              1,
+                              128,
+                              false,
+                              true};
+
+    // gfx90a should return the KTN name
+    EXPECT_STREQ(cfg.GetSolverNameForArch("gfx90a"), "ConvHipIgemmGroupXdlops");
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, GetSolverNameForArch_gfx942)
+{
+    SolverHeuristicConfig cfg{"ConvHipImplicitGemmGroupBwdXdlops",
+                              "ConvHipIgemmGroupXdlops",
+                              2,
+                              true,
+                              1,
+                              128,
+                              false,
+                              true};
+
+    // gfx942 should return the standard name
+    EXPECT_STREQ(cfg.GetSolverNameForArch("gfx942"), "ConvHipImplicitGemmGroupBwdXdlops");
+    EXPECT_STREQ(cfg.GetSolverNameForArch("gfx950"), "ConvHipImplicitGemmGroupBwdXdlops");
+}
+
+TEST_P(CPU_SolverHeuristicConfig_NONE, SolverConfigs_Consistency)
+{
+    // Test that actual solver configs are consistent
+    // Forward solver: no split_k
+    SolverHeuristicConfig fwd_cfg{"ConvHipImplicitGemmGroupFwdXdlops",
+                                  "ConvHipIgemmGroupFwdXdlops",
+                                  2,
+                                  false,
+                                  0,
+                                  0,
+                                  false,
+                                  true};
+    EXPECT_FALSE(fwd_cfg.uses_split_k);
+    EXPECT_TRUE(fwd_cfg.IsValidSplitK(0));
+    EXPECT_FALSE(fwd_cfg.IsValidSplitK(1));
+
+    // Backward solvers: use split_k with range 1-128
+    SolverHeuristicConfig bwd_cfg{"ConvHipImplicitGemmGroupBwdXdlops",
+                                  "ConvHipIgemmGroupXdlops",
+                                  2,
+                                  true,
+                                  1,
+                                  128,
+                                  false,
+                                  true};
+    EXPECT_TRUE(bwd_cfg.uses_split_k);
+    EXPECT_EQ(bwd_cfg.split_k_min, 1);
+    EXPECT_EQ(bwd_cfg.split_k_max, 128);
+
+    SolverHeuristicConfig wrw_cfg{"ConvHipImplicitGemmGroupWrwXdlops",
+                                  "ConvHipIgemmGroupXdlops",
+                                  2,
+                                  true,
+                                  1,
+                                  128,
+                                  false,
+                                  true};
+    EXPECT_TRUE(wrw_cfg.uses_split_k);
+    EXPECT_EQ(wrw_cfg.split_k_min, 1);
+    EXPECT_EQ(wrw_cfg.split_k_max, 128);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_SolverHeuristicConfig_NONE, ::testing::Values(0));
+
+// ===============================================================================
+// HeuristicInitState Tests
+// ===============================================================================
+
+class CPU_HeuristicInitState_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_HeuristicInitState_NONE, Reset_WithSplitK)
+{
+    std::vector<std::string> valid_kernels;
+    int index             = 99;
+    int split_k           = 99;
+    std::string kernel_id = "old_value";
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+    state.Reset(true); // uses_split_k = true
+
+    EXPECT_EQ(index, 0);
+    EXPECT_EQ(split_k, 1);
+    EXPECT_EQ(kernel_id, "");
+}
+
+TEST_P(CPU_HeuristicInitState_NONE, Reset_WithoutSplitK)
+{
+    std::vector<std::string> valid_kernels;
+    int index             = 99;
+    int split_k           = 99;
+    std::string kernel_id = "old_value";
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+    state.Reset(false); // uses_split_k = false
+
+    EXPECT_EQ(index, 0);
+    EXPECT_EQ(split_k, 0);
+    EXPECT_EQ(kernel_id, "");
+}
+
+TEST_P(CPU_HeuristicInitState_NONE, SetResult_WithSplitK)
+{
+    std::vector<std::string> valid_kernels = {"kernel_A", "kernel_B", "kernel_C"};
+    int index                              = 0;
+    int split_k                            = 0;
+    std::string kernel_id;
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+    state.SetResult(1, 4, true); // idx=1, split_k=4, uses_split_k=true
+
+    EXPECT_EQ(index, 1);
+    EXPECT_EQ(split_k, 4);
+    EXPECT_EQ(kernel_id, "kernel_B+4");
+}
+
+TEST_P(CPU_HeuristicInitState_NONE, SetResult_WithoutSplitK)
+{
+    std::vector<std::string> valid_kernels = {"kernel_A", "kernel_B", "kernel_C"};
+    int index                              = 0;
+    int split_k                            = 0;
+    std::string kernel_id;
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+    state.SetResult(2, 0, false); // idx=2, split_k=0, uses_split_k=false
+
+    EXPECT_EQ(index, 2);
+    EXPECT_EQ(split_k, 0);
+    EXPECT_EQ(kernel_id, "kernel_C");
+}
+
+TEST_P(CPU_HeuristicInitState_NONE, SetResult_InvalidIndex)
+{
+    std::vector<std::string> valid_kernels = {"kernel_A", "kernel_B"};
+    int index                              = 0;
+    int split_k                            = 0;
+    std::string kernel_id;
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+    state.SetResult(-1, 1, true); // Invalid index
+
+    // Should update index and split_k but not kernel_id
+    EXPECT_EQ(index, -1);
+    EXPECT_EQ(split_k, 1);
+    EXPECT_EQ(kernel_id, "");
+
+    // Out of bounds index
+    state.SetResult(999, 1, true);
+    EXPECT_EQ(index, 999);
+    EXPECT_EQ(split_k, 1);
+    EXPECT_EQ(kernel_id, "");
+}
+
+TEST_P(CPU_HeuristicInitState_NONE, KernelIdFormatting)
+{
+    std::vector<std::string> valid_kernels = {"DeviceOp<1,2,3>"};
+    int index                              = 0;
+    int split_k                            = 0;
+    std::string kernel_id;
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+
+    // Test various split_k values
+    state.SetResult(0, 1, true);
+    EXPECT_EQ(kernel_id, "DeviceOp<1,2,3>+1");
+
+    state.SetResult(0, 16, true);
+    EXPECT_EQ(kernel_id, "DeviceOp<1,2,3>+16");
+
+    state.SetResult(0, 128, true);
+    EXPECT_EQ(kernel_id, "DeviceOp<1,2,3>+128");
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_HeuristicInitState_NONE, ::testing::Values(0));
+
+// Non-parameterized utility tests
+// Parameterized feature extraction tests
+class GPU_ConvNDKernelTuning_FP32
+    : public GPU_ConvNDKernelTuning_Base,
+      public ::testing::WithParamInterface<ConvNDKernelTuningTestParam>
+{
+protected:
+    bool RequiresAIModels() const override { return false; }
+
+    void SetUp() override
+    {
+        const auto& param = GetParam();
+        spatial_dim       = param.spatial_dim;
+        GPU_ConvNDKernelTuning_Base::SetUp();
+        solver_name = GetSolverName(spatial_dim, param.direction);
+    }
+};
+
+TEST_P(GPU_ConvNDKernelTuning_FP32, GetFeaturesND_Test)
+{
+    const auto& param = GetParam();
+    auto problem      = (spatial_dim == 3)
+                            ? GetReusable3DProblemDescription(param.data_type, param.direction)
+                            : GetReusable2DProblemDescription(param.data_type, param.direction);
+    int max_cu        = 304;
+    auto features     = GetFeaturesND(problem, max_cu, device_arch);
+
+    // 2D has 24 features (dilation_d is supplied in both 2D and 3D), 3D adds 5 more
+    // depth-only features (in_d, out_d, fil_d, pad_d, conv_stride_d) for 29 total.
+    size_t expected_feature_count = (spatial_dim == 3) ? 29u : 24u;
+    ASSERT_EQ(features.size(), expected_feature_count);
+    CheckGetFeaturesND_MapValues(features, problem, param.direction, spatial_dim == 3);
+}
+
+// ------------------- AI Model Tests (Architecture-Dependent) -------------------
+
+class GPU_ConvNDKernelTuningAI_Base : public GPU_ConvNDKernelTuning_Base
+{
+protected:
+    bool RequiresAIModels() const override { return true; }
+
+    void SetUp() override
+    {
+        GPU_ConvNDKernelTuning_Base::SetUp();
+        if(device_arch != "gfx942" && device_arch != "gfx950")
+        {
+            GTEST_SKIP() << "AI tuning models only available for gfx942/gfx950, current: "
+                         << device_arch;
+        }
+    }
+};
+
+// Parameterized AI tests
+class GPU_ConvNDKernelTuningAI_FP32
+    : public GPU_ConvNDKernelTuningAI_Base,
+      public ::testing::WithParamInterface<ConvNDKernelTuningTestParam>
+{
+protected:
+    void SetUp() override
+    {
+        const auto& param = GetParam();
+        spatial_dim       = param.spatial_dim;
+        solver_name       = GetSolverName(spatial_dim, miopen::conv::Direction::BackwardWeights);
+        GPU_ConvNDKernelTuningAI_Base::SetUp();
+    }
+};
+
+TEST_P(GPU_ConvNDKernelTuningAI_FP32, CandidateSelectionModel_Test)
+{
+    std::string test_solver = GetSolverName(spatial_dim, miopen::conv::Direction::BackwardWeights);
+
+    EXPECT_NO_THROW({
+        miopen::ai::tuning::candidate_selection::CandidateSelectionModel model(device_arch,
+                                                                               test_solver);
+    });
+
+    auto& model = miopen::ai::tuning::candidate_selection::GetCandidateSelectionModel(device_arch,
+                                                                                      test_solver);
+    const auto& meta = model.metadata();
+    ASSERT_FALSE(meta.input_params().empty());
+    ASSERT_FALSE(meta.output_params().empty());
+}
+
+// ------------------- Metadata Encoding Validation Tests -------------------
+
+#if MIOPEN_BACKEND_HIP && MIOPEN_USE_COMPOSABLEKERNEL
+
+// Helper: get all kernel type strings for a given solver type via CkImplLibLoader
+// Fixed fixture tests for specific directions (non-parameterized)
+#endif // MIOPEN_BACKEND_HIP && MIOPEN_USE_COMPOSABLEKERNEL
+
+// ------------------- Standard Solver Tests -------------------
+
+class GPU_Conv2DKernelTuningSolver_FP32 : public GPU_ConvNDKernelTuningAI_Base,
+                                          public ::testing::WithParamInterface<int>
+{
+protected:
+    void SetUp() override
+    {
+        spatial_dim = 2;
+        solver_name = "ConvHipImplicitGemmGroupWrwXdlops";
+        GPU_ConvNDKernelTuningAI_Base::SetUp();
+    }
+};
+
+class GPU_Conv3DKernelTuningSolver_FP32 : public GPU_ConvNDKernelTuningAI_Base,
+                                          public ::testing::WithParamInterface<int>
+{
+protected:
+    void SetUp() override
+    {
+        spatial_dim = 3;
+        solver_name = "ConvHipImplicitGemm3DGroupWrwXdlops";
+        GPU_ConvNDKernelTuningAI_Base::SetUp();
+    }
+};
+
+TEST_P(GPU_Conv2DKernelTuningSolver_FP32, FullSolverPathway_Wrw_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem =
+        GetReusable2DProblemDescription(miopenFloat, miopen::conv::Direction::BackwardWeights);
+    ConvHipImplicitGemmGroupWrwXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+TEST_P(GPU_Conv2DKernelTuningSolver_FP32, FullSolverPathway_Fwd_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem = GetReusable2DProblemDescription(miopenFloat, miopen::conv::Direction::Forward);
+    ConvHipImplicitGemmGroupFwdXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+TEST_P(GPU_Conv2DKernelTuningSolver_FP32, FullSolverPathway_Bwd_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem =
+        GetReusable2DProblemDescription(miopenFloat, miopen::conv::Direction::BackwardData);
+    ConvHipImplicitGemmGroupBwdXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+TEST_P(GPU_Conv3DKernelTuningSolver_FP32, FullSolverPathway_Wrw_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem =
+        GetReusable3DProblemDescription(miopenFloat, miopen::conv::Direction::BackwardWeights);
+    ConvHipImplicitGemm3DGroupWrwXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+TEST_P(GPU_Conv3DKernelTuningSolver_FP32, FullSolverPathway_Fwd_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem = GetReusable3DProblemDescription(miopenFloat, miopen::conv::Direction::Forward);
+    ConvHipImplicitGemm3DGroupFwdXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+TEST_P(GPU_Conv3DKernelTuningSolver_FP32, FullSolverPathway_Bwd_Test)
+{
+#if !MIOPEN_USE_COMPOSABLEKERNEL
+    GTEST_SKIP() << "Composable Kernel is disabled, skipping CK-dependent solver test";
+#else
+    auto problem =
+        GetReusable3DProblemDescription(miopenFloat, miopen::conv::Direction::BackwardData);
+    ConvHipImplicitGemm3DGroupBwdXdlops solver;
+
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    auto perf_cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, perf_cfg));
+    auto solution = solver.GetSolution(ctx, problem, perf_cfg);
+
+    ASSERT_FALSE(solution.construction_params.empty());
+    ASSERT_TRUE(solution.invoker_factory);
+    ASSERT_GE(solution.workspace_sz, 0u);
+#endif
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_Conv2DKernelTuningSolver_FP32, ::testing::Values(0));
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_Conv3DKernelTuningSolver_FP32, ::testing::Values(0));
+
+// ------------------- Cross-Platform Diagnostic Tests -------------------
+
+class CPU_ConvNDKernelTuningDiagnostic_NONE : public GPU_ConvNDKernelTuning_Base,
+                                              public ::testing::WithParamInterface<int>
+{
+protected:
+    bool RequiresAIModels() const override { return false; }
+};
+
+TEST_P(CPU_ConvNDKernelTuningDiagnostic_NONE, ArchitectureCompatibility_2D_Test)
+{
+    std::vector<std::string> test_architectures = {"gfx942", "gfx950", "gfx90a", "gfx908"};
+    std::string test_solver                     = "ConvHipImplicitGemmGroupWrwXdlops";
+
+    std::cout << "=== 2D Architecture Compatibility Report ===" << std::endl;
+    std::cout << "Current device: " << device_arch << std::endl;
+
+    for(const auto& arch : test_architectures)
+    {
+        bool files_exist = CheckModelFilesExist(arch, test_solver);
+        std::cout << arch << ": " << (files_exist ? "SUPPORTED" : "NOT SUPPORTED") << std::endl;
+    }
+}
+
+TEST_P(CPU_ConvNDKernelTuningDiagnostic_NONE, ArchitectureCompatibility_3D_Test)
+{
+    std::vector<std::string> test_architectures = {"gfx942", "gfx950", "gfx90a", "gfx908"};
+    std::string test_solver                     = "ConvHipImplicitGemm3DGroupWrwXdlops";
+
+    std::cout << "=== 3D Architecture Compatibility Report ===" << std::endl;
+    std::cout << "Current device: " << device_arch << std::endl;
+
+    for(const auto& arch : test_architectures)
+    {
+        bool files_exist = CheckModelFilesExist(arch, test_solver);
+        std::cout << arch << ": " << (files_exist ? "SUPPORTED" : "NOT SUPPORTED") << std::endl;
+    }
+}
+
+TEST_P(CPU_ConvNDKernelTuningDiagnostic_NONE, GetFeatures2D_CrossPlatform_Test)
+{
+    auto problem                        = GetReusable2DProblemDescription();
+    int max_cu                          = 304;
+    std::vector<std::string> test_archs = {"gfx942", "gfx950", "gfx90a"};
+
+    for(const auto& arch : test_archs)
+    {
+        auto features = GetFeaturesND(problem, max_cu, arch);
+        EXPECT_EQ(features.size(), 24u) << "Feature count inconsistent for " << arch;
+        EXPECT_EQ(features.at("spatial_dim"), 2.0f) << "Spatial dim incorrect for " << arch;
+    }
+}
+
+TEST_P(CPU_ConvNDKernelTuningDiagnostic_NONE, GetFeatures3D_CrossPlatform_Test)
+{
+    auto problem                        = GetReusable3DProblemDescription();
+    int max_cu                          = 304;
+    std::vector<std::string> test_archs = {"gfx942", "gfx950", "gfx90a"};
+
+    for(const auto& arch : test_archs)
+    {
+        auto features = GetFeaturesND(problem, max_cu, arch);
+        EXPECT_EQ(features.size(), 29u) << "Feature count inconsistent for " << arch;
+        EXPECT_EQ(features.at("spatial_dim"), 3.0f) << "Spatial dim incorrect for " << arch;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_ConvNDKernelTuningDiagnostic_NONE, ::testing::Values(0));
+
+// ===============================================================================
+// FillValidKernelsGeneric Tests
+// ===============================================================================
+
+class CPU_FillValidKernelsGeneric_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_FillValidKernelsGeneric_NONE, Documentation_Test)
+{
+    // This test documents the purpose of FillValidKernelsGeneric:
+    // It provides a single reusable template that handles data type dispatch
+    // and TF32 fallback logic for all hip_implicit_gemm solvers, eliminating
+    // the need for each solver to implement its own fill_valid_kernels lambda.
+    SUCCEED();
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_FillValidKernelsGeneric_NONE, ::testing::Values(0));
+
+// ===============================================================================
+// RunKTNGeneric Tests
+// ===============================================================================
+
+class CPU_RunKTNGeneric_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_RunKTNGeneric_NONE, Documentation_Test)
+{
+    // This test documents the purpose of RunKTNGeneric:
+    // It provides a single reusable template that dispatches KTN model execution
+    // based on data type for all hip_implicit_gemm solvers that support gfx90a,
+    // eliminating the need for each solver to implement its own ktn_runner lambda.
+    SUCCEED();
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_RunKTNGeneric_NONE, ::testing::Values(0));
+
+// ===============================================================================
+// RunAIHeuristics Integration Tests
+// ===============================================================================
+
+// ===============================================================================
+// CK Validator Integration Tests
+// ===============================================================================
+
+#if MIOPEN_BACKEND_HIP && MIOPEN_USE_COMPOSABLEKERNEL
+
+/**
+ * @brief Test fixture for CK validator integration with RunAIHeuristics
+ *
+ * This fixture tests that RunAIHeuristics correctly uses the ck_validator_creator
+ * parameter to reject invalid kernel+split_k combinations.
+ */
+#endif // MIOPEN_BACKEND_HIP && MIOPEN_USE_COMPOSABLEKERNEL
+
+// ===============================================================================
+// Parameterized Split_k Validation Tests
+// ===============================================================================
+
+class CPU_SplitKValidation_Parameterized_NONE
+    : public ::testing::TestWithParam<std::tuple<int, int, int, bool>>
+{
+    // Parameters: (split_k_value, min, max, expected_valid)
+};
+
+TEST_P(CPU_SplitKValidation_Parameterized_NONE, ValidateSplitKRange)
+{
+    auto [value, min, max, expected] = GetParam();
+    SolverHeuristicConfig cfg{"TestSolver", "TestSolverKTN", 2, true, min, max, false, true};
+
+    bool actual = cfg.IsValidSplitK(value);
+    EXPECT_EQ(actual, expected) << "IsValidSplitK(" << value << ") with range [" << min << ","
+                                << max << "] expected " << (expected ? "true" : "false")
+                                << " but got " << (actual ? "true" : "false");
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         CPU_SplitKValidation_Parameterized_NONE,
+                         ::testing::Values(
+                             // (value, min, max, expected)
+                             std::make_tuple(0, 1, 128, false),   // Below minimum
+                             std::make_tuple(1, 1, 128, true),    // Valid: minimum power of 2
+                             std::make_tuple(2, 1, 128, true),    // Valid: power of 2
+                             std::make_tuple(3, 1, 128, false),   // Invalid: not power of 2
+                             std::make_tuple(4, 1, 128, true),    // Valid: power of 2
+                             std::make_tuple(7, 1, 128, false),   // Invalid: not power of 2
+                             std::make_tuple(8, 1, 128, true),    // Valid: power of 2
+                             std::make_tuple(16, 1, 128, true),   // Valid: power of 2
+                             std::make_tuple(32, 1, 128, true),   // Valid: power of 2
+                             std::make_tuple(64, 1, 128, true),   // Valid: power of 2
+                             std::make_tuple(100, 1, 128, false), // Invalid: not power of 2
+                             std::make_tuple(128, 1, 128, true),  // Valid: maximum power of 2
+                             std::make_tuple(256, 1, 128, false), // Above maximum
+                             std::make_tuple(512, 1, 128, false), // Above maximum
+                             std::make_tuple(1, 2, 64, false),    // Below custom minimum
+                             std::make_tuple(2, 2, 64, true),     // At custom minimum
+                             std::make_tuple(64, 2, 64, true),    // At custom maximum
+                             std::make_tuple(128, 2, 64, false)   // Above custom maximum
+                             ));
+
+// ===============================================================================
+// Deterministic Mode Enforcement Tests
+// ===============================================================================
+
+class CPU_DeterministicMode_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_DeterministicMode_NONE, HeuristicInit_SetsSplitK1)
+{
+    std::vector<std::string> valid_kernels = {"kernel_A"};
+    int index                              = 0;
+    int split_k                            = 999; // Should be overridden
+    std::string kernel_id;
+
+    HeuristicInitState state(valid_kernels, index, split_k, kernel_id);
+
+    // When deterministic mode is active, HeuristicInit should set split_k=1
+    // This is tested in the integration tests with actual RunAIHeuristics
+    state.SetResult(0, 1, true); // Simulate deterministic result
+
+    EXPECT_EQ(split_k, 1) << "Deterministic mode should set split_k=1";
+    EXPECT_EQ(kernel_id, "kernel_A+1");
+}
+
+TEST_P(CPU_DeterministicMode_NONE, AllBackwardSolvers_SupportDeterministic)
+{
+    // Verify all backward/WrW solvers are configured to support deterministic mode
+    // by using split_k that can be set to 1
+
+    std::vector<SolverHeuristicConfig> backward_configs = {
+        {"ConvHipImplicitGemmGroupBwdXdlops",
+         "ConvHipIgemmGroupXdlops",
+         2,
+         true,
+         1,
+         128,
+         false,
+         true},
+        {"ConvHipImplicitGemmGroupWrwXdlops",
+         "ConvHipIgemmGroupXdlops",
+         2,
+         true,
+         1,
+         128,
+         false,
+         true},
+        {"ConvHipImplicitGemm3DGroupBwdXdlops",
+         "ConvHipIgemmGroup3DXdlops",
+         3,
+         true,
+         1,
+         128,
+         false,
+         true},
+        {"ConvHipImplicitGemm3DGroupWrwXdlops",
+         "ConvHipIgemmGroup3DXdlops",
+         3,
+         true,
+         1,
+         128,
+         false,
+         true},
+    };
+
+    for(const auto& cfg : backward_configs)
+    {
+        EXPECT_TRUE(cfg.uses_split_k) << cfg.solver_name << " should use split_k";
+        EXPECT_LE(cfg.split_k_min, 1) << cfg.solver_name << " should support split_k=1";
+        EXPECT_TRUE(cfg.IsValidSplitK(1)) << cfg.solver_name << " should accept split_k=1";
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_DeterministicMode_NONE, ::testing::Values(0));
+
+// ------------------- Test Instantiations -------------------
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_ConvNDKernelTuning_FP32,
+                         ::testing::ValuesIn(GenSmokeTestCases()),
+                         ConvNDKernelTuningTestName);
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ConvNDKernelTuning_FP32,
+                         ::testing::ValuesIn(GenFullTestCases()),
+                         ConvNDKernelTuningTestName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_ConvNDKernelTuningAI_FP32,
+    ::testing::Values(ConvNDKernelTuningTestParam{2,
+                                                  miopenFloat,
+                                                  miopen::conv::Direction::BackwardWeights,
+                                                  "Conv2D"},
+                      ConvNDKernelTuningTestParam{
+                          3, miopenFloat, miopen::conv::Direction::BackwardWeights, "Conv3D"}),
+    ConvNDKernelTuningTestName);
+
+#else
+// Dummy test when AI kernel tuning is disabled
+using CPU_ConvNDKernelTuningDisabled_NONE = ::testing::TestWithParam<int>;
+TEST_P(CPU_ConvNDKernelTuningDisabled_NONE, FeatureDisabled)
+{
+    GTEST_SKIP() << "AI kernel tuning features are disabled in this build";
+}
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_ConvNDKernelTuningDisabled_NONE, ::testing::Values(0));
+#endif // MIOPEN_ENABLE_AI_KERNEL_TUNING

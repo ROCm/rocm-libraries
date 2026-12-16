@@ -1,0 +1,20 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include "bindings.hpp"
+
+#include <nanobind/nanobind.h>
+
+#include <roc/hostnumerics/version.hpp>
+
+namespace nb = nanobind;
+
+NB_MODULE(_hostnumerics, module) {
+    module.attr("__version__") = roc::hostnumerics::version().data();
+    roc::hostnumerics::python_bindings::registerCoreBindings(module);
+    roc::hostnumerics::python_bindings::registerPermutationBindings(module);
+    roc::hostnumerics::python_bindings::registerShapeBindings(module);
+    roc::hostnumerics::python_bindings::registerLayoutBindings(module);
+    roc::hostnumerics::python_bindings::registerIndexRangeBindings(module);
+    roc::hostnumerics::python_bindings::registerTensorBindings(module);
+}

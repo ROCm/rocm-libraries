@@ -1,0 +1,3364 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+/*
+ * bindings/rocke_engine.cpp -- pybind11 module `rocke_engine` exposing the C++
+ * rocke engine (librocke_core.a) to Python. This is the foundation of the
+ * ROCKE_BACKEND=cpp dual-backend path.
+ *
+ * It binds the universal-GEMM family as the first template:
+ *
+ *   rocke_engine.gemm_lower_llvm(spec_dict, arch) -> str   (.ll text)
+ *   rocke_engine.gemm_serialize_ir(spec_dict, arch) -> str (ck.dsl.ir/v1)
+ *   rocke_engine.gemm_verify(spec_dict, arch) -> list[str] (diagnostics)
+ *
+ * The spec_dict carries the UniversalGemmSpec fields. The binding drives the
+ * EXACT same C++ engine that the differential parity harness already validates,
+ * so for the same spec the outputs are byte-identical to the Python engine's
+ * lower_kernel_to_llvm(build_universal_gemm(spec)) / ir_serialize.serialize.
+ *
+ * Error model: the engine uses a sticky-error IRBuilder; on failure we raise a
+ * RuntimeError carrying the rocke_ir_builder_error() / status text.
+ *
+ * ISOLATION: this file lives entirely under bindings/ and links the public
+ * C API from the prebuilt archive. Automatic LLVM flavor
+ * selection delegates to the Python package that owns runtime compilation.
+ */
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "builder_lifetime.hpp"
+#include "llvm_flavor.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "family_glue.hpp"
+
+extern "C" {
+#include "rocke/arch_domain.h"
+#include "rocke/arena.h"
+#include "rocke/instance_batched_gemm.h"
+#include "rocke/instance_block_scale_gemm.h"
+#include "rocke/instance_f64_mma_probe.h"
+#include "rocke/instance_flatmm.h"
+#include "rocke/instance_gemm_multi_abd.h"
+#include "rocke/instance_gemm_multi_d.h"
+#include "rocke/instance_gemm_universal.h"
+#include "rocke/instance_gfx950_block_scaled_gemm.h"
+#include "rocke/instance_grouped_gemm.h"
+#include "rocke/instance_matmul_nbits.h"
+#include "rocke/instance_mfma_gemm.h"
+#include "rocke/instance_mx_gemm.h"
+#include "rocke/instance_streamk_gemm.h"
+#include "rocke/instance_tf32_mma_probe.h"
+#include "rocke/ir.h"
+#include "rocke/ir_serialize.h"
+#include "rocke/lower_hip.h"
+#include "rocke/lower_llvm.h"
+#include "rocke/rocke_build_id.h"
+#include "rocke/strbuf.h"
+#include "rocke/verify.h"
+/* ---- norm / elementwise / tensor-op families ---- */
+#include "rocke/instance_add_rmsnorm2d_bf16.h"
+#include "rocke/instance_add_rmsnorm2d_rdquant.h"
+#include "rocke/instance_elementwise.h"
+#include "rocke/instance_layernorm2d.h"
+#include "rocke/instance_permute_nd.h"
+#include "rocke/instance_pooling.h"
+#include "rocke/instance_reduce.h"
+#include "rocke/instance_rmsnorm2d.h"
+#include "rocke/instance_smoothquant.h"
+#include "rocke/instance_transpose.h"
+/* ---- MoE families (standalone-TU-safe) ---- */
+#include "rocke/instance_fused_moe.h"
+#include "rocke/instance_moe_fused_mega.h"
+#include "rocke/instance_moe_fused_mega_fp8.h"
+#include "rocke/instance_moe_smoothquant.h"
+#include "rocke/instance_moe_sorting.h"
+#include "rocke/instance_topk_softmax.h"
+/* The moe_gemm_fused family is bound from its own translation unit
+ * (rocke_engine_moe_gemm_fused.cpp) and registered via register_moe_gemm_fused(). */
+/* ---- RDNA WMMA families ---- */
+#include "rocke/instance_gfx1151_wmma_fmha_decode.h"
+#include "rocke/instance_gfx1151_wmma_fmha_fwd_v2.h"
+#include "rocke/instance_gfx1151_wmma_gemm.h"
+#include "rocke/instance_gfx1151_wmma_gemm_int8.h"
+#include "rocke/instance_gfx1151_wmma_gemm_iu8.h"
+#include "rocke/instance_gfx1151_wmma_gemm_iu8_dequant.h"
+#include "rocke/instance_gfx1201_wmma_gemm.h"
+}
+
+namespace py = pybind11;
+
+/* The attention families share a set of struct tags (rocke_fmha_*,
+ * rocke_attention_tiled_2d_spec_t, the 3d spec tags) across many instance headers;
+ * pulling them into this translation unit alongside the GEMM/conv headers is
+ * fine on its own, but to keep the per-family include surface isolated they are
+ * registered from a dedicated translation unit. */
+void register_attention(py::module_& m);
+
+/* The remaining FMHA-fwd variant families (appendkv / paged_prefill / varlen /
+ * splitkv_decode) and the fused-MoE end-to-end orchestrator share the same
+ * rocke_fmha_* struct tags as the attention TU; they are registered from their own
+ * dedicated translation unit (rocke_engine_fmha_extra.cpp). */
+void register_fmha_extra(py::module_& m);
+
+/* The fused-MoE end-to-end orchestrator (fused_moe_e2e). It is a host-launch
+ * multi-kernel orchestrator, bound as a concatenated multi-stage lower (see
+ * rocke_engine_fused_moe_e2e.cpp). */
+void register_fused_moe_e2e(py::module_& m);
+
+/* Defined in rocke_engine_moe_gemm_fused.cpp. */
+void register_moe_gemm_fused(py::module_& m);
+
+namespace
+{
+
+/* The dict readers, the lowering wrapper and the serialize / verify tails are
+ * shared with the library module (family_glue.hpp). */
+using rocke_bind::dict_bool;
+using rocke_bind::dict_int;
+using rocke_bind::dict_spec_flag;
+using rocke_bind::dict_spec_optional_flag;
+using rocke_bind::dict_str;
+using rocke_bind::serialize_kernel;
+using rocke_bind::take_lowered;
+using rocke_bind::verify_kernel;
+
+/* --------------------------------------------------------------------------
+ * String-lifetime helper.
+ *
+ * rocke_gemm_universal_spec_t stores const char* (string literals in the C
+ * emitters). When we build a spec from a Python dict we must keep the backing
+ * std::string alive for as long as the spec is used. SpecHolder owns both the
+ * struct and every string it points into.
+ * ------------------------------------------------------------------------ */
+struct SpecHolder
+{
+    rocke_gemm_universal_spec_t spec;
+    /* keeps pointed-to strings alive; a deque, so no element ever moves */
+    std::deque<std::string> storage;
+
+    const char* keep(const std::string& s)
+    {
+        storage.push_back(s);
+        return storage.back().c_str();
+    }
+};
+
+/* Fill a rocke_gemm_universal_spec_t (already default-initialised) from a spec
+ * dict; the one reader of the GEMM spec dict. `store` keeps any string fields
+ * alive for the spec's lifetime. build_spec (universal GEMM), the batched,
+ * grouped and flatmm readers, and gemm_multi_d and gemm_multi_abd (their nested
+ * `base`) all call it.
+ *
+ * The dict mirrors UniversalGemmSpec. Recognised layouts (both accepted):
+ *   (a) flat:   {name, tile_m, tile_n, ..., pipeline, epilogue, dtype_a, ...}
+ *   (b) nested: {name, tile:{...}, trait:{...}, data:{...}, wave_size, ...}
+ * Nested sub-dicts take precedence; any flat key is also honoured. Every field
+ * keeps its default when absent, so a minimal dict
+ * {name, tile_m, tile_n, tile_k, warp_m, warp_n} works. */
+void fill_universal_spec(rocke_gemm_universal_spec_t* spec,
+                         std::deque<std::string>& store,
+                         const py::dict& root)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+
+    auto sub = [&](const char* key) -> py::dict {
+        if(root.contains(key) && py::isinstance<py::dict>(root[key]))
+            return root[key].cast<py::dict>();
+        return py::dict();
+    };
+    py::dict tile = sub("tile");
+    py::dict trait = sub("trait");
+    py::dict data = sub("data");
+
+    /* One view per section: the flat root keys, overridden by the nested
+     * sub-dict's. Each field is then read once below, by name, so a new field
+     * is added in one place. */
+    auto merged = [&](const py::dict& nested) -> py::dict {
+        py::dict r;
+        for(auto kv : root)
+            r[kv.first] = kv.second;
+        for(auto kv : nested)
+            r[kv.first] = kv.second;
+        return r;
+    };
+
+    {
+        std::string s;
+        if(dict_str(root, "name", s))
+            spec->name = keep(s);
+    }
+
+    /* ---- tile geometry ---- */
+    {
+        py::dict t = merged(tile);
+        spec->tile.tile_m = dict_int(t, "tile_m", spec->tile.tile_m);
+        spec->tile.tile_n = dict_int(t, "tile_n", spec->tile.tile_n);
+        spec->tile.tile_k = dict_int(t, "tile_k", spec->tile.tile_k);
+        spec->tile.warp_m = dict_int(t, "warp_m", spec->tile.warp_m);
+        spec->tile.warp_n = dict_int(t, "warp_n", spec->tile.warp_n);
+        spec->tile.warp_k = dict_int(t, "warp_k", spec->tile.warp_k);
+        spec->tile.warp_tile_m = dict_int(t, "warp_tile_m", spec->tile.warp_tile_m);
+        spec->tile.warp_tile_n = dict_int(t, "warp_tile_n", spec->tile.warp_tile_n);
+        spec->tile.warp_tile_k = dict_int(t, "warp_tile_k", spec->tile.warp_tile_k);
+    }
+
+    /* ---- trait ---- */
+    {
+        py::dict tr = merged(trait);
+        std::string s;
+        if(dict_str(tr, "pipeline", s))
+            spec->trait.pipeline = keep(s);
+        if(dict_str(tr, "scheduler", s))
+            spec->trait.scheduler = keep(s);
+        if(dict_str(tr, "epilogue", s))
+            spec->trait.epilogue = keep(s);
+        spec->trait.pad_m = dict_bool(tr, "pad_m", spec->trait.pad_m);
+        spec->trait.pad_n = dict_bool(tr, "pad_n", spec->trait.pad_n);
+        spec->trait.pad_k = dict_bool(tr, "pad_k", spec->trait.pad_k);
+        spec->trait.persistent = dict_bool(tr, "persistent", spec->trait.persistent);
+        spec->trait.chiplet_swizzle = dict_bool(tr, "chiplet_swizzle", spec->trait.chiplet_swizzle);
+        spec->trait.chiplet_wgm = dict_int(tr, "chiplet_wgm", spec->trait.chiplet_wgm);
+        spec->trait.chiplet_num_xcds
+            = dict_int(tr, "chiplet_num_xcds", spec->trait.chiplet_num_xcds);
+        spec->trait.chiplet_chunk_size
+            = dict_int(tr, "chiplet_chunk_size", spec->trait.chiplet_chunk_size);
+        if(tr.contains("waves_per_eu") && !tr["waves_per_eu"].is_none())
+        {
+            spec->trait.waves_per_eu_set = true;
+            spec->trait.waves_per_eu = tr["waves_per_eu"].cast<int>();
+        }
+        spec->trait.preshuffle_b = dict_bool(tr, "preshuffle_b", spec->trait.preshuffle_b);
+        spec->trait.direct_to_lds = dict_bool(tr, "direct_to_lds", spec->trait.direct_to_lds);
+        spec->trait.dtl_cache_a = dict_int(tr, "dtl_cache_a", spec->trait.dtl_cache_a);
+        spec->trait.dtl_cache_b = dict_int(tr, "dtl_cache_b", spec->trait.dtl_cache_b);
+        spec->trait.dtl_prefetch = dict_bool(tr, "dtl_prefetch", spec->trait.dtl_prefetch);
+        spec->trait.active_tile_skip
+            = dict_bool(tr, "active_tile_skip", spec->trait.active_tile_skip);
+        spec->trait.lds_k_pad = dict_int(tr, "lds_k_pad", spec->trait.lds_k_pad);
+        spec->trait.lds_swizzle = dict_bool(tr, "lds_swizzle", spec->trait.lds_swizzle);
+        /* Optional[int]: absent or None leaves the width dtype-resolved. */
+        if(tr.contains("ab_load_elem_bytes") && !tr["ab_load_elem_bytes"].is_none())
+        {
+            spec->trait.ab_load_elem_bytes_set = true;
+            spec->trait.ab_load_elem_bytes = tr["ab_load_elem_bytes"].cast<int>();
+        }
+        spec->trait.tdm = dict_bool(tr, "tdm", spec->trait.tdm);
+        spec->trait.tdm_depth = dict_int(tr, "tdm_depth", spec->trait.tdm_depth);
+        spec->trait.split_barrier = dict_bool(tr, "split_barrier", spec->trait.split_barrier);
+        spec->trait.tdm_alternate_issuers
+            = dict_bool(tr, "tdm_alternate_issuers", spec->trait.tdm_alternate_issuers);
+        spec->trait.tdm_early_refill
+            = dict_bool(tr, "tdm_early_refill", spec->trait.tdm_early_refill);
+        spec->trait.split_k = dict_int(tr, "split_k", spec->trait.split_k);
+        /* Optional[bool]: absent or None leaves the hints arch-resolved. */
+        if(tr.contains("emit_sched_hints") && !tr["emit_sched_hints"].is_none())
+        {
+            spec->trait.emit_sched_hints_set = true;
+            spec->trait.emit_sched_hints = tr["emit_sched_hints"].cast<bool>();
+        }
+        spec->trait.cshuffle_no_alias
+            = dict_bool(tr, "cshuffle_no_alias", spec->trait.cshuffle_no_alias);
+    }
+
+    /* ---- data ---- */
+    {
+        py::dict da = merged(data);
+        std::string s;
+        if(dict_str(da, "dtype_a", s))
+            spec->data.dtype_a = keep(s);
+        if(dict_str(da, "dtype_b", s))
+            spec->data.dtype_b = keep(s);
+        if(dict_str(da, "dtype_c", s))
+            spec->data.dtype_c = keep(s);
+        if(dict_str(da, "dtype_acc", s))
+            spec->data.dtype_acc = keep(s);
+        if(dict_str(da, "layout", s))
+            spec->data.layout = keep(s);
+    }
+
+    /* ---- top-level scalars ---- */
+    spec->wave_size = dict_int(root, "wave_size", spec->wave_size);
+    spec->block_size = dict_int(root, "block_size", spec->block_size);
+    spec->batched = dict_bool(root, "batched", spec->batched);
+}
+
+SpecHolder build_spec(const py::dict& root)
+{
+    SpecHolder h;
+    h.spec = rocke_gemm_universal_spec_default();
+    fill_universal_spec(&h.spec, h.storage, root);
+    rocke_gemm_universal_spec_finalize(&h.spec);
+    return h;
+}
+
+/* ---------------------------------------------------------------- bindings */
+
+std::string gemm_lower_llvm(const py::dict& spec_dict, const std::string& arch)
+{
+    require_arch(arch);
+    SpecHolder h = build_spec(spec_dict);
+    char* llvm_text = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_gemm_universal_lower_to_llvm(
+        &h.spec, arch.c_str(), resolve_python_llvm_flavor(), &llvm_text, err, sizeof err);
+    if(st != ROCKE_OK || !llvm_text)
+    {
+        if(llvm_text)
+            free(llvm_text);
+        throw_if_arch_domain(st, err);
+        std::string msg = "rocke_engine.gemm_lower_llvm failed (status=" + std::to_string((int)st)
+                          + "): " + (err[0] ? err : "unknown error");
+        throw std::runtime_error(msg);
+    }
+    std::string out(llvm_text);
+    free(llvm_text);
+    return out;
+}
+
+std::string gemm_serialize_ir(const py::dict& spec_dict, const std::string& arch)
+{
+    require_arch(arch);
+    SpecHolder h = build_spec(spec_dict);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* kernel = rocke_build_universal_gemm_new(&b, &h.spec, arch.c_str());
+    if(!kernel || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.gemm_serialize_ir build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    char* text = nullptr;
+    rocke_status_t st = rocke_ir_serialize(kernel, &text);
+    if(st != ROCKE_OK || !text)
+    {
+        if(text)
+            free(text);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error("rocke_engine.gemm_serialize_ir serialize failed (status="
+                                 + std::to_string((int)st) + ")");
+    }
+    std::string out(text);
+    free(text);
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+std::vector<std::string> gemm_verify(const py::dict& spec_dict, const std::string& arch)
+{
+    require_arch(arch);
+    SpecHolder h = build_spec(spec_dict);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* kernel = rocke_build_universal_gemm_new(&b, &h.spec, arch.c_str());
+    if(!kernel || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg
+            = std::string("rocke_engine.gemm_verify build failed: ") + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    rocke_diag_t* diags = nullptr;
+    size_t n = 0;
+    rocke_verify(kernel, &diags, &n);
+    std::vector<std::string> out;
+    out.reserve(n);
+    for(size_t i = 0; i < n; ++i)
+    {
+        char* s = rocke_diag_to_string(&diags[i]);
+        if(s)
+        {
+            out.emplace_back(s);
+            free(s);
+        }
+    }
+    rocke_diags_free(diags, n);
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+/* is_valid_spec(spec, arch) -> (bool, reason) tuple. Convenience extra. */
+py::tuple gemm_is_valid(const py::dict& spec_dict, const std::string& arch)
+{
+    require_arch(arch);
+    SpecHolder h = build_spec(spec_dict);
+    char reason[ROCKE_ERR_MSG_CAP];
+    reason[0] = '\0';
+    bool ok = rocke_gemm_universal_is_valid_spec(&h.spec, arch.c_str(), reason, sizeof reason);
+    return py::make_tuple(ok, std::string(reason));
+}
+
+/* kernel_name(spec) -> str. Convenience extra. */
+std::string gemm_kernel_name(const py::dict& spec_dict)
+{
+    SpecHolder h = build_spec(spec_dict);
+    char name[512];
+    name[0] = '\0';
+    rocke_status_t st = rocke_gemm_universal_kernel_name(&h.spec, name, sizeof name);
+    if(st != ROCKE_OK)
+        throw std::runtime_error(
+            "rocke_engine.gemm_kernel_name failed (status=" + std::to_string((int)st) + ")");
+    return std::string(name);
+}
+
+/* ============================ batched GEMM ============================== */
+
+rocke_batched_gemm_spec_t bg_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_batched_gemm_spec_t s = rocke_batched_gemm_spec_default();
+    /* batched_gemm shares the universal tile/trait pair; fill a throwaway
+     * universal spec to reuse the converter, then copy tile/trait across. */
+    rocke_gemm_universal_spec_t u = rocke_gemm_universal_spec_default();
+    fill_universal_spec(&u, store, d);
+    s.tile = u.tile;
+    s.trait = u.trait;
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+    }
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.batch_size = dict_int(d, "batch_size", s.batch_size);
+    rocke_batched_gemm_spec_finalize(&s);
+    return s;
+}
+
+std::string batched_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_batched_gemm_spec_t s = bg_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_batched_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.batched_gemm_lower_llvm");
+}
+
+std::string batched_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.batched_gemm_serialize_ir",
+                                rocke_batched_gemm_spec_t,
+                                bg_build_spec,
+                                rocke_build_batched_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> batched_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.batched_gemm_verify",
+                             rocke_batched_gemm_spec_t,
+                             bg_build_spec,
+                             rocke_build_batched_gemm_new(&b, &s, arch.c_str()));
+}
+
+py::tuple batched_gemm_is_valid(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_batched_gemm_spec_t s = bg_build_spec(d, store);
+    char reason[ROCKE_ERR_MSG_CAP];
+    reason[0] = '\0';
+    bool ok = rocke_batched_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    return py::make_tuple(ok, std::string(reason));
+}
+
+/* ============================ grouped GEMM ============================== */
+
+rocke_grouped_gemm_spec_t gg_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_grouped_gemm_spec_t s = rocke_grouped_gemm_spec_default();
+    rocke_gemm_universal_spec_t u = rocke_gemm_universal_spec_default();
+    fill_universal_spec(&u, store, d);
+    s.tile = u.tile;
+    s.trait = u.trait;
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+    }
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    rocke_grouped_gemm_spec_finalize(&s);
+    return s;
+}
+
+std::string grouped_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_grouped_gemm_spec_t s = gg_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_grouped_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.grouped_gemm_lower_llvm");
+}
+
+std::string grouped_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.grouped_gemm_serialize_ir",
+                                rocke_grouped_gemm_spec_t,
+                                gg_build_spec,
+                                rocke_build_grouped_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> grouped_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.grouped_gemm_verify",
+                             rocke_grouped_gemm_spec_t,
+                             gg_build_spec,
+                             rocke_build_grouped_gemm_new(&b, &s, arch.c_str()));
+}
+
+py::tuple grouped_gemm_is_valid(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_grouped_gemm_spec_t s = gg_build_spec(d, store);
+    char reason[ROCKE_ERR_MSG_CAP];
+    reason[0] = '\0';
+    bool ok = rocke_grouped_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    return py::make_tuple(ok, std::string(reason));
+}
+
+/* ================================ flatmm =============================== */
+
+rocke_flatmm_spec_t fm_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_flatmm_spec_t s = rocke_flatmm_spec_default();
+    rocke_gemm_universal_spec_t u = rocke_gemm_universal_spec_default();
+    fill_universal_spec(&u, store, d);
+    s.tile = u.tile;
+    s.trait = u.trait;
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.batch_size = dict_int(d, "batch_size", s.batch_size);
+    s.preshuffle_b = dict_bool(d, "preshuffle_b", s.preshuffle_b);
+    rocke_flatmm_spec_finalize(&s);
+    return s;
+}
+
+std::string flatmm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_flatmm_spec_t s = fm_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_flatmm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.flatmm_lower_llvm");
+}
+
+std::string flatmm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.flatmm_serialize_ir",
+                                rocke_flatmm_spec_t,
+                                fm_build_spec,
+                                rocke_build_flatmm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> flatmm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.flatmm_verify",
+                             rocke_flatmm_spec_t,
+                             fm_build_spec,
+                             rocke_build_flatmm_new(&b, &s, arch.c_str()));
+}
+
+/* ============================ stream-K GEMM =========================== */
+
+rocke_streamk_gemm_spec_t sk_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_streamk_gemm_spec_t s = rocke_streamk_gemm_spec_default();
+    s.M = dict_int(d, "M", s.M);
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n = dict_int(d, "tile_n", s.tile_n);
+    s.tile_k = dict_int(d, "tile_k", s.tile_k);
+    s.num_cus = dict_int(d, "num_cus", s.num_cus);
+    s.blocks_per_cu = dict_int(d, "blocks_per_cu", s.blocks_per_cu);
+    s.persistent = dict_bool(d, "persistent", s.persistent);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string streamk_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_streamk_gemm_spec_t s = sk_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_streamk_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.streamk_gemm_lower_llvm");
+}
+
+std::string streamk_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.streamk_gemm_serialize_ir",
+                                rocke_streamk_gemm_spec_t,
+                                sk_build_spec,
+                                rocke_build_streamk_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> streamk_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.streamk_gemm_verify",
+                             rocke_streamk_gemm_spec_t,
+                             sk_build_spec,
+                             rocke_build_streamk_gemm_new(&b, &s, arch.c_str()));
+}
+
+/* ========================== block-scale GEMM ========================== */
+
+rocke_block_scale_gemm_spec_t bs_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_block_scale_gemm_spec_t s = rocke_block_scale_gemm_spec_default();
+    s.M = dict_int(d, "M", s.M);
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    s.preshuffle_b = dict_bool(d, "preshuffle_b", s.preshuffle_b);
+    s.group_m = dict_int(d, "group_m", s.group_m);
+    s.group_n = dict_int(d, "group_n", s.group_n);
+    s.group_k = dict_int(d, "group_k", s.group_k);
+    s.block_tile_m = dict_int(d, "block_tile_m", s.block_tile_m);
+    s.block_tile_n = dict_int(d, "block_tile_n", s.block_tile_n);
+    {
+        std::string v;
+        if(dict_str(d, "quant_mode", v))
+            s.quant_mode = keep(v);
+        if(dict_str(d, "mantissa_dtype", v))
+            s.mantissa_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string block_scale_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_block_scale_gemm_spec_t s = bs_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_block_scale_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.block_scale_gemm_lower_llvm");
+}
+
+std::string block_scale_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.block_scale_gemm_serialize_ir",
+                                rocke_block_scale_gemm_spec_t,
+                                bs_build_spec,
+                                rocke_build_block_scale_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> block_scale_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.block_scale_gemm_verify",
+                             rocke_block_scale_gemm_spec_t,
+                             bs_build_spec,
+                             rocke_build_block_scale_gemm_new(&b, &s, arch.c_str()));
+}
+
+/* =============================== mx GEMM ============================== */
+
+rocke_mx_gemm_spec_t mx_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_mx_gemm_spec_t s = rocke_mx_gemm_spec_default();
+    s.M = dict_int(d, "M", s.M);
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    s.group_k = dict_int(d, "group_k", s.group_k);
+    s.block_tile_m = dict_int(d, "block_tile_m", s.block_tile_m);
+    s.block_tile_n = dict_int(d, "block_tile_n", s.block_tile_n);
+    {
+        std::string v;
+        if(dict_str(d, "mantissa_dtype", v))
+            s.mantissa_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string mx_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_mx_gemm_spec_t s = mx_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_mx_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.mx_gemm_lower_llvm");
+}
+
+std::string mx_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.mx_gemm_serialize_ir",
+                                rocke_mx_gemm_spec_t,
+                                mx_build_spec,
+                                rocke_build_mx_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> mx_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.mx_gemm_verify",
+                             rocke_mx_gemm_spec_t,
+                             mx_build_spec,
+                             rocke_build_mx_gemm_new(&b, &s, arch.c_str()));
+}
+
+rocke_gfx950_block_scaled_gemm_spec_t gfx950_scaled_build_spec(const py::dict& d,
+                                                               std::deque<std::string>& store)
+{
+    auto s = rocke_gfx950_block_scaled_gemm_spec_default();
+    s.M = dict_int(d, "M", s.M);
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    s.block_k = dict_int(d, "block_k", s.block_k);
+    const char* fields[] = {"name", "dtype_a", "dtype_b", "dtype_c"};
+    const char** outputs[] = {&s.name, &s.dtype_a, &s.dtype_b, &s.dtype_c};
+    for(int i = 0; i < 4; ++i)
+    {
+        std::string v;
+        if(dict_str(d, fields[i], v))
+        {
+            store.push_back(v);
+            *outputs[i] = store.back().c_str();
+        }
+    }
+    return s;
+}
+std::string gfx950_scaled_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx950_block_scaled_gemm_serialize_ir",
+                                rocke_gfx950_block_scaled_gemm_spec_t,
+                                gfx950_scaled_build_spec,
+                                rocke_build_gfx950_block_scaled_gemm_new(&b, &s, arch.c_str()));
+}
+std::vector<std::string> gfx950_scaled_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx950_block_scaled_gemm_verify",
+                             rocke_gfx950_block_scaled_gemm_spec_t,
+                             gfx950_scaled_build_spec,
+                             rocke_build_gfx950_block_scaled_gemm_new(&b, &s, arch.c_str()));
+}
+std::string gfx950_scaled_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    std::deque<std::string> store;
+    auto s = gfx950_scaled_build_spec(d, store);
+    rocke_ir_builder_t b;
+    auto* k = rocke_build_gfx950_block_scaled_gemm_new(&b, &s, a);
+    if(!k)
+    {
+        std::string err = rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(err);
+    }
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP] = {};
+    auto status
+        = rocke_lower_kernel_to_llvm_ex(k, ROCKE_LLVM_FLAVOR_AUTO, a, &ll, err, sizeof(err));
+    rocke_ir_builder_free(&b);
+    return take_lowered(status, ll, err, "gfx950_block_scaled_gemm");
+}
+
+/* ============================== mfma GEMM ============================= */
+
+rocke_mfma_gemm_spec_t mfma_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_mfma_gemm_spec_t s = rocke_mfma_gemm_spec_default();
+    s.M = dict_int(d, "M", s.M);
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n = dict_int(d, "tile_n", s.tile_n);
+    s.kpack = dict_bool(d, "kpack", s.kpack);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string mfma_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_mfma_gemm_spec_t s = mfma_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_mfma_gemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.mfma_gemm_lower_llvm");
+}
+
+std::string mfma_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.mfma_gemm_serialize_ir",
+                                rocke_mfma_gemm_spec_t,
+                                mfma_build_spec,
+                                rocke_build_mfma_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> mfma_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.mfma_gemm_verify",
+                             rocke_mfma_gemm_spec_t,
+                             mfma_build_spec,
+                             rocke_build_mfma_gemm_new(&b, &s, arch.c_str()));
+}
+
+py::tuple mfma_gemm_is_valid(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_mfma_gemm_spec_t s = mfma_build_spec(d, store);
+    char reason[ROCKE_ERR_MSG_CAP];
+    reason[0] = '\0';
+    bool ok = rocke_mfma_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    return py::make_tuple(ok, std::string(reason));
+}
+
+/* ============================ matmul_nbits =========================== */
+
+rocke_matmul_nbits_spec_t mn_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_matmul_nbits_spec_t s = rocke_matmul_nbits_spec_default();
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "scale_dtype", v))
+            s.scale_dtype = keep(v);
+        if(dict_str(d, "packing", v))
+            s.packing = keep(v);
+        if(dict_str(d, "family", v))
+            s.family = keep(v);
+    }
+    s.N = dict_int(d, "N", s.N);
+    s.K = dict_int(d, "K", s.K);
+    /* tile geometry (flat or nested under "tile") */
+    {
+        py::dict t = (d.contains("tile") && py::isinstance<py::dict>(d["tile"]))
+                         ? d["tile"].cast<py::dict>()
+                         : d;
+        s.tile.tile_m = dict_int(t, "tile_m", s.tile.tile_m);
+        s.tile.tile_n = dict_int(t, "tile_n", s.tile.tile_n);
+        s.tile.tile_k = dict_int(t, "tile_k", s.tile.tile_k);
+        s.tile.warp_m = dict_int(t, "warp_m", s.tile.warp_m);
+        s.tile.warp_n = dict_int(t, "warp_n", s.tile.warp_n);
+        s.tile.warp_k = dict_int(t, "warp_k", s.tile.warp_k);
+        s.tile.warp_tile_m = dict_int(t, "warp_tile_m", s.tile.warp_tile_m);
+        s.tile.warp_tile_n = dict_int(t, "warp_tile_n", s.tile.warp_tile_n);
+        s.tile.warp_tile_k = dict_int(t, "warp_tile_k", s.tile.warp_tile_k);
+    }
+    s.group_size = dict_int(d, "group_size", s.group_size);
+    s.seq_len_tile = dict_int(d, "seq_len_tile", s.seq_len_tile);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.zero_points = dict_bool(d, "zero_points", s.zero_points);
+    s.optimized = dict_bool(d, "optimized", s.optimized);
+    rocke_matmul_nbits_spec_finalize(&s);
+    return s;
+}
+
+std::string matmul_nbits_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_matmul_nbits_spec_t s = mn_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_matmul_nbits_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.matmul_nbits_lower_llvm");
+}
+
+std::string matmul_nbits_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.matmul_nbits_serialize_ir",
+                                rocke_matmul_nbits_spec_t,
+                                mn_build_spec,
+                                rocke_build_matmul_nbits_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> matmul_nbits_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.matmul_nbits_verify",
+                             rocke_matmul_nbits_spec_t,
+                             mn_build_spec,
+                             rocke_build_matmul_nbits_new(&b, &s, arch.c_str()));
+}
+
+/* ============================ gemm_multi_d =========================== */
+
+/* Fill the operand/load-kind side of a multi-D / multi-ABD spec from the dict.
+ * d_operands is a list of (param_name, "add"|"mul") pairs. */
+rocke_d_load_kind_t parse_d_load_kind(const std::string& s)
+{
+    if(s == "stock")
+        return ROCKE_D_LOAD_STOCK;
+    if(s == "tiled")
+        return ROCKE_D_LOAD_TILED;
+    return ROCKE_D_LOAD_VECTOR; /* "vector" / default */
+}
+
+rocke_gemm_multi_d_spec_t md_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_gemm_multi_d_spec_t s = rocke_gemm_multi_d_spec_default();
+
+    /* nested base universal spec */
+    if(d.contains("base") && py::isinstance<py::dict>(d["base"]))
+    {
+        py::dict base = d["base"].cast<py::dict>();
+        fill_universal_spec(&s.base, store, base);
+    }
+    rocke_gemm_universal_spec_finalize(&s.base);
+
+    {
+        std::string v;
+        if(dict_str(d, "d_dtype", v))
+            s.d_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "d_load_kind", v))
+            s.d_load_kind = parse_d_load_kind(v);
+    }
+
+    /* d_operands: list of (name, "add"|"mul") */
+    s.num_d_operands = 0;
+    if(d.contains("d_operands") && !d["d_operands"].is_none())
+    {
+        py::list ops = d["d_operands"].cast<py::list>();
+        for(auto item : ops)
+        {
+            if(s.num_d_operands >= ROCKE_GEMM_MULTI_D_MAX_D)
+                break;
+            py::tuple pr = item.cast<py::tuple>();
+            std::string nm = pr[0].cast<std::string>();
+            std::string op = pr[1].cast<std::string>();
+            s.d_operands[s.num_d_operands].param_name = keep(nm);
+            s.d_operands[s.num_d_operands].op_is_mul = (op == "mul");
+            s.num_d_operands++;
+        }
+    }
+    return s;
+}
+
+std::string gemm_multi_d_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_gemm_multi_d_spec_t s = md_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_gemm_multi_d_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.gemm_multi_d_lower_llvm");
+}
+
+std::string gemm_multi_d_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_gemm_multi_d_spec_t s = md_build_spec(d, store);
+    rocke_kernel_def_t* k = rocke_build_gemm_multi_d(&s, arch.c_str());
+    if(!k)
+        throw std::runtime_error("rocke_engine.gemm_multi_d_serialize_ir build failed");
+    std::string out;
+    try
+    {
+        out = serialize_kernel(k, "rocke_engine.gemm_multi_d_serialize_ir");
+    }
+    catch(...)
+    {
+        rocke_gemm_multi_d_kernel_free(k);
+        throw;
+    }
+    rocke_gemm_multi_d_kernel_free(k);
+    return out;
+}
+
+std::vector<std::string> gemm_multi_d_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_gemm_multi_d_spec_t s = md_build_spec(d, store);
+    rocke_kernel_def_t* k = rocke_build_gemm_multi_d(&s, arch.c_str());
+    if(!k)
+        throw std::runtime_error("rocke_engine.gemm_multi_d_verify build failed");
+    std::vector<std::string> out;
+    try
+    {
+        out = verify_kernel(k);
+    }
+    catch(...)
+    {
+        rocke_gemm_multi_d_kernel_free(k);
+        throw;
+    }
+    rocke_gemm_multi_d_kernel_free(k);
+    return out;
+}
+
+/* =========================== gemm_multi_abd ========================== */
+
+rocke_gemm_multi_abd_spec_t abd_build_spec(const py::dict& d,
+                                           std::deque<std::string>& store,
+                                           std::vector<rocke_gemm_abd_a_operand_t>& a_ops,
+                                           std::vector<rocke_gemm_abd_b_operand_t>& b_ops)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_gemm_multi_abd_spec_t s = rocke_gemm_multi_abd_spec_default();
+
+    if(d.contains("base") && py::isinstance<py::dict>(d["base"]))
+    {
+        py::dict base = d["base"].cast<py::dict>();
+        fill_universal_spec(&s.base, store, base);
+    }
+    rocke_gemm_universal_spec_finalize(&s.base);
+
+    {
+        std::string v;
+        if(dict_str(d, "d_dtype", v))
+            s.d_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "d_load_kind", v))
+            s.d_load_kind = parse_d_load_kind(v);
+    }
+
+    /* a_operands / b_operands: list of (name, dtype). Stored in caller-owned
+     * vectors so the pointers stay valid for the spec's lifetime. */
+    if(d.contains("a_operands") && !d["a_operands"].is_none())
+    {
+        for(auto item : d["a_operands"].cast<py::list>())
+        {
+            if(a_ops.size() >= ROCKE_GEMM_ABD_MAX_A)
+                break;
+            py::tuple pr = item.cast<py::tuple>();
+            rocke_gemm_abd_a_operand_t op;
+            op.name = keep(pr[0].cast<std::string>());
+            op.dtype = keep(pr[1].cast<std::string>());
+            a_ops.push_back(op);
+        }
+    }
+    if(d.contains("b_operands") && !d["b_operands"].is_none())
+    {
+        for(auto item : d["b_operands"].cast<py::list>())
+        {
+            if(b_ops.size() >= ROCKE_GEMM_ABD_MAX_B)
+                break;
+            py::tuple pr = item.cast<py::tuple>();
+            rocke_gemm_abd_b_operand_t op;
+            op.name = keep(pr[0].cast<std::string>());
+            op.dtype = keep(pr[1].cast<std::string>());
+            b_ops.push_back(op);
+        }
+    }
+    s.a_operands = a_ops.empty() ? nullptr : a_ops.data();
+    s.num_a_operands = a_ops.size();
+    s.b_operands = b_ops.empty() ? nullptr : b_ops.data();
+    s.num_b_operands = b_ops.size();
+
+    s.num_d_operands = 0;
+    if(d.contains("d_operands") && !d["d_operands"].is_none())
+    {
+        for(auto item : d["d_operands"].cast<py::list>())
+        {
+            if(s.num_d_operands >= ROCKE_GEMM_MULTI_D_MAX_D)
+                break;
+            py::tuple pr = item.cast<py::tuple>();
+            s.d_operands[s.num_d_operands].param_name = keep(pr[0].cast<std::string>());
+            s.d_operands[s.num_d_operands].op_is_mul = (pr[1].cast<std::string>() == "mul");
+            s.num_d_operands++;
+        }
+    }
+    return s;
+}
+
+std::string gemm_multi_abd_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    std::vector<rocke_gemm_abd_a_operand_t> a_ops;
+    std::vector<rocke_gemm_abd_b_operand_t> b_ops;
+    rocke_gemm_multi_abd_spec_t s = abd_build_spec(d, store, a_ops, b_ops);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_gemm_multi_abd_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.gemm_multi_abd_lower_llvm");
+}
+
+std::string gemm_multi_abd_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    std::vector<rocke_gemm_abd_a_operand_t> a_ops;
+    std::vector<rocke_gemm_abd_b_operand_t> b_ops;
+    rocke_gemm_multi_abd_spec_t s = abd_build_spec(d, store, a_ops, b_ops);
+    rocke_ir_builder_t b;
+    rocke_arena_t arena;
+    rocke_arena_init(&arena, 0);
+    rocke_kernel_def_t* k = rocke_build_gemm_multi_abd_new(&b, &arena, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.gemm_multi_abd_serialize_ir build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        rocke_arena_destroy(&arena);
+        throw std::runtime_error(msg);
+    }
+    std::string out;
+    try
+    {
+        out = serialize_kernel(k, "rocke_engine.gemm_multi_abd_serialize_ir");
+    }
+    catch(...)
+    {
+        rocke_ir_builder_free(&b);
+        rocke_arena_destroy(&arena);
+        throw;
+    }
+    rocke_ir_builder_free(&b);
+    rocke_arena_destroy(&arena);
+    return out;
+}
+
+std::vector<std::string> gemm_multi_abd_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    std::vector<rocke_gemm_abd_a_operand_t> a_ops;
+    std::vector<rocke_gemm_abd_b_operand_t> b_ops;
+    rocke_gemm_multi_abd_spec_t s = abd_build_spec(d, store, a_ops, b_ops);
+    rocke_ir_builder_t b;
+    rocke_arena_t arena;
+    rocke_arena_init(&arena, 0);
+    rocke_kernel_def_t* k = rocke_build_gemm_multi_abd_new(&b, &arena, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.gemm_multi_abd_verify build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        rocke_arena_destroy(&arena);
+        throw std::runtime_error(msg);
+    }
+    std::vector<std::string> out;
+    try
+    {
+        out = verify_kernel(k);
+    }
+    catch(...)
+    {
+        rocke_ir_builder_free(&b);
+        rocke_arena_destroy(&arena);
+        throw;
+    }
+    rocke_ir_builder_free(&b);
+    rocke_arena_destroy(&arena);
+    return out;
+}
+
+/* ==================================================================== *
+ *  Norm / elementwise / tensor-op families.
+ *
+ *  These specs are flat scalar/string bags; the build/lower symbols differ
+ *  only in whether the build takes an arch and which lower convenience the
+ *  emitter uses. Each block mirrors its tests/parity/<fam>_emit.c make_spec
+ *  exactly so the binding output is byte-identical to the standalone emitter.
+ * ==================================================================== */
+
+/* ---- layernorm2d (build takes no arch) ---- */
+rocke_layernorm2d_spec_t ln_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_layernorm2d_spec_t s = rocke_layernorm2d_spec_default();
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.save_mean_invstd = dict_bool(d, "save_mean_invstd", s.save_mean_invstd);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string layernorm2d_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_layernorm2d_spec_t s = ln_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_layernorm2d_new(&b, &s);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.layernorm2d_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.layernorm2d_lower_llvm");
+}
+
+std::string layernorm2d_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch); /* validated, not consumed: the kernel is arch-neutral */
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.layernorm2d_serialize_ir",
+                                rocke_layernorm2d_spec_t,
+                                ln_build_spec,
+                                rocke_build_layernorm2d_new(&b, &s));
+}
+
+std::vector<std::string> layernorm2d_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch); /* validated, not consumed: the kernel is arch-neutral */
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.layernorm2d_verify",
+                             rocke_layernorm2d_spec_t,
+                             ln_build_spec,
+                             rocke_build_layernorm2d_new(&b, &s));
+}
+
+/* ---- rmsnorm2d (build takes arch) ---- */
+rocke_rmsnorm2d_spec_t rms_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_rmsnorm2d_spec_t s = rocke_rmsnorm2d_spec_default();
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.save_inv_rms = dict_bool(d, "save_inv_rms", s.save_inv_rms);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string rmsnorm2d_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_rmsnorm2d_spec_t s = rms_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_rmsnorm2d_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.rmsnorm2d_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.rmsnorm2d_lower_llvm");
+}
+
+std::string rmsnorm2d_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.rmsnorm2d_serialize_ir",
+                                rocke_rmsnorm2d_spec_t,
+                                rms_build_spec,
+                                rocke_build_rmsnorm2d_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> rmsnorm2d_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.rmsnorm2d_verify",
+                             rocke_rmsnorm2d_spec_t,
+                             rms_build_spec,
+                             rocke_build_rmsnorm2d_new(&b, &s, arch.c_str()));
+}
+
+/* ---- add_rmsnorm2d_bf16 (family lower convenience, build takes arch) ---- */
+rocke_add_rmsnorm2d_bf16_spec_t arb_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_add_rmsnorm2d_bf16_spec_t s = rocke_add_rmsnorm2d_bf16_spec_default();
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.save_residual = dict_bool(d, "save_residual", s.save_residual);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string add_rmsnorm2d_bf16_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_add_rmsnorm2d_bf16_spec_t s = arb_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_add_rmsnorm2d_bf16_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.add_rmsnorm2d_bf16_lower_llvm");
+}
+
+std::string add_rmsnorm2d_bf16_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.add_rmsnorm2d_bf16_serialize_ir",
+                                rocke_add_rmsnorm2d_bf16_spec_t,
+                                arb_build_spec,
+                                rocke_build_add_rmsnorm2d_bf16_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> add_rmsnorm2d_bf16_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.add_rmsnorm2d_bf16_verify",
+                             rocke_add_rmsnorm2d_bf16_spec_t,
+                             arb_build_spec,
+                             rocke_build_add_rmsnorm2d_bf16_new(&b, &s, arch.c_str()));
+}
+
+/* ---- add_rmsnorm2d_rdquant (generic lower, build takes arch) ---- */
+rocke_add_rmsnorm2d_rdquant_spec_t ard_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_add_rmsnorm2d_rdquant_spec_t s = rocke_add_rmsnorm2d_rdquant_spec_default();
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.save_residual = dict_bool(d, "save_residual", s.save_residual);
+    s.save_yscale = dict_bool(d, "save_yscale", s.save_yscale);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "out_dtype", v))
+            s.out_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string add_rmsnorm2d_rdquant_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_add_rmsnorm2d_rdquant_spec_t s = ard_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_add_rmsnorm2d_rdquant_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg
+            = std::string("rocke_engine.add_rmsnorm2d_rdquant_lower_llvm build failed: ")
+              + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.add_rmsnorm2d_rdquant_lower_llvm");
+}
+
+std::string add_rmsnorm2d_rdquant_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.add_rmsnorm2d_rdquant_serialize_ir",
+                                rocke_add_rmsnorm2d_rdquant_spec_t,
+                                ard_build_spec,
+                                rocke_build_add_rmsnorm2d_rdquant_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> add_rmsnorm2d_rdquant_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.add_rmsnorm2d_rdquant_verify",
+                             rocke_add_rmsnorm2d_rdquant_spec_t,
+                             ard_build_spec,
+                             rocke_build_add_rmsnorm2d_rdquant_new(&b, &s, arch.c_str()));
+}
+
+/* ---- elementwise (family lower convenience, build takes no arch) ---- */
+rocke_elementwise_spec_t ew_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_elementwise_spec_t s = rocke_elementwise_spec_default();
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    {
+        std::string v;
+        if(dict_str(d, "op", v))
+            s.op = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string elementwise_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_elementwise_spec_t s = ew_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_elementwise_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_engine.elementwise_lower_llvm");
+}
+
+std::string elementwise_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch); /* validated, not consumed: the kernel is arch-neutral */
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.elementwise_serialize_ir",
+                                rocke_elementwise_spec_t,
+                                ew_build_spec,
+                                rocke_build_elementwise_new(&b, &s));
+}
+
+std::vector<std::string> elementwise_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch); /* validated, not consumed: the kernel is arch-neutral */
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.elementwise_verify",
+                             rocke_elementwise_spec_t,
+                             ew_build_spec,
+                             rocke_build_elementwise_new(&b, &s));
+}
+
+/* ---- reduce (generic lower, build takes arch) ---- */
+rocke_reduce2d_spec_t rd_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_reduce2d_spec_t s = rocke_reduce2d_spec_default();
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    {
+        std::string v;
+        if(dict_str(d, "op", v))
+            s.op = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string reduce_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_reduce2d_spec_t s = rd_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_reduce2d_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.reduce_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.reduce_lower_llvm");
+}
+
+std::string reduce_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.reduce_serialize_ir",
+                                rocke_reduce2d_spec_t,
+                                rd_build_spec,
+                                rocke_build_reduce2d_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> reduce_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.reduce_verify",
+                             rocke_reduce2d_spec_t,
+                             rd_build_spec,
+                             rocke_build_reduce2d_new(&b, &s, arch.c_str()));
+}
+
+/* ---- pooling (nested problem, generic lower, build takes arch) ---- */
+rocke_pooling2d_spec_t pool_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_pooling2d_spec_t s = rocke_pooling2d_spec_default();
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    {
+        std::string v;
+        if(dict_str(d, "op", v))
+            s.op = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    if(d.contains("problem") && py::isinstance<py::dict>(d["problem"]))
+    {
+        py::dict p = d["problem"].cast<py::dict>();
+        s.problem.N = dict_int(p, "N", s.problem.N);
+        s.problem.H = dict_int(p, "H", s.problem.H);
+        s.problem.W = dict_int(p, "W", s.problem.W);
+        s.problem.C = dict_int(p, "C", s.problem.C);
+        s.problem.Y = dict_int(p, "Y", s.problem.Y);
+        s.problem.X = dict_int(p, "X", s.problem.X);
+        s.problem.sH = dict_int(p, "sH", s.problem.sH);
+        s.problem.sW = dict_int(p, "sW", s.problem.sW);
+        s.problem.pH = dict_int(p, "pH", s.problem.pH);
+        s.problem.pW = dict_int(p, "pW", s.problem.pW);
+        s.problem.dH = dict_int(p, "dH", s.problem.dH);
+        s.problem.dW = dict_int(p, "dW", s.problem.dW);
+    }
+    return s;
+}
+
+std::string pooling_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_pooling2d_spec_t s = pool_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_pooling2d_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.pooling_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.pooling_lower_llvm");
+}
+
+std::string pooling_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.pooling_serialize_ir",
+                                rocke_pooling2d_spec_t,
+                                pool_build_spec,
+                                rocke_build_pooling2d_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> pooling_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.pooling_verify",
+                             rocke_pooling2d_spec_t,
+                             pool_build_spec,
+                             rocke_build_pooling2d_new(&b, &s, arch.c_str()));
+}
+
+/* ---- transpose (generic lower, build takes arch) ---- */
+rocke_transpose2d_spec_t tr_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_transpose2d_spec_t s = rocke_transpose2d_spec_default();
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n = dict_int(d, "tile_n", s.tile_n);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.lds_pad = dict_int(d, "lds_pad", s.lds_pad);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "grid_order", v))
+            s.grid_order = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string transpose_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_transpose2d_spec_t s = tr_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_transpose2d_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.transpose_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.transpose_lower_llvm");
+}
+
+std::string transpose_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.transpose_serialize_ir",
+                                rocke_transpose2d_spec_t,
+                                tr_build_spec,
+                                rocke_build_transpose2d_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> transpose_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.transpose_verify",
+                             rocke_transpose2d_spec_t,
+                             tr_build_spec,
+                             rocke_build_transpose2d_new(&b, &s, arch.c_str()));
+}
+
+/* ---- permute_nd (fixed-rank arrays, generic lower, build takes arch) ---- */
+rocke_permute_spec_t pm_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_permute_spec_t s = rocke_permute_spec_default();
+    s.rank = dict_int(d, "rank", s.rank);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    if(d.contains("x_shape") && !d["x_shape"].is_none())
+    {
+        int i = 0;
+        for(auto item : d["x_shape"].cast<py::list>())
+        {
+            if(i >= ROCKE_PERMUTE_MAX_RANK)
+                break;
+            s.x_shape[i++] = item.cast<int>();
+        }
+    }
+    if(d.contains("perm") && !d["perm"].is_none())
+    {
+        int i = 0;
+        for(auto item : d["perm"].cast<py::list>())
+        {
+            if(i >= ROCKE_PERMUTE_MAX_RANK)
+                break;
+            s.perm[i++] = item.cast<int>();
+        }
+    }
+    return s;
+}
+
+std::string permute_nd_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_permute_spec_t s = pm_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_permute_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.permute_nd_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.permute_nd_lower_llvm");
+}
+
+std::string permute_nd_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.permute_nd_serialize_ir",
+                                rocke_permute_spec_t,
+                                pm_build_spec,
+                                rocke_build_permute_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> permute_nd_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.permute_nd_verify",
+                             rocke_permute_spec_t,
+                             pm_build_spec,
+                             rocke_build_permute_new(&b, &s, arch.c_str()));
+}
+
+/* ---- smoothquant (init-by-ptr ctor, generic _ex lower, build takes arch) -- */
+rocke_smoothquant_spec_t sq_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_smoothquant_spec_t s;
+    rocke_smoothquant_spec_init(&s, 0);
+    s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "out_dtype", v))
+            s.out_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string smoothquant_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_smoothquant_spec_t s = sq_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_smoothquant_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.smoothquant_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.smoothquant_lower_llvm");
+}
+
+std::string smoothquant_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.smoothquant_serialize_ir",
+                                rocke_smoothquant_spec_t,
+                                sq_build_spec,
+                                rocke_build_smoothquant_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> smoothquant_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.smoothquant_verify",
+                             rocke_smoothquant_spec_t,
+                             sq_build_spec,
+                             rocke_build_smoothquant_new(&b, &s, arch.c_str()));
+}
+
+/* ==================================================================== *
+ *  MoE families.
+ * ==================================================================== */
+
+/* ---- topk_softmax ---- */
+rocke_topk_softmax_spec_t tk_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_topk_softmax_spec_t s = rocke_topk_softmax_spec_default();
+    s.n_per_row = dict_int(d, "n_per_row", s.n_per_row);
+    s.k = dict_int(d, "k", s.k);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "out_dtype", v))
+            s.out_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string topk_softmax_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_topk_softmax_spec_t s = tk_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_topk_softmax_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.topk_softmax_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.topk_softmax_lower_llvm");
+}
+
+std::string topk_softmax_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.topk_softmax_serialize_ir",
+                                rocke_topk_softmax_spec_t,
+                                tk_build_spec,
+                                rocke_build_topk_softmax_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> topk_softmax_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.topk_softmax_verify",
+                             rocke_topk_softmax_spec_t,
+                             tk_build_spec,
+                             rocke_build_topk_softmax_new(&b, &s, arch.c_str()));
+}
+
+/* ---- moe_smoothquant ---- */
+rocke_moe_smoothquant_spec_t msq_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_moe_smoothquant_spec_t s;
+    rocke_moe_smoothquant_spec_init(
+        &s, dict_int(d, "n_per_block", 0), dict_int(d, "topk", 1), dict_int(d, "experts", 1));
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    if(d.contains("tokens") && !d["tokens"].is_none())
+    {
+        s.tokens_set = true;
+        s.tokens = d["tokens"].cast<int>();
+    }
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "out_dtype", v))
+            s.out_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string moe_smoothquant_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_moe_smoothquant_spec_t s = msq_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_moe_smoothquant_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_smoothquant_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.moe_smoothquant_lower_llvm");
+}
+
+std::string moe_smoothquant_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.moe_smoothquant_serialize_ir",
+                                rocke_moe_smoothquant_spec_t,
+                                msq_build_spec,
+                                rocke_build_moe_smoothquant_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> moe_smoothquant_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.moe_smoothquant_verify",
+                             rocke_moe_smoothquant_spec_t,
+                             msq_build_spec,
+                             rocke_build_moe_smoothquant_new(&b, &s, arch.c_str()));
+}
+
+/* ---- moe_fused_mega ---- */
+rocke_moe_fused_mega_kernel_spec_t mfm_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_moe_fused_mega_kernel_spec_t s = rocke_moe_fused_mega_kernel_spec_default();
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n_inter = dict_int(d, "tile_n_inter", s.tile_n_inter);
+    s.tile_k_gu = dict_int(d, "tile_k_gu", s.tile_k_gu);
+    s.tile_n_down = dict_int(d, "tile_n_down", s.tile_n_down);
+    s.tile_k_down = dict_int(d, "tile_k_down", s.tile_k_down);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    rocke_moe_fused_mega_kernel_spec_finalize(&s);
+    return s;
+}
+
+std::string moe_fused_mega_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_moe_fused_mega_kernel_spec_t s = mfm_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_moe_fused_mega_gemm_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_fused_mega_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.moe_fused_mega_lower_llvm");
+}
+
+std::string moe_fused_mega_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.moe_fused_mega_serialize_ir",
+                                rocke_moe_fused_mega_kernel_spec_t,
+                                mfm_build_spec,
+                                rocke_build_moe_fused_mega_gemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> moe_fused_mega_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.moe_fused_mega_verify",
+                             rocke_moe_fused_mega_kernel_spec_t,
+                             mfm_build_spec,
+                             rocke_build_moe_fused_mega_gemm_new(&b, &s, arch.c_str()));
+}
+
+/* ---- moe_fused_mega_fp8 (build takes persistent + levers; levers=NULL) ---- */
+rocke_fused_mega_kernel_spec_fp8_t
+    mfp_build_spec(const py::dict& d, std::deque<std::string>& store, bool* persistent)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_fused_mega_kernel_spec_fp8_t s = rocke_fused_mega_kernel_spec_fp8_default();
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n_inter = dict_int(d, "tile_n_inter", s.tile_n_inter);
+    s.gate_up_k = dict_int(d, "gate_up_k", s.gate_up_k);
+    s.down_k = dict_int(d, "down_k", s.down_k);
+    s.use_dtla = dict_bool(d, "use_dtla", s.use_dtla);
+    {
+        std::string v;
+        if(dict_str(d, "sched_cadence", v))
+        {
+            s.has_sched_cadence = true;
+            s.sched_cadence = keep(v);
+        }
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+    }
+    if(persistent)
+        *persistent = dict_bool(d, "persistent", false);
+    rocke_fused_mega_kernel_spec_fp8_post_init(&s);
+    return s;
+}
+
+std::string moe_fused_mega_fp8_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    bool persistent = false;
+    rocke_fused_mega_kernel_spec_fp8_t s = mfp_build_spec(d, store, &persistent);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = rocke_build_moe_fused_mega_gemm_fp8_new(&b, &s, arch.c_str(), persistent, nullptr);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_fused_mega_fp8_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.moe_fused_mega_fp8_lower_llvm");
+}
+
+std::string moe_fused_mega_fp8_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    bool persistent = false;
+    rocke_fused_mega_kernel_spec_fp8_t s = mfp_build_spec(d, store, &persistent);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = rocke_build_moe_fused_mega_gemm_fp8_new(&b, &s, arch.c_str(), persistent, nullptr);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_fused_mega_fp8_serialize_ir build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    std::string out = serialize_kernel(k, "rocke_engine.moe_fused_mega_fp8_serialize_ir");
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+std::vector<std::string> moe_fused_mega_fp8_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    bool persistent = false;
+    rocke_fused_mega_kernel_spec_fp8_t s = mfp_build_spec(d, store, &persistent);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = rocke_build_moe_fused_mega_gemm_fp8_new(&b, &s, arch.c_str(), persistent, nullptr);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_fused_mega_fp8_verify build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    std::vector<std::string> out = verify_kernel(k);
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+/* ---- fused_moe (phase-selected via "phase") ---- */
+rocke_fused_moe_spec_t fmoe_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_fused_moe_spec_t s = rocke_fused_moe_spec_default();
+    s.tokens = dict_int(d, "tokens", s.tokens);
+    s.experts = dict_int(d, "experts", s.experts);
+    s.topk = dict_int(d, "topk", s.topk);
+    s.hidden = dict_int(d, "hidden", s.hidden);
+    s.intermediate = dict_int(d, "intermediate", s.intermediate);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    s.vec = dict_int(d, "vec", s.vec);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+/* Resolve the per-phase build entry. "phase": gather (default) | silu_mul |
+ * silu_mul_packed | static_scatter_gather | topk_weighted_reduce. */
+rocke_kernel_def_t* fmoe_build_phase(const py::dict& d,
+                                     rocke_ir_builder_t* b,
+                                     const rocke_fused_moe_spec_t* s,
+                                     const char* arch)
+{
+    std::string phase = "gather";
+    dict_str(d, "phase", phase);
+    if(phase == "silu_mul")
+        return rocke_build_moe_silu_mul_new(b, s, arch);
+    if(phase == "silu_mul_packed")
+        return rocke_build_moe_silu_mul_packed_new(b, s, arch);
+    if(phase == "static_scatter_gather")
+        return rocke_build_moe_static_scatter_gather_new(b, s, arch);
+    if(phase == "topk_weighted_reduce")
+        return rocke_build_moe_topk_weighted_reduce_new(b, s, arch);
+    return rocke_build_moe_gather_new(b, s, arch);
+}
+
+std::string fused_moe_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fused_moe_spec_t s = fmoe_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = fmoe_build_phase(d, &b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.fused_moe_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.fused_moe_lower_llvm");
+}
+
+std::string fused_moe_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.fused_moe_serialize_ir",
+                                rocke_fused_moe_spec_t,
+                                fmoe_build_spec,
+                                fmoe_build_phase(d, &b, &s, arch.c_str()));
+}
+
+std::vector<std::string> fused_moe_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.fused_moe_verify",
+                             rocke_fused_moe_spec_t,
+                             fmoe_build_spec,
+                             fmoe_build_phase(d, &b, &s, arch.c_str()));
+}
+
+/* ---- moe_sorting (phase-selected via "phase") ---- */
+rocke_moe_sorting_spec_t msort_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_moe_sorting_spec_t s = rocke_moe_sorting_spec_default();
+    s.tokens = dict_int(d, "tokens", s.tokens);
+    s.topk = dict_int(d, "topk", s.topk);
+    s.experts = dict_int(d, "experts", s.experts);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+rocke_kernel_def_t* msort_build_phase(const py::dict& d,
+                                      rocke_ir_builder_t* b,
+                                      const rocke_moe_sorting_spec_t* s,
+                                      const char* arch)
+{
+    std::string phase = "histogram";
+    dict_str(d, "phase", phase);
+    if(phase == "scan")
+        return rocke_build_moe_sort_scan_new(b, s, arch);
+    if(phase == "scatter")
+        return rocke_build_moe_sort_scatter_new(b, s, arch);
+    if(phase == "persistent")
+        return rocke_build_moe_sort_persistent_new(b, s, arch);
+    return rocke_build_moe_sort_histogram_new(b, s, arch);
+}
+
+std::string moe_sorting_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_moe_sorting_spec_t s = msort_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = msort_build_phase(d, &b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.moe_sorting_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.moe_sorting_lower_llvm");
+}
+
+std::string moe_sorting_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.moe_sorting_serialize_ir",
+                                rocke_moe_sorting_spec_t,
+                                msort_build_spec,
+                                msort_build_phase(d, &b, &s, arch.c_str()));
+}
+
+std::vector<std::string> moe_sorting_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.moe_sorting_verify",
+                             rocke_moe_sorting_spec_t,
+                             msort_build_spec,
+                             msort_build_phase(d, &b, &s, arch.c_str()));
+}
+
+/* ==================================================================== *
+ *  RDNA WMMA families. The C LLVM lowerer ports the gfx1151/gfx1201
+ *  (RDNA) backends, so these emit real non-empty .ll at their arch.
+ * ==================================================================== */
+
+/* ---- gfx1151_wmma_gemm ---- */
+rocke_wmma_gemm_gfx1151_spec_t w1151_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_gemm_gfx1151_spec_t s = rocke_wmma_gemm_gfx1151_spec_default();
+    s.block_x_is_m = dict_bool(d, "block_x_is_m", s.block_x_is_m);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string gfx1151_wmma_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_gemm_gfx1151_spec_t s = w1151_build_spec(d, store);
+    rocke_ir_builder_t b;
+    const char* a = arch.c_str();
+    rocke_kernel_def_t* k = rocke_build_wmma_gemm_gfx1151_new(&b, &s, a);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.gfx1151_wmma_gemm_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st
+        = rocke_lower_kernel_to_llvm_ex(k, resolve_python_llvm_flavor(), a, &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_gemm_lower_llvm");
+}
+
+std::string gfx1151_wmma_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx1151_wmma_gemm_serialize_ir",
+                                rocke_wmma_gemm_gfx1151_spec_t,
+                                w1151_build_spec,
+                                rocke_build_wmma_gemm_gfx1151_new(&b, &s, a));
+}
+
+std::vector<std::string> gfx1151_wmma_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx1151_wmma_gemm_verify",
+                             rocke_wmma_gemm_gfx1151_spec_t,
+                             w1151_build_spec,
+                             rocke_build_wmma_gemm_gfx1151_new(&b, &s, a));
+}
+
+/* ---- gfx1151_wmma_gemm_int8 ---- */
+rocke_wmma_gemm_int8_spec_t w1151i8_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_gemm_int8_spec_t s = rocke_wmma_gemm_int8_spec_default();
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string gfx1151_wmma_gemm_int8_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_gemm_int8_spec_t s = w1151i8_build_spec(d, store);
+    rocke_ir_builder_t b;
+    const char* a = arch.c_str();
+    rocke_kernel_def_t* k = rocke_build_wmma_gemm_int8_new(&b, &s, a);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg
+            = std::string("rocke_engine.gfx1151_wmma_gemm_int8_lower_llvm build failed: ")
+              + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st
+        = rocke_lower_kernel_to_llvm_ex(k, resolve_python_llvm_flavor(), a, &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_gemm_int8_lower_llvm");
+}
+
+std::string gfx1151_wmma_gemm_int8_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx1151_wmma_gemm_int8_serialize_ir",
+                                rocke_wmma_gemm_int8_spec_t,
+                                w1151i8_build_spec,
+                                rocke_build_wmma_gemm_int8_new(&b, &s, a));
+}
+
+std::vector<std::string> gfx1151_wmma_gemm_int8_verify(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx1151_wmma_gemm_int8_verify",
+                             rocke_wmma_gemm_int8_spec_t,
+                             w1151i8_build_spec,
+                             rocke_build_wmma_gemm_int8_new(&b, &s, a));
+}
+
+/* ---- gfx1151_wmma_gemm_iu8 ---- */
+rocke_wmma_gemm_iu8_spec_t w1151iu8_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_gemm_iu8_spec_t s = rocke_wmma_gemm_iu8_spec_default();
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string gfx1151_wmma_gemm_iu8_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_gemm_iu8_spec_t s = w1151iu8_build_spec(d, store);
+    rocke_ir_builder_t b;
+    const char* a = arch.c_str();
+    rocke_kernel_def_t* k = rocke_build_wmma_gemm_iu8_new(&b, &s, a);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg
+            = std::string("rocke_engine.gfx1151_wmma_gemm_iu8_lower_llvm build failed: ")
+              + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st
+        = rocke_lower_kernel_to_llvm_ex(k, resolve_python_llvm_flavor(), a, &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_gemm_iu8_lower_llvm");
+}
+
+std::string gfx1151_wmma_gemm_iu8_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx1151_wmma_gemm_iu8_serialize_ir",
+                                rocke_wmma_gemm_iu8_spec_t,
+                                w1151iu8_build_spec,
+                                rocke_build_wmma_gemm_iu8_new(&b, &s, a));
+}
+
+std::vector<std::string> gfx1151_wmma_gemm_iu8_verify(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx1151_wmma_gemm_iu8_verify",
+                             rocke_wmma_gemm_iu8_spec_t,
+                             w1151iu8_build_spec,
+                             rocke_build_wmma_gemm_iu8_new(&b, &s, a));
+}
+
+/* ---- gfx1151_wmma_gemm_iu8_dequant ---- */
+rocke_wmma_gemm_iu8_dequant_spec_t w1151iu8dq_build_spec(const py::dict& d,
+                                                         std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_gemm_iu8_dequant_spec_t s = rocke_wmma_gemm_iu8_dequant_spec_default();
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string gfx1151_wmma_gemm_iu8_dequant_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_gemm_iu8_dequant_spec_t s = w1151iu8dq_build_spec(d, store);
+    rocke_ir_builder_t b;
+    const char* a = arch.c_str();
+    rocke_kernel_def_t* k = rocke_build_wmma_gemm_iu8_dequant_new(&b, &s, a);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg
+            = std::string("rocke_engine.gfx1151_wmma_gemm_iu8_dequant_lower_llvm build failed: ")
+              + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st
+        = rocke_lower_kernel_to_llvm_ex(k, resolve_python_llvm_flavor(), a, &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_gemm_iu8_dequant_lower_llvm");
+}
+
+std::string gfx1151_wmma_gemm_iu8_dequant_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx1151_wmma_gemm_iu8_dequant_serialize_ir",
+                                rocke_wmma_gemm_iu8_dequant_spec_t,
+                                w1151iu8dq_build_spec,
+                                rocke_build_wmma_gemm_iu8_dequant_new(&b, &s, a));
+}
+
+std::vector<std::string> gfx1151_wmma_gemm_iu8_dequant_verify(const py::dict& d,
+                                                              const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx1151_wmma_gemm_iu8_dequant_verify",
+                             rocke_wmma_gemm_iu8_dequant_spec_t,
+                             w1151iu8dq_build_spec,
+                             rocke_build_wmma_gemm_iu8_dequant_new(&b, &s, a));
+}
+
+/* ---- gfx1151_wmma_fmha_fwd_v2 (RDNA gfx11/gfx12 prefill) ---- */
+/* The Python class whose flags w1151fmha_v2_build_spec reads with dict_spec_flag
+ * and dict_spec_optional_flag; a refusal names it as the Python spec does. */
+constexpr const char* WMMA_FMHA_FWD_V2_SPEC_OWNER = "WmmaFmhaFwdV2Spec";
+
+rocke_wmma_fmha_fwd_v2_spec_t w1151fmha_v2_build_spec(const py::dict& d,
+                                                      std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_fmha_fwd_v2_spec_t s = rocke_wmma_fmha_fwd_v2_spec_default();
+    s.head_dim = dict_int(d, "head_dim", s.head_dim);
+    s.head_dim_v = dict_int(d, "head_dim_v", s.head_dim_v);
+    s.block_m = dict_int(d, "block_m", s.block_m);
+    s.block_n = dict_int(d, "block_n", s.block_n);
+    s.waves_per_eu = dict_int(d, "waves_per_eu", s.waves_per_eu);
+    s.lazy_rescale = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "lazy_rescale", s.lazy_rescale);
+    s.k_pad = dict_int(d, "k_pad", s.k_pad);
+    s.v_pad = dict_int(d, "v_pad", s.v_pad);
+    s.use_softcap = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_softcap", s.use_softcap);
+    s.use_sinks = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_sinks", s.use_sinks);
+    s.use_alibi = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_alibi", s.use_alibi);
+    s.use_qq_bias = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_qq_bias", s.use_qq_bias);
+    s.page_block_size = dict_int(d, "page_block_size", s.page_block_size);
+    s.dense_q = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "dense_q", s.dense_q);
+    s.seqused_q = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "seqused_q", s.seqused_q);
+    s.wave_pair = dict_spec_optional_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "wave_pair", s.wave_pair);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "mask", v))
+            s.mask = keep(v);
+        if(dict_str(d, "bias", v))
+            s.bias = keep(v);
+        if(dict_str(d, "scheduler_strategy", v))
+            s.scheduler_strategy = keep(v);
+        if(dict_str(d, "cta_order", v))
+            s.cta_order = keep(v);
+        if(dict_str(d, "layout", v))
+            s.layout = keep(v);
+        if(dict_str(d, "kv_dtype", v))
+            s.kv_dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+/* Build into `b` (initialised with the kernel name); throws on failure. */
+rocke_kernel_def_t* w1151fmha_v2_build(rocke_ir_builder_t* b,
+                                       const py::dict& d,
+                                       const std::string& arch,
+                                       const char* what)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_fmha_fwd_v2_spec_t s = w1151fmha_v2_build_spec(d, store);
+    const char* a = arch.c_str();
+    char kname[512];
+    kname[0] = '\0';
+    rocke_wmma_fmha_fwd_v2_kernel_name(&s, kname, sizeof kname);
+    rocke_ir_builder_init(b, kname);
+    rocke_kernel_def_t* k = rocke_build_wmma_fmha_fwd_v2(b, &s, a);
+    if(!k || !rocke_ir_builder_ok(b))
+    {
+        std::string msg = std::string(what) + " build failed: " + rocke_ir_builder_error(b);
+        rocke_ir_builder_free(b);
+        throw std::runtime_error(msg);
+    }
+    return k;
+}
+
+std::string gfx1151_wmma_fmha_fwd_v2_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151fmha_v2_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_fwd_v2_lower_llvm");
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_fmha_fwd_v2_lower_llvm");
+}
+
+std::string gfx1151_wmma_fmha_fwd_v2_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151fmha_v2_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_fwd_v2_serialize_ir");
+    std::string out = serialize_kernel(k, "rocke_engine.gfx1151_wmma_fmha_fwd_v2_serialize_ir");
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+std::vector<std::string> gfx1151_wmma_fmha_fwd_v2_verify(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151fmha_v2_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_fwd_v2_verify");
+    std::vector<std::string> out = verify_kernel(k);
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+/* ---- gfx1151_wmma_fmha_decode (RDNA gfx11/gfx12 split-KV decode + merge) ----
+ * The dict mirrors WmmaFmhaDecodeSpec; "kind": "merge" selects the merge kernel. */
+/* The Python class whose flags w1151dec_build_spec reads with dict_spec_flag and
+ * dict_spec_optional_flag; a refusal names it as the Python spec does. */
+constexpr const char* WMMA_FMHA_DECODE_SPEC_OWNER = "WmmaFmhaDecodeSpec";
+
+rocke_wmma_fmha_decode_spec_t w1151dec_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    auto tri = [&](const char* key, int dflt) -> int {
+        return dict_spec_optional_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, key, dflt);
+    };
+    rocke_wmma_fmha_decode_spec_t s = rocke_wmma_fmha_decode_spec_default();
+    s.head_size = dict_int(d, "head_size", s.head_size);
+    s.softcap = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "softcap", s.softcap);
+    s.sinks = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "sinks", s.sinks);
+    s.alibi = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "alibi", s.alibi);
+    s.qq_bias = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "qq_bias", s.qq_bias);
+    s.page_block_size = dict_int(d, "page_block_size", s.page_block_size);
+    s.num_waves = dict_int(d, "num_waves", s.num_waves);
+    s.dv_split = dict_int(d, "dv_split", s.dv_split);
+    s.waves_per_eu = dict_int(d, "waves_per_eu", s.waves_per_eu);
+    s.v_store_early = tri("v_store_early", s.v_store_early);
+    s.prefetch = tri("prefetch", s.prefetch);
+    s.lockstep = tri("lockstep", s.lockstep);
+    s.fp8_cvt = tri("fp8_cvt", s.fp8_cvt);
+    s.tanh_fast = tri("tanh_fast", s.tanh_fast);
+    if(d.contains("scheduler_strategy"))
+        s.scheduler_strategy = d["scheduler_strategy"].is_none()
+                                   ? nullptr
+                                   : keep(d["scheduler_strategy"].cast<std::string>());
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "bias", v))
+            s.bias = keep(v);
+        if(dict_str(d, "kv_dtype", v))
+            s.kv_dtype = keep(v);
+        if(dict_str(d, "layout", v))
+            s.layout = keep(v);
+        if(dict_str(d, "q_mode", v))
+            s.q_mode = keep(v);
+        if(dict_str(d, "wmma_family", v))
+            s.wmma_family = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+/* Build into `b` (initialised with the resolved kernel name); throws on failure. */
+rocke_kernel_def_t* w1151dec_build(rocke_ir_builder_t* b,
+                                   const py::dict& d,
+                                   const std::string& arch,
+                                   const char* what)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_fmha_decode_spec_t s = w1151dec_build_spec(d, store);
+    const char* a = arch.c_str();
+    std::string kind;
+    const bool merge = dict_str(d, "kind", kind) && kind == "merge";
+    char kname[512];
+    kname[0] = '\0';
+    char reason[ROCKE_ERR_MSG_CAP];
+    reason[0] = '\0';
+    if(merge)
+        rocke_wmma_fmha_decode_merge_kernel_name(&s, kname, sizeof kname);
+    else if(rocke_wmma_fmha_decode_resolve(&s, a, &s, reason, sizeof reason) == ROCKE_OK)
+        rocke_wmma_fmha_decode_kernel_name(&s, kname, sizeof kname);
+    rocke_ir_builder_init(b, kname);
+    rocke_kernel_def_t* k = merge ? rocke_build_wmma_fmha_decode_merge(b, &s, a)
+                                  : rocke_build_wmma_fmha_decode(b, &s, a);
+    if(!k || !rocke_ir_builder_ok(b))
+    {
+        std::string msg = std::string(what) + " build failed: " + rocke_ir_builder_error(b);
+        rocke_ir_builder_free(b);
+        throw std::runtime_error(msg);
+    }
+    return k;
+}
+
+std::string gfx1151_wmma_fmha_decode_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151dec_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_decode_lower_llvm");
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1151_wmma_fmha_decode_lower_llvm");
+}
+
+std::string gfx1151_wmma_fmha_decode_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151dec_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_decode_serialize_ir");
+    std::string out = serialize_kernel(k, "rocke_engine.gfx1151_wmma_fmha_decode_serialize_ir");
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+std::vector<std::string> gfx1151_wmma_fmha_decode_verify(const py::dict& d, const std::string& arch)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k
+        = w1151dec_build(&b, d, arch, "rocke_engine.gfx1151_wmma_fmha_decode_verify");
+    std::vector<std::string> out = verify_kernel(k);
+    rocke_ir_builder_free(&b);
+    return out;
+}
+
+/* ---- gfx1201_wmma_gemm ---- */
+rocke_wmma_gemm_gfx1201_spec_t w1201_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_wmma_gemm_gfx1201_spec_t s = rocke_wmma_gemm_gfx1201_spec_default();
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string gfx1201_wmma_gemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_wmma_gemm_gfx1201_spec_t s = w1201_build_spec(d, store);
+    rocke_ir_builder_t b;
+    const char* a = arch.c_str();
+    rocke_kernel_def_t* k = rocke_build_wmma_gemm_gfx1201_new(&b, &s, a);
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_engine.gfx1201_wmma_gemm_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st
+        = rocke_lower_kernel_to_llvm_ex(k, resolve_python_llvm_flavor(), a, &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_engine.gfx1201_wmma_gemm_lower_llvm");
+}
+
+std::string gfx1201_wmma_gemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_engine.gfx1201_wmma_gemm_serialize_ir",
+                                rocke_wmma_gemm_gfx1201_spec_t,
+                                w1201_build_spec,
+                                rocke_build_wmma_gemm_gfx1201_new(&b, &s, a));
+}
+
+std::vector<std::string> gfx1201_wmma_gemm_verify(const py::dict& d, const std::string& arch)
+{
+    const char* a = require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_engine.gfx1201_wmma_gemm_verify",
+                             rocke_wmma_gemm_gfx1201_spec_t,
+                             w1201_build_spec,
+                             rocke_build_wmma_gemm_gfx1201_new(&b, &s, a));
+}
+
+/* --------------------------------------------------------------------------
+ * Family-agnostic lower-from-serialized-IR.
+ *
+ * lower_serialized_ir(ir_text, arch) and lower_serialized_ir_hip(ir_text, arch)
+ * hand serialized ck.dsl.ir/v1 text to the engine's serialized-IR entries,
+ * rocke_lower_serialized_ir_to_llvm and rocke_lower_serialized_ir_to_hip_text,
+ * which parse and lower it; the ctypes transport rocke.core.native_engine calls
+ * the same two entries. These bindings add only Python's argument checks, its
+ * flavor resolution and the conversion of a refusal to a Python exception; the
+ * engine's extern "C" boundary never aborts/terminates.
+ * ------------------------------------------------------------------------ */
+
+/* Canonical concrete flavor names -- built from the engine's ladder so
+ * the message cannot drift from what from_name() actually accepts. */
+static std::string rocke_engine_flavor_list()
+{
+    std::string out;
+    const int n = rocke_llvm_flavor_count();
+    for(int i = 0; i < n; ++i)
+    {
+        if(i)
+            out += (i + 1 == n) ? ", or " : ", ";
+        out += std::string("'") + rocke_llvm_flavor_at(i) + "'";
+    }
+    return out;
+}
+
+/* Refuse an empty target in the binding: the engine's own refusal names no
+ * Python argument. Shared by both serialized-IR bindings. The text after the
+ * prefix is ROCKE_BINDING_NO_TARGET_MESSAGE (family_glue.hpp), the Python
+ * entries' refusal. */
+static void require_serialized_ir_arch(const std::string& arch, const char* entry)
+{
+    if(arch.empty())
+    {
+        throw std::runtime_error(std::string("rocke_engine.") + entry + ": "
+                                 + ROCKE_BINDING_NO_TARGET_MESSAGE);
+    }
+}
+
+using owned_text = std::unique_ptr<char, decltype(&rocke_text_free)>;
+
+/* The text a serialized-IR entry returned in `text`, or its refusal as a
+ * Python exception: ArchDomainError for an arch-domain refusal, otherwise a
+ * RuntimeError "rocke_engine.<entry>: lower failed for arch '<gfx>' (status
+ * <rocke_status_t>): <reason>". ROCKE_OK without text breaks the entry's
+ * contract and is a RuntimeError too. Takes ownership of both strings. */
+static std::string take_serialized_ir_result(
+    rocke_status_t status, char* text, char* message, const char* entry, const std::string& arch)
+{
+    owned_text owned_result(text, rocke_text_free);
+    owned_text owned_message(message, rocke_text_free);
+    if(status == ROCKE_OK)
+    {
+        if(text == nullptr)
+        {
+            throw std::runtime_error(std::string("rocke_engine.") + entry
+                                     + ": the engine reported success but returned no text");
+        }
+        return std::string(text);
+    }
+    const char* reason = message ? message : "the engine could not allocate its message";
+    throw_if_arch_domain(status, reason);
+    throw std::runtime_error(std::string("rocke_engine.") + entry + ": lower failed for arch '"
+                             + arch + "' (status " + std::to_string((int)status) + "): " + reason);
+}
+
+std::string lower_serialized_ir(const std::string& ir_text,
+                                const std::string& arch,
+                                const std::string& flavor)
+{
+    require_serialized_ir_arch(arch, "lower_serialized_ir");
+
+    /* flavor: "" => Python AUTO (env override or loaded compiler), resolved
+     * here, before the text is parsed; a named flavor pins the intrinsic
+     * declaration shape and needs no compiler. An unrecognised non-empty flavor
+     * is rejected so callers get the same hard error the Python lowerer
+     * raises. The accepted set is read from the engine's ladder rather than
+     * restated here -- a hand-written list is what goes stale when a flavor is
+     * added. */
+    rocke_llvm_flavor_t fl = ROCKE_LLVM_FLAVOR_AUTO;
+    if(flavor.empty())
+    {
+        fl = resolve_python_llvm_flavor();
+    }
+    else
+    {
+        fl = rocke_llvm_flavor_from_name(flavor.c_str());
+        if(fl == ROCKE_LLVM_FLAVOR_AUTO)
+        {
+            throw pybind11::value_error(
+                std::string("rocke_engine.lower_serialized_ir: unknown LLVM flavor '") + flavor
+                + "' (expected one of " + rocke_engine_flavor_list() + ")");
+        }
+    }
+
+    char* text = nullptr;
+    char* message = nullptr;
+    const rocke_status_t status
+        = rocke_lower_serialized_ir_to_llvm(ir_text.c_str(), arch.c_str(), fl, &text, &message);
+    return take_serialized_ir_result(status, text, message, "lower_serialized_ir", arch);
+}
+
+/* lower_serialized_ir_hip(ir_text, arch): the HIP-source twin of
+ * lower_serialized_ir, with the HIP lowering's defaults (prologue included,
+ * launch bounds from the kernel). Lets a test compare the C++ HIP lowering of a
+ * Python-built kernel, and its refusals, with
+ * rocke.core.lower_hip.lower_kernel_to_hip. */
+std::string lower_serialized_ir_hip(const std::string& ir_text, const std::string& arch)
+{
+    require_serialized_ir_arch(arch, "lower_serialized_ir_hip");
+    char* text = nullptr;
+    char* message = nullptr;
+    const rocke_status_t status
+        = rocke_lower_serialized_ir_to_hip_text(ir_text.c_str(), arch.c_str(), &text, &message);
+    return take_serialized_ir_result(status, text, message, "lower_serialized_ir_hip", arch);
+}
+
+} // namespace
+
+PYBIND11_MODULE(rocke_engine, m)
+{
+    m.doc() = "pybind11 binding for the C++ rocke engine (universal GEMM "
+              "family). Foundation of the ROCKE_BACKEND=cpp dual-backend path.";
+
+    /* Raised when the arch-domain lane refuses a lowering; see
+     * ArchDomainRefusal in family_glue.hpp. */
+    py::register_exception<ArchDomainRefusal>(m, "ArchDomainError", PyExc_NotImplementedError);
+
+    /* ---- portable-IR bundle freshness / provenance stamp ----
+     * build_id() is a content hash of the native bundle inputs this .so was
+     * built from; engine_version() is the human-readable version. Harnesses and
+     * the provider compare this against the build-id recorded with a set of
+     * prebuilt artifacts (replay CLI, emitters, manifests) to fail loud on a
+     * stale/mixed build instead of producing spurious mismatches. These are
+     * artifact stamps only; they never touch the emitted IR. */
+    m.def(
+        "build_id",
+        []() { return std::string(rocke_build_id()); },
+        "Content hash of the portable-IR native bundle inputs. "
+        "Compare against the build-id recorded with prebuilt artifacts to "
+        "detect a stale/mixed build.");
+    m.def(
+        "engine_version",
+        []() { return std::string(rocke_engine_version()); },
+        "Human-readable engine version of this module.");
+
+    m.def(
+        "f64_mma_probe_serialize_ir",
+        [](int m, int k, const std::string& arch) {
+            rocke_ir_builder_t b;
+            rocke_kernel_def_t* kernel = rocke_build_f64_mma_probe(&b, m, k, require_arch(arch));
+            char* text = nullptr;
+            rocke_status_t status
+                = kernel ? rocke_ir_serialize(kernel, &text) : rocke_ir_builder_status(&b);
+            std::string error = rocke_ir_builder_error(&b);
+            std::string result = text ? text : "";
+            free(text);
+            rocke_ir_builder_free(&b);
+            if(status != ROCKE_OK)
+                throw std::runtime_error(error);
+            return result;
+        },
+        py::arg("m"),
+        py::arg("k"),
+        py::arg("arch"));
+
+    m.def(
+        "tf32_mma_probe_serialize_ir",
+        [](int shape, const std::string& preparation) {
+            rocke_ir_builder_t b;
+            rocke_kernel_def_t* kernel = rocke_build_tf32_mma_probe(&b, shape, preparation.c_str());
+            char* text = nullptr;
+            rocke_status_t status
+                = kernel ? rocke_ir_serialize(kernel, &text) : rocke_ir_builder_status(&b);
+            std::string error = rocke_ir_builder_error(&b);
+            std::string result = text ? text : "";
+            free(text);
+            rocke_ir_builder_free(&b);
+            if(status != ROCKE_OK)
+                throw std::runtime_error(error);
+            return result;
+        },
+        py::arg("m") = 16,
+        py::arg("preparation") = "raw");
+
+    /* ---- family-agnostic lower-from-serialized-IR ----
+     * The keystone of the ROCKE_BACKEND=cpp default for Python-authored
+     * kernels: a Python front end serializes any KernelDef to ck.dsl.ir/v1
+     * text, and this reproduces the exact AMDGPU .ll the C++ engine emits --
+     * no per-family C builder involved. Mirrors tests/ir_lower_cli.cpp. */
+    m.def("lower_serialized_ir",
+          &lower_serialized_ir,
+          py::arg("ir_text"),
+          py::arg("arch"), /* required: no default target on either engine */
+          py::arg("flavor") = "",
+          "Parse serialized ck.dsl.ir/v1 text and lower it to AMDGPU LLVM IR "
+          "(.ll) text via the C++ engine. Family-agnostic; byte-identical to "
+          "the Python lowerer for the same serialized IR. flavor='' resolves "
+          "the LLVM flavor automatically; a name from llvm_flavors() pins it.");
+
+    m.def("lower_serialized_ir_hip",
+          &lower_serialized_ir_hip,
+          py::arg("ir_text"),
+          py::arg("arch"), /* required: no default target */
+          "Parse serialized ck.dsl.ir/v1 text and lower it to HIP source via the "
+          "C++ engine; the twin of rocke.core.lower_hip.lower_kernel_to_hip with "
+          "its default options.");
+
+    /* Exposes the engine's flavor ladder so a test can assert it still equals
+     * rocke.core.lower_llvm.LLVM_FLAVORS. Without a way to read the C++ list
+     * back, the two enumerations can drift into a flavor that lowers on one
+     * engine and is rejected on the other. */
+    m.def(
+        "llvm_flavors",
+        []() {
+            std::vector<std::string> out;
+            const int n = rocke_llvm_flavor_count();
+            out.reserve((size_t)n);
+            for(int i = 0; i < n; ++i)
+                out.emplace_back(rocke_llvm_flavor_at(i));
+            return out;
+        },
+        "The LLVM flavors this engine accepts, oldest first. Must equal "
+        "rocke.core.lower_llvm.LLVM_FLAVORS.");
+
+    /* The engine's compiled-in arch-domain table, so a test can hold it to the
+     * Python reader cell for cell. It is generated from the same committed
+     * columns at build time; this is how a stale or mis-generated copy shows. */
+    m.def(
+        "arch_domain_column",
+        [](const std::string& flavor) {
+            std::vector<std::tuple<std::string, std::string, std::string, std::string, bool>> out;
+            size_t n = 0;
+            const rocke_arch_domain_cell_t* cells = rocke_arch_domain_column(flavor.c_str(), &n);
+            out.reserve(n);
+            for(size_t i = 0; i < n; ++i)
+                out.emplace_back(cells[i].key,
+                                 cells[i].arch,
+                                 cells[i].status,
+                                 cells[i].evidence,
+                                 cells[i].waived != 0);
+            return out;
+        },
+        py::arg("flavor"),
+        "Every negative (key, arch, status, evidence, waived) cell compiled into this "
+        "engine for one LLVM flavor, sorted by (key, arch); empty for a flavor "
+        "with no committed column.");
+    m.def(
+        "arch_domain_default_mode",
+        []() { return std::string(rocke_arch_domain_default_mode()); },
+        "What an unset ROCKE_ARCH_DOMAIN means to this engine. Generated from "
+        "rocke.core.arch.domain.DEFAULT_MODE, so the two must be equal.");
+
+    m.def("gemm_lower_llvm",
+          &gemm_lower_llvm,
+          py::arg("spec"),
+          py::arg("arch"),
+          "Build a universal GEMM from spec dict and lower to AMDGPU LLVM IR (.ll) "
+          "text. Byte-identical to the Python engine for the same spec.");
+    m.def("gemm_serialize_ir",
+          &gemm_serialize_ir,
+          py::arg("spec"),
+          py::arg("arch"),
+          "Build a universal GEMM and serialize its IR (ck.dsl.ir/v1 text). "
+          "Byte-identical to rocke.core.ir_serialize.serialize for the same spec.");
+    m.def("gemm_verify",
+          &gemm_verify,
+          py::arg("spec"),
+          py::arg("arch"),
+          "Build a universal GEMM and run the IR verifier; returns a list of "
+          "diagnostic strings (empty == well-formed).");
+    m.def("gemm_is_valid",
+          &gemm_is_valid,
+          py::arg("spec"),
+          py::arg("arch"),
+          "is_valid_spec(spec, arch) -> (ok: bool, reason: str).");
+    m.def("gemm_kernel_name",
+          &gemm_kernel_name,
+          py::arg("spec"),
+          "UniversalGemmSpec.kernel_name(spec) -> str.");
+
+    /* ---- GEMM variant families ---- */
+    auto reg3 = [&](const char* prefix,
+                    std::string (*lower)(const py::dict&, const std::string&),
+                    std::string (*ser)(const py::dict&, const std::string&),
+                    std::vector<std::string> (*ver)(const py::dict&, const std::string&)) {
+        m.def(
+            (std::string(prefix) + "_lower_llvm").c_str(), lower, py::arg("spec"), py::arg("arch"));
+        m.def(
+            (std::string(prefix) + "_serialize_ir").c_str(), ser, py::arg("spec"), py::arg("arch"));
+        m.def((std::string(prefix) + "_verify").c_str(), ver, py::arg("spec"), py::arg("arch"));
+    };
+
+    reg3(
+        "batched_gemm", &batched_gemm_lower_llvm, &batched_gemm_serialize_ir, &batched_gemm_verify);
+    m.def("batched_gemm_is_valid", &batched_gemm_is_valid, py::arg("spec"), py::arg("arch"));
+
+    reg3(
+        "grouped_gemm", &grouped_gemm_lower_llvm, &grouped_gemm_serialize_ir, &grouped_gemm_verify);
+    m.def("grouped_gemm_is_valid", &grouped_gemm_is_valid, py::arg("spec"), py::arg("arch"));
+
+    reg3("flatmm", &flatmm_lower_llvm, &flatmm_serialize_ir, &flatmm_verify);
+    reg3(
+        "streamk_gemm", &streamk_gemm_lower_llvm, &streamk_gemm_serialize_ir, &streamk_gemm_verify);
+    reg3("block_scale_gemm",
+         &block_scale_gemm_lower_llvm,
+         &block_scale_gemm_serialize_ir,
+         &block_scale_gemm_verify);
+    reg3("gfx950_block_scaled_gemm",
+         &gfx950_scaled_lower_llvm,
+         &gfx950_scaled_serialize_ir,
+         &gfx950_scaled_verify);
+    reg3("mx_gemm", &mx_gemm_lower_llvm, &mx_gemm_serialize_ir, &mx_gemm_verify);
+    reg3("mfma_gemm", &mfma_gemm_lower_llvm, &mfma_gemm_serialize_ir, &mfma_gemm_verify);
+    m.def("mfma_gemm_is_valid", &mfma_gemm_is_valid, py::arg("spec"), py::arg("arch"));
+
+    reg3(
+        "matmul_nbits", &matmul_nbits_lower_llvm, &matmul_nbits_serialize_ir, &matmul_nbits_verify);
+    reg3(
+        "gemm_multi_d", &gemm_multi_d_lower_llvm, &gemm_multi_d_serialize_ir, &gemm_multi_d_verify);
+    reg3("gemm_multi_abd",
+         &gemm_multi_abd_lower_llvm,
+         &gemm_multi_abd_serialize_ir,
+         &gemm_multi_abd_verify);
+
+    /* ---- norm / elementwise / tensor-op families ---- */
+    reg3("layernorm2d", &layernorm2d_lower_llvm, &layernorm2d_serialize_ir, &layernorm2d_verify);
+    reg3("rmsnorm2d", &rmsnorm2d_lower_llvm, &rmsnorm2d_serialize_ir, &rmsnorm2d_verify);
+    reg3("add_rmsnorm2d_bf16",
+         &add_rmsnorm2d_bf16_lower_llvm,
+         &add_rmsnorm2d_bf16_serialize_ir,
+         &add_rmsnorm2d_bf16_verify);
+    reg3("add_rmsnorm2d_rdquant",
+         &add_rmsnorm2d_rdquant_lower_llvm,
+         &add_rmsnorm2d_rdquant_serialize_ir,
+         &add_rmsnorm2d_rdquant_verify);
+    reg3("elementwise", &elementwise_lower_llvm, &elementwise_serialize_ir, &elementwise_verify);
+    reg3("reduce", &reduce_lower_llvm, &reduce_serialize_ir, &reduce_verify);
+    reg3("pooling", &pooling_lower_llvm, &pooling_serialize_ir, &pooling_verify);
+    reg3("transpose", &transpose_lower_llvm, &transpose_serialize_ir, &transpose_verify);
+    reg3("permute_nd", &permute_nd_lower_llvm, &permute_nd_serialize_ir, &permute_nd_verify);
+    reg3("smoothquant", &smoothquant_lower_llvm, &smoothquant_serialize_ir, &smoothquant_verify);
+
+    /* ---- MoE families ---- */
+    reg3(
+        "topk_softmax", &topk_softmax_lower_llvm, &topk_softmax_serialize_ir, &topk_softmax_verify);
+    reg3("moe_smoothquant",
+         &moe_smoothquant_lower_llvm,
+         &moe_smoothquant_serialize_ir,
+         &moe_smoothquant_verify);
+    reg3("moe_fused_mega",
+         &moe_fused_mega_lower_llvm,
+         &moe_fused_mega_serialize_ir,
+         &moe_fused_mega_verify);
+    reg3("moe_fused_mega_fp8",
+         &moe_fused_mega_fp8_lower_llvm,
+         &moe_fused_mega_fp8_serialize_ir,
+         &moe_fused_mega_fp8_verify);
+    /* fused_moe / moe_sorting / moe_gemm_fused expose multiple phase/sub-kernels;
+     * the phase is selected via the spec dict's "phase" / "kind" key. */
+    m.def("fused_moe_lower_llvm", &fused_moe_lower_llvm, py::arg("spec"), py::arg("arch"));
+    m.def("fused_moe_serialize_ir", &fused_moe_serialize_ir, py::arg("spec"), py::arg("arch"));
+    m.def("fused_moe_verify", &fused_moe_verify, py::arg("spec"), py::arg("arch"));
+    m.def("moe_sorting_lower_llvm", &moe_sorting_lower_llvm, py::arg("spec"), py::arg("arch"));
+    m.def("moe_sorting_serialize_ir", &moe_sorting_serialize_ir, py::arg("spec"), py::arg("arch"));
+    m.def("moe_sorting_verify", &moe_sorting_verify, py::arg("spec"), py::arg("arch"));
+    register_moe_gemm_fused(m); /* separate TU; see tensor_view/transforms note */
+
+    /* ---- RDNA WMMA families ---- */
+    reg3("gfx1151_wmma_gemm",
+         &gfx1151_wmma_gemm_lower_llvm,
+         &gfx1151_wmma_gemm_serialize_ir,
+         &gfx1151_wmma_gemm_verify);
+    reg3("gfx1151_wmma_gemm_int8",
+         &gfx1151_wmma_gemm_int8_lower_llvm,
+         &gfx1151_wmma_gemm_int8_serialize_ir,
+         &gfx1151_wmma_gemm_int8_verify);
+    reg3("gfx1151_wmma_gemm_iu8",
+         &gfx1151_wmma_gemm_iu8_lower_llvm,
+         &gfx1151_wmma_gemm_iu8_serialize_ir,
+         &gfx1151_wmma_gemm_iu8_verify);
+    reg3("gfx1151_wmma_gemm_iu8_dequant",
+         &gfx1151_wmma_gemm_iu8_dequant_lower_llvm,
+         &gfx1151_wmma_gemm_iu8_dequant_serialize_ir,
+         &gfx1151_wmma_gemm_iu8_dequant_verify);
+    reg3("gfx1151_wmma_fmha_fwd_v2",
+         &gfx1151_wmma_fmha_fwd_v2_lower_llvm,
+         &gfx1151_wmma_fmha_fwd_v2_serialize_ir,
+         &gfx1151_wmma_fmha_fwd_v2_verify);
+    reg3("gfx1151_wmma_fmha_decode",
+         &gfx1151_wmma_fmha_decode_lower_llvm,
+         &gfx1151_wmma_fmha_decode_serialize_ir,
+         &gfx1151_wmma_fmha_decode_verify);
+    reg3("gfx1201_wmma_gemm",
+         &gfx1201_wmma_gemm_lower_llvm,
+         &gfx1201_wmma_gemm_serialize_ir,
+         &gfx1201_wmma_gemm_verify);
+
+    /* ---- attention families (separate TU; shared fmha/tiled struct tags) ---- */
+    register_attention(m);
+
+    /* ---- remaining FMHA-fwd variants (separate TU) ---- */
+    register_fmha_extra(m);
+
+    /* ---- fused-MoE end-to-end orchestrator (separate TU) ---- */
+    register_fused_moe_e2e(m);
+}
