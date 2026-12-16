@@ -1,15 +1,21 @@
 {
-  "version": "1.0",
-  "id": "8b78e9a0-d726-4e50-a656-09ea6432fabd",
-  "name": "hipkernel:flydsl_sdpa_cdna (gfx90a, 264 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "a80a076a-a433-4f00-b86a-a9f17a45ac1f",
+  "name": "hipkernel:flydsl_sdpa_cdna (gfx90a, 32 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.bias.vectorized",
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.dropout_p",
+    "$flydsl_sdpa_cdna.ragged_mul_k",
+    "$flydsl_sdpa_cdna.ragged_mul_o",
+    "$flydsl_sdpa_cdna.ragged_mul_q",
+    "$flydsl_sdpa_cdna.ragged_mul_stats",
+    "$flydsl_sdpa_cdna.ragged_mul_v",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
     "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.stats.packed",
     "$flydsl_sdpa_cdna.v.heads",
@@ -635,7 +641,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_cdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -664,7 +688,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:47dd466bb88d44af",
+  "features_hash": "sha256:d79e5d234e485055",
   "trained_against": {
     "ued": {
       "id": "692d2b1e-2ab7-58b5-b07b-ed0e794e9b38",
@@ -681,25 +705,8 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/be6aa1a2f807b61817b09f949f047049b1ddf4866c67df933f40da3c30ba75f3",
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "codegen_revision": "generic-codegen-v1/96e278f59ae3330db928a00ec630606429f9eeb95200d61807a85e59fe1aec43",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -707,8 +714,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "aff6fd02cbfdfa583b6d6166c57e6173d667a0a0cad9ad8179bab4b81d0425a3"
+    "hash": "7e0e4149a71626f2aa06e95d538d352fe31ed2610d1812f2056d273bbce9f26c"
   }
 }
