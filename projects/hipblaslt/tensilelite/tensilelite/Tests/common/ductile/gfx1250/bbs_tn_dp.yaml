@@ -96,7 +96,7 @@ BenchmarkProblems:
     - HalfPLR: [0, 1] # Default Value: [0] # Range: [0, 1, 2, 3]
     - LDSSegmentInterleave: [0, 1] # Default Value: [0] # Range: [-1, 0, 1]
     - TDMPlusLdsBuf: [-1] # Default Value: [0] # Range: [-1, 0, 1]
-    - InitCIterWmma: [-1] # Default Value: [-1] # Range: [-1, 0, 1]
+    - InitCIterWmma: [-1] # Default Value: [-1] # Range: [-1, 0, 1, 2]
     - SwInstructionPrefetch: [-1] # Default Value: [1] # Range: [-1, 0, ..., False, True]
     - NonVolatile: [-1] # Default Value: [-1] # Range: [-1, 0, 1]
     - TemporalHintA: [0, 1] # Default Value: [0] # Range: [0, 1, ..., 6, 7]

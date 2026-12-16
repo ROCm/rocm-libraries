@@ -107,3 +107,23 @@ def test_cluster_barrier_split_wave_loop(halfPLR, clusterBarrier, initCIterWmma,
         "InitCIterWmma": initCIterWmma,
     }
     assert clusterBarrierSplitWaveLoop(kernel) is expected
+
+
+@pytest.mark.parametrize(
+    "equal, less, expected",
+    [
+        (-1, -1, None),
+        ({3: 1}, -1, 1),
+        (-1, {3: 33}, 32),
+        ({3: 16}, {3: 33}, 16),
+        ({0: 1}, {1: 8}, None),
+        ({3: -1}, -1, None),
+        ({"3": 8}, -1, 8),
+    ],
+)
+def test_asserted_size_max(equal, less, expected):
+    """InitCIterWmma auto picks 2 only when an Assert already bounds K."""
+    from tensilelite.SolutionStructs.Solution import assertedSizeMax
+
+    state = {"AssertSizeEqual": equal, "AssertSizeLessThan": less}
+    assert assertedSizeMax(state, 3) == expected
