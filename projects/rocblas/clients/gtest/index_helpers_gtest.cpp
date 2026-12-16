@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -108,6 +109,49 @@ namespace
     {
         check_packed_index_large_n<int>();
         check_packed_index_large_n<int64_t>();
+    }
+
+    // Sizes where 2 * n or n + 1 overflow int: the int instantiation must still match int64_t.
+    // No matrix of this size can be allocated, so only the index math is checked.
+    TEST_P(quick_index_helpers, packed_index_int_extremes)
+    {
+        // 2 * n wraps to a negative int for n = 2^30
+        EXPECT_EQ(rocblas_packed_triangle_lower_index(1 << 30, 1, 1), int64_t(1) << 30);
+
+        for(int n : {1 << 30, (1 << 30) + 1, std::numeric_limits<int>::max()})
+        {
+            const int64_t n64 = n;
+            for(int col : {0, 1, 2, n / 2, n - 2, n - 1})
+            {
+                const int64_t col64 = col;
+                for(int row : {0, col})
+                {
+                    ASSERT_EQ(rocblas_packed_triangle_upper_index(row, col),
+                              rocblas_packed_triangle_upper_index(int64_t(row), col64))
+                        << n << " " << row << " " << col;
+                    ASSERT_EQ(rocblas_packed_triangle_index(true, n, row, col),
+                              rocblas_packed_triangle_index(true, n64, int64_t(row), col64));
+                }
+                for(int row : {col, n - 1})
+                {
+                    ASSERT_EQ(rocblas_packed_triangle_lower_index(n, row, col),
+                              rocblas_packed_triangle_lower_index(n64, int64_t(row), col64))
+                        << n << " " << row << " " << col;
+                    ASSERT_EQ(rocblas_packed_triangle_index(false, n, row, col),
+                              rocblas_packed_triangle_index(false, n64, int64_t(row), col64));
+                }
+            }
+
+            // The last element of packed lower storage needs the packed size n * (n + 1) / 2
+            const int64_t size = n64 * (n64 + 1) / 2;
+            int           row, col;
+            rocblas_packed_triangle_lower_coords(n, size - 1, row, col);
+            EXPECT_EQ(row, n - 1) << n;
+            EXPECT_EQ(col, n - 1) << n;
+            rocblas_packed_triangle_coords(false, n, size - 1, row, col);
+            EXPECT_EQ(row, n - 1) << n;
+            EXPECT_EQ(col, n - 1) << n;
+        }
     }
 
     template <typename I>

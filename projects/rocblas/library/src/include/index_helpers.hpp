@@ -24,11 +24,12 @@
 #include <cmath>
 #include <cstdint>
 #include <hip/hip_runtime.h>
+#include <type_traits>
 
 // Index helpers for the matrix storage formats used by the BLAS kernels.
-// I is the caller's index type. Terms bounded by the matrix size stay in I and only the
-// products are widened, so offsets are 64-bit (col * (col + 1) overflows int32 for n > 46340)
-// without paying for 64 x 64-bit multiplies.
+// I is the caller's index type. Terms bounded by the matrix size stay in I (or its unsigned
+// counterpart) and only the products are widened, so offsets are 64-bit (col * (col + 1)
+// overflows int32 for n > 46340) without paying for 64 x 64-bit multiplies.
 
 /*******************************************************************************
  * Packed triangle storage (AP): the stored triangle of an n x n matrix, column by column.
@@ -36,18 +37,32 @@
  * row <= col for upper, row >= col for lower.
  ******************************************************************************/
 
+// col * factor / 2: where column col starts, with factor = col + 1 (upper) or 2n - col + 1
+// (lower). The factor is kept in the unsigned type of I, where it is exact for every n that I
+// can hold (2n - col + 1 <= 2^32 - 1 for int), so the product is a single 32 x 32 -> 64-bit
+// multiply for int indices.
+template <typename I>
+__forceinline__ __device__ __host__ int64_t
+    rocblas_packed_triangle_column_start(I col, std::make_unsigned_t<I> factor)
+{
+    using U = std::make_unsigned_t<I>;
+    return int64_t((uint64_t(U(col)) * factor) / 2);
+}
+
 // Offset of (row, col) in packed upper triangle storage; independent of n.
 template <typename I>
 __forceinline__ __device__ __host__ int64_t rocblas_packed_triangle_upper_index(I row, I col)
 {
-    return (int64_t(col) * (col + 1)) / 2 + row;
+    using U = std::make_unsigned_t<I>;
+    return rocblas_packed_triangle_column_start(col, U(col) + 1) + row;
 }
 
 // Offset of (row, col) in packed lower triangle storage of an n x n matrix.
 template <typename I>
 __forceinline__ __device__ __host__ int64_t rocblas_packed_triangle_lower_index(I n, I row, I col)
 {
-    return (int64_t(col) * (2 * n - col + 1)) / 2 + (row - col);
+    using U = std::make_unsigned_t<I>;
+    return rocblas_packed_triangle_column_start(col, 2 * U(n) - U(col) + 1) + (row - col);
 }
 
 // Offset of (row, col) in packed triangle storage when the triangle is only known at runtime.
@@ -56,7 +71,8 @@ template <typename I>
 __forceinline__ __device__ __host__ int64_t
     rocblas_packed_triangle_index(bool is_upper, I n, I row, I col)
 {
-    return (int64_t(col) * (is_upper ? col + 1 : 2 * n - col + 1)) / 2
+    using U = std::make_unsigned_t<I>;
+    return rocblas_packed_triangle_column_start(col, is_upper ? U(col) + 1 : 2 * U(n) - U(col) + 1)
            + (is_upper ? row : row - col);
 }
 
@@ -76,9 +92,10 @@ template <typename I>
 __forceinline__ __device__ __host__ void
     rocblas_packed_triangle_upper_coords(int64_t idx, I& row, I& col)
 {
-    I c = I((sqrt(8 * double(idx) + 1) - 1) / 2);
-    row = I(idx - (int64_t(c) * (c + 1)) / 2);
-    col = c;
+    using U = std::make_unsigned_t<I>;
+    I c     = I((sqrt(8 * double(idx) + 1) - 1) / 2);
+    row     = I(idx - rocblas_packed_triangle_column_start(c, U(c) + 1));
+    col     = c;
 }
 
 // Inverse of rocblas_packed_triangle_lower_index: (row, col) of the element at offset idx.
@@ -87,7 +104,10 @@ template <typename I>
 __forceinline__ __device__ __host__ void
     rocblas_packed_triangle_lower_coords(I n, int64_t idx, I& row, I& col)
 {
-    rocblas_packed_triangle_upper_coords((int64_t(n) * (n + 1)) / 2 - 1 - idx, row, col);
+    using U = std::make_unsigned_t<I>;
+    // n * (n + 1) / 2, the packed size, is where column n would start
+    const int64_t size = rocblas_packed_triangle_column_start(n, U(n) + 1);
+    rocblas_packed_triangle_upper_coords(size - 1 - idx, row, col);
     row = n - 1 - row;
     col = n - 1 - col;
 }
@@ -98,8 +118,9 @@ template <typename I>
 __forceinline__ __device__ __host__ void
     rocblas_packed_triangle_coords(bool is_upper, I n, int64_t idx, I& row, I& col)
 {
-    rocblas_packed_triangle_upper_coords(
-        is_upper ? idx : (int64_t(n) * (n + 1)) / 2 - 1 - idx, row, col);
+    using U            = std::make_unsigned_t<I>;
+    const int64_t size = rocblas_packed_triangle_column_start(n, U(n) + 1);
+    rocblas_packed_triangle_upper_coords(is_upper ? idx : size - 1 - idx, row, col);
     if(!is_upper)
     {
         row = n - 1 - row;
