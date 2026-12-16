@@ -1833,6 +1833,32 @@ TEST_F(PrecondItilu0, sync_split_infinite_norms_with_an_infinite_matrix_norm)
     }
 }
 
+// A rejected update is carried forward, so the next sweep never divides by scratch memory:
+// in float, from A = tridiag(-1e20, 2e20, -1e20), the first sweep rejects D(1) and the
+// second uses it for L(2,1). Two sweeps give the same factor for any workspace content.
+TEST_F(PrecondItilu0, sync_split_rejected_update_does_not_read_the_workspace)
+{
+    csr_matrix<float> a;
+    a.n   = 3;
+    a.ptr = {0, 2, 5, 7};
+    a.ind = {0, 1, 0, 1, 2, 1, 2};
+    a.val = {2.0e20f, -1.0e20f, -1.0e20f, 2.0e20f, -1.0e20f, -1.0e20f, 2.0e20f};
+    std::vector<std::vector<float>> ilu;
+    for(const int fill : {0x00, 0xff})
+    {
+        itilu0_run<float> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, 0, 2, fill));
+        const auto out = r.compute(handle, 1.0e-6f);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        ilu.push_back(to_host(r.dilu));
+        for(const float v : ilu.back())
+        {
+            EXPECT_TRUE(std::isfinite(v)) << "fill " << fill;
+        }
+    }
+    EXPECT_EQ(ilu[0], ilu[1]);
+}
+
 // A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
 // [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
 // correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).
