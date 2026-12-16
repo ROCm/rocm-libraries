@@ -337,8 +337,8 @@ TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
 TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
 
 
-def isSubtilePreShuffledFp6Tensor(kernel, tc) -> bool:
-    """Whether operand tc is a pre-shuffled fp6 tensor (layout above) read by the subtile path."""
+def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:
+    """Whether operand tc is a swizzled (SwizzleTensor) fp6 tensor, layout above, read by the subtile path."""
     try:
         pt = kernel["ProblemType"]
         return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))

@@ -15,7 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import isSubtilePreShuffledFp6Tensor
+from ...Common.Utilities import isSubtileSwizzledFp6Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -478,8 +478,8 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
-    # Layout: see isSubtilePreShuffledFp6Tensor.
-    self.isPreShuffledFp6 = isAB and isSubtilePreShuffledFp6Tensor(kernel, _tc)
+    # Layout: see isSubtileSwizzledFp6Tensor.
+    self.isPreShuffledFp6 = isAB and isSubtileSwizzledFp6Tensor(kernel, _tc)
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):

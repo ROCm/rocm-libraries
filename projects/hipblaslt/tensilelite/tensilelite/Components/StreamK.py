@@ -30,7 +30,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorS
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
-from ..Common.Utilities import isSubtilePreShuffledFp6Tensor, isSubtileSwizzledTensor
+from ..Common.Utilities import isSubtileSwizzledFp6Tensor, isSubtileSwizzledTensor
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
@@ -658,7 +658,7 @@ class StreamK(TileProcessingStrategy):
         if not kernel["ProblemType"].get("SwizzleTensor%s" % tc):
             return 1
         # A pre-shuffled fp6 operand also keeps a 16-row panel's K steps together.
-        if not (isSubtileSwizzledTensor(kernel) or isSubtilePreShuffledFp6Tensor(kernel, tc)):
+        if not (isSubtileSwizzledTensor(kernel) or isSubtileSwizzledFp6Tensor(kernel, tc)):
             return 1
         return kernel["MatrixInstM"] if tc == "A" else kernel["MatrixInstN"]
 
