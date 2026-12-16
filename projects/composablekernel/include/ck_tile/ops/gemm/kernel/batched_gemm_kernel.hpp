@@ -278,11 +278,13 @@ struct BatchedGemmKernel
     }
 
     private:
-    // One work item: the output tile tile_idx of batch i_batch, over K split i_splitk.
+    // One work item: the output tile tile_idx of batch i_batch, over K split i_splitk. i_batch is
+    // 64-bit so that the batch offsets (i_batch * batch stride) are computed in 64 bits: each
+    // batch fits in index_t, but all batches together may not.
     template <typename BarrierToken>
     CK_TILE_DEVICE static void RunWorkItem(const BatchedGemmKernelArgs& kargs,
                                            const index_t tile_idx,
-                                           const index_t i_batch,
+                                           const long_index_t i_batch,
                                            const index_t i_splitk,
                                            void* smem_ptr,
                                            const BarrierToken barriers)
