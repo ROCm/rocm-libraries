@@ -337,11 +337,11 @@ TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
 TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
 
 
-def isSubtileC0C1Tensor(kernel, tc) -> bool:
+def isSubtilePreShuffledFp6Tensor(kernel, tc) -> bool:
     """Whether operand tc is a pre-shuffled fp6 tensor read by the subtile path.
 
     SwizzleTensor on a 6-bit operand means the panel-major layout of two-plane
-    ("c0c1") blocks rather than the byte order the other types use.
+    blocks rather than the byte order the other types use.
     """
     try:
         pt = kernel["ProblemType"]

@@ -15,7 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import isSubtileC0C1Tensor
+from ...Common.Utilities import isSubtilePreShuffledFp6Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -478,9 +478,9 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
-    # fp6 pre-shuffling is the panel-major layout of two-plane (c0c1) blocks:
+    # fp6 pre-shuffling is the panel-major layout of two-plane blocks:
     # a 16-row panel's K steps are consecutive, panels a runtime stride apart.
-    self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
+    self.isPreShuffledFp6 = isAB and isSubtilePreShuffledFp6Tensor(kernel, _tc)
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -1451,7 +1451,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
   # Pre-shuffled fp6 advances by a runtime DepthU stride, which the rewind below does not model.
-  assert not (tiA.isC0C1 or tiB.isC0C1), "multi-DU tail rewind does not support pre-shuffled fp6"
+  assert not (tiA.isPreShuffledFp6 or tiB.isPreShuffledFp6), "multi-DU tail rewind does not support pre-shuffled fp6"
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   dataInc = lambda ti: int(ti.loopDepthUBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)

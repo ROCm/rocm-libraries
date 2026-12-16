@@ -262,9 +262,9 @@ def _allocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
   sgprLimit = writer.states.regCaps["MaxSgpr"] - tmpSgprBuffer
 
   for reg_idx in range(perpDimSize):
-    # c0c1's two planes step by different amounts per tile, so one soffset per
+    # A pre-shuffled fp6 operand's two planes step by different amounts per tile, so one soffset per
     # row cannot serve both of its loads; it bakes every offset into a VGPR.
-    useSgpr = not ti.isC0C1 and writer.sgprPool.size() < sgprLimit
+    useSgpr = not ti.isPreShuffledFp6 and writer.sgprPool.size() < sgprLimit
     if useSgpr:
       rl = RegList(writer.sgprPool, RegisterType.Sgpr)
     else:
@@ -429,7 +429,7 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
   rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
   inc = int(ti.loopDepthUGlobalBytes * rowMultiplier)
-  if ti.isC0C1:
+  if ti.isPreShuffledFp6:
     # Pre-shuffled fp6: DepthU / 128 consecutive K-step blocks of each panel.
     inc = int(ti.depthU) // TILE16_K * TILE16_BYTES
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit)
@@ -890,7 +890,7 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     _grComputeOffset_legacy(module, writer, tileInfo, rotatedcolId, rowOffset, tileInfo.sharedVgprGROffset[i])
     writer.vgprPool.checkIn(rotatedcolId)
 
-def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowOffset):
+def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, rowOffset):
   """Per-lane GR offsets of a pre-shuffled fp6 operand, one VGPR per
   (subtile row, load).
 
@@ -914,7 +914,7 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowOffset):
   assert rowsPerTile == TILE16_ROWS and loadRows % rowsPerLoad == 0 and rowStep % rowsPerLoad == 0
   assert secondShift == 32
 
-  v = writer.vgprPool.checkOut(2, tag="_grComputeOffsetsC0C1_v")
+  v = writer.vgprPool.checkOut(2, tag="_grComputeOffsetsPreShuffledFp6_v")
   row, chunk = v, v + 1
   for regId, rl in enumerate(tileInfo.localSubtilesRegister):
     for i in range(tileInfo.numGRPerSubtile):
@@ -1162,8 +1162,8 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA, forGlobal=True)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB, forGlobal=True)
   for tile, colId, rowOff in ((tileInfoA, colIdA, rowOffsetA), (tileInfoB, colIdB, rowOffsetB)):
-    if tile.isC0C1:
-      _grComputeOffsetsC0C1(module, writer, kernel, tile, laneId, rowOff)
+    if tile.isPreShuffledFp6:
+      _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tile, laneId, rowOff)
       continue
     if tile.isFp6:
       _grComputeOffsetsFp6Rows(module, writer, kernel, tile, laneId, rowOff)
@@ -1174,7 +1174,7 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
 
   writer.vgprPool.checkIn(tmpVgpr)
   for tile in (tileInfoA, tileInfoB):
-    if not tile.isC0C1:
+    if not tile.isPreShuffledFp6:
       _grComputeSubtileOffsets_legacy(writer, module, tile)
   return module
 
@@ -1853,8 +1853,8 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   regList = tileInfo.localSubtilesRegister[regListIdx]
   useSgpr = regList.is_sgpr
 
-  isC0C1 = tileInfo.isC0C1
-  if isC0C1:
+  isPreShuffledFp6 = tileInfo.isPreShuffledFp6
+  if isPreShuffledFp6:
     assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == TILE16_K
     # A panel's K steps are consecutive blocks; past the 12-bit immediate the
     # step rides in soffset (Fp6KStepBytes, below).
@@ -1907,8 +1907,8 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
-  c0c1Soffset = isC0C1 and offsetK > 4095
-  if c0c1Soffset:
+  preShuffledFp6Soffset = isPreShuffledFp6 and offsetK > 4095
+  if preShuffledFp6Soffset:
     kWindowSoffset = "Fp6KStepBytes%s%u" % (tc, sId1)
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
@@ -1921,7 +1921,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
-    if isTLU1 or c0c1Soffset:
+    if isTLU1 or preShuffledFp6Soffset:
       # LDS m0 already carries the window placement; the K-window global step
       # rides on soffset, so no offset12 immediate is needed here.
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))

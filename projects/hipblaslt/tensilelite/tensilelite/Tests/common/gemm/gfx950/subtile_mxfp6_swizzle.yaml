@@ -49,7 +49,7 @@ BenchmarkProblems:
       Batched: True
       SwizzleTensorA: True
 
-    - &c0c1_fork
+    - &swizzle_fork
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
@@ -80,7 +80,7 @@ BenchmarkProblems:
           - Exact: [640, 256, 2, 768]   # batch 2
 
   -
-    - # c0c1 B
+    - # pre-shuffled B
       OperationType: GEMM
       DataType: F6
       DestDataType: S
@@ -95,14 +95,14 @@ BenchmarkProblems:
       SwizzleTensorA: True
       SwizzleTensorB: True
 
-    - <<: *c0c1_fork
+    - <<: *swizzle_fork
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]
           - Exact: [512, 768, 1, 1024]  # several workgroups
           - Exact: [784, 528, 1, 512]   # M and N multiples of 16, not of the tile
   -
-    - # c0c1 B only
+    - # pre-shuffled B only
       OperationType: GEMM
       DataType: F6
       DestDataType: S
@@ -116,7 +116,7 @@ BenchmarkProblems:
       Batched: True
       SwizzleTensorB: True
 
-    - <<: *c0c1_fork
+    - <<: *swizzle_fork
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]
@@ -124,7 +124,7 @@ BenchmarkProblems:
           - Exact: [200, 784, 1, 512]   # N a multiple of 16, not of the tile; M edge
           - Exact: [256, 640, 2, 768]   # batch 2
   -
-    - # c0c1 A, DepthU 512: K steps past the 12-bit load immediate
+    - # pre-shuffled A, DepthU 512: K steps past the 12-bit load immediate
       OperationType: GEMM
       DataType: F6
       DestDataType: S
