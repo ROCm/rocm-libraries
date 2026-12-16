@@ -754,6 +754,17 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     wait, the reads the cell's own MFMAs consume, and the opener when such
     a read needs it. reads, requests and others are the paths that carry a
     local read, a global read, or neither.
+
+    The chain ahead of the MFMAs is kept up to the last read that feeds
+    the cell. In a cell with a scale fix-up that read is a scale read (the
+    epoch-start reads of a "perm" odd tile that does not prefetch its
+    entry scales), and an A or B read ordered ahead of it feeds a later
+    cell: it goes with reads, into the MFMA gaps, so the cell does not
+    issue the next cell's data reads in front of its own first MFMA. A
+    scale read that feeds a later cell stays where it is: the swap of its
+    address register is an op of the same chain. A cell without a fix-up
+    keeps the whole chain; the even kernels whose scale reads stay in C0
+    are split as they were.
     """
     cellSources = set()
     for mfma in mfmas:
@@ -794,6 +805,7 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
                             "(first MFMA of its cell: %s): %s" % (firstMfma(), str(inst).strip()))
                     dst, src0 = operands[:2]
                     cellSources.update((dst, src0))
+    # Whether the cell holds a fix-up: only then do the next cell's data reads leave the prefix (see above).
     fixesScales = any(emittedModules[mid].opType == "scale_fix" for order in preMfmaOrders for mid in order)
     syncItems, prefix, reads, requests, others = [], [], [], [], []
     for order, preMfma in ([(o, True) for o in preMfmaOrders]
