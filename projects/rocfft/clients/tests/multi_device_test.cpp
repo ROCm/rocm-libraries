@@ -759,6 +759,10 @@ static const auto multi_gpu_invalid_tokens = {
     "real_inverse_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_8_stride_60_20_2_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_60_20_2_dev_0",
     // real chunks to strided Hermitian whole
     "real_forward_len_8_single_ip_batch_2_ifield_brick_lower_0_0_upper_1_8_stride_10_1_dev_0_brick_lower_1_0_upper_2_8_stride_10_1_dev_0_ofield_brick_lower_0_0_upper_2_5_stride_10_2_dev_0",
+    // implicit whole to reversed slabs
+    "complex_forward_len_30_single_ip_batch_1_ofield_brick_lower_0_12_upper_1_30_stride_18_1_dev_0_brick_lower_0_0_upper_1_12_stride_12_1_dev_0",
+    // batched slabs to implicit whole
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_4_12_stride_12_1_dev_0_brick_lower_0_12_upper_4_30_stride_18_1_dev_0",
     // clang-format on
 };
 
@@ -770,15 +774,17 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(multi_gpu_invalid);
 TEST_P(multi_gpu_invalid, plan_creation_fails)
 {
     rocfft_params rparam{GetParam()};
-    bool          created = false;
+    bool          plan_creation_failed = false;
     try
     {
-        created = rparam.setup_structs() == fft_status_success;
+        rparam.setup_structs();
     }
-    catch(std::runtime_error&)
+    catch(std::runtime_error& e)
     {
+        // other setup steps throw too, e.g., for a malformed token
+        plan_creation_failed = std::string(e.what()) == "rocfft_plan_create failed";
     }
-    EXPECT_FALSE(created) << rparam.token();
+    EXPECT_TRUE(plan_creation_failed) << rparam.token();
 }
 
 INSTANTIATE_TEST_SUITE_P(tokens,
@@ -864,6 +870,8 @@ std::vector<fft_params> param_generator_some_continuous_brick()
             auto& bricks = io == fft_io::fft_io_in ? p->ifields[0].bricks : p->ofields[0].bricks;
             const auto full_range   = get_full_range(*p, io);
             const auto full_strides = get_full_strides(*p, io);
+            const bool padded_rows  = p->is_real() && p->placement == fft_placement_inplace
+                                     && p->is_forward() == (io == fft_io::fft_io_in);
             for(size_t b_idx = 0; b_idx < slowest_axis_ncut; b_idx++)
             {
                 fft_params::fft_brick brick;
@@ -888,8 +896,12 @@ std::vector<fft_params> param_generator_some_continuous_brick()
                     if(axis > slowest_brick_axis)
                         brick.stride[axis] = full_strides[axis];
                     else
-                        brick.stride[axis] = brick.stride[axis + 1]
-                                             * (brick.upper[axis + 1] - brick.lower[axis + 1]);
+                    {
+                        auto extent = brick.upper[axis + 1] - brick.lower[axis + 1];
+                        if(padded_rows && axis + 1 == p->dim())
+                            extent = 2 * (extent / 2 + 1);
+                        brick.stride[axis] = brick.stride[axis + 1] * extent;
+                    }
                 }
                 bricks.emplace_back(brick);
             }

@@ -494,85 +494,60 @@ public:
         ibrick_ptrs.clear();
         obrick_ptrs.clear();
 
-        if(placement == fft_placement_inplace)
-        {
-            // validate test case configuration with respect to what we assume below (current
-            // limitations with respect to what we test for "in-place multi-device")
-            const std::runtime_error unmet_mgpu_inplace_requirement(
-                "rocfft_params::alloc_brick_buffers requires in-place tests to have the same total "
-                "number of fields and number of bricks per field on input and output. All bricks "
-                "should be assigned to the same devices, in the same order on input and output.");
-            if(ifields.size() != ofields.size())
-                throw unmet_mgpu_inplace_requirement;
-            for(size_t field_idx = 0; field_idx < ifields.size(); field_idx++)
-            {
-                const auto& ifield = ifields[field_idx];
-                const auto& ofield = ofields[field_idx];
-                if(ifield.bricks.size() != ofield.bricks.size())
-                    throw unmet_mgpu_inplace_requirement;
-                for(size_t b_idx = 0; b_idx < ifield.bricks.size(); b_idx++)
-                {
-                    const auto& ibrick = ifield.bricks[b_idx];
-                    const auto& obrick = ofield.bricks[b_idx];
-                    if(ibrick.rank != obrick.rank || ibrick.device != obrick.device)
-                        throw unmet_mgpu_inplace_requirement;
-                }
-            }
-        }
+        if(placement == fft_placement_inplace && ifields.size() != ofields.size())
+            throw std::runtime_error("rocfft_params::alloc_brick_buffers requires in-place tests "
+                                     "to have as many fields on input and output.");
 
         const auto process_rank = get_process_rank();
+        auto       local_field_bricks
+            = [process_rank](const std::vector<fft_params::fft_field>& fields, size_t f_idx) {
+                  std::vector<const fft_params::fft_brick*> ret;
+                  if(f_idx < fields.size())
+                      for(const auto& b : fields[f_idx].bricks)
+                          if(b.rank == process_rank)
+                              ret.push_back(&b);
+                  return ret;
+              };
+        auto brick_byte_size = [this](const fft_params::fft_brick& b, fft_array_type array_type) {
+            return var_size<size_t>(precision, array_type) * compute_ptrdiff(b.length(), b.stride);
+        };
+        auto alloc_on_device = [](std::vector<gpubuf>& buffers, int device, size_t byte_size) {
+            rocfft_scoped_device dev(device);
+            buffers.emplace_back();
+            if(buffers.back().alloc(byte_size) != hipSuccess)
+                throw std::runtime_error(
+                    "rocfft_params::alloc_brick_buffers: device allocation failed");
+            return buffers.back().data();
+        };
+
         for(size_t f_idx = 0; f_idx < std::max(ifields.size(), ofields.size()); f_idx++)
         {
-            const auto* ifield = f_idx < ifields.size() ? &ifields[f_idx] : nullptr;
-            const auto* ofield = f_idx < ofields.size() ? &ofields[f_idx] : nullptr;
-            for(size_t b_idx = 0; b_idx < std::max(ifield ? ifield->bricks.size() : 0,
-                                                   ofield ? ofield->bricks.size() : 0);
-                b_idx++)
+            const auto ibricks = local_field_bricks(ifields, f_idx);
+            const auto obricks = local_field_bricks(ofields, f_idx);
+            for(size_t b_idx = 0; b_idx < std::max(ibricks.size(), obricks.size()); b_idx++)
             {
-                const auto* ibrick
-                    = ifield && b_idx < ifield->bricks.size() ? &ifield->bricks[b_idx] : nullptr;
-                const auto* obrick
-                    = ofield && b_idx < ofield->bricks.size() ? &ofield->bricks[b_idx] : nullptr;
-                for(const auto io : {fft_io::fft_io_in, fft_io::fft_io_out})
+                const auto*  ibrick     = b_idx < ibricks.size() ? ibricks[b_idx] : nullptr;
+                const auto*  obrick     = b_idx < obricks.size() ? obricks[b_idx] : nullptr;
+                const size_t ibyte_size = ibrick ? brick_byte_size(*ibrick, itype) : 0;
+                const size_t obyte_size = obrick ? brick_byte_size(*obrick, otype) : 0;
+                if(placement == fft_placement_inplace)
                 {
-                    if(placement == fft_placement_inplace && io == fft_io::fft_io_out)
-                    {
-                        // outputs and input are set together (when the input is set)
-                        // for in-place operations
-                        continue;
-                    }
-                    const auto* io_brick      = io == fft_io::fft_io_in ? ibrick : obrick;
-                    auto&       io_buffer_vec = io == fft_io::fft_io_in ? ibrick_ptrs : obrick_ptrs;
-                    if(!io_brick || io_brick->rank != process_rank)
-                        continue;
-                    // calculate byte size for device allocation:
-                    const auto array_type = io == fft_io::fft_io_in ? itype : otype;
-                    size_t     alloc_byte_size
-                        = var_size<size_t>(precision, array_type)
-                          * compute_ptrdiff(io_brick->length(), io_brick->stride);
-                    if(placement == fft_placement_inplace)
-                    {
-                        // The I/O buffers must be large enough for both input and output data.
-                        // NOTE: see above argument validation checks for testing "in-place". As
-                        // a consequence, if this point is reached, io_brick == ibrick,
-                        // obrick != nullptr, ibrick->rank == obrick->rank, and
-                        // ibrick->device == obrick->device.
-                        alloc_byte_size
-                            = std::max(alloc_byte_size,
-                                       var_size<size_t>(precision, otype)
-                                           * compute_ptrdiff(obrick->length(), obrick->stride));
-                    }
-
-                    rocfft_scoped_device dev(io_brick->device);
-                    auto& io_data = io == fft_io::fft_io_in ? ibrick_buffers : obrick_buffers;
-                    io_data.emplace_back();
-                    if(io_data.back().alloc(alloc_byte_size) != hipSuccess)
-                        throw std::runtime_error(
-                            "rocfft_params::alloc_brick_buffers: device allocation failed");
-                    io_buffer_vec.push_back(io_data.back().data());
-                    if(placement == fft_placement_inplace)
-                        obrick_ptrs.push_back(io_data.back().data());
+                    // the input and output bricks at the same position among the process's
+                    // bricks share a buffer
+                    void* buffer = alloc_on_device(ibrick_buffers,
+                                                   ibrick ? ibrick->device : obrick->device,
+                                                   std::max(ibyte_size, obyte_size));
+                    ibrick_ptrs.push_back(buffer);
+                    if(obrick)
+                        obrick_ptrs.push_back(buffer);
+                    continue;
                 }
+                if(ibrick)
+                    ibrick_ptrs.push_back(
+                        alloc_on_device(ibrick_buffers, ibrick->device, ibyte_size));
+                if(obrick)
+                    obrick_ptrs.push_back(
+                        alloc_on_device(obrick_buffers, obrick->device, obyte_size));
             }
         }
     }
