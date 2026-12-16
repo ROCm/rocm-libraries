@@ -273,8 +273,8 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
     size_t mismatches = 0;
     for(size_t i = 0; i < cpuY.elementCount(); ++i)
     {
-        const float gpuValue = static_cast<float>(gpuYData[i]);
-        const float cpuValue = static_cast<float>(cpuYData[i]);
+        const auto gpuValue = static_cast<float>(gpuYData[i]);
+        const auto cpuValue = static_cast<float>(cpuYData[i]);
         if(!(std::abs(gpuValue - cpuValue) <= tolerance))
         {
             if(mismatches < MAX_REPORTED_MISMATCHES)
@@ -318,7 +318,7 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNcl)
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 1, 65537 * 256}, TensorLayout::NCL, batchnorm::getToleranceInference<float>());
+        {1, 1, int64_t{65537} * 256}, TensorLayout::NCL, batchnorm::getToleranceInference<float>());
 }
 
 TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlc)
@@ -326,7 +326,7 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlc)
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 2, 65537 * 128}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
+        {1, 2, int64_t{65537} * 128}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
 }
 
 // ============================================================================
