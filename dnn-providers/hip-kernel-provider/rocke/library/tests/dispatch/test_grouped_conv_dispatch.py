@@ -1314,6 +1314,26 @@ def test_wgrad_two_stage_instance_that_cannot_split_is_not_admitted(kw):
             gc.launch_plan_for(req, r.spec)
 
 
+def test_wgrad_two_stage_instance_whose_reduce_grid_overflows_is_not_admitted():
+    """K=300000 at one group puts Stage 2's grid y (``ceil(K / tile_m)``) at
+    75000, past 65535, while Stage 1 fits: no two-stage instance is admitted
+    (each is refused naming the reduce grid), and every admitted plan builds."""
+    req = _req(
+        direction="wgrad", N=256, C=1, K=300000, G=1, Hi=2, Wi=2, Y=1, X=1,
+        pad_h=0, pad_w=0,
+    )
+    results = gc.dispatch_conv_grouped_all(req)
+    assert not any(r.spec.identity.two_stage for r in results)
+    refusals = [
+        gc._admits(spec.identity, req)[1]
+        for spec in gc.registered_conv_grouped_instances(direction="wgrad")
+        if spec.identity.two_stage
+    ]
+    assert any(why.startswith("wgrad reduce grid: grid y = 75000") for why in refusals)
+    for r in results:
+        gc.launch_plan_for(req, r.spec)
+
+
 def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
     """``dw`` is native for implicit GEMM, fp32 for this dispatcher's folded
     direct pipelines and for a direct_wgrad_tiled kernel at dw16=0 (which adds

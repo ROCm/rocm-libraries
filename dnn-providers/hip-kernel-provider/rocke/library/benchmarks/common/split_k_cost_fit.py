@@ -191,10 +191,10 @@ def _load(
     cap the resolver applies."""
 
     from kernels.common.conv_implicit_gemm_wgrad import (
-        _DEFAULT_WS_REPLICAS,
         _wg_K,
         _wg_M,
         _wg_N,
+        wgrad_ws_replicas,
     )
     from kernels.common.conv_split_k import wgrad_atomic_16bit_max_split_k
 
@@ -221,7 +221,7 @@ def _load(
                     gm = max(1, i.group_merge)
                     red = None
                     if i.split_k > 1 and i.two_stage:
-                        copies = i.ws_replicas or _DEFAULT_WS_REPLICAS
+                        copies = wgrad_ws_replicas(i.ws_replicas)
                         red = SplitKReduction(
                             "workspace", "fp32", workspace=True, workspace_copies=copies
                         )

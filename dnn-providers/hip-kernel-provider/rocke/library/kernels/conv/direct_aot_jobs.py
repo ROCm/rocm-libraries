@@ -6529,9 +6529,9 @@ def wgrad_launched_reduce_identity(
     gfx950 adapter's fp32-dW tiled cast) passes it. The one statement of that
     key the dispatcher and the provider's instance enumerator share."""
     if ws_replicas is None:
-        from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
-        ws_replicas = identity.ws_replicas or _DEFAULT_WS_REPLICAS
+        ws_replicas = wgrad_ws_replicas(identity.ws_replicas)
     return wgrad_reduce_identity(
         identity.arch,
         identity.wave_size,

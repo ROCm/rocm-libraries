@@ -99,6 +99,7 @@ from kernels.conv.direct_variants import (
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
     wgrad_reduce_grid,
+    wgrad_reduce_grid_reason,
     wgrad_reduce_signature,
 )
 from rocke.core.ir import KernelDef
@@ -968,7 +969,7 @@ class Gfx950ConvWgradAotSpec:
             prefetch_global_regs=bool(self.prefetch_global_regs),
             split_k=self.split_k,
             two_stage=bool(self.two_stage),
-            ws_replicas=self.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS,
+            ws_replicas=_wgrad.wgrad_ws_replicas(self.ws_replicas),
             streamk="off",
         )
 
@@ -1090,7 +1091,7 @@ def gfx950_conv_wgrad_aot_reduce_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
     docstring), so every two-stage instance of one ``(dtype, ws_replicas)``
     pair shares one reduce-helper instance."""
     if spec.two_stage:
-        replicas = spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS
+        replicas = _wgrad.wgrad_ws_replicas(spec.ws_replicas)
     elif _casts_fp32_dw(spec):
         replicas = TILED_CAST_WS_REPLICAS
     else:
@@ -1722,7 +1723,7 @@ def _reduce_step(
         problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=ws_replicas
     )
     reduce_grid = wgrad_reduce_grid(reduce_spec)
-    why = _grid_reason(reduce_grid, reduce_spec.block_size, _INT32_MAX)
+    why = wgrad_reduce_grid_reason(reduce_spec)
     if why:
         return None, f"wgrad reduce grid: {why}"
     values = (
@@ -1761,7 +1762,7 @@ def _implicit_two_stage_plan(
     pipeline shape."""
     if split_k <= 1:
         return None, "two-stage wgrad needs split_k > 1 after resolution"
-    ws_replicas = spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS
+    ws_replicas = _wgrad.wgrad_ws_replicas(spec.ws_replicas)
     ws_bytes = wgrad_workspace_nbytes(p, ws_replicas)
     s1_values = _two_stage_launch_values(
         args, problem.tensor_bytes(dw_bytes=2), ws_bytes=ws_bytes, split_k=split_k
@@ -1799,11 +1800,19 @@ def _stores_native_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
     return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 1
 
 
+def casts_fp32_dw(direct_variant: str, dw16) -> bool:
+    """Whether a direct instance of ``direct_variant`` and ``dw16`` knob is a
+    direct_wgrad_tiled instance writing fp32 dW (any mode but dw16), which
+    its plan points at a zeroed fp32 workspace and casts into dW with the
+    reduce helper at :data:`TILED_CAST_WS_REPLICAS`. The one statement of the
+    rule: the adapter's plans and the provider's instance enumerator
+    (``enumerate_conv_wgrad_aot_instances.py``) both ask it."""
+    return direct_variant == DIRECT_VARIANT_WGRAD_TILED and not dw16
+
+
 def _casts_fp32_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
-    """Whether ``spec`` is a direct_wgrad_tiled instance writing fp32 dW (any
-    mode but dw16), which its plan points at a zeroed fp32 workspace and casts
-    into dW with the reduce helper at :data:`TILED_CAST_WS_REPLICAS`."""
-    return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 0
+    """:func:`casts_fp32_dw` of ``spec``."""
+    return casts_fp32_dw(spec.direct_variant, spec.dw16)
 
 
 def _direct_plan(

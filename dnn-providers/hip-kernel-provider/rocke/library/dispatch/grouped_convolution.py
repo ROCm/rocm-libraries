@@ -708,6 +708,13 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
             )
             if grid_why:
                 return False, grid_why
+            if identity.two_stage:
+                # Stage 2's grid y is ceil((K / groups) / tile_m): a wide K
+                # passes 65535 there although Stage 1 fits, and the adapter's
+                # _reduce_step and the C++ reduceStep refuse it.
+                reduce_why = _wgrad_reduce_grid_reason(identity, req)
+                if reduce_why:
+                    return False, f"wgrad reduce grid: {reduce_why}"
             return True, why
         return identity_supports_problem(
             identity, _gemm_problem(req), req.resolved_llvm_flavor()
@@ -968,6 +975,31 @@ def _wgrad_implicit_grid(
     return wgrad_launch_grid(gx, gy, req.G, ident.group_merge, split_k)
 
 
+def _wgrad_reduce_spec(ident: KernelIdentity, req: ConvGroupedRequest):
+    """The Stage 2 (``direct_wgrad_reduce``) spec of a two-stage wgrad
+    instance on ``req``: the one ``_admits`` checks and ``launch_plan_for``
+    launches."""
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+    from kernels.common.conv_wgrad_workspace_reduce import WgradReduceSpec
+
+    p = _conv_problem(req)
+    return WgradReduceSpec(
+        problem=p,
+        dtype_d=ident.dtype_d,
+        groups=p.groups,
+        ws_replicas=wgrad_ws_replicas(ident.ws_replicas),
+    )
+
+
+def _wgrad_reduce_grid_reason(ident: KernelIdentity, req: ConvGroupedRequest) -> str:
+    """Why Stage 2 of two-stage ``ident`` cannot launch on ``req``, or ``""``
+    (:func:`~kernels.common.conv_wgrad_workspace_reduce.wgrad_reduce_grid_reason`,
+    the check the gfx950 adapter's ``_reduce_step`` makes)."""
+    from kernels.common.conv_wgrad_workspace_reduce import wgrad_reduce_grid_reason
+
+    return wgrad_reduce_grid_reason(_wgrad_reduce_spec(ident, req))
+
+
 def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
     assert isinstance(req, ConvGroupedRequest)
     if spec.is_direct:
@@ -1181,27 +1213,19 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             # workspace's replicas and casting into dW). Mirrors
             # kernels.common.conv_implicit_gemm_wgrad_two_stage's own pipeline
             # shape, through the dispatcher's own plan/step types instead.
-            from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
             from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
                 wgrad_workspace_nbytes,
             )
             from kernels.common.conv_wgrad_workspace_reduce import (
-                WgradReduceSpec,
                 wgrad_reduce_grid,
                 wgrad_reduce_signature,
             )
 
             (reduce_id,) = spec.helpers
             p = _conv_problem(req)
-            ws_replicas = ident.ws_replicas or _DEFAULT_WS_REPLICAS
-            ws_bytes = wgrad_workspace_nbytes(p, ws_replicas)
+            reduce_spec = _wgrad_reduce_spec(ident, req)
+            ws_bytes = wgrad_workspace_nbytes(p, reduce_spec.ws_replicas)
             s1 = dataclasses.replace(step(args), ws_buffer="ws")
-            reduce_spec = WgradReduceSpec(
-                problem=p,
-                dtype_d=ident.dtype_d,
-                groups=p.groups,
-                ws_replicas=ws_replicas,
-            )
             s2 = ConvLaunchStep(
                 identity=reduce_id,
                 grid=wgrad_reduce_grid(reduce_spec),

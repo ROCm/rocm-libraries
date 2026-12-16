@@ -103,6 +103,7 @@ from kernels.common.conv_implicit_gemm_wgrad import (
     wgrad_atomic_epilogue_available,
     wgrad_two_stage_available,
     wgrad_wmma_split_k_available,
+    wgrad_ws_replicas,
 )
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
 
@@ -1178,7 +1179,7 @@ def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
                 f"two-stage wgrad instance resolved to no workspace split "
                 f"({resolved.reason}) for {identity!r}"
             )
-        replicas = identity.ws_replicas or _DEFAULT_WS_REPLICAS
+        replicas = wgrad_ws_replicas(identity.ws_replicas)
         ws_bytes = wgrad_workspace_nbytes(problem, replicas)
         if ws_bytes > MAX_WGRAD_WS_BYTES:
             raise ValueError(

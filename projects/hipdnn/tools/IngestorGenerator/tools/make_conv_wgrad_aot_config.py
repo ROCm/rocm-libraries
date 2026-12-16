@@ -538,7 +538,7 @@ def _refuse_split_helper_packs(specs: list) -> None:
     helper in the ``_direct`` pack, away from its implicit caller, and the
     C++ HelperRegistry (keyed by the pack both were loaded from) would drop
     the instance without a word."""
-    from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
     cast = _adapter().TILED_CAST_WS_REPLICAS
     split = sorted(
@@ -546,7 +546,7 @@ def _refuse_split_helper_packs(specs: list) -> None:
         for s in specs
         if not s.is_direct
         and s.two_stage
-        and (s.ws_replicas or _DEFAULT_WS_REPLICAS) == cast
+        and wgrad_ws_replicas(s.ws_replicas) == cast
     )
     if split:
         raise ValueError(

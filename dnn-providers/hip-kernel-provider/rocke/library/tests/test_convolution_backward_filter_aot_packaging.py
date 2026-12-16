@@ -462,6 +462,49 @@ def test_dispatcher_and_adapter_admit_the_same_instances(problem, allow):
     assert explicit == adapter
 
 
+def test_both_wgrad_gates_refuse_a_reduce_grid_past_65535(monkeypatch):
+    """A wide K passes the reduce kernel's grid y (``ceil(K / tile_m)``) past
+    65535 while Stage 1 still fits: N=256, C=1, K=300000, 2x2, 1x1. The
+    two-stage instances that serve the shape otherwise are refused by the
+    dispatcher's ``_admits`` and by the adapter for that reason, no two-stage
+    instance is planned, and the two gates still admit the same set."""
+    problem = _problem(256, 1, 300000, 2, 1)
+    req = _request_for(problem, True)
+    registered = gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+    two_stage = [
+        e.identity
+        for e in registered
+        if e.identity.dtype_a == problem.dtype and e.identity.two_stage
+    ]
+    assert not any(gc._admits(i, req)[0] for i in two_stage)
+    # The reduce-grid check is what refuses them: without it they are admitted.
+    with monkeypatch.context() as m:
+        m.setattr(gc, "_wgrad_reduce_grid_reason", lambda ident, req: "")
+        gated = [i for i in two_stage if gc._admits(i, req)[0]]
+    assert gated
+    for identity in gated:
+        why = gc._admits(identity, req)[1]
+        assert why.startswith("wgrad reduce grid: grid y = 75000"), why
+    specs = [s for s in _catalog() if not s.is_helper and s.dtype == problem.dtype]
+    gated_ids = {i.stable_hash() for i in gated}
+    for spec in specs:
+        if not spec.two_stage:
+            continue
+        plan, why = gfx950_conv_wgrad_aot_plan(spec, problem)
+        assert plan is None
+        if spec.instance_id in gated_ids:
+            assert why.startswith("wgrad reduce grid: grid y = 75000"), why
+    dispatcher = {
+        e.identity.stable_hash()
+        for e in registered
+        if e.identity.dtype_a == problem.dtype and gc._admits(e.identity, req)[0]
+    }
+    adapter = {
+        s.instance_id for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, specs)
+    }
+    assert dispatcher == adapter
+
+
 # Real model-zoo backward-weight shapes: the 2-D NHWC dWeight cases of the
 # grouped-conv benchmark list. The large-kernel depthwise ones (31x31, 51x5,
 # 5x51) are inside the graph contract but no catalog family bakes their

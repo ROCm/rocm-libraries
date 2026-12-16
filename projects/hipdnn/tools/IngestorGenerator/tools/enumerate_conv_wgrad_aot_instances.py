@@ -87,15 +87,14 @@ def helper_identities(identity: dict) -> list:
     from kernels.conv.direct_variants import (
         DIRECT_WGRAD_FOLD,
         DIRECT_WGRAD_FOLDED,
-        DIRECT_WGRAD_TILED,
         direct_wgrad_fold_knobs,
     )
 
     ident = KernelIdentity.from_dict(identity)
     if not ident.is_direct and ident.two_stage:
         return [wgrad_launched_reduce_identity(ident).to_dict()]
-    if ident.algorithm == DIRECT_WGRAD_TILED and not json.loads(ident.knobs).get(
-        "dw16"
+    if ident.is_direct and _cfg._adapter().casts_fp32_dw(
+        ident.algorithm, json.loads(ident.knobs or "{}").get("dw16", 0)
     ):
         # An fp32-dW tiled kernel accumulates into a workspace the reduce
         # helper, at one replica, casts into the native-width dW.

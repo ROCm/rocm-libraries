@@ -5927,11 +5927,9 @@ def _ws_replicas_of(ident) -> int:
     Recorded in the identity; entries that predate the field were all built
     with the default count.
     """
-    if ident.ws_replicas:
-        return ident.ws_replicas
-    from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
-    return _DEFAULT_WS_REPLICAS
+    return wgrad_ws_replicas(ident.ws_replicas)
 
 
 def _stage2_reduce(problem, dtype_d, arch, compiled, KernelLauncher, ws_replicas):
@@ -6845,10 +6843,18 @@ def _grid_for(direction, problem, ident, split_k=None):
         gx, gy, _ = ConvArgs.from_problem(
             problem, direction="wgrad", tile_m=tm, tile_n=tn, tile_k=ident.tile_k
         ).grid()
-        sk = split_k if split_k is not None else max(1, ident.split_k)
+        # identity.split_k is a split-capable flag, never the degree: the
+        # caller resolves the degree first (_extras_and_grid does).
+        if split_k is None:
+            raise ValueError(
+                "a wgrad grid needs the resolved split-K degree "
+                "(resolve_wgrad_identity_split_k)"
+            )
         from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
 
-        return wgrad_launch_grid(gx, gy, problem.groups, ident.group_merge, sk)
+        return wgrad_launch_grid(
+            gx, gy, problem.groups, ident.group_merge, split_k
+        )
     if direction == "dgrad":
         return ConvArgs.from_problem(
             problem, direction="dgrad", tile_m=tm, tile_n=tn

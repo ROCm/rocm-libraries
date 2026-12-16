@@ -440,6 +440,16 @@ def make_dw_descriptor_dynamic(
 _DEFAULT_WS_REPLICAS = 8
 
 
+def wgrad_ws_replicas(ws_replicas: int) -> int:
+    """The scratch replica count a two-stage wgrad binary of recorded
+    ``ws_replicas`` runs at: the value itself, or :data:`_DEFAULT_WS_REPLICAS`
+    when it is unset (``0``; identities and catalog rows that predate the
+    field were all built with the default). The one statement of that rule;
+    the provider's C++ mirror is ``effectiveWsReplicas``
+    (``ConvWgradAotGeometry.hpp``)."""
+    return ws_replicas or _DEFAULT_WS_REPLICAS
+
+
 def wgrad_launch_grid(
     gx: int, gy: int, groups: int, group_merge: int, split_k: int
 ) -> tuple[int, int, int]:
