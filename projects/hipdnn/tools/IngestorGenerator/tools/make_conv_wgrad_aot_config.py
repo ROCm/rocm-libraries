@@ -348,6 +348,14 @@ _IMPLICIT_FLAGS = (
 )
 
 
+#: Why a single-stage split-K implicit-GEMM identity is not packaged: it reduces its
+#: partial sums through the packed 16-bit atomic (fp16 / bf16 dW), which rounds every
+#: partial and is nondeterministic. Only the two-stage form (fp32 workspace) is shipped.
+SINGLE_STAGE_SPLIT_K_REASON = (
+    "single-stage split-K (16-bit atomic reduction) is not packaged; use two_stage"
+)
+
+
 def _implicit_instance_spec(identity):
     if (identity.direction, identity.algorithm) != ("wgrad", "implicit_gemm"):
         return None, (
@@ -358,6 +366,8 @@ def _implicit_instance_spec(identity):
         return None, "mixed operand dtypes are not packaged"
     if identity.dtype_a not in _common.DTYPES:
         return None, "the packaged wgrad contract supports fp16 or bf16 only"
+    if identity.split_k > 1 and not identity.two_stage:
+        return None, SINGLE_STAGE_SPLIT_K_REASON
     values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
     values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
     spec = _spec_cls()(

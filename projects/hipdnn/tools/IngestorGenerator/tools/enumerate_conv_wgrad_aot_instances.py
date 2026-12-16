@@ -77,6 +77,23 @@ def family(identity: dict) -> str:
 check_flavor = _common.check_flavor
 
 
+def drop_single_stage_split_k(identities: list) -> tuple:
+    """``(kept, dropped)``: ``dropped`` are the implicit-GEMM identities that split K in
+    one stage (``split_k > 1``, not ``two_stage``). They reduce their partial sums
+    through the packed 16-bit atomic, which rounds each one and is nondeterministic, so
+    the engine ships only the two-stage form (fp32 workspace)."""
+    from benchmarks.common.kernel_cache import KernelIdentity
+
+    kept, dropped = [], []
+    for identity in identities:
+        ident = KernelIdentity.from_dict(identity)
+        if not ident.is_direct and ident.split_k > 1 and not ident.two_stage:
+            dropped.append(identity)
+        else:
+            kept.append(identity)
+    return kept, dropped
+
+
 def helper_identities(identity: dict) -> list:
     """The helper identities a wgrad identity's pipeline launches: the fold
     helper of a folded direct family, or the reduce helper of a two-stage
@@ -195,6 +212,13 @@ def main(argv=None) -> int:
     rc = check_flavor(listed)
     if rc:
         return rc
+    listed, atomic = drop_single_stage_split_k(listed)
+    if atomic:
+        print(
+            f"{len(atomic)} single-stage split-K implicit-GEMM instance(s) of rocKE's "
+            f"{ARCH} wgrad catalog are not packaged (16-bit atomic reduction)",
+            file=sys.stderr,
+        )
     others = sorted({i["dtype_a"] for i in listed} - set(DTYPES))
     if others:
         print(
