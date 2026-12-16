@@ -118,3 +118,61 @@ def test_repro_mfma_and_store_use_leased_accumulators(plsin, mi, monkeypatch, tm
         assert stored and set(stored) <= set(staged)
         assert sets[:1] == [0], "partials staging must use absolute pool indices"
         assert_assembles(assembly, name)
+
+
+@pytest.mark.parametrize("work_assignment", ["StaticGrid", "Hybrid"])
+@pytest.mark.parametrize("compact", [False, True])
+def test_gfx1250_numerical_config_uses_leased_accumulators(work_assignment, compact, monkeypatch, tmp_path):
+    """The strict hardware regression must emit the affected partial-store path."""
+    leases = []
+    original = TileInfo.allocVgprTileRegisters_legacy
+
+    def capture(tile, writer, kernel):
+        original(tile, writer, kernel)
+        if isinstance(tile.geometry, CDTileGeometry):
+            assert kernel["MIArchVgpr"]
+            assert kernel["CompactLoopStore"] == compact
+            assert kernel["WorkAssignment"] == work_assignment
+            registers = set()
+            for slot in tile.vgprTiles:
+                assert slot.regList.pool is writer.vgprPool
+                registers.update(slot.regList.indices)
+            leases.append(registers)
+
+    monkeypatch.setattr(TileInfo, "allocVgprTileRegisters_legacy", capture)
+    path = _CONFIG.parents[1] / "gfx12/subtile_bf16_miarchvgpr_gfx1250-strict.yaml"
+    config = yaml.safe_load(path.read_text())
+    for option in config["BenchmarkProblems"][0][1]["ForkParameters"]:
+        if "WorkAssignment" in option:
+            option["WorkAssignment"] = [work_assignment]
+        if "CompactLoopStore" in option:
+            option["CompactLoopStore"] = [compact]
+    path = tmp_path / "gfx1250.yaml"
+    path.write_text(yaml.safe_dump(config))
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False,
+                                      expected_fork_count=1)
+    assert len(results) == len(leases) == 1
+    for (name, assembly, error), registers in zip(results, leases):
+        assert error == 0, (name, error)
+        staged, sources, stored, sets = _partials_block(assembly)
+        assert registers and min(registers) > 0
+        assert {kind for kind, _ in sources} == {"v"}
+        if compact:
+            # The 3x3 wave tile emits one row of moves, repeated by the
+            # compact loop with a 24-register source step.
+            assert len(sources) == 24
+            label = "label_GW_Partials_E0_Deferred:" if "label_GW_Partials_E0_Deferred:" in assembly else "label_GW_Partials_E0:"
+            block = assembly.split(label, 1)[1]
+            base = re.search(r"^s_mov_b32 (s\d+), 0\s+// SK CLS M0 base = 0", block, re.M)
+            counter = re.search(r"^s_mov_b32 (s\d+), 3\s+// SK CLS loop iter count = 3", block, re.M)
+            assert base and counter
+            assert re.search(rf"^s_mov_b32 m0, {base[1]}\s+// SK CLS M0", block, re.M)
+            assert re.search(rf"^s_add_u32 {base[1]}, {base[1]}, 24\s+// SK CLS M0 step", block, re.M)
+            assert re.search(rf"^s_sub_u32 {counter[1]}, {counter[1]}, 1\s+// SK CLS countdown", block, re.M)
+            sources = [(kind, reg + 24 * row) for row in range(3) for kind, reg in sources]
+        assert {reg for _, reg in sources} == registers
+        assert len(sources) == len(registers)
+        assert not registers.intersection(staged), "partials staging overwrote live D"
+        assert stored and set(stored) <= set(staged)
+        assert sets[:1] == [0], "partials staging must use absolute pool indices"
+        assert_assembles(assembly, name)

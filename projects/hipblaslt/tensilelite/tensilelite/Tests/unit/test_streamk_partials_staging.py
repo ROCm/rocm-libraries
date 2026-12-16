@@ -152,7 +152,7 @@ def _generate_gfx1250(gfx1250_iim, assembler, **overrides):
 _SET_VALUC = re.compile(r"^\.set vgprValuC, (\d+)")
 # a staging move: destination "vgprValuC + index"; source an accumulator register (acc<n>), a vgpr by number (a D
 # tile kept in the vgprs) or, with MIArchVgpr, "vgprValuC + n"
-_STAGE = re.compile(r"^v_(?:accvgpr_read|mov)_b32 v\[vgprValuC\+(\d+)\], (?:(acc)(\d+)|v(\d+)|v\[vgprValuC\+(\d+)\])(?!\S)")
+_STAGE = re.compile(r"^v_(?:accvgpr_read|mov|movrelsd_2)_b32 v\[vgprValuC\+(\d+)\], (?:(acc)(\d+)|v(\d+)|v\[vgprValuC\+(\d+)\])(?!\S)")
 _WS_STORE = re.compile(r"^buffer_store_(?:dword(?:x[24])?|b(?:32|64|96|128)) v(?:\[(\d+):(\d+)\]|(\d+)), v\d+, s\[sgprSrdWS:")
 
 
