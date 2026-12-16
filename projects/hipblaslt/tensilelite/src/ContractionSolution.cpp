@@ -2430,6 +2430,15 @@ namespace TensileLite
             rv.numWorkGroups.y = RoundUpToMultiple(rv.numWorkGroups.y, rv.clusterDim.y);
         }
 
+        // splitk-xcd-colocation.host: pad physical workers without changing the scheduler.
+        const char* mxoptXcd = std::getenv("MXOPT_SPLITK_XCD_COLOCATION_HOST");
+        bool mxoptXcdPad = (mxoptLastArrivalHost(*this, problem) || mxoptN32SplitKHost(*this, problem))
+                          && mxoptXcd && std::string(mxoptXcd) == "1"
+                          && ((mxoptLastArrivalHost(*this, problem) && sizeMapping.workGroupMappingXCC == 8)
+                              || std::find(mxopts.begin(), mxopts.end(), "splitk-xcd-colocation.n32") != mxopts.end());
+        if(mxoptXcdPad && mxoptLastArrivalHost(*this, problem))
+            rv.numWorkGroups.x = 160;
+
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
@@ -2457,6 +2466,8 @@ namespace TensileLite
                 autoWGM = 16;
                 autoWGMXCC = 2;
             }
+            if(mxoptXcdPad)
+                autoWGMXCC = 8;
             // kernarg-preload-loads.host: exact case-study launch-word gates.
             // Descriptor M is output features and N is tokens here.
             const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
@@ -7601,6 +7612,10 @@ namespace TensileLite
         {
             // last-arrival-splitk.host: the accepted static scheduler uses 144 workers.
             // Applying this before workspace sizing keeps allocation and launch consistent.
+            const char* mxoptXcd = std::getenv("MXOPT_SPLITK_XCD_COLOCATION_HOST");
+            if(mxoptN32SplitKHost(self, problem) && mxoptXcd && std::string(mxoptXcd) == "1"
+               && std::find(self.mxopts.begin(), self.mxopts.end(), "splitk-xcd-colocation.n32") != self.mxopts.end())
+                return problem.d().sizes()[0] == 1792 ? 224 : 160;
             if(mxoptLastArrivalHost(self, problem) || mxoptN32SplitKHost(self, problem))
                 return problem.d().sizes()[0] == 1792 ? 224 : 144;
             if(outFixedGridUsed)
