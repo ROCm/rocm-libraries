@@ -1,171 +1,178 @@
 {
-  "max_cohort_median_drift": 0.017990163751592902,
-  "end_trial_final": {
-    "1": {
-      "delta_us": -0.006817049450345003,
-      "delta_pct": -0.14033640162710204,
-      "spread_us": 0.006666978200276397,
-      "per_order_delta_us": [
-        -0.00817788971794986,
-        -0.006817049450345003,
-        -0.0015109115176734633
-      ]
-    },
-    "0": {
-      "delta_us": -0.00439988242255307,
-      "delta_pct": -0.09071207779512154,
-      "spread_us": 0.03415664037068744,
-      "per_order_delta_us": [
-        -0.027378797531128818,
-        -0.00439988242255307,
-        0.006777842839558623
-      ]
-    }
-  },
   "case": "m1792-n32-k5120",
-  "gpu": 6,
+  "gpu": 5,
   "changed": true,
   "row_after": "scale-preload",
-  "position": 16,
   "prefix": "preload",
   "final": {
     "1": {
-      "delta_us": -0.005578464931912386,
-      "delta_pct": -0.11464368356068681,
-      "spread_us": 0.011643966039021514,
+      "delta_us": -0.017800463570488922,
+      "spread_us": 0.02188894483778281,
       "per_order_delta_us": [
-        -0.005578464931912386,
-        0.001066790686713226,
-        -0.010577175352308288
-      ]
+        0.0004883607228594045,
+        -0.021400584114923404,
+        -0.017800463570488922
+      ],
+      "delta_pct": -0.36430548474270213
     },
     "0": {
-      "delta_us": 0.00037219789293096994,
-      "delta_pct": 0.007675829348780698,
-      "spread_us": 0.02911196814643091,
+      "delta_us": -0.02896388371785541,
+      "spread_us": 0.03659923871358117,
       "per_order_delta_us": [
-        -0.024667845831977786,
-        0.004444122314453125,
-        0.00037219789293096994
-      ]
+        -0.009422567155626282,
+        -0.02896388371785541,
+        -0.046021805869207455
+      ],
+      "delta_pct": -0.5943444404197067
+    }
+  },
+  "end_trial_final": {
+    "1": {
+      "delta_us": -0.022644996643066406,
+      "spread_us": 0.018022325303819642,
+      "per_order_delta_us": [
+        -0.008777644899156556,
+        -0.026799970202976198,
+        -0.022644996643066406
+      ],
+      "delta_pct": -0.463454024462947
+    },
+    "0": {
+      "delta_us": -0.028666655222575166,
+      "spread_us": 0.027012162738374812,
+      "per_order_delta_us": [
+        -0.011055204603407809,
+        -0.028666655222575166,
+        -0.03806736734178262
+      ],
+      "delta_pct": -0.5882452547778577
     }
   },
   "final_old_us": {
-    "1": 4.862426519393921,
-    "0": 4.850382142596775
+    "1": 4.886136584811741,
+    "0": 4.873248868518406
   },
   "final_new_us": {
-    "1": 4.858715534210205,
-    "0": 4.849332173665365
+    "1": 4.867648283640543,
+    "0": 4.842227035098606
   },
   "new_vs_flydsl": {
     "1": {
-      "delta_us": -0.9595350424448643,
-      "delta_pct": -16.4918136440336,
-      "spread_us": 0.015844504038492246,
+      "delta_us": -0.9675837887658005,
+      "spread_us": 0.0155839655134411,
       "per_order_delta_us": [
-        -0.9504716926150856,
-        -0.9595350424448643,
-        -0.9663161966535778
-      ]
+        -0.9628894593980579,
+        -0.978473424911499,
+        -0.9675837887658005
+      ],
+      "delta_pct": -16.57979896377007
     },
     "0": {
-      "delta_us": -0.9688333670298253,
-      "delta_pct": -16.651870082645722,
-      "spread_us": 0.0076256857977980985,
+      "delta_us": -1.0018367237514916,
+      "spread_us": 0.019225941763983734,
       "per_order_delta_us": [
-        -0.9710499975416393,
-        -0.9634243117438412,
-        -0.9688333670298253
-      ]
+        -0.9849790732065831,
+        -1.0018367237514916,
+        -1.0042050149705668
+      ],
+      "delta_pct": -17.13677500565798
     }
   },
-  "flydsl_us": 5.81816554069519,
-  "duplicate_noise_us": 0.12946738137139135,
-  "insertions_tried": {
-    "scale-preload": {
-      "1": {
-        "delta_us": -0.02297706074184802,
-        "delta_pct": -0.4665430555680236,
-        "spread_us": 0.014444986979166963,
-        "per_order_delta_us": [
-          -0.012022124396430023,
-          -0.02297706074184802,
-          -0.026467111375596986
-        ]
-      },
-      "0": {
-        "delta_us": -0.019800662994383877,
-        "delta_pct": -0.40279957696477164,
-        "spread_us": 0.007201035817464785,
-        "per_order_delta_us": [
-          -0.022446182039049134,
-          -0.019800662994383877,
-          -0.01524514622158435
-        ]
-      }
+  "old_vs_flydsl": {
+    "1": {
+      "delta_us": -0.9570728407965756,
+      "spread_us": 0.013594494925605716,
+      "per_order_delta_us": [
+        -0.9633778201209173,
+        -0.9570728407965756,
+        -0.9497833251953116
+      ],
+      "delta_pct": -16.371072798510415
     },
-    "final-store-hint": {
-      "1": {
-        "delta_us": -0.023246076371934876,
-        "delta_pct": -0.46954340728170185,
-        "spread_us": 0.009311570061576901,
-        "per_order_delta_us": [
-          -0.01937786738077829,
-          -0.023246076371934876,
-          -0.028689437442355192
-        ]
-      },
-      "0": {
-        "delta_us": -0.014615456263223692,
-        "delta_pct": -0.29592746332263475,
-        "spread_us": 0.005022022459240105,
-        "per_order_delta_us": [
-          -0.011511113908557746,
-          -0.01653313636779785,
-          -0.014615456263223692
-        ]
-      }
-    },
-    "wide-output-store": {
-      "1": {
-        "delta_us": -0.005578464931912386,
-        "delta_pct": -0.11464368356068681,
-        "spread_us": 0.011643966039021514,
-        "per_order_delta_us": [
-          -0.005578464931912386,
-          0.001066790686713226,
-          -0.010577175352308288
-        ]
-      },
-      "0": {
-        "delta_us": 0.00037219789293096994,
-        "delta_pct": 0.007675829348780698,
-        "spread_us": 0.02911196814643091,
-        "per_order_delta_us": [
-          -0.024667845831977786,
-          0.004444122314453125,
-          0.00037219789293096994
-        ]
-      }
+    "0": {
+      "delta_us": -0.9728728400336362,
+      "spread_us": 0.01737329694959744,
+      "per_order_delta_us": [
+        -0.9755565060509568,
+        -0.9728728400336362,
+        -0.9581832091013593
+      ],
+      "delta_pct": -16.641337429059373
     }
   },
-  "dependencies": [
-    "last-arrival-splitk",
-    "lds-ring",
-    "k-loop-unroll",
-    "scale-preload",
-    "preshuffle-to-registers"
-  ],
+  "flydsl_us": 5.8359199100070525,
+  "duplicate_noise_us": 0.13455655839707958,
   "slots": 45,
   "orders": 3,
-  "mode": "standard",
-  "max_power_w": 661.0,
-  "summary_file": "results/gpu6/m1792-n32-k5120-paired-summary.json",
+  "max_cohort_median_drift": 0.013900786635030027,
+  "max_power_w": 682.0,
+  "reason": "Compact scales after scale-preload remain neutral within paired noise with the exact accepted tuned launch.",
+  "insertion_pairs": {
+    "preload--scale-preload_p1": {
+      "delta_us": -0.023206604851616852,
+      "spread_us": 0.017710659239027926,
+      "per_order_delta_us": [
+        -0.012644794252183011,
+        -0.030355453491210938,
+        -0.023206604851616852
+      ],
+      "delta_pct": -0.47058555568466126
+    },
+    "preload--final-store-hint_p1": {
+      "delta_us": -0.019812848832872376,
+      "spread_us": 0.021457009845310182,
+      "per_order_delta_us": [
+        -0.008209546407064394,
+        -0.029666556252374576,
+        -0.019812848832872376
+      ],
+      "delta_pct": -0.3998418296269465
+    },
+    "preload--wide-output-store_p1": {
+      "delta_us": -0.017800463570488922,
+      "spread_us": 0.02188894483778281,
+      "per_order_delta_us": [
+        0.0004883607228594045,
+        -0.021400584114923404,
+        -0.017800463570488922
+      ],
+      "delta_pct": -0.36430548474270213
+    },
+    "preload--scale-preload_p0": {
+      "delta_us": -0.02631068229675293,
+      "spread_us": 0.01736429002549844,
+      "per_order_delta_us": [
+        -0.014657709333632418,
+        -0.03202199935913086,
+        -0.02631068229675293
+      ],
+      "delta_pct": -0.5344943090357572
+    },
+    "preload--final-store-hint_p0": {
+      "delta_us": -0.029565625720554323,
+      "spread_us": 0.02642326884799573,
+      "per_order_delta_us": [
+        -0.00851127836439236,
+        -0.029565625720554323,
+        -0.03493454721238809
+      ],
+      "delta_pct": -0.5974510507446571
+    },
+    "preload--wide-output-store_p0": {
+      "delta_us": -0.02896388371785541,
+      "spread_us": 0.03659923871358117,
+      "per_order_delta_us": [
+        -0.009422567155626282,
+        -0.02896388371785541,
+        -0.046021805869207455
+      ],
+      "delta_pct": -0.5943444404197067
+    }
+  },
   "validation": {
     "full": {
       "pass_": true,
-      "file": "results/validation/m1792-n32-k5120-full.json",
+      "file": "results/review1/validation/m1792-n32-k5120-full.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -219,7 +226,7 @@
     },
     "tail": {
       "pass_": true,
-      "file": "results/validation/m1792-n32-k5120-tail.json",
+      "file": "results/review1/validation/m1792-n32-k5120-tail.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -273,7 +280,7 @@
     },
     "head": {
       "pass_": true,
-      "file": "results/validation/m1792-n32-k5120-head.json",
+      "file": "results/review1/validation/m1792-n32-k5120-head.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -327,7 +334,7 @@
     },
     "negative": {
       "pass_": true,
-      "file": "results/validation/m1792-n32-k5120-negative.json",
+      "file": "results/review1/validation/m1792-n32-k5120-negative.json",
       "checks": {
         "prod": false,
         "old--tuned_p1": false,
@@ -378,96 +385,6 @@
         "preload--wide-output-store_p0": false,
         "flydsl": false
       }
-    }
-  },
-  "kernels_per_call": {
-    "prod": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "flydsl": {
-      "nodes": 2,
-      "type_counts": {
-        "2": 1,
-        "0": 1
-      },
-      "kernels_per_call": 1
-    }
-  },
-  "kernels_per_call_all_modes": {
-    "prod": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "preload--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "preload--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "flydsl": {
-      "nodes": 2,
-      "type_counts": {
-        "2": 1,
-        "0": 1
-      },
-      "kernels_per_call": 1
     }
   }
 }

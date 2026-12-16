@@ -207,14 +207,12 @@
       "MIInputPerThreadB": 32,
       "MIInputPerThreadMXSA": 1,
       "MIInputPerThreadMXSB": 1,
-      "MIInputPerThreadMetadata": 32,
-      "MxOpts": [],
-      "MxDescriptorM": 1792,
-      "MxDescriptorN": 32
+      "MIInputPerThreadMetadata": 32
     },
     "kind": "accepted",
     "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1792-n32-k5120/kernels/generated/tuned-plsin1.s",
-    "sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece"
+    "sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "v21_recorded_config_post_loop_store": 1
   },
   {
     "case": "m1792-n32-k5120",
@@ -424,14 +422,12 @@
       "MIInputPerThreadB": 32,
       "MIInputPerThreadMXSA": 1,
       "MIInputPerThreadMXSB": 1,
-      "MIInputPerThreadMetadata": 32,
-      "MxOpts": [],
-      "MxDescriptorM": 1792,
-      "MxDescriptorN": 32
+      "MIInputPerThreadMetadata": 32
     },
     "kind": "accepted",
     "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m1792-n32-k5120/kernels/generated/tuned-plsin0.s",
-    "sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e"
+    "sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "v21_recorded_config_post_loop_store": 1
   },
   {
     "case": "m1792-n32-k5120",
