@@ -149,23 +149,45 @@ def test_paged_launch_native_matches_python(arch):
     v = paged_cache((8, 64, 2, 128))
     table = int32_table([[0, 1, 2, 7, 99]])  # unused, poisoned padding
     lengths = int32_table([256])
-    for bad_v, pages, lens in (
-        (paged_cache((8, 64, 1, 128)), table, lengths),
-        (v, int32_table([[0, 1, 2, -1]]), lengths),
-        (v, table, int32_table([257])),
-        (v, table, int32_table([255])),
-        (v, table, int32_table([256], inner_stride=2)),
-        (v, int32_table([[0, 1, 2, 7]], dtype="i64", inner_stride=2), lengths),
-        (v, table, int32_table([256], device=1)),
-        (v, table, int32_table([256], device=None)),
-        (paged_cache((8, 64, 2, 128), device=None), table, lengths),
-        (v, int32_table([[0, 1, 2, 7]], device=1, inner_stride=2), lengths),
+    from rocke.tests.host_arrays import HostArray
+
+    for bad_k, bad_v, pages, lens in (
+        (k, paged_cache((8, 64, 1, 128)), table, lengths),
+        (k, v, int32_table([[0, 1, 2, -1]]), lengths),
+        (k, v, table, int32_table([257])),
+        (k, v, table, int32_table([255])),
+        (k, v, table, int32_table([256], inner_stride=2)),
+        (k, v, int32_table([[0, 1, 2, 7]], dtype="i64", inner_stride=2), lengths),
+        (k, v, table, int32_table([256], device=1)),
+        (k, v, table, int32_table([256], device=None)),
+        (k, paged_cache((8, 64, 2, 128), device=None), table, lengths),
+        (k, v, int32_table([[0, 1, 2, 7]], device=1, inner_stride=2), lengths),
+        # Oversized (> int32) extents must raise Python's ValueError, not a pybind cast RuntimeError.
+        (HostArray((1 << 31, 64, 2, 128), "fp16"), v, table, lengths),
+        (k, v, HostArray((1, 1 << 31), "i32"), lengths),
+        (k, v, HostArray((2, 1 << 31), "i32"), lengths),
+        (k, v, table, HostArray((1 << 31,), "i32")),
+        # Wrong-rank arrays follow Python's exact check order and shape error text.
+        (HostArray((8, 64, 2), "fp16"), v, table, lengths),
+        (k, HostArray((8, 64, 2, 128, 1), "fp16"), table, lengths),
+        (k, v, HostArray((1,), "i32"), lengths),
+        (k, v, table, HostArray((1, 1), "i32")),
+        # Earlier block_tables fault still beats a wrong-rank K cache (Python order).
+        (
+            HostArray((8, 64, 2), "fp16"),
+            v,
+            int32_table([[0, 1, 2, 7]], dtype="i64"),
+            lengths,
+        ),
     ):
         with pytest.raises(ValueError) as python_error:
-            validate_paged_launch(spec, k, bad_v, pages, lens, True)
+            validate_paged_launch(spec, bad_k, bad_v, pages, lens, True)
         with pytest.raises(ValueError) as native_error:
-            check(fields, arch, k, bad_v, pages, lens, True)
+            check(fields, arch, bad_k, bad_v, pages, lens, True)
         assert str(native_error.value) == str(python_error.value)
+    # Embedded NUL in arch matches _describe and _serialize_ir.
+    with pytest.raises(ValueError, match="arch contains an embedded NUL"):
+        check(fields, f"{arch}\x00x", k, v, table, lengths, True)
     # Contents validation ignores unused page ids, and is opt-out for trusted lengths.
     check(fields, arch, k, v, table, lengths, True)
     check(fields, arch, k, v, table, int32_table([255]), False)

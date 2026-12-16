@@ -12,8 +12,8 @@
 # spec at each index.
 #
 # These rows sweep the lever space, including the dispatcher's chunked-prefill
-# kv-split specs (rows 114..121 and 135..138). Every case of the library golden,
-# dispatch-derived ones included, is covered separately by test_attention_ir_cpp_parity.py.
+# kv-split specs (rows 114..121 and 135..138) and every IR body of the gfx942
+# library golden (gated without pybind by rocke_library_gfx942_dense_builder_pytest).
 from kernels.gfx942.attention_dense import (
     Gfx942AttentionDenseSpec,
     build_attention_dense,
@@ -354,6 +354,79 @@ _CONFIGS = (
     dict(o_store_width=1, **_BIAS),  # 149: o_store_width=1 + bias
     dict(o_store_width=2, **_BIAS),  # 150: o_store_width=2 + bias
     dict(_PAGED, dtype="fp16", emit_lse=True),  # 151: paged SWA fp16 D128 + LSE
+    # --- 152..169: remaining library golden specs not already IR-identical to 0..151 ---
+    dict(
+        head_size=64, block_m=128, waves_per_eu=4, num_persistent=304
+    ),  # 152: golden dispatch_d64_bf16_causal
+    dict(
+        head_size=64, dtype="fp16", block_m=128, num_persistent=304
+    ),  # 153: golden dispatch_d64_fp16_causal
+    dict(head_size=64, block_n=128),  # 154: golden default_d64_bf16_bn128
+    dict(
+        head_size=64, dtype="fp16", persist_decode="qb_major", **_PERSIST
+    ),  # 155: golden persist_d64_fp16_qbmaj
+    dict(
+        head_size=64, persist_decode="hkv_major", **_PERSIST
+    ),  # 156: golden persist_d64_bf16_hkvmaj
+    dict(dtype="fp16", sliding_window=256),  # 157: golden swa_d128_fp16_w256
+    dict(
+        sliding_window=128,
+        block_m=128,
+        block_n=32,
+        num_persistent=304,
+        window_wave_skip=True,
+    ),  # 158: golden dispatch_swa_d128_bf16_w128
+    dict(
+        head_size=64,
+        sliding_window=128,
+        block_m=64,
+        waves_per_eu=4,
+        num_persistent=304,
+        use_sinks=True,
+    ),  # 159: golden dispatch_swa_sink_d64_bf16_w128
+    dict(
+        dtype="fp16",
+        sliding_window=128,
+        block_m=128,
+        block_n=32,
+        persist_decode="qb_major",
+        window_wave_skip=True,
+        **_PERSIST,
+    ),  # 160: golden persist_swa_wskip_d128_fp16_w128
+    dict(head_size=64, sliding_window=128),  # 161: golden swa_d64_bf16_w128
+    dict(causal=False, dtype="fp16", use_sinks=True),  # 162: golden sink_d128_fp16_full
+    dict(
+        head_size=64, dtype="fp16", lds_k_group_pad=0, use_sinks=True
+    ),  # 163: golden sink_d64_fp16_causal
+    dict(
+        persist_decode="qb_major", use_sinks=True, **_PERSIST
+    ),  # 164: golden persist_sink_d128_bf16_qbmaj
+    dict(
+        dtype="fp16", persist_decode="hkv_major", use_sinks=True, **_PERSIST
+    ),  # 165: golden persist_sink_d128_fp16_hkvmaj
+    dict(
+        head_size=64, block_m=128, waves_per_eu=4, num_persistent=304, use_sinks=True
+    ),  # 166: golden dispatch_sink_d64_bf16_causal
+    dict(
+        block_m=128, emit_lse=True, **_PERSIST
+    ),  # 167: golden dispatch_lse_d128_bf16_causal
+    dict(
+        causal=False,
+        dtype="fp16",
+        block_m=128,
+        block_n=32,
+        num_persistent=304,
+        nonpersist_decode="qb_minor",
+        emit_lse=True,
+        use_additive_bias=True,
+    ),  # 168: golden dispatch_bias_lse_d128_fp16_full
+    dict(
+        head_size=64,
+        dtype="fp16",
+        block_m=128,
+        num_persistent=304,
+        use_additive_bias=True,
+    ),  # 169: golden dispatch_bias_d64_fp16_causal
 )
 
 

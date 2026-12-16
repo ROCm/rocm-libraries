@@ -1662,14 +1662,25 @@ def _gfx942_manual_cases():
 
 
 def _gfx942_generated_cases():
-    """The seeded draws. Live-only: compared Python-vs-native in the binding test
-    and required to be admitted here; their answers are never recorded."""
+    """The seeded draws: every draw is admitted, recorded in the native spec
+    vectors (minus refusal text), and also compared live in the binding test."""
     rng = random.Random(_GFX942_SEED)
     return [_gfx942_supported_draw(rng) for _ in range(_GFX942_COUNT)]
 
 
 def _gfx942_cases():
-    return _gfx942_manual_cases() + _gfx942_generated_cases()
+    seen = set()
+    out = []
+    for c in (
+        *_gfx942_manual_cases(),
+        *_gfx942_generated_cases(),
+        *_GFX942_VECTOR_CASES,
+    ):
+        key = tuple(sorted(c.items()))
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
 
 
 def _gfx942_supported_draw(rng: random.Random) -> dict:
@@ -1859,10 +1870,8 @@ def split_gfx942_case(raw):
     return overrides, arch
 
 
-# The small, hand-written inputs whose verdicts and launch geometry are recorded
-# in the embedded schema: one per reject family and each side of the boundaries.
-# Tuning defaults and per-knob resolutions are deliberately not recorded; the
-# whole manual and seeded space is compared live in the binding test.
+# Hand-written boundary subset merged on top of _gfx942_manual_cases() +
+# _gfx942_generated_cases() when building the native spec vectors.
 _GFX942_VECTOR_CASES: tuple[dict, ...] = (
     {},
     dict(arch="gfx950"),
@@ -1912,37 +1921,70 @@ _GFX942_VECTOR_CASES: tuple[dict, ...] = (
 )
 
 
+_GFX942_VECTOR_KEYS = (
+    "resolved_use_cfvst",
+    "resolved_v_row_pad",
+    "resolved_use_v_swizzle",
+    "resolved_use_exp2_fast",
+    "resolved_use_bias_x4",
+    "resolved_waves_per_eu",
+    "resolved_persist_decode",
+    "resolved_nonpersist_decode",
+    "runtime_shape",
+    "reads_strides",
+    "bf16_cfvst_supported",
+    "lds_row_stride",
+    "k_group_pad_active",
+    "k_group_stride",
+    "lds_bytes",
+    "grid",
+    "block",
+    "runtime_args_ok",
+)
+
+
 def _gfx942_expect(spec, arch="gfx942"):
-    """The recorded answers: verdicts and launch geometry only. Refusal wording,
-    tuning resolutions, kernel names, signatures and kernarg lists are compared
-    live against the native binding (test_attention_dense_gfx942_binding.py)."""
+    """The recorded answers: verdicts, resolved knobs, LDS/strides, decode
+    choices and launch geometry from ``gfx942_python_view`` (minus ``*_reason``
+    text and the verbose kernarg lists, which the binding test compares live)."""
     view = gfx942_python_view(spec, arch)
     result = dict(valid=view["valid"], supports=view["supports"])
     if view["supports"]:
-        for key in (
-            "runtime_shape",
-            "reads_strides",
-            "grid",
-            "block",
-            "runtime_args_ok",
-        ):
+        for key in _GFX942_VECTOR_KEYS:
             result[key] = view[key]
     return result
 
 
 def _gfx942_build():
+    from kernels.gfx942 import attention_dense as gfx
+
     cases = []
-    for raw in _GFX942_VECTOR_CASES:
+    for raw in _gfx942_cases():
         overrides, arch = split_gfx942_case(raw)
         expect = _gfx942_expect(_gfx942_spec(overrides), arch)
         cases.append(dict(spec=overrides, arch=arch, expect=expect))
     return {
-        "_comment": "Generated with --regenerate; small hand-written gfx942 edge "
-        "cases, int32/bool/optional-string only. Verdicts and launch geometry "
-        "only: no tuning tables or defaults, no seeded draws. Resolved knobs, "
-        "LDS, runtime fields and values and refusal wording are compared live "
-        "against the native binding, not frozen here.",
+        "_comment": "Generated with --regenerate; concrete gfx942 declared-type C contract "
+        "over manual + seeded + boundary cases. int32/bool/optional-string only, no Python "
+        "numeric-kind coercion. Verdicts, resolved knobs, LDS/strides, decode choices, "
+        "launch geometry and tuning tables; refusal wording and full kernarg lists are "
+        "compared live against the native binding.",
         "fields": [f.name for f in fields(Gfx942AttentionDenseSpec)],
+        "defaults": {
+            f.name: f.default
+            for f in fields(Gfx942AttentionDenseSpec)
+            if f.default is not MISSING
+        },
+        "tuned_waves_per_eu": {
+            f"{d}_{dt}": gfx._tuned_waves_per_eu(d, dt)
+            for d in (64, 128)
+            for dt in ("bf16", "fp16")
+        },
+        "v_swizzle_width": {
+            str(bn): gfx._v_swizzle_width(bn)
+            for bn in (1, 16, 32, 48, 64, 96, 128, 256)
+        },
+        "generated": {"seed": _GFX942_SEED, "count": _GFX942_COUNT},
         "base": _BASE,
         "cases": cases,
     }
@@ -1972,8 +2014,8 @@ def test_gfx942_vector_cases_cover_verdicts_and_geometry():
 def test_gfx942_seeded_draws_are_all_admitted():
     """Every seeded draw is constructed and admitted by Python, and its runtime
     kernargs compute: the draws are constraint-aware, and the refusals live in the
-    manual cases. Nothing about their output is recorded; the binding test
-    compares each against the native engine live."""
+    manual cases. Their scalar/knob/LDS/geometry answers are recorded in the native
+    spec vectors and also compared live against the native binding."""
     specs = _gfx942_generated_cases()
     assert len(specs) == _GFX942_COUNT
     views = []

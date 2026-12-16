@@ -40,15 +40,14 @@ Both D64 K-LDS layouts are pinned so drift on either is caught:
 
 The C++ mirror (``platform/cpp/instances/gfx942/attention_dense_spec.cpp`` and
 ``library/cpp/instances/gfx942/attention_dense*.cpp``) is held byte-identical to this
-Python builder in two complementary ways. The paired emitters
-``library/tests/parity/attention_dense_gfx942_emit.{py,c}`` (driven by
-``test_attention_dense_gfx942_builder.py`` and ``test_attention_dense_gfx942_binding.py``)
-sweep the lever space across all four LLVM flavors. ``test_attention_ir_cpp_parity.py``
-builds EVERY case of this golden, dispatch-derived ones included, through
-``rocke_library_engine`` from the exact spec ``_case_specs`` declares and compares the
-serialized IR and each LLVM flavor with the Python builder, in the native binding
-lane (``rocke_library_engine_parity_pytest``). This golden remains the Python
-dispatch-tracking regression pin.
+Python builder without pybind by the paired emitters
+``library/tests/parity/attention_dense_gfx942_emit.{py,c}``, driven in CI by
+``rocke_library_gfx942_dense_builder_pytest`` (``test_attention_dense_gfx942_builder.py``),
+which covers every IR body of this golden plus the broader lever space across all four
+LLVM flavors and canonical IR. Where the optional ``rocke_library_engine`` binding is
+built, ``test_attention_ir_cpp_parity.py`` and ``test_attention_dense_gfx942_binding.py``
+also compare every ``_case_specs`` entry directly through the pybind module. This golden
+remains the Python dispatch-tracking regression pin.
 
 COLLECTION: this is a CPU lane (pure text lowering). CI runs it in the installed attention
 CPU lane (``rocke_library_attention_cpu_pytest``, listed in ``library/tests/ctest_lists.cmake``).

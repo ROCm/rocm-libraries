@@ -201,6 +201,39 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
     return consume(k);
 }
 
+// Read a Python integer into int32, returning false if it overflows int32
+// (never throws pybind's RuntimeError on oversized Python ints).
+inline bool read_i32_extent(const py::handle& obj, int* out)
+{
+    if(!PyLong_Check(obj.ptr()))
+        return false;
+    int overflow = 0;
+    long long value = PyLong_AsLongLongAndOverflow(obj.ptr(), &overflow);
+    if(overflow != 0 || PyErr_Occurred() || value < std::numeric_limits<int>::min()
+       || value > std::numeric_limits<int>::max())
+    {
+        PyErr_Clear();
+        return false;
+    }
+    *out = static_cast<int>(value);
+    return true;
+}
+
+// Substitute the synthetic "(...)" tuple after `prefix` in a C validator shape
+// refusal with Python's exact shape string when an array had wrong rank or an
+// extent outside int32. Preserves C's check order and exact Python error text.
+inline bool rewrite_shape_tuple(std::string& msg, const char* prefix, const py::object& shape_obj)
+{
+    const size_t n = std::strlen(prefix);
+    if(msg.compare(0, n, prefix) != 0 || n >= msg.size() || msg[n] != '(')
+        return false;
+    const size_t close = msg.find(')', n);
+    if(close == std::string::npos)
+        return false;
+    msg.replace(n, close - n + 1, py::str(shape_obj).cast<std::string>());
+    return true;
+}
+
 // Convert array metadata through the launcher's public protocol; the C++ host
 // validator owns refusal precedence and contents checking.
 template <typename DenseSpec, auto SupportsFn>
@@ -214,16 +247,13 @@ void validate_paged_launch(const py::dict& fields,
 {
     DenseSpec s(fields);
     char reason[ROCKE_ATTENTION_DENSE_REASON_CAP] = {};
-    if(arch.find('\0') != std::string::npos
-       || !SupportsFn(&s.spec, require_arch(arch), reason, sizeof(reason)))
-        raise_reason(reason[0] ? reason : "invalid arch");
+    const char* target = require_arch(arch);
+    if(arch.find('\0') != std::string::npos)
+        throw py::value_error("arch contains an embedded NUL");
+    if(!SupportsFn(&s.spec, target, reason, sizeof(reason)))
+        raise_reason(reason);
     const auto& base = s.spec.base;
     rocke_attention_dense_paged_launch_t launch{};
-    auto validate = [&](bool read_contents) {
-        if(!rocke_attention_dense_validate_paged_launch(
-               &base, &launch, read_contents, reason, sizeof(reason)))
-            raise_reason(reason);
-    };
     if(!base.paged || tables.is_none() || lengths.is_none())
     {
         if(!base.paged && tables.is_none() && lengths.is_none())
@@ -236,35 +266,149 @@ void validate_paged_launch(const py::dict& fields,
     auto ki = info(k), vi = info(v), ti = info(tables), li = info(lengths);
     const auto device = [](const py::object& a) {
         py::object d = a.attr("device");
-        return d.is_none() ? -1 : d.cast<int>();
+        if(d.is_none())
+            return -1;
+        int dev = -1;
+        return read_i32_extent(d, &dev) ? dev : std::numeric_limits<int>::max();
     };
     launch.k_device = device(ki);
     launch.v_device = device(vi);
     launch.block_tables_device = device(ti);
     launch.kv_lens_device = device(li);
-    if(py::len(ki.attr("shape")) != 4 || py::len(vi.attr("shape")) != 4
-       || py::len(ti.attr("shape")) != 2 || py::len(li.attr("shape")) != 1)
-        throw py::value_error("paged K/V, block_tables and kv_lens must have ranks 4, 2 and 1");
-    const auto ks = ki.attr("shape").cast<std::array<int, 4>>();
-    const auto vs = vi.attr("shape").cast<std::array<int, 4>>();
-    std::copy(ks.begin(), ks.end(), launch.k_shape);
-    std::copy(vs.begin(), vs.end(), launch.v_shape);
+
+    const py::object k_shape_obj = ki.attr("shape"), v_shape_obj = vi.attr("shape");
+    const py::object t_shape_obj = ti.attr("shape"), l_shape_obj = li.attr("shape");
+    const py::tuple k_shape = py::tuple(k_shape_obj), v_shape = py::tuple(v_shape_obj);
+    const py::tuple t_shape = py::tuple(t_shape_obj), l_shape = py::tuple(l_shape_obj);
+    const py::tuple t_strides = py::tuple(ti.attr("strides"));
+    const py::tuple l_strides = py::tuple(li.attr("strides"));
+    const int64_t n_pages
+        = (static_cast<int64_t>(base.seqlen_kv) + base.block_size - 1) / base.block_size;
+    const py::int_ i32_max_py(std::numeric_limits<int>::max());
+
+    bool k_synthetic = (k_shape.size() != 4);
+    for(int i = 0; i < 4; ++i)
+    {
+        int dim = -1;
+        if(k_shape.size() == 4 && read_i32_extent(k_shape[i], &dim))
+            launch.k_shape[i] = dim;
+        else
+        {
+            launch.k_shape[i] = -1;
+            k_synthetic = true;
+        }
+    }
+    bool v_synthetic = (v_shape.size() != 4);
+    for(int i = 0; i < 4; ++i)
+    {
+        int dim = -1;
+        if(v_shape.size() == 4 && read_i32_extent(v_shape[i], &dim))
+            launch.v_shape[i] = dim;
+        else
+        {
+            launch.v_shape[i] = -1;
+            v_synthetic = true;
+        }
+    }
     launch.k_contiguous = ki.attr("is_contiguous")().cast<bool>();
     launch.v_contiguous = vi.attr("is_contiguous")().cast<bool>();
-    const auto table_shape = ti.attr("shape").cast<std::array<int, 2>>();
-    const auto table_strides = ti.attr("strides").cast<std::array<int64_t, 2>>();
-    launch.block_tables_rows = table_shape[0];
-    launch.block_tables_cols = table_shape[1];
-    launch.block_table_stride = table_strides[0];
-    launch.block_tables_inner_stride = table_strides[1] == 1 ? 1 : 0;
-    launch.kv_lens_len = li.attr("shape").cast<std::array<int, 1>>()[0];
-    launch.kv_lens_inner_stride = li.attr("strides").cast<std::array<int64_t, 1>>()[0] == 1 ? 1 : 0;
+
+    bool t_synthetic = (t_shape.size() != 2);
+    if(t_shape.size() == 2)
+    {
+        int rows = -1, cols = -1;
+        if(read_i32_extent(t_shape[0], &rows))
+            launch.block_tables_rows = rows;
+        else
+        {
+            launch.block_tables_rows = -1;
+            t_synthetic = true;
+        }
+        if(read_i32_extent(t_shape[1], &cols))
+            launch.block_tables_cols = cols;
+        else
+        {
+            // An extent > INT32_MAX still satisfies cols >= n_pages so the C
+            // validator proceeds to dtype/device/stride checks in Python order.
+            launch.block_tables_cols = (py::object(t_shape[1]) >= py::object(py::int_(n_pages)))
+                                           ? std::numeric_limits<int>::max()
+                                           : -1;
+            t_synthetic = true;
+        }
+    }
+    else
+    {
+        launch.block_tables_rows = -1;
+        launch.block_tables_cols = -1;
+    }
+    if(t_strides.size() == 2)
+    {
+        launch.block_tables_inner_stride
+            = py::object(t_strides[1]).equal(py::object(py::int_(1))) ? 1 : 0;
+        // Evaluate Python's exact `shape[1] <= strides[0] <= 0x7FFF_FFFF` in
+        // arbitrary precision; an out-of-range row stride becomes -1 so C
+        // emits its exact row-stride refusal at the right step.
+        if(t_shape.size() == 2 && (py::object(t_shape[1]) <= py::object(t_strides[0]))
+           && (py::object(t_strides[0]) <= py::object(i32_max_py)))
+            launch.block_table_stride = t_strides[0].cast<int64_t>();
+        else
+            launch.block_table_stride = -1;
+    }
+    else
+    {
+        launch.block_tables_inner_stride = 0;
+        launch.block_table_stride = -1;
+    }
+
+    bool l_synthetic = (l_shape.size() != 1);
+    if(l_shape.size() == 1)
+    {
+        int len = -1;
+        if(read_i32_extent(l_shape[0], &len))
+            launch.kv_lens_len = len;
+        else
+        {
+            launch.kv_lens_len = -1;
+            l_synthetic = true;
+        }
+    }
+    else
+        launch.kv_lens_len = -1;
+    launch.kv_lens_inner_stride
+        = (!l_strides.empty()
+           && py::object(l_strides[l_strides.size() - 1]).equal(py::object(py::int_(1))))
+              ? 1
+              : 0;
+
     const auto kd = ki.attr("dtype").cast<std::string>(), vd = vi.attr("dtype").cast<std::string>();
     const auto td = ti.attr("dtype").cast<std::string>(), ld = li.attr("dtype").cast<std::string>();
     launch.k_dtype = kd.c_str();
     launch.v_dtype = vd.c_str();
     launch.block_tables_dtype = td.c_str();
     launch.kv_lens_dtype = ld.c_str();
+
+    auto validate = [&](bool read_contents) {
+        if(!rocke_attention_dense_validate_paged_launch(
+               &base, &launch, read_contents, reason, sizeof(reason)))
+        {
+            if(t_synthetic || l_synthetic || k_synthetic || v_synthetic)
+            {
+                std::string msg(reason);
+                bool rewritten = false;
+                if(t_synthetic)
+                    rewritten = rewrite_shape_tuple(msg, "paged block_tables shape ", t_shape_obj);
+                if(!rewritten && l_synthetic)
+                    rewritten = rewrite_shape_tuple(msg, "paged kv_lens shape ", l_shape_obj);
+                if(!rewritten && k_synthetic)
+                    rewritten = rewrite_shape_tuple(msg, "paged k cache shape ", k_shape_obj);
+                if(!rewritten && v_synthetic)
+                    rewritten = rewrite_shape_tuple(msg, "paged v cache shape ", v_shape_obj);
+                if(rewritten)
+                    raise_reason(msg.c_str());
+            }
+            raise_reason(reason);
+        }
+    };
     validate(false);
     if(!contents)
         return;

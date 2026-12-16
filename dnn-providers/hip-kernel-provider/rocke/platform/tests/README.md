@@ -345,9 +345,11 @@ emitted IR.
 - `rocke_attention_dense_gfx950_spec` calculates the concrete gfx950 answers from
   raw spec fields: validation/support reasons, resolved knobs, runtime fields,
   names, LDS, grids, thread blocks, signatures and runtime scalar values.
-- `rocke_attention_dense_gfx942_spec` checks concrete gfx942 verdicts and boundary
-  geometry from raw fields. Resolved knobs, LDS policy, field lists, kernargs and
-  refusal text are compared live in the optional gfx942 binding lane.
+- `rocke_attention_dense_gfx942_spec` checks concrete gfx942 verdicts, resolved
+  knobs, LDS/stride calculations, decode choices, launch geometry, defaults,
+  `tuned_waves_per_eu`, and `v_swizzle_width` from raw fields across the manual,
+  seeded and boundary cases. Refusal wording and full runtime kernarg lists/values
+  are additionally compared live in the optional gfx942 binding lane.
 - `rocke_gfx942_attention_dense_builder_host` checks refusals, bounded native
   storage, arena lifetime and concurrent builds.
 - `rocke_sha256` checks the digest used in tuned kernel names. For float values
@@ -484,9 +486,9 @@ through the same array-info protocol and call that native validator; no kernel
 compilation or device launch occurs in the check.
 
 `gfx942_attention_dense_describe` exposes the real native admission, resolved
-layout/LDS policy, geometry, runtime field lists and runtime argument values.
-The standing binding gate compares those decisions with Python in the same run;
-the small embedded native vectors retain only hand-picked boundary geometry.
+layout/LDS policy, geometry, runtime field lists and runtime argument values for
+live binding comparisons alongside the always-built `rocke_attention_dense_gfx942_spec`
+vectors.
 
 The [AMD architecture documentation index](https://gpuopen.com/amd-gpu-architecture-programming-documentation/)
 links the CDNA3 ISA reference: section 9.1.5.1 defines raw-buffer OOB read zero-fill and a range check that

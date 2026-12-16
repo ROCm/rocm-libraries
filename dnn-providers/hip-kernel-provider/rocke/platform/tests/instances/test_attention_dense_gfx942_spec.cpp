@@ -139,7 +139,7 @@ bool to_i32(const jd_val_t* v, int* out)
     return true;
 }
 
-bool field(Spec& s, const Field& f, const jd_val_t* v)
+bool field(Spec& s, const Field& f, const jd_val_t* v, bool write)
 {
     auto* raw = reinterpret_cast<char*>(&s);
     auto* has = f.presence ? reinterpret_cast<bool*>(raw + f.presence) : nullptr;
@@ -148,28 +148,71 @@ bool field(Spec& s, const Field& f, const jd_val_t* v)
     auto* sp = reinterpret_cast<const char**>(raw + f.offset);
     if(!v)
         return false;
-    if(has)
-    {
-        *has = v->kind != JD_NULL;
-        if(!*has)
-            return true;
-    }
     switch(f.kind)
     {
     case Integer:
-    case OptInt:
-        return to_i32(v, ip);
+    {
+        int n = 0;
+        if(!to_i32(v, &n))
+            return false;
+        if(write)
+            *ip = n;
+        return *ip == n;
+    }
     case Boolean:
-    case OptBool:
         if(v->kind != JD_BOOL)
             return false;
-        *bp = v->b;
-        return true;
+        if(write)
+            *bp = v->b;
+        return *bp == v->b;
     case String:
+    {
         if(v->kind != JD_STR && v->kind != JD_NULL)
             return false;
-        *sp = rocke_jstr(v);
-        return true;
+        const char* str = rocke_jstr(v);
+        if(write)
+            *sp = str;
+        return (!str && !*sp) || (str && *sp && std::strcmp(*sp, str) == 0);
+    }
+    case OptInt:
+        if(v->kind == JD_NULL)
+        {
+            if(write)
+            {
+                *has = false;
+                *ip = 0;
+            }
+            return !*has;
+        }
+        {
+            int n = 0;
+            if(!to_i32(v, &n))
+                return false;
+            if(write)
+            {
+                *has = true;
+                *ip = n;
+            }
+            return *has && *ip == n;
+        }
+    case OptBool:
+        if(v->kind == JD_NULL)
+        {
+            if(write)
+            {
+                *has = false;
+                *bp = false;
+            }
+            return !*has;
+        }
+        if(v->kind != JD_BOOL)
+            return false;
+        if(write)
+        {
+            *has = true;
+            *bp = v->b;
+        }
+        return *has && *bp == v->b;
     }
     return false;
 }
@@ -185,7 +228,7 @@ bool load(Spec& s, const jd_val_t* v)
             if(std::strcmp(v->obj[i].key, f.name) == 0)
             {
                 known = true;
-                if(!field(s, f, v->obj[i].val))
+                if(!field(s, f, v->obj[i].val, true))
                     return false;
                 break;
             }
@@ -195,8 +238,9 @@ bool load(Spec& s, const jd_val_t* v)
     return true;
 }
 
-// Embedded boundary cases run without Python; full host decisions and kernarg
-// values are compared live in the native binding lane.
+// Verdicts, resolved knobs, LDS/strides, decode choices and launch geometry.
+// Refusal wording and full kernarg lists/values are additionally compared live
+// against Python in the optional binding lane.
 void check_case(const jd_val_t* c, const jd_val_t* root)
 {
     Spec s = rocke_gfx942_attention_dense_spec_default();
@@ -214,8 +258,29 @@ void check_case(const jd_val_t* c, const jd_val_t* root)
     CHECK(ok == (reason[0] == '\0'));
     if(!ok)
         return;
-    CHECK(eqbool(rocke_gfx942_attention_dense_runtime_shape(&s), get(e, "runtime_shape")));
+#define NUM(n) CHECK(eqnum(rocke_gfx942_attention_dense_##n(&s), get(e, #n)))
+#define BOOL(n) CHECK(eqbool(rocke_gfx942_attention_dense_##n(&s), get(e, #n)))
+    BOOL(resolved_use_cfvst);
+    NUM(resolved_v_row_pad);
+    BOOL(resolved_use_v_swizzle);
+    BOOL(resolved_use_exp2_fast);
+    BOOL(resolved_use_bias_x4);
+    NUM(resolved_waves_per_eu);
+    BOOL(runtime_shape);
+#undef NUM
+#undef BOOL
     CHECK(eqbool(rocke_gfx942_dense_reads_strides(&s), get(e, "reads_strides")));
+    CHECK(eqbool(rocke_gfx942_dense_bf16_cfvst_supported(&s), get(e, "bf16_cfvst_supported")));
+    CHECK(eqnum(rocke_gfx942_dense_lds_row_stride(&s), get(e, "lds_row_stride")));
+    CHECK(eqbool(rocke_gfx942_dense_k_group_pad_active(&s.base), get(e, "k_group_pad_active")));
+    CHECK(eqnum(rocke_gfx942_dense_k_group_stride(&s.base), get(e, "k_group_stride")));
+    CHECK(eqstr(rocke_attention_dense_spec_resolved_persist_decode(&s.base, false),
+                get(e, "resolved_persist_decode")));
+    CHECK(eqstr(rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, false),
+                get(e, "resolved_nonpersist_decode")));
+    int64_t lds = 0;
+    CHECK(rocke_gfx942_dense_lds_bytes(&s, &lds) == ROCKE_OK);
+    CHECK(eqnum(lds, get(e, "lds_bytes")));
     int dims[3];
     CHECK(rocke_gfx942_attention_dense_grid(&s, dims) == ROCKE_OK);
     const auto* grid = get(e, "grid");
@@ -261,6 +326,28 @@ void check_vectors(const char* text)
                     found = found || eqstr(f.name, fs->arr[i]);
                 CHECK(found);
             }
+    }
+    if(const auto* defaults = get(root, "defaults"))
+    {
+        where = "defaults";
+        Spec s = rocke_gfx942_attention_dense_spec_default();
+        for(const auto& f : fields)
+            CHECK(field(s, f, get(defaults, f.name), false) || !get(defaults, f.name));
+    }
+    if(const auto* wpe = get(root, "tuned_waves_per_eu"))
+    {
+        where = "tuned_waves_per_eu";
+        CHECK(eqnum(rocke_gfx942_dense_tuned_waves_per_eu(64, "bf16"), get(wpe, "64_bf16")));
+        CHECK(eqnum(rocke_gfx942_dense_tuned_waves_per_eu(64, "fp16"), get(wpe, "64_fp16")));
+        CHECK(eqnum(rocke_gfx942_dense_tuned_waves_per_eu(128, "bf16"), get(wpe, "128_bf16")));
+        CHECK(eqnum(rocke_gfx942_dense_tuned_waves_per_eu(128, "fp16"), get(wpe, "128_fp16")));
+    }
+    if(const auto* swz = get(root, "v_swizzle_width"))
+    {
+        where = "v_swizzle_width";
+        for(int bn : {1, 16, 32, 48, 64, 96, 128, 256})
+            CHECK(eqnum(rocke_gfx942_dense_v_swizzle_width(bn),
+                        get(swz, std::to_string(bn).c_str())));
     }
     const auto* cases = get(root, "cases");
     CHECK(cases && cases->kind == JD_ARR);

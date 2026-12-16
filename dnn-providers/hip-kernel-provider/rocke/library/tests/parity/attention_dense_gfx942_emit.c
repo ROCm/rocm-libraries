@@ -235,6 +235,38 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
         ROW(149, s->o_store_width = 1; BIAS);
         ROW(150, s->o_store_width = 2; BIAS);
         ROW(151, PAGED; b->dtype = "fp16"; s->emit_lse = true);
+        /* 152..169: remaining library golden specs not already IR-identical to 0..151. */
+        ROW(152, b->head_size = 64; b->block_m = 128; b->waves_per_eu = 4; b->num_persistent = 304);
+        ROW(153, b->head_size = 64; b->dtype = "fp16"; b->block_m = 128; b->num_persistent = 304);
+        ROW(154, b->head_size = 64; b->block_n = 128);
+        ROW(155, b->head_size = 64; b->dtype = "fp16"; b->persist_decode = "qb_major"; PERSIST);
+        ROW(156, b->head_size = 64; b->persist_decode = "hkv_major"; PERSIST);
+        ROW(157, b->dtype = "fp16"; b->sliding_window = 256);
+        ROW(158, b->sliding_window = 128; b->block_m = 128; b->block_n = 32;
+            b->num_persistent = 304;
+            s->window_wave_skip = true);
+        ROW(159, b->head_size = 64; b->sliding_window = 128; b->block_m = 64; b->waves_per_eu = 4;
+            b->num_persistent = 304;
+            b->use_sinks = true);
+        ROW(160, b->dtype = "fp16"; b->sliding_window = 128; b->block_m = 128; b->block_n = 32;
+            b->persist_decode = "qb_major";
+            s->window_wave_skip = true;
+            PERSIST);
+        ROW(161, b->head_size = 64; b->sliding_window = 128);
+        ROW(162, b->causal = false; b->dtype = "fp16"; b->use_sinks = true);
+        ROW(163, b->head_size = 64; b->dtype = "fp16"; b->lds_k_group_pad = 0; b->use_sinks = true);
+        ROW(164, b->persist_decode = "qb_major"; b->use_sinks = true; PERSIST);
+        ROW(165, b->dtype = "fp16"; b->persist_decode = "hkv_major"; b->use_sinks = true; PERSIST);
+        ROW(166, b->head_size = 64; b->block_m = 128; b->waves_per_eu = 4; b->num_persistent = 304;
+            b->use_sinks = true);
+        ROW(167, b->block_m = 128; s->emit_lse = true; PERSIST);
+        ROW(168, b->causal = false; b->dtype = "fp16"; b->block_m = 128; b->block_n = 32;
+            b->num_persistent = 304;
+            b->nonpersist_decode = "qb_minor";
+            s->emit_lse = true;
+            s->use_additive_bias = true);
+        ROW(169, b->head_size = 64; b->dtype = "fp16"; b->block_m = 128; b->num_persistent = 304;
+            s->use_additive_bias = true);
     default:
         return -1;
     }
