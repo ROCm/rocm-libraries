@@ -118,9 +118,9 @@ void run_gamma_correction_mismatched_handle_batch(const TestConfig& cfg,
     src.write(input.data(), bytes);
     dst.write(input.data(), bytes);  // define outside-ROI dst to mirror the golden
 
-    // The handle batch is larger than the descriptor batch on purpose.
-    constexpr Rpp32u kHandleBatchSlack = 4;
-    RppHandle handle(cfg.backend, cfg.size.n + kHandleBatchSlack);
+    // The handle batch is smaller than the descriptor batch on purpose.
+    ASSERT_GT(cfg.size.n, 1u);
+    RppHandle handle(cfg.backend, 1);
     ASSERT_EQ(rppt_gamma_correction(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, gamma.data(),
                                     roi.data(), XYWH, handle.get(), cfg.backend),
               RPP_SUCCESS);

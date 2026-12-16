@@ -21,7 +21,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 ### Resolved issues
 
-- Fixed the remaining HIP kernels that sized a grid from the handle batch instead of the descriptor batch: the Emboss and Gaussian filter coefficient builders, plus Gamma Correction and the LTRB ROI conversion. A handle reused with a different batch size could size a grid too small, leaving images unprocessed or filter coefficients unbuilt, while still returning `RPP_SUCCESS`.
+- Fixed HIP grid and filter-coefficient sizes in Gamma Correction, Emboss, and Gaussian filter that were taken from the handle batch instead of the descriptor batch. When the two batch sizes differ, the kernel can cover the wrong number of images while still returning `RPP_SUCCESS`.
 
 ## RPP 3.2.0 for ROCm 10.2.0
 
