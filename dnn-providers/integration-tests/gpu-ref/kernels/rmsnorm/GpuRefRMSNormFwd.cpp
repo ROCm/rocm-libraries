@@ -92,20 +92,16 @@ extern "C" __global__ void RMSNormFwdRef(RMSNormFwdArgs args)
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
     const long long lid = static_cast<long long>(threadIdx.x);
 
-    const long long* lDims = args.leadRank > 8 ? args.extLeadDims : args.leadDims;
-    const long long* rDims = args.redRank > 8 ? args.extRedDims : args.redDims;
-    const long long* inLStrides
-        = args.leadRank > 8 ? args.extInputLeadStrides : args.inputLeadStrides;
-    const long long* inRStrides = args.redRank > 8 ? args.extInputRedStrides : args.inputRedStrides;
-    const long long* outLStrides
-        = args.leadRank > 8 ? args.extOutputLeadStrides : args.outputLeadStrides;
-    const long long* outRStrides
-        = args.redRank > 8 ? args.extOutputRedStrides : args.outputRedStrides;
-    const long long* scaleRStrides
-        = args.redRank > 8 ? args.extScaleRedStrides : args.scaleRedStrides;
-    const long long* biasRStrides = args.redRank > 8 ? args.extBiasRedStrides : args.biasRedStrides;
-    const long long* invRmsLStrides
-        = args.leadRank > 8 ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
+    const bool useExt = (args.leadRank > 8 || args.redRank > 8);
+    const long long* lDims = useExt ? args.extLeadDims : args.leadDims;
+    const long long* rDims = useExt ? args.extRedDims : args.redDims;
+    const long long* inLStrides = useExt ? args.extInputLeadStrides : args.inputLeadStrides;
+    const long long* inRStrides = useExt ? args.extInputRedStrides : args.inputRedStrides;
+    const long long* outLStrides = useExt ? args.extOutputLeadStrides : args.outputLeadStrides;
+    const long long* outRStrides = useExt ? args.extOutputRedStrides : args.outputRedStrides;
+    const long long* scaleRStrides = useExt ? args.extScaleRedStrides : args.scaleRedStrides;
+    const long long* biasRStrides = useExt ? args.extBiasRedStrides : args.biasRedStrides;
+    const long long* invRmsLStrides = useExt ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
 
     __shared__ AccumType ltmp[localSize];
 

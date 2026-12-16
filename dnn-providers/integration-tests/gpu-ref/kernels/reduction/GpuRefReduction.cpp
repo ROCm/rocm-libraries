@@ -175,10 +175,9 @@ extern "C" __global__ void ReductionRef(ReductionArgs args)
     auto* output = static_cast<OUTPUT_TYPE*>(args.output);
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
 
-    // Each block handles one output element
+    // Each block handles output elements via a grid-stride loop.
     // Threads in the block collaboratively reduce over the relevant
-    // reduction dimensions of the input tensor
-    const long long gid = static_cast<long long>(blockIdx.x);
+    // reduction dimensions of the input tensor.
     const long long lid = static_cast<long long>(threadIdx.x);
 
     const int numDims = args.numDims;
@@ -194,60 +193,67 @@ extern "C" __global__ void ReductionRef(ReductionArgs args)
     const long long reductionRank = args.reductionRank;
     const long long reductionDomainSize = args.reductionDomainSize;
 
-    // Decompose the linear block index into output coordinates; reduced dims have output size 1
-    // (coordinate 0), so baseInputOffset holds the fixed non-reduced offset across all flatIdx.
-    long long baseInputOffset = 0;
-    long long outputOffset = 0;
-    {
-        long long remaining = gid;
-        for(int d = 0; d < numDims; ++d)
-        {
-            const long long stride = outputLogicalStrides[d];
-            const long long idx = remaining / stride;
-            remaining %= stride;
-            baseInputOffset += idx * inputStrides[d];
-            outputOffset += idx * outputStrides[d];
-        }
-    }
-
     __shared__ COMPUTE_TYPE ltmp[localSize];
-    COMPUTE_TYPE pacc = initAccumulator();
 
-    for(long long flatIdx = lid; flatIdx < reductionDomainSize; flatIdx += localSize)
+    for(long long gid = static_cast<long long>(blockIdx.x); gid < args.outputCount;
+        gid += static_cast<long long>(gridDim.x))
     {
-        long long inputOffset = baseInputOffset;
-        long long remaining = flatIdx;
-        for(long long r = 0; r < reductionRank; ++r)
+        // Decompose the linear output index into output coordinates; reduced dims have output size 1
+        // (coordinate 0), so baseInputOffset holds the fixed non-reduced offset across all flatIdx.
+        long long baseInputOffset = 0;
+        long long outputOffset = 0;
         {
-            const long long stride = reductionDomainStride[r];
-            const long long rIdx = remaining / stride;
-            remaining %= stride;
-            inputOffset += rIdx * inputStrides[reductionDomainAxes[r]];
+            long long remaining = gid;
+            for(int d = 0; d < numDims; ++d)
+            {
+                const long long stride = outputLogicalStrides[d];
+                const long long idx = remaining / stride;
+                remaining %= stride;
+                baseInputOffset += idx * inputStrides[d];
+                outputOffset += idx * outputStrides[d];
+            }
         }
 
-        const COMPUTE_TYPE val = toAccum(input[inputOffset]);
-        accumulate(&pacc, val);
-    }
+        COMPUTE_TYPE pacc = initAccumulator();
 
-    // Reduce the partial results from all threads in the block to compute
-    // the final result for this output element
-    ltmp[lid] = pacc;
-    __syncthreads();
-    for(long long i = localSize >> 1; i > 0; i >>= 1)
-    {
-        if(lid < i)
+        for(long long flatIdx = lid; flatIdx < reductionDomainSize; flatIdx += localSize)
         {
-            combine(&ltmp[lid], ltmp[lid + i]);
+            long long inputOffset = baseInputOffset;
+            long long remaining = flatIdx;
+            for(long long r = 0; r < reductionRank; ++r)
+            {
+                const long long stride = reductionDomainStride[r];
+                const long long rIdx = remaining / stride;
+                remaining %= stride;
+                inputOffset += rIdx * inputStrides[reductionDomainAxes[r]];
+            }
+
+            const COMPUTE_TYPE val = toAccum(input[inputOffset]);
+            accumulate(&pacc, val);
         }
+
+        // Reduce the partial results from all threads in the block to compute
+        // the final result for this output element
+        ltmp[lid] = pacc;
         __syncthreads();
-    }
+        for(long long i = localSize >> 1; i > 0; i >>= 1)
+        {
+            if(lid < i)
+            {
+                combine(&ltmp[lid], ltmp[lid + i]);
+            }
+            __syncthreads();
+        }
 
-    // Thread 0 writes the final result to the output tensor
-    if(lid == 0)
-    {
-        const COMPUTE_TYPE result = finalize(ltmp[0], reductionDomainSize);
+        // Thread 0 writes the final result to the output tensor
+        if(lid == 0)
+        {
+            const COMPUTE_TYPE result = finalize(ltmp[0], reductionDomainSize);
 
-        OUTPUT_TYPE* tag = nullptr;
-        output[outputOffset] = fromAccum(result, tag);
+            OUTPUT_TYPE* tag = nullptr;
+            output[outputOffset] = fromAccum(result, tag);
+        }
+
+        __syncthreads();
     }
 }

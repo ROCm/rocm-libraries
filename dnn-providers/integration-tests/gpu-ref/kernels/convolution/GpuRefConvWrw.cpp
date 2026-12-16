@@ -212,13 +212,6 @@ extern "C" __global__ void convWrwRefNd(ConvNdArgs args)
     auto* dy = static_cast<const Y_TYPE*>(args.in1);
     auto* dw = static_cast<W_TYPE*>(args.out);
 
-    long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-                    + static_cast<long long>(threadIdx.x);
-    if(idx >= args.totalWorkItems)
-    {
-        return;
-    }
-
     const int nSpatial = args.nSpatialDims;
     const long long* xDims = args.meta;
     const long long* xStrides = args.meta + nSpatial;
@@ -230,69 +223,77 @@ extern "C" __global__ void convWrwRefNd(ConvNdArgs args)
     const long long* dilations = args.meta + (7 * nSpatial);
     const long long* prePaddings = args.meta + (8 * nSpatial);
 
-    long long cPerGroup = args.cIn / args.nGroups;
-    long long kPerGroup = args.cOut / args.nGroups;
+    const long long cPerGroup = args.cIn / args.nGroups;
+    const long long kPerGroup = args.cOut / args.nGroups;
 
-    long long wSpatialLinear = idx % args.outerSpatialCount;
-    long long tmp = idx / args.outerSpatialCount;
-    long long localC = tmp % cPerGroup;
-    long long k = tmp / cPerGroup;
-
-    long long g = k / kPerGroup;
-    long long c = g * cPerGroup + localC;
-
-    long long dwIdx = k * args.wOutChannelStride + localC * args.wInChannelStride;
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < args.totalWorkItems;
+        idx += gridStride)
     {
-        long long rem = wSpatialLinear;
-        for(int d = nSpatial - 1; d >= 0; --d)
+        long long wSpatialLinear = idx % args.outerSpatialCount;
+        long long tmp = idx / args.outerSpatialCount;
+        long long localC = tmp % cPerGroup;
+        long long k = tmp / cPerGroup;
+
+        long long g = k / kPerGroup;
+        long long c = g * cPerGroup + localC;
+
+        long long dwIdx = k * args.wOutChannelStride + localC * args.wInChannelStride;
         {
-            long long coord = rem % wDims[d];
-            rem /= wDims[d];
-            dwIdx += coord * wStrides[d];
-        }
-    }
-
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-
-    for(long long ySpatialLinear = 0; ySpatialLinear < args.innerSpatialCount; ++ySpatialLinear)
-    {
-        long long wRem = wSpatialLinear;
-        long long yRem = ySpatialLinear;
-        long long xSpatialOff = 0;
-        long long dySpatialOff = 0;
-        bool inBounds = true;
-
-        for(int d = nSpatial - 1; d >= 0; --d)
-        {
-            long long kw = wRem % wDims[d];
-            wRem /= wDims[d];
-            long long yo = yRem % yDims[d];
-            yRem /= yDims[d];
-
-            long long effKw = args.flipFilter ? (wDims[d] - 1 - kw) : kw;
-            long long xi = yo * convStrides[d] + effKw * dilations[d] - prePaddings[d];
-            if(xi < 0 || xi >= xDims[d])
+            long long rem = wSpatialLinear;
+            for(int d = nSpatial - 1; d >= 0; --d)
             {
-                inBounds = false;
-                break;
+                long long coord = rem % wDims[d];
+                rem /= wDims[d];
+                dwIdx += coord * wStrides[d];
             }
-            xSpatialOff += xi * xStrides[d];
-            dySpatialOff += yo * yStrides[d];
         }
 
-        if(!inBounds)
+        COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
+
+        for(long long ySpatialLinear = 0; ySpatialLinear < args.innerSpatialCount; ++ySpatialLinear)
         {
-            continue;
+            long long wRem = wSpatialLinear;
+            long long yRem = ySpatialLinear;
+            long long xSpatialOff = 0;
+            long long dySpatialOff = 0;
+            bool inBounds = true;
+
+            for(int d = nSpatial - 1; d >= 0; --d)
+            {
+                long long kw = wRem % wDims[d];
+                wRem /= wDims[d];
+                long long yo = yRem % yDims[d];
+                yRem /= yDims[d];
+
+                long long effKw = args.flipFilter ? (wDims[d] - 1 - kw) : kw;
+                long long xi = yo * convStrides[d] + effKw * dilations[d] - prePaddings[d];
+                if(xi < 0 || xi >= xDims[d])
+                {
+                    inBounds = false;
+                    break;
+                }
+                xSpatialOff += xi * xStrides[d];
+                dySpatialOff += yo * yStrides[d];
+            }
+
+            if(!inBounds)
+            {
+                continue;
+            }
+
+            for(long long n = 0; n < args.n; ++n)
+            {
+                long long dyIdx = n * args.yBatchStride + k * args.yChannelStride + dySpatialOff;
+                long long xIdx = n * args.xBatchStride + c * args.xChannelStride + xSpatialOff;
+
+                acc += toAccum(dy[dyIdx]) * toAccum(x[xIdx]);
+            }
         }
 
-        for(long long n = 0; n < args.n; ++n)
-        {
-            long long dyIdx = n * args.yBatchStride + k * args.yChannelStride + dySpatialOff;
-            long long xIdx = n * args.xBatchStride + c * args.xChannelStride + xSpatialOff;
-
-            acc += toAccum(dy[dyIdx]) * toAccum(x[xIdx]);
-        }
+        writeConvOutput(dw[dwIdx], acc, args.alpha, args.beta);
     }
-
-    writeConvOutput(dw[dwIdx], acc, args.alpha, args.beta);
 }

@@ -54,23 +54,18 @@ extern "C" __global__ void RMSNormBwdDataRef(RMSNormBwdArgs args)
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
     const long long lid = static_cast<long long>(threadIdx.x);
 
-    const long long* lDims = args.leadRank > 8 ? args.extLeadDims : args.leadDims;
-    const long long* rDims = args.redRank > 8 ? args.extRedDims : args.redDims;
+    const bool useExt = (args.leadRank > 8 || args.redRank > 8);
+    const long long* lDims = useExt ? args.extLeadDims : args.leadDims;
+    const long long* rDims = useExt ? args.extRedDims : args.redDims;
     const long long* dyLStrides
-        = args.leadRank > 8 ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
-    const long long* dyRStrides
-        = args.redRank > 8 ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
-    const long long* xLStrides
-        = args.leadRank > 8 ? args.extInputLeadStrides : args.inputLeadStrides;
-    const long long* xRStrides = args.redRank > 8 ? args.extInputRedStrides : args.inputRedStrides;
-    const long long* dxLStrides
-        = args.leadRank > 8 ? args.extGradInputLeadStrides : args.gradInputLeadStrides;
-    const long long* dxRStrides
-        = args.redRank > 8 ? args.extGradInputRedStrides : args.gradInputRedStrides;
-    const long long* scaleRStrides
-        = args.redRank > 8 ? args.extScaleRedStrides : args.scaleRedStrides;
-    const long long* invRmsLStrides
-        = args.leadRank > 8 ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
+        = useExt ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
+    const long long* dyRStrides = useExt ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
+    const long long* xLStrides = useExt ? args.extInputLeadStrides : args.inputLeadStrides;
+    const long long* xRStrides = useExt ? args.extInputRedStrides : args.inputRedStrides;
+    const long long* dxLStrides = useExt ? args.extGradInputLeadStrides : args.gradInputLeadStrides;
+    const long long* dxRStrides = useExt ? args.extGradInputRedStrides : args.gradInputRedStrides;
+    const long long* scaleRStrides = useExt ? args.extScaleRedStrides : args.scaleRedStrides;
+    const long long* invRmsLStrides = useExt ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
 
     __shared__ AccumType ltmp[localSize];
 
@@ -209,21 +204,18 @@ extern "C" __global__ void RMSNormBwdWeightBiasRef(RMSNormBwdArgs args)
         = static_cast<long long>(threadIdx.x) + static_cast<long long>(blockIdx.x) * localSize;
     const long long gridStride = static_cast<long long>(gridDim.x) * localSize;
 
-    const long long* lDims = args.leadRank > 8 ? args.extLeadDims : args.leadDims;
-    const long long* rDims = args.redRank > 8 ? args.extRedDims : args.redDims;
+    const bool useExt = (args.leadRank > 8 || args.redRank > 8);
+    const long long* lDims = useExt ? args.extLeadDims : args.leadDims;
+    const long long* rDims = useExt ? args.extRedDims : args.redDims;
     const long long* dyLStrides
-        = args.leadRank > 8 ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
-    const long long* dyRStrides
-        = args.redRank > 8 ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
-    const long long* xLStrides
-        = args.leadRank > 8 ? args.extInputLeadStrides : args.inputLeadStrides;
-    const long long* xRStrides = args.redRank > 8 ? args.extInputRedStrides : args.inputRedStrides;
+        = useExt ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
+    const long long* dyRStrides = useExt ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
+    const long long* xLStrides = useExt ? args.extInputLeadStrides : args.inputLeadStrides;
+    const long long* xRStrides = useExt ? args.extInputRedStrides : args.inputRedStrides;
     const long long* dscaleRStrides
-        = args.redRank > 8 ? args.extGradScaleRedStrides : args.gradScaleRedStrides;
-    const long long* dbiasRStrides
-        = args.redRank > 8 ? args.extGradBiasRedStrides : args.gradBiasRedStrides;
-    const long long* invRmsLStrides
-        = args.leadRank > 8 ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
+        = useExt ? args.extGradScaleRedStrides : args.gradScaleRedStrides;
+    const long long* dbiasRStrides = useExt ? args.extGradBiasRedStrides : args.gradBiasRedStrides;
+    const long long* invRmsLStrides = useExt ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
 
     for(long long redIdx = startIdx; redIdx < args.redCount; redIdx += gridStride)
     {

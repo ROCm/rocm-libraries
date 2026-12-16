@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -740,6 +741,152 @@ TEST(TestGpuMoeGroupedMatmulPlan, BackwardIsApplicableRejectsInvalidShapesAndOpe
                                   false,
                                   true),
                     false);
+}
+
+TEST(TestGpuMoeGroupedMatmulPlan,
+     ForwardIsApplicableRejectsDimensionsExceedingSignedThirtyTwoBitRange)
+{
+    const GpuMoeGroupedMatmulPlanBuilder gpuBuilder;
+    constexpr int64_t OVER_LIMIT = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
+    constexpr int64_t LARGE_N = (std::numeric_limits<int64_t>::max() / 2) + 1;
+
+    // tokenRows > INT32_MAX
+    {
+        const auto graph = buildFwdGraph({1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         MoeGroupedMatmulMode::NONE,
+                                         0,
+                                         false,
+                                         {},
+                                         {},
+                                         false,
+                                         {},
+                                         {});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // expertCount > INT32_MAX
+    {
+        const auto graph = buildFwdGraph({1, 1, 1},
+                                         {1, 1, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         MoeGroupedMatmulMode::NONE,
+                                         0,
+                                         false,
+                                         {},
+                                         {},
+                                         false,
+                                         {},
+                                         {});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // outputRows > INT32_MAX (GATHER mode keeps tokenRows == 1)
+    {
+        const auto graph = buildFwdGraph({1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         MoeGroupedMatmulMode::GATHER,
+                                         0,
+                                         true,
+                                         {1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         false,
+                                         {},
+                                         {});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // outputRows * outputN > INT64_MAX
+    {
+        const auto graph = buildFwdGraph({1, 2, 1},
+                                         {2, 1, 1},
+                                         {1, 1, LARGE_N},
+                                         {LARGE_N, LARGE_N, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 2, LARGE_N},
+                                         {1, 1, 1},
+                                         MoeGroupedMatmulMode::NONE,
+                                         0,
+                                         false,
+                                         {},
+                                         {},
+                                         false,
+                                         {},
+                                         {});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
+TEST(TestGpuMoeGroupedMatmulPlan,
+     BackwardIsApplicableRejectsDimensionsExceedingSignedThirtyTwoBitRange)
+{
+    const GpuMoeGroupedMatmulBwdPlanBuilder gpuBuilder;
+    constexpr int64_t OVER_LIMIT = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
+    constexpr int64_t LARGE_DIM = (std::numeric_limits<int64_t>::max() / 2) + 1;
+
+    // tokenRows > INT32_MAX
+    {
+        const auto graph = buildBwdGraph({1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, OVER_LIMIT, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // expertCount > INT32_MAX
+    {
+        const auto graph = buildBwdGraph({1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1},
+                                         {OVER_LIMIT, 1, 1},
+                                         {1, 1, 1});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // expertCount * hiddenK * outputN > INT64_MAX
+    {
+        const auto graph = buildBwdGraph({1, 1, LARGE_DIM},
+                                         {LARGE_DIM, LARGE_DIM, 1},
+                                         {1, 1, 2},
+                                         {2, 2, 1},
+                                         {1, 1, 1},
+                                         {1, 1, 1},
+                                         {1, 2, LARGE_DIM},
+                                         {1, 1, 1});
+        const GraphWrapper wrap(graph.GetBufferPointer(), graph.GetSize());
+        EXPECT_FALSE(gpuBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
 }
 
 // --- Device Execution Tests (standard tier) ---

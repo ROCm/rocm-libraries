@@ -27,6 +27,7 @@ struct ReductionArgs
     const void* input;
     void* output;
     int numDims;
+    long long outputCount;
 
     // Index flattening/unflattening metadata (inline up to 8 dims)
     // NOLINTBEGIN(modernize-avoid-c-arrays)

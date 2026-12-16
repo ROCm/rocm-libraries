@@ -15,6 +15,7 @@
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -201,20 +202,37 @@ public:
             return false;
         }
 
+        const auto* tokenTensor = tensorMap.at(nodeAttributes->token_tensor_uid());
+        const auto* outputTensor = tensorMap.at(nodeAttributes->output_tensor_uid());
         const auto* tokenIndexTensor
             = hasTokenIndex ? tensorMap.at(nodeAttributes->token_index_tensor_uid().value())
                             : nullptr;
         const auto* tokenKsTensor
             = hasTokenKs ? tensorMap.at(nodeAttributes->token_ks_tensor_uid().value()) : nullptr;
 
-        return hipdnn_test_sdk::utilities::isValidMoeGroupedMatmulForwardLayout(
-            tensorMap.at(nodeAttributes->token_tensor_uid()),
-            weightTensor,
-            tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
-            tensorMap.at(nodeAttributes->output_tensor_uid()),
-            tokenIndexTensor,
-            tokenKsTensor,
-            nodeAttributes->mode());
+        if(!hipdnn_test_sdk::utilities::isValidMoeGroupedMatmulForwardLayout(
+               tokenTensor,
+               weightTensor,
+               tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
+               outputTensor,
+               tokenIndexTensor,
+               tokenKsTensor,
+               nodeAttributes->mode()))
+        {
+            return false;
+        }
+
+        const int64_t tokenRows = tokenTensor->dims()->Get(1);
+        const int64_t expertCount = weightTensor->dims()->Get(0);
+        const int64_t outputRows = outputTensor->dims()->Get(1);
+        const int64_t outputN = outputTensor->dims()->Get(2);
+        if(tokenRows > std::numeric_limits<int32_t>::max()
+           || expertCount > std::numeric_limits<int32_t>::max()
+           || outputRows > std::numeric_limits<int32_t>::max())
+        {
+            return false;
+        }
+        return outputRows <= std::numeric_limits<int64_t>::max() / outputN;
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
@@ -349,11 +367,31 @@ public:
             return false;
         }
 
-        return hipdnn_test_sdk::utilities::isValidMoeGroupedMatmulBackwardLayout(
-            tensorMap.at(nodeAttributes->doutput_tensor_uid()),
-            tensorMap.at(nodeAttributes->token_tensor_uid()),
-            tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
-            tensorMap.at(nodeAttributes->dweight_tensor_uid()));
+        const auto* tokenTensor = tensorMap.at(nodeAttributes->token_tensor_uid());
+        const auto* dweightTensor = tensorMap.at(nodeAttributes->dweight_tensor_uid());
+        if(!hipdnn_test_sdk::utilities::isValidMoeGroupedMatmulBackwardLayout(
+               tensorMap.at(nodeAttributes->doutput_tensor_uid()),
+               tokenTensor,
+               tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
+               dweightTensor))
+        {
+            return false;
+        }
+
+        const int64_t tokenRows = tokenTensor->dims()->Get(1);
+        const int64_t expertCount = dweightTensor->dims()->Get(0);
+        const int64_t hiddenK = dweightTensor->dims()->Get(1);
+        const int64_t outputN = dweightTensor->dims()->Get(2);
+        if(tokenRows > std::numeric_limits<int32_t>::max()
+           || expertCount > std::numeric_limits<int32_t>::max())
+        {
+            return false;
+        }
+        if(hiddenK > std::numeric_limits<int64_t>::max() / outputN)
+        {
+            return false;
+        }
+        return expertCount <= std::numeric_limits<int64_t>::max() / (hiddenK * outputN);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

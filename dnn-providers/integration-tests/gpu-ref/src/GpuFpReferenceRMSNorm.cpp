@@ -3,6 +3,7 @@
 
 #include <hipdnn-gpu-ref/GpuFpReferenceRMSNorm.hpp>
 
+#include <hipdnn-gpu-ref/detail/GpuRefHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
@@ -163,7 +164,8 @@ void GpuFpReferenceRMSNorm::launchFprop(const void* inputPtr,
         args.extInvRmsLeadStrides = invRmsPtr != nullptr ? (devBase + invRmsLOff) : nullptr;
     }
 
-    detail::launchKernel1d(kernel.function(), leadCount, BLOCK_SIZE, &args, sizeof(args));
+    detail::launchKernel1d(
+        kernel.function(), detail::cappedGridBlocks(leadCount), BLOCK_SIZE, &args, sizeof(args));
 }
 
 void GpuFpReferenceRMSNorm::launchDgrad(const void* gradOutputPtr,
@@ -263,7 +265,8 @@ void GpuFpReferenceRMSNorm::launchDgrad(const void* gradOutputPtr,
         args.extInvRmsLeadStrides = devBase + invRmsLOff;
     }
 
-    detail::launchKernel1d(kernel.function(), leadCount, BLOCK_SIZE, &args, sizeof(args));
+    detail::launchKernel1d(
+        kernel.function(), detail::cappedGridBlocks(leadCount), BLOCK_SIZE, &args, sizeof(args));
 }
 
 void GpuFpReferenceRMSNorm::launchWgrad(const void* gradOutputPtr,
@@ -364,11 +367,7 @@ void GpuFpReferenceRMSNorm::launchWgrad(const void* gradOutputPtr,
         args.extInvRmsLeadStrides = devBase + invRmsLOff;
     }
 
-    detail::launchKernel1d(kernel.function(),
-                           (redCount + BLOCK_SIZE - 1) / BLOCK_SIZE,
-                           BLOCK_SIZE,
-                           &args,
-                           sizeof(args));
+    detail::launchGridStride1d(kernel.function(), redCount, &args, sizeof(args), BLOCK_SIZE);
 }
 
 } // namespace hipdnn_gpu_ref

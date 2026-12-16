@@ -26,73 +26,84 @@ extern "C" __global__ void MatmulRef(MatmulArgs args)
     const long long matmulK = aDims[batchRank + 1];
     const long long matmulN = bDims[batchRank + 1];
 
-    const long long gidM = static_cast<long long>(blockIdx.x);
-    const long long gidN = static_cast<long long>(blockIdx.y);
     const long long lidM = static_cast<long long>(threadIdx.x);
     const long long lidN = static_cast<long long>(threadIdx.y);
-    const long long idxM = TILE_SIZE * gidM + lidM;
-    const long long idxN = TILE_SIZE * gidN + lidN;
     const long long lid = TILE_SIZE * lidM + lidN;
+    const long long mTiles = (matmulM > 0) ? (((matmulM - 1) / TILE_SIZE) + 1) : 0;
+    const long long nTiles = (matmulN > 0) ? (((matmulN - 1) / TILE_SIZE) + 1) : 0;
 
     __shared__ COMPUTE_TYPE aTile[TILE_SIZE * TILE_SIZE];
     __shared__ COMPUTE_TYPE bTile[TILE_SIZE * TILE_SIZE];
 
-    for(long long batchIdx = static_cast<long long>(blockIdx.z); batchIdx < args.totalBatches;
-        batchIdx += static_cast<long long>(gridDim.z))
+    for(long long gidM = static_cast<long long>(blockIdx.x); gidM < mTiles;
+        gidM += static_cast<long long>(gridDim.x))
     {
-        long long aBatchIdx = 0;
-        long long bBatchIdx = 0;
-        long long cBatchIdx = 0;
-        long long remainingBatch = batchIdx;
-        for(int d = batchRank - 1; d >= 0; --d)
+        const long long idxM = TILE_SIZE * gidM + lidM;
+        for(long long gidN = static_cast<long long>(blockIdx.y); gidN < nTiles;
+            gidN += static_cast<long long>(gridDim.y))
         {
-            const long long cDim = cDims[d];
-            const long long idxCD = remainingBatch % cDim;
-            remainingBatch /= cDim;
-            aBatchIdx += aStrides[d] * (idxCD * aDims[d] / cDim);
-            bBatchIdx += bStrides[d] * (idxCD * bDims[d] / cDim);
-            cBatchIdx += cStrides[d] * idxCD;
-        }
+            const long long idxN = TILE_SIZE * gidN + lidN;
+            for(long long batchIdx = static_cast<long long>(blockIdx.z);
+                batchIdx < args.totalBatches;
+                batchIdx += static_cast<long long>(gridDim.z))
+            {
+                long long aBatchIdx = 0;
+                long long bBatchIdx = 0;
+                long long cBatchIdx = 0;
+                long long remainingBatch = batchIdx;
+                for(int d = batchRank - 1; d >= 0; --d)
+                {
+                    const long long cDim = cDims[d];
+                    const long long idxCD = remainingBatch % cDim;
+                    remainingBatch /= cDim;
+                    aBatchIdx += aStrides[d] * (idxCD * aDims[d] / cDim);
+                    bBatchIdx += bStrides[d] * (idxCD * bDims[d] / cDim);
+                    cBatchIdx += cStrides[d] * idxCD;
+                }
 
-        auto value = toAccum(0.0f);
-        for(long long k = 0; k < (matmulK + TILE_SIZE - 1) / TILE_SIZE; ++k)
-        {
-            if(TILE_SIZE * k + lidN < matmulK && idxM < matmulM)
-            {
-                const long long idxA = aBatchIdx + idxM * aStrides[batchRank]
-                                       + (TILE_SIZE * k + lidN) * aStrides[batchRank + 1];
-                aTile[lid] = toAccum(a[idxA]);
-            }
-            else
-            {
-                aTile[lid] = toAccum(0.0f);
-            }
-            if(TILE_SIZE * k + lidM < matmulK && idxN < matmulN)
-            {
-                const long long idxB = bBatchIdx + (TILE_SIZE * k + lidM) * bStrides[batchRank]
-                                       + idxN * bStrides[batchRank + 1];
-                bTile[lid] = toAccum(b[idxB]);
-            }
-            else
-            {
-                bTile[lid] = toAccum(0.0f);
-            }
-            __syncthreads();
+                auto value = toAccum(0.0f);
+                const long long kTiles = (matmulK > 0) ? (((matmulK - 1) / TILE_SIZE) + 1) : 0;
+                for(long long k = 0; k < kTiles; ++k)
+                {
+                    if(TILE_SIZE * k + lidN < matmulK && idxM < matmulM)
+                    {
+                        const long long idxA = aBatchIdx + idxM * aStrides[batchRank]
+                                               + (TILE_SIZE * k + lidN) * aStrides[batchRank + 1];
+                        aTile[lid] = toAccum(a[idxA]);
+                    }
+                    else
+                    {
+                        aTile[lid] = toAccum(0.0f);
+                    }
+                    if(TILE_SIZE * k + lidM < matmulK && idxN < matmulN)
+                    {
+                        const long long idxB = bBatchIdx
+                                               + (TILE_SIZE * k + lidM) * bStrides[batchRank]
+                                               + idxN * bStrides[batchRank + 1];
+                        bTile[lid] = toAccum(b[idxB]);
+                    }
+                    else
+                    {
+                        bTile[lid] = toAccum(0.0f);
+                    }
+                    __syncthreads();
 
-            for(long long i = 0; i < TILE_SIZE; ++i)
-            {
-                const long long idxATile = TILE_SIZE * lidM + i;
-                const long long idxBTile = TILE_SIZE * i + lidN;
-                value += aTile[idxATile] * bTile[idxBTile];
-            }
-            __syncthreads();
-        }
+                    for(long long i = 0; i < TILE_SIZE; ++i)
+                    {
+                        const long long idxATile = TILE_SIZE * lidM + i;
+                        const long long idxBTile = TILE_SIZE * i + lidN;
+                        value += aTile[idxATile] * bTile[idxBTile];
+                    }
+                    __syncthreads();
+                }
 
-        if(idxM < matmulM && idxN < matmulN)
-        {
-            const long long idxC
-                = cBatchIdx + idxM * cStrides[batchRank] + idxN * cStrides[batchRank + 1];
-            c[idxC] = fromAccum<C_TYPE>(value);
+                if(idxM < matmulM && idxN < matmulN)
+                {
+                    const long long idxC
+                        = cBatchIdx + idxM * cStrides[batchRank] + idxN * cStrides[batchRank + 1];
+                    c[idxC] = fromAccum<C_TYPE>(value);
+                }
+            }
         }
     }
 }

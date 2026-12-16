@@ -241,7 +241,7 @@ void GpuFpReferenceBlockScale::launchQuantize(const void* x,
         args.extScaleStrides = devPtr + (4 * numDims);
     }
 
-    detail::launchKernelForElements(kernel.function(), args.scaleElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), args.scaleElements, &args, sizeof(args));
     invalidInput.markDeviceModified();
     if(invalidInput.hostData()[0] != 0)
     {
@@ -306,7 +306,7 @@ void GpuFpReferenceBlockScale::launchDequantize(const void* x,
         args.extEffectiveBlockSize = devPtr + (4 * numDims);
     }
 
-    detail::launchKernelForElements(kernel.function(), args.elements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), args.elements, &args, sizeof(args));
 }
 
 std::vector<std::string> GpuFpReferenceBlockScale::buildDefines(
@@ -434,8 +434,7 @@ void GpuFpReferenceBlockScale::quantize(hipdnn_flatbuffers_sdk::data_objects::Da
     packArgs.packed = static_cast<unsigned char*>(y);
     packArgs.elementSlots = static_cast<long long>(elementSlots);
     packArgs.packedBytes = static_cast<long long>(packedBytes);
-    detail::launchKernelForElements(
-        packKernel.function(), packedBytes, &packArgs, sizeof(packArgs));
+    detail::launchGridStride1d(packKernel.function(), packedBytes, &packArgs, sizeof(packArgs));
 }
 
 void GpuFpReferenceBlockScale::dequantize(

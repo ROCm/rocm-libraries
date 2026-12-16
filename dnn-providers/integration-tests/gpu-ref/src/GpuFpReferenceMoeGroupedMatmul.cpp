@@ -201,9 +201,14 @@ void GpuFpReferenceMoeGroupedMatmul::forwardWithDefines(
     }
 
     if(tokenRows > std::numeric_limits<int32_t>::max()
-       || expertCount > std::numeric_limits<int32_t>::max())
+       || expertCount > std::numeric_limits<int32_t>::max()
+       || outputRows > std::numeric_limits<int32_t>::max())
     {
         throw std::runtime_error(prefix + "row or expert count exceeds int32_t range");
+    }
+    if(outputRows > std::numeric_limits<int64_t>::max() / outputN)
+    {
+        throw std::runtime_error(prefix + "output element count exceeds int64_t range");
     }
 
     // D2H copy of routing tensors, reading logical elements via their strides.
@@ -375,7 +380,7 @@ void GpuFpReferenceMoeGroupedMatmul::forwardWithDefines(
     args.outputStride2 = static_cast<long long>(outputStrides[2]);
 
     const int64_t totalOutputs = outputRows * outputN;
-    detail::launchKernelForElements(kernel.function(), totalOutputs, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalOutputs, &args, sizeof(args));
 }
 
 void GpuFpReferenceMoeGroupedMatmul::backwardWithDefines(
@@ -456,9 +461,15 @@ void GpuFpReferenceMoeGroupedMatmul::backwardWithDefines(
     const int64_t hiddenK = dweightDims[1];
     const int64_t outputN = dweightDims[2];
     const int64_t tokenRows = tokenDims[1];
-    if(tokenRows > std::numeric_limits<int32_t>::max())
+    if(tokenRows > std::numeric_limits<int32_t>::max()
+       || expertCount > std::numeric_limits<int32_t>::max())
     {
-        throw std::runtime_error(prefix + "token row count exceeds int32_t range");
+        throw std::runtime_error(prefix + "token row or expert count exceeds int32_t range");
+    }
+    if(hiddenK > std::numeric_limits<int64_t>::max() / outputN
+       || expertCount > std::numeric_limits<int64_t>::max() / (hiddenK * outputN))
+    {
+        throw std::runtime_error(prefix + "dweight element count exceeds int64_t range");
     }
 
     const size_t ftoSpace
@@ -526,7 +537,7 @@ void GpuFpReferenceMoeGroupedMatmul::backwardWithDefines(
     args.dweightStride2 = static_cast<long long>(dweightStrides[2]);
 
     const int64_t totalElements = expertCount * hiddenK * outputN;
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

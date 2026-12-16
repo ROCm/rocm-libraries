@@ -105,11 +105,8 @@ void GpuFpReferenceResample::launchForward(const void* xPtr,
     args.n = static_cast<long long>(batchChannelDims[0]);
     args.c = static_cast<long long>(batchChannelDims[1]);
 
-    detail::launchKernel1d(kernel.function(),
-                           (outputElementCount + BLOCK_SIZE - 1) / BLOCK_SIZE,
-                           BLOCK_SIZE,
-                           &args,
-                           sizeof(args));
+    detail::launchGridStride1d(
+        kernel.function(), outputElementCount, &args, sizeof(args), BLOCK_SIZE);
 }
 
 void GpuFpReferenceResample::launchBackward(const void* dyPtr,
@@ -158,11 +155,7 @@ void GpuFpReferenceResample::launchBackward(const void* dyPtr,
     args.n = static_cast<long long>(batchChannelDims[0]);
     args.c = static_cast<long long>(batchChannelDims[1]);
 
-    detail::launchKernel1d(kernel.function(),
-                           (numDxElements + BLOCK_SIZE - 1) / BLOCK_SIZE,
-                           BLOCK_SIZE,
-                           &args,
-                           sizeof(args));
+    detail::launchGridStride1d(kernel.function(), numDxElements, &args, sizeof(args), BLOCK_SIZE);
 }
 
 } // namespace hipdnn_gpu_ref

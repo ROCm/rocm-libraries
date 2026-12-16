@@ -92,20 +92,17 @@ extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
     const long long lid = static_cast<long long>(threadIdx.x);
 
-    const long long* bDims = args.batchRank > 8 ? args.extBatchDims : args.batchDims;
-    const long long* nDims = args.normRank > 8 ? args.extNormDims : args.normDims;
-    const long long* xBStrides = args.batchRank > 8 ? args.extXBatchStrides : args.xBatchStrides;
-    const long long* xNStrides = args.normRank > 8 ? args.extXNormStrides : args.xNormStrides;
-    const long long* yBStrides = args.batchRank > 8 ? args.extYBatchStrides : args.yBatchStrides;
-    const long long* yNStrides = args.normRank > 8 ? args.extYNormStrides : args.yNormStrides;
-    const long long* scaleNStrides
-        = args.normRank > 8 ? args.extScaleNormStrides : args.scaleNormStrides;
-    const long long* biasNStrides
-        = args.normRank > 8 ? args.extBiasNormStrides : args.biasNormStrides;
-    const long long* meanBStrides
-        = args.batchRank > 8 ? args.extMeanBatchStrides : args.meanBatchStrides;
-    const long long* rstdBStrides
-        = args.batchRank > 8 ? args.extRstdBatchStrides : args.rstdBatchStrides;
+    const bool useExt = (args.batchRank > 8 || args.normRank > 8);
+    const long long* bDims = useExt ? args.extBatchDims : args.batchDims;
+    const long long* nDims = useExt ? args.extNormDims : args.normDims;
+    const long long* xBStrides = useExt ? args.extXBatchStrides : args.xBatchStrides;
+    const long long* xNStrides = useExt ? args.extXNormStrides : args.xNormStrides;
+    const long long* yBStrides = useExt ? args.extYBatchStrides : args.yBatchStrides;
+    const long long* yNStrides = useExt ? args.extYNormStrides : args.yNormStrides;
+    const long long* scaleNStrides = useExt ? args.extScaleNormStrides : args.scaleNormStrides;
+    const long long* biasNStrides = useExt ? args.extBiasNormStrides : args.biasNormStrides;
+    const long long* meanBStrides = useExt ? args.extMeanBatchStrides : args.meanBatchStrides;
+    const long long* rstdBStrides = useExt ? args.extRstdBatchStrides : args.rstdBatchStrides;
 
     __shared__ AccumType ltmpMean[localSize];
     __shared__ AccumType ltmpM2[localSize];

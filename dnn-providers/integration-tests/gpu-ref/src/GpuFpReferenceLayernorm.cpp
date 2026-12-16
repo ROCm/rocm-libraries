@@ -3,6 +3,7 @@
 
 #include <hipdnn-gpu-ref/GpuFpReferenceLayernorm.hpp>
 
+#include "hipdnn-gpu-ref/detail/GpuRefHelpers.hpp"
 #include "hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp"
 #include "hipdnn-gpu-ref/detail/GpuRefLaunch.hpp"
 #include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
@@ -170,7 +171,8 @@ void GpuFpReferenceLayernorm::launchFprop(const void* xPtr,
         args.extRstdBatchStrides = rstdLeadStrides != nullptr ? (devBase + rstdBOff) : nullptr;
     }
 
-    detail::launchKernel1d(kernel.function(), batchCount, localSize, &args, sizeof(args));
+    detail::launchKernel1d(
+        kernel.function(), detail::cappedGridBlocks(batchCount), localSize, &args, sizeof(args));
 }
 
 void GpuFpReferenceLayernorm::launchBprop(const void* dyPtr,
@@ -356,10 +358,10 @@ void GpuFpReferenceLayernorm::launchBprop(const void* dyPtr,
             = rstdLeadStrides != nullptr ? (devBase + rstdBOff) : nullptr;
     }
 
-    detail::launchKernel1d(kernel.function(), batchCount, localSize, &args, sizeof(args));
-    const int64_t weightsGridSize = (normCount + localSize - 1) / localSize;
     detail::launchKernel1d(
-        kernelWeights.function(), weightsGridSize, localSize, &argsWeights, sizeof(argsWeights));
+        kernel.function(), detail::cappedGridBlocks(batchCount), localSize, &args, sizeof(args));
+    detail::launchGridStride1d(
+        kernelWeights.function(), normCount, &argsWeights, sizeof(argsWeights), localSize);
 }
 
 } // namespace hipdnn_gpu_ref

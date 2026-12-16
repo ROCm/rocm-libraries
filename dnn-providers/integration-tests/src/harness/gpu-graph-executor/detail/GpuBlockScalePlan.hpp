@@ -36,6 +36,7 @@ inline bool
     }
 
     size_t elementCount = 1;
+    size_t span = 1;
     std::vector<int64_t> dims;
     std::vector<int64_t> strides;
     dims.reserve(tensor->dims()->size());
@@ -54,11 +55,18 @@ inline bool
             return false;
         }
         elementCount *= dimU;
+        const auto extent = dimU - 1;
+        const auto strideU = static_cast<size_t>(stride);
+        if(extent > 0 && strideU > (std::numeric_limits<size_t>::max() - span) / extent)
+        {
+            return false;
+        }
+        span += extent * strideU;
         dims.push_back(dim);
         strides.push_back(stride);
     }
 
-    return hipdnn_data_sdk::utilities::isDensePacked(dims, strides, elementCount);
+    return span == elementCount && hipdnn_data_sdk::utilities::isTensorPacked(dims, strides);
 }
 
 struct GpuBlockScaleQuantizeParams

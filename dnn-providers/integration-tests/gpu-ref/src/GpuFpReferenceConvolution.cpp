@@ -350,7 +350,7 @@ void GpuFpReferenceConvolution::launchFpropNd(const void* xPtr,
                                beta,
                                flipFilter);
 
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 1D dgrad kernel launcher ---
@@ -569,7 +569,7 @@ void GpuFpReferenceConvolution::launchDgradNd(void* dxPtr,
                                beta,
                                flipFilter);
 
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 1D wgrad kernel launcher ---
@@ -788,7 +788,7 @@ void GpuFpReferenceConvolution::launchWgradNd(const void* xPtr,
                                beta,
                                flipFilter);
 
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

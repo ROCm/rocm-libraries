@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 
 #include <hip/amd_detail/amd_hip_runtime.h>
 #include <hipdnn-gpu-ref/GpuFpReferenceMatmul.hpp>
@@ -49,6 +51,14 @@ void GpuFpReferenceMatmul::launchMatmul(const void* aPtr,
     int64_t totalBatches = 1;
     for(size_t i = 0; i < rank - 2; ++i)
     {
+        if(cDims[i] <= 0)
+        {
+            return;
+        }
+        if(totalBatches > std::numeric_limits<int64_t>::max() / cDims[i])
+        {
+            throw std::invalid_argument("Matmul batch dimension product exceeds int64_t range");
+        }
         totalBatches *= cDims[i];
     }
 
@@ -110,12 +120,14 @@ void GpuFpReferenceMatmul::launchMatmul(const void* aPtr,
         args.extCStrides = devPtr + (5 * rank);
     }
 
-    const auto mTiles = (m + tileSize - 1) / tileSize;
-    const auto nTiles = (n + tileSize - 1) / tileSize;
-    const auto gridZ = static_cast<int64_t>(std::min<int64_t>(totalBatches, 65535));
+    const int64_t mTiles = ((m - 1) / tileSize) + 1;
+    const int64_t nTiles = ((n - 1) / tileSize) + 1;
+    const int64_t gridX = detail::cappedGridBlocks(mTiles);
+    const int64_t gridY = detail::cappedGridBlocks(nTiles);
+    const int64_t gridZ = detail::cappedGridBlocks(totalBatches);
 
     detail::launchKernel(
-        kernel.function(), {mTiles, nTiles, gridZ}, {tileSize, tileSize, 1}, &args, sizeof(args));
+        kernel.function(), {gridX, gridY, gridZ}, {tileSize, tileSize, 1}, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

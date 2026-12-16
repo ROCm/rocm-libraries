@@ -168,7 +168,9 @@ void GpuFpReferenceReduction::launchReduction(
             "Reduction requires positive output and reduction domain sizes");
     }
 
-    detail::launchKernel1d(kernel.function(), outputCount, BLOCK_SIZE, &args, sizeof(args));
+    args.outputCount = static_cast<long long>(outputCount);
+    detail::launchKernel1d(
+        kernel.function(), detail::cappedGridBlocks(outputCount), BLOCK_SIZE, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

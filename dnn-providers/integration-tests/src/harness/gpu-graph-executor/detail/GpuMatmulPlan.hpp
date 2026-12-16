@@ -9,6 +9,8 @@
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
+#include <limits>
+
 #include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
@@ -144,8 +146,26 @@ public:
             return false;
         }
 
-        return hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isMatrixDimensionsValid(
-            aDims, bDims, cDims);
+        if(!hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isMatrixDimensionsValid(
+               aDims, bDims, cDims))
+        {
+            return false;
+        }
+
+        int64_t totalBatches = 1;
+        for(size_t i = 0; i < cDims.size() - 2; ++i)
+        {
+            if(totalBatches > std::numeric_limits<int64_t>::max() / cDims[i])
+            {
+                return false;
+            }
+            totalBatches *= cDims[i];
+        }
+
+        const int64_t m = cDims[cDims.size() - 2];
+        const int64_t n = cDims[cDims.size() - 1];
+        return m <= std::numeric_limits<int64_t>::max() - 31
+               && n <= std::numeric_limits<int64_t>::max() - 31;
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

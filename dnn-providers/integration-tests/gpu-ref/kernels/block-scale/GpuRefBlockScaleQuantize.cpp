@@ -11,14 +11,6 @@ using namespace gpu_ref;
 
 extern "C" __global__ void BlockScaleQuantizeRef(BlockScaleQuantizeArgs args)
 {
-    const long long scaleIndex
-        = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-          + static_cast<long long>(threadIdx.x);
-    if(scaleIndex >= args.scaleElements)
-    {
-        return;
-    }
-
     const long long* xDims = (args.nDim <= 8) ? args.xDims : args.extXDims;
     const long long* xStrides = (args.nDim <= 8) ? args.xStrides : args.extXStrides;
     const long long* yStrides = (args.nDim <= 8) ? args.yStrides : args.extYStrides;
@@ -29,105 +21,117 @@ extern "C" __global__ void BlockScaleQuantizeRef(BlockScaleQuantizeArgs args)
     auto* y = static_cast<Y_TYPE*>(args.y);
     auto* scale = static_cast<SCALE_TYPE*>(args.scale);
 
-    long long remaining = scaleIndex;
-    long long scaleOffset = 0;
-    long long xOffset = 0;
-    long long yOffset = 0;
-    long long axisCoord = 0;
-    for(int dim = args.nDim - 1; dim >= 0; --dim)
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+    for(long long scaleIndex
+        = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+          + static_cast<long long>(threadIdx.x);
+        scaleIndex < args.scaleElements;
+        scaleIndex += gridStride)
     {
-        const long long coord = remaining % scaleDims[dim];
-        remaining /= scaleDims[dim];
-        scaleOffset += coord * scaleStrides[dim];
-        if(dim == args.axis)
+        long long remaining = scaleIndex;
+        long long scaleOffset = 0;
+        long long xOffset = 0;
+        long long yOffset = 0;
+        long long axisCoord = 0;
+        for(int dim = args.nDim - 1; dim >= 0; --dim)
         {
-            axisCoord = coord;
-        }
-        else
-        {
-            xOffset += coord * xStrides[dim];
-            yOffset += coord * yStrides[dim];
-        }
-    }
-
-    const long long blockStart = axisCoord * args.blockSize;
-    const long long blockEnd = min(blockStart + args.blockSize, xDims[args.axis]);
-    COMPUTE_TYPE maxAbs = COMPUTE_TYPE{0};
-
-    for(long long element = blockStart; element < blockEnd; ++element)
-    {
-        const auto value = toAccum(x[xOffset + element * xStrides[args.axis]]);
-        if(isnan(value) || isinf(value))
-        {
-            atomicExch(args.invalidInput, 1);
-            return;
-        }
-        maxAbs = max(maxAbs, static_cast<COMPUTE_TYPE>(fabs(value)));
-    }
-
-    const double scaleValue = static_cast<double>(maxAbs) / args.outputMax;
-    SCALE_TYPE storedScale = roundScaleUp<SCALE_TYPE>(scaleValue);
-    scale[scaleOffset] = storedScale;
-
-    const auto computeScale = safeConvert<COMPUTE_TYPE>(storedScale);
-    for(long long element = blockStart; element < blockEnd; ++element)
-    {
-        const auto input = toAccum(x[xOffset + element * xStrides[args.axis]]);
-        auto output = computeScale != COMPUTE_TYPE{0} ? input / computeScale : COMPUTE_TYPE{0};
-        output = max(static_cast<COMPUTE_TYPE>(args.outputLowest),
-                     min(output, static_cast<COMPUTE_TYPE>(args.outputMax)));
-        if constexpr(__is_integral(Y_TYPE))
-        {
-            if(output <= static_cast<COMPUTE_TYPE>(args.outputLowest))
+            const long long coord = remaining % scaleDims[dim];
+            remaining /= scaleDims[dim];
+            scaleOffset += coord * scaleStrides[dim];
+            if(dim == args.axis)
             {
-                y[yOffset + element * yStrides[args.axis]] = static_cast<Y_TYPE>(args.outputLowest);
-            }
-            else if(output >= static_cast<COMPUTE_TYPE>(args.outputMax))
-            {
-                y[yOffset + element * yStrides[args.axis]] = static_cast<Y_TYPE>(args.outputMax);
+                axisCoord = coord;
             }
             else
             {
-                y[yOffset + element * yStrides[args.axis]] = static_cast<Y_TYPE>(nearbyint(output));
+                xOffset += coord * xStrides[dim];
+                yOffset += coord * yStrides[dim];
             }
         }
-        else
+
+        const long long blockStart = axisCoord * args.blockSize;
+        const long long blockEnd = min(blockStart + args.blockSize, xDims[args.axis]);
+        COMPUTE_TYPE maxAbs = COMPUTE_TYPE{0};
+
+        for(long long element = blockStart; element < blockEnd; ++element)
         {
-            y[yOffset + element * yStrides[args.axis]] = static_cast<Y_TYPE>(output);
+            const auto value = toAccum(x[xOffset + element * xStrides[args.axis]]);
+            if(isnan(value) || isinf(value))
+            {
+                atomicExch(args.invalidInput, 1);
+                return;
+            }
+            maxAbs = max(maxAbs, static_cast<COMPUTE_TYPE>(fabs(value)));
+        }
+
+        const double scaleValue = static_cast<double>(maxAbs) / args.outputMax;
+        SCALE_TYPE storedScale = roundScaleUp<SCALE_TYPE>(scaleValue);
+        scale[scaleOffset] = storedScale;
+
+        const auto computeScale = safeConvert<COMPUTE_TYPE>(storedScale);
+        for(long long element = blockStart; element < blockEnd; ++element)
+        {
+            const auto input = toAccum(x[xOffset + element * xStrides[args.axis]]);
+            auto output = computeScale != COMPUTE_TYPE{0} ? input / computeScale : COMPUTE_TYPE{0};
+            output = max(static_cast<COMPUTE_TYPE>(args.outputLowest),
+                         min(output, static_cast<COMPUTE_TYPE>(args.outputMax)));
+            if constexpr(__is_integral(Y_TYPE))
+            {
+                if(output <= static_cast<COMPUTE_TYPE>(args.outputLowest))
+                {
+                    y[yOffset + element * yStrides[args.axis]]
+                        = static_cast<Y_TYPE>(args.outputLowest);
+                }
+                else if(output >= static_cast<COMPUTE_TYPE>(args.outputMax))
+                {
+                    y[yOffset + element * yStrides[args.axis]]
+                        = static_cast<Y_TYPE>(args.outputMax);
+                }
+                else
+                {
+                    y[yOffset + element * yStrides[args.axis]]
+                        = static_cast<Y_TYPE>(nearbyint(output));
+                }
+            }
+            else
+            {
+                y[yOffset + element * yStrides[args.axis]] = static_cast<Y_TYPE>(output);
+            }
         }
     }
 }
 
 extern "C" __global__ void BlockScalePackSubByteRef(BlockScalePackSubByteArgs args)
 {
-    const long long byteIdx
-        = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-          + static_cast<long long>(threadIdx.x);
-    if(byteIdx >= args.packedBytes)
-    {
-        return;
-    }
-
     constexpr int BITS = PACK_BITS_PER_ELEMENT;
     constexpr unsigned int CODE_MASK = (1u << BITS) - 1u;
 
-    const long long bitStart = byteIdx * 8;
-    const long long bitEnd = bitStart + 8;
-    unsigned int outByte = 0u;
-    long long elem = bitStart / BITS;
-    while(elem < args.elementSlots && elem * BITS < bitEnd)
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+    for(long long byteIdx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                            + static_cast<long long>(threadIdx.x);
+        byteIdx < args.packedBytes;
+        byteIdx += gridStride)
     {
-        const long long elemBitStart = elem * BITS;
-        const unsigned int code = static_cast<unsigned int>(args.unpacked[elem]) & CODE_MASK;
-        if(elemBitStart >= bitStart)
+        const long long bitStart = byteIdx * 8;
+        const long long bitEnd = bitStart + 8;
+        unsigned int outByte = 0u;
+        long long elem = bitStart / BITS;
+        while(elem < args.elementSlots && elem * BITS < bitEnd)
         {
-            outByte |= (code << static_cast<unsigned int>(elemBitStart - bitStart)) & 0xFFu;
+            const long long elemBitStart = elem * BITS;
+            const unsigned int code = static_cast<unsigned int>(args.unpacked[elem]) & CODE_MASK;
+            if(elemBitStart >= bitStart)
+            {
+                outByte |= (code << static_cast<unsigned int>(elemBitStart - bitStart)) & 0xFFu;
+            }
+            else
+            {
+                outByte |= (code >> static_cast<unsigned int>(bitStart - elemBitStart)) & 0xFFu;
+            }
+            ++elem;
         }
-        else
-        {
-            outByte |= (code >> static_cast<unsigned int>(bitStart - elemBitStart)) & 0xFFu;
-        }
-        ++elem;
+        args.packed[byteIdx] = static_cast<unsigned char>(outByte);
     }
-    args.packed[byteIdx] = static_cast<unsigned char>(outByte);
 }

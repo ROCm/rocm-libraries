@@ -94,20 +94,18 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
     const long long lid = static_cast<long long>(threadIdx.x);
 
-    const long long* bDims = args.batchRank > 8 ? args.extBatchDims : args.batchDims;
-    const long long* nDims = args.normRank > 8 ? args.extNormDims : args.normDims;
-    const long long* dyBStrides = args.batchRank > 8 ? args.extDyBatchStrides : args.dyBatchStrides;
-    const long long* dyNStrides = args.normRank > 8 ? args.extDyNormStrides : args.dyNormStrides;
-    const long long* xBStrides = args.batchRank > 8 ? args.extXBatchStrides : args.xBatchStrides;
-    const long long* xNStrides = args.normRank > 8 ? args.extXNormStrides : args.xNormStrides;
-    const long long* dxBStrides = args.batchRank > 8 ? args.extDxBatchStrides : args.dxBatchStrides;
-    const long long* dxNStrides = args.normRank > 8 ? args.extDxNormStrides : args.dxNormStrides;
-    const long long* scaleNStrides
-        = args.normRank > 8 ? args.extScaleNormStrides : args.scaleNormStrides;
-    const long long* meanBStrides
-        = args.batchRank > 8 ? args.extMeanBatchStrides : args.meanBatchStrides;
-    const long long* rstdBStrides
-        = args.batchRank > 8 ? args.extRstdBatchStrides : args.rstdBatchStrides;
+    const bool useExt = (args.batchRank > 8 || args.normRank > 8);
+    const long long* bDims = useExt ? args.extBatchDims : args.batchDims;
+    const long long* nDims = useExt ? args.extNormDims : args.normDims;
+    const long long* dyBStrides = useExt ? args.extDyBatchStrides : args.dyBatchStrides;
+    const long long* dyNStrides = useExt ? args.extDyNormStrides : args.dyNormStrides;
+    const long long* xBStrides = useExt ? args.extXBatchStrides : args.xBatchStrides;
+    const long long* xNStrides = useExt ? args.extXNormStrides : args.xNormStrides;
+    const long long* dxBStrides = useExt ? args.extDxBatchStrides : args.dxBatchStrides;
+    const long long* dxNStrides = useExt ? args.extDxNormStrides : args.dxNormStrides;
+    const long long* scaleNStrides = useExt ? args.extScaleNormStrides : args.scaleNormStrides;
+    const long long* meanBStrides = useExt ? args.extMeanBatchStrides : args.meanBatchStrides;
+    const long long* rstdBStrides = useExt ? args.extRstdBatchStrides : args.rstdBatchStrides;
 
     __shared__ AccumType ltmp1[localSize];
     __shared__ AccumType ltmp2[localSize];
@@ -344,20 +342,17 @@ extern "C" __global__ void LayernormBwdWeightsRef(LayernormBwdWeightsArgs args)
         = static_cast<long long>(threadIdx.x) + static_cast<long long>(blockIdx.x) * localSize;
     const long long gridStride = static_cast<long long>(gridDim.x) * localSize;
 
-    const long long* bDims = args.batchRank > 8 ? args.extBatchDims : args.batchDims;
-    const long long* nDims = args.normRank > 8 ? args.extNormDims : args.normDims;
-    const long long* dyBStrides = args.batchRank > 8 ? args.extDyBatchStrides : args.dyBatchStrides;
-    const long long* dyNStrides = args.normRank > 8 ? args.extDyNormStrides : args.dyNormStrides;
-    const long long* xBStrides = args.batchRank > 8 ? args.extXBatchStrides : args.xBatchStrides;
-    const long long* xNStrides = args.normRank > 8 ? args.extXNormStrides : args.xNormStrides;
-    const long long* dscaleNStrides
-        = args.normRank > 8 ? args.extDscaleNormStrides : args.dscaleNormStrides;
-    const long long* dbiasNStrides
-        = args.normRank > 8 ? args.extDbiasNormStrides : args.dbiasNormStrides;
-    const long long* meanBStrides
-        = args.batchRank > 8 ? args.extMeanBatchStrides : args.meanBatchStrides;
-    const long long* rstdBStrides
-        = args.batchRank > 8 ? args.extRstdBatchStrides : args.rstdBatchStrides;
+    const bool useExt = (args.batchRank > 8 || args.normRank > 8);
+    const long long* bDims = useExt ? args.extBatchDims : args.batchDims;
+    const long long* nDims = useExt ? args.extNormDims : args.normDims;
+    const long long* dyBStrides = useExt ? args.extDyBatchStrides : args.dyBatchStrides;
+    const long long* dyNStrides = useExt ? args.extDyNormStrides : args.dyNormStrides;
+    const long long* xBStrides = useExt ? args.extXBatchStrides : args.xBatchStrides;
+    const long long* xNStrides = useExt ? args.extXNormStrides : args.xNormStrides;
+    const long long* dscaleNStrides = useExt ? args.extDscaleNormStrides : args.dscaleNormStrides;
+    const long long* dbiasNStrides = useExt ? args.extDbiasNormStrides : args.dbiasNormStrides;
+    const long long* meanBStrides = useExt ? args.extMeanBatchStrides : args.meanBatchStrides;
+    const long long* rstdBStrides = useExt ? args.extRstdBatchStrides : args.rstdBatchStrides;
 
     for(long long normIdx = startIdx; normIdx < args.normCount; normIdx += gridStride)
     {
