@@ -634,15 +634,21 @@ class ShardingCacheAndFilterTest(unittest.TestCase):
                 "GTEST_TOTAL_SHARDS": "4",
                 "GTEST_SHARD_INDEX": "3",
                 "GTEST_OUTPUT": "xml:/caller/existing.xml",
+                "GTEST_ALSO_RUN_DISABLED_TESTS": "1",
+                "GTEST_SHARD_STATUS_FILE": "/caller/shard_status",
             },
             disabled_xml=suppressed_xml,
             list_stdout="Quick/GPU_HipdnnShimConv_FP32.\n  Case0\n  Case1\n",
         )
         self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, output)
         self.assertEqual(len(replays), 1)
+        self.assertNotIn("GTEST_ALSO_RUN_DISABLED_TESTS", replays[0][1])
+        self.assertNotIn("GTEST_SHARD_STATUS_FILE", replays[0][1])
         self.assertEqual(len(runs), 1)
         self.assertIn("--gtest_list_tests", runs[0][0])
         self.assertNotIn("GTEST_OUTPUT", runs[0][1])
+        self.assertNotIn("GTEST_ALSO_RUN_DISABLED_TESTS", runs[0][1])
+        self.assertNotIn("GTEST_SHARD_STATUS_FILE", runs[0][1])
 
     def test_all_skipped_shard_without_banner_reaches_comparator_and_exits_77(self):
         skipped_xml = (

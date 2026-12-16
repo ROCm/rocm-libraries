@@ -76,7 +76,11 @@ def parse_gtest_list(text):
                 suite_disabled = False
         elif current_suite is not None:
             test_name = body.strip()
-            if not suite_disabled and not test_name.startswith("DISABLED_"):
+            if (
+                not suite_disabled
+                and not test_name.startswith("DISABLED_")
+                and "/DISABLED_" not in test_name
+            ):
                 tests.append(f"{current_suite}.{test_name}")
     return tests
 

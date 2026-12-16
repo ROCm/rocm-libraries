@@ -251,6 +251,7 @@ class ShardAndGtestListTest(unittest.TestCase):
 Running main() from gtest_main.cc
 Quick/GPU_HipdnnShimConvTranslation_FP32.
   MatchesCpuReference/nchw  # GetParam() = nchw
+  MatchesCpuReference/DISABLED_nhwc  # GetParam() = nhwc
   DISABLED_Broken
 Quick/DISABLED_GPU_HipdnnShimConv_FP32.
   Case1

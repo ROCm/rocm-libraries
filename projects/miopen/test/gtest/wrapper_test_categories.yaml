@@ -71,7 +71,6 @@ test_categories:
       - "full"
       - "weekly"
       - "all"
-      - "forwarding_parity"
 
 # Per-GPU-architecture exclusions for shim forwarding parity. When an entry is added
 # here, parse_test_categories.py emits ex_gpu_<arch> suites and CMake mirrors the

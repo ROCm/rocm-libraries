@@ -555,6 +555,49 @@ class ComparatorTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("disabled=skipped enabled=passed", err.getvalue())
 
+    def test_suppressed_only_xml_fails_even_when_all_skipped_allowed(self):
+        suppressed = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="DISABLED_A" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suppressed),
+                self.write("enabled.xml", suppressed),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_with_parity_property_is_not_counted_as_executed(self):
+        skipped_with_prop = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped">'
+            '<properties><property name="parity_x" value="y"/></properties>'
+            "<skipped/></testcase>"
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc_unsharded = cmp.main(
+                self.write("d1.xml", skipped_with_prop),
+                self.write("e1.xml", skipped_with_prop),
+                allow_all_skipped=False,
+            )
+        self.assertEqual(rc_unsharded, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            rc_sharded = cmp.main(
+                self.write("d2.xml", skipped_with_prop),
+                self.write("e2.xml", skipped_with_prop),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc_sharded, cmp.SKIP_RETURN_CODE)
+
 
 GTEST_DIR = Path(__file__).resolve().parents[1] / "test" / "gtest"
 

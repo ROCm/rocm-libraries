@@ -361,7 +361,48 @@ class WrapperProblemsTest(unittest.TestCase):
             ],
         )
 
-    def test_wrapper_packaged_cli_passes_and_catches_duplicates(self):
+    def test_cross_tier_label_pollution_on_parity_suite_is_reported(self):
+        name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
+        found = registration.wrapper_problems(
+            wrapper_registered(relabel={name: {"quick", "standard"}}), [], "wrapper"
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("has tier labels", found[0])
+
+    def test_per_arch_parity_suites_are_checked_and_cannot_carry_forwarding_parity(
+        self,
+    ):
+        entries = wrapper_registered(gpu_labels=("ex_gpu_gfx110X",))
+        for tier in TIERS:
+            entries[f"{registration.WRAPPER_PARITY_PREFIX}_{tier}_gfx110X_suite"] = {
+                tier,
+                "ex_gpu_gfx110X",
+            }
+        self.assertEqual(
+            registration.wrapper_problems(entries, ["ex_gpu_gfx110X"], "wrapper"),
+            [],
+        )
+        # Missing one per-arch parity suite is reported.
+        del entries[f"{registration.WRAPPER_PARITY_PREFIX}_quick_gfx110X_suite"]
+        found = registration.wrapper_problems(entries, ["ex_gpu_gfx110X"], "wrapper")
+        self.assertEqual(len(found), 1)
+        self.assertIn("quick_gfx110X_suite is not registered", found[0])
+
+        # Carrying forwarding_parity on a per-arch full suite is rejected.
+        entries[f"{registration.WRAPPER_PARITY_PREFIX}_quick_gfx110X_suite"] = {
+            "quick",
+            "ex_gpu_gfx110X",
+        }
+        entries[f"{registration.WRAPPER_PARITY_PREFIX}_full_gfx110X_suite"].add(
+            registration.PARITY_ONLY_LABEL
+        )
+        found = registration.wrapper_problems(entries, ["ex_gpu_gfx110X"], "wrapper")
+        self.assertEqual(len(found), 1)
+        self.assertIn("must not carry 'forwarding_parity'", found[0])
+
+    def test_wrapper_packaged_cli_passes_catches_duplicates_and_unlabelled_check_entry(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as holder:
             packaged = Path(holder) / "install_wrapper_CTestTestfile.cmake"
             packaged.write_text(as_packaged_list(wrapper_registered()))
@@ -369,6 +410,17 @@ class WrapperProblemsTest(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 code = registration.main(["--wrapper-packaged", str(packaged)])
             self.assertEqual(code, 0, output.getvalue())
+
+            # Unlabelled build-tree-only entry must be caught even without LABELS.
+            packaged.write_text(
+                as_packaged_list(wrapper_registered())
+                + f"add_test({registration.WRAPPER_PARITY_PREFIX} python3 x.py)\n"
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+            self.assertEqual(code, 1)
+            self.assertIn("build-tree-only for miopen-check", output.getvalue())
 
             packaged.write_text(
                 as_packaged_list(wrapper_registered())

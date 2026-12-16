@@ -2,7 +2,9 @@
 
 Full test-naming rules live on the wiki: https://github.com/ROCm/MIOpen/wiki/GTest-development#naming
 (tier prefix, `CPU`/`GPU` hardware token, datatype suffix). `check_names.py` enforces that
-schema against `miopen_gtest --gtest_list_tests`.
+schema against `miopen_gtest --gtest_list_tests` (`miopen_gtest_check`) and, when
+`MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, `miopen_wrapper_gtest --gtest_list_tests`
+(`miopen_wrapper_gtest_check`).
 
 The prefix of a parameterized instantiation names the `test_categories.yaml` tier that first
 selects it: `Quick` (quick), `Standard` (standard), `Comprehensive` (comprehensive) or `Full`
@@ -103,8 +105,10 @@ would sooner or later pull in an unrelated test and silently double its runtime.
 `standard` adds `Standard*/*HipdnnShim*` and plain `GPU_HipdnnShim*` suites, `comprehensive`
 adds `Comprehensive*/*HipdnnShim*`, and `full` runs `*HipdnnShim*` (and carries the
 `forwarding_parity` label so `ctest -L forwarding_parity` replays the full surface once).
-Per-GPU or per-OS shim exclusions belong under `exclude_gpu` in `wrapper_test_categories.yaml`,
-not `add_gtest_negative_filter` or `test_categories.yaml`.
+Per-GPU (or per-GPU, per-OS) shim exclusions belong under `exclude_gpu` in
+`wrapper_test_categories.yaml`, and OS-wide exclusions belong in each tier's
+`exclude_windows`/`exclude_linux` list — not `add_gtest_negative_filter` or
+`test_categories.yaml`.
 
 `GPU_HipdnnShimConvDevice_FP32` needs two GPUs. With fewer it skips in both replays, and the
 comparison counts that as agreement, so a green parity entry on a one-GPU runner says nothing
@@ -183,7 +187,7 @@ the reason, rather than raising `Tolerance<T>()` for every test.
 
 ## Forwarding parity harness
 
-With `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, each `*_forwarding_parity` ctest entry runs
+With `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, each `*_forwarding_parity*` ctest entry runs
 `script/run_forwarding_parity.py`. It replays the shim surface twice, once with
 `MIOPEN_HIPDNN_FORWARDING=disabled` and once with `=enabled`, and requires the two runs to
 agree test for test. The runs can differ only for entry points listed in
@@ -450,7 +454,7 @@ again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph
   the failure it records, the trace line, and the build and run steps (`AcquireGraphWith`,
   `RunGraphWith`) against a stand-in for hipDNN. A re-entry fails the call even when hipDNN
   succeeded, outranks hipDNN's own failure, and is never cached. Like every `CPU_` test in
-  `miopen_gtest`, they need a visible device.
+  `miopen_wrapper_gtest`, they need a visible device.
 - `Quick/CPU_HipdnnEraseOutsideLock_NONE.*` test the two helpers that create and release a
   handle's hipDNN state without holding the map lock. The plugin's handle destructor takes that
   lock again (when the plugin is built against the public library), which would deadlock
@@ -458,12 +462,14 @@ again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph
 - `Quick/CPU_WrapperRoutingReentryMacro_NONE.*` run the dispatch macro itself, through a stub
   named like an entry point. The route is read from `MIOPEN_HIPDNN_FORWARDING` once per process,
   so the tests skip unless it enables forwarding. The `wrapper_reentry_macro` ctest entry sets it
-  and fails when a test skips: gtest exits 0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR`
-  would otherwise leave an entry that checks nothing. It needs a visible device (without one,
-  `miopen_gtest` aborts at start-up) but no compute, and no hipDNN install: with hipDNN missing
-  the route is still hipDNN, so the tests do not skip. It is registered for the build tree and, in
-  a combined build, the packaged test list, with the per-architecture entries
-  `check_wrapper_registration.py` checks.
+  (and pins `GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0`) and fails when a test skips: gtest exits
+  0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR` would otherwise leave an entry that
+  checks nothing. It needs a visible device (without one, `miopen_wrapper_gtest` aborts at
+  start-up) but no compute, and no hipDNN install: with hipDNN missing the route is still
+  hipDNN, so the tests do not skip. It is registered for the build tree and, in a combined build,
+  `bin/MIOpenWrapper/CTestTestfile.cmake` (with per-architecture entries only when
+  `wrapper_test_categories.yaml` declares `exclude_gpu` entries, plus in the temporary
+  `bin/MIOpen/` bridge), all validated by `check_wrapper_registration.py`.
   The flag-on workflow does not run it because its runner has no device.
 - `miopen-provider-plugin-reentry-guard` (registered by `dnn-providers/miopen-provider` in a
   superbuild that has both) runs `script/check_plugin_reentry.py`, which runs
@@ -495,7 +501,8 @@ a machine with a device and the wrapper flag on. The re-entry entry is registere
 provider's CMake, in a build tree of a superbuild that has both, so it is not in the installed test
 list.
 
-A default discrete build's ctest does not register the plain-named re-entry and erase tests (it
-keeps only `Smoke` names unless `MIOPEN_TEST_ALL` is on), like most `CPU_` tests. A combined
-build's quick tier runs them; in a discrete build run `bin/test_wrapper_routing` and
-`bin/test_hipdnn_erase_outside_lock` directly.
+In a combined build, `wrapper_unit_tests` runs `Quick/CPU_WrapperRoutingReentry_NONE.*` and
+`Quick/CPU_HipdnnEraseOutsideLock_NONE.*` across all four tiers; in a discrete build,
+`test_wrapper_routing` and `test_hipdnn_erase_outside_lock` are registered directly via
+`gtest_discover_tests` (or run `bin/test_wrapper_routing` and
+`bin/test_hipdnn_erase_outside_lock`).

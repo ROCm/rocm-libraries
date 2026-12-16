@@ -348,7 +348,7 @@ function(add_gtest TEST_NAME TEST_CPP)
   # would replay nothing, which the comparison rejects. Combined builds register parity
   # suites against miopen_wrapper_gtest via wrapper_test_categories.yaml below.
   if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_NO_GPU AND MIOPEN_TEST_DISCRETE AND TEST_CPP MATCHES "^hipdnn_shim_")
-    miopen_forwarding_parity_entry(BUILD ${TEST_NAME} ${TEST_NAME}
+    miopen_forwarding_parity_entry(BUILD ${TEST_NAME}
       "${TEST_NAME}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
   endif()
 endfunction()
@@ -405,9 +405,10 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   endif()
 endif()
 
-# Registers one forwarding parity entry. MODE is BUILD for discrete build-tree entries or
-# INSTALL for the temporary legacy bridge in bin/MIOpen/CTestTestfile.cmake.
-function(miopen_forwarding_parity_entry MODE BINARY_NAME TEST_NAME ENTRY_NAME LABELS)
+# Registers one forwarding parity entry. MODE is BUILD for non-tiered build-tree entries
+# (`miopen-check` and discrete `test_hipdnn_shim_*`) or INSTALL for the temporary legacy
+# bridge in bin/MIOpen/CTestTestfile.cmake.
+function(miopen_forwarding_parity_entry MODE BINARY_NAME ENTRY_NAME LABELS)
   # Shard variables pinned: a sharded CI run exports them, and a legacy bridge replay
   # honouring them would compare only one shard's slice of the shim surface.
   set(PARITY_ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0")
@@ -448,10 +449,10 @@ endfunction()
 # ex_gpu_* label from test_categories.yaml in bin/MIOpen/CTestTestfile.cmake, pointing
 # at miopen_wrapper_gtest while TheRock's miopen job still owns wrapper coverage.
 function(miopen_legacy_forwarding_parity_entries BINARY_NAME ENTRY_PREFIX)
-  miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME} ${ENTRY_PREFIX}
+  miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME}
     "${ENTRY_PREFIX}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
   foreach(PARITY_GPU_LABEL ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
-    miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME} ${ENTRY_PREFIX}
+    miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME}
       "${ENTRY_PREFIX}_forwarding_parity_${PARITY_GPU_LABEL}"
       "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};${PARITY_GPU_LABEL}")
   endforeach()
@@ -657,7 +658,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   miopen_add_wrapper_check(wrapper_reentry_macro
     GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
     COMMAND $<TARGET_FILE:${MIOPEN_WRAPPER_ROUTING_TEST}> --gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*
-    ENVIRONMENT "MIOPEN_HIPDNN_FORWARDING=1"
+    ENVIRONMENT "MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0"
     ENVIRONMENT_MODIFICATION "MIOPEN_DISABLE_HIPDNN_FOR=unset:"
     PROPERTIES FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\]|Running 0 tests")
 endif()
@@ -700,7 +701,7 @@ else()
     add_custom_command(
       OUTPUT wrapper_test_list
       COMMAND miopen_wrapper_gtest --gtest_list_tests > wrapper_test_list
-      COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_names.py --list wrapper_test_list
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_names.py --list wrapper_test_list
       DEPENDS miopen_wrapper_gtest ${CMAKE_CURRENT_SOURCE_DIR}/check_names.py
       COMMENT "Checking wrapper gtest test names"
       VERBATIM
@@ -719,7 +720,7 @@ else()
       GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
       COMMAND $<TARGET_FILE:miopen_wrapper_gtest>
         "--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*"
-      ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1"
+      ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0"
       PROPERTIES FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\]|Running 0 tests")
   endif()
 
@@ -816,7 +817,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     # still exercises forwarding parity and honors MIOPEN_FORWARDING_PARITY_FILTER/TIMEOUT.
     # Unlabelled so `ctest -L <tier>` and `ctest -L forwarding_parity` select only the
     # tiered `*_suite` entry.
-    miopen_forwarding_parity_entry(BUILD miopen_wrapper_gtest miopen_wrapper_gtest
+    miopen_forwarding_parity_entry(BUILD miopen_wrapper_gtest
       "miopen_wrapper_gtest_forwarding_parity" "")
   else()
     # Build machine has no GPU, so register no GPU parity entries in the build tree, but
@@ -846,7 +847,9 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   endif()
 
   # Mark every generated parity suite RUN_SERIAL (exclusive GPU access) and SKIP_RETURN_CODE 77
-  # (clean skip on an excess or all-skipped shard when sharded).
+  # (clean skip on an excess or all-skipped shard when sharded). Attach `forwarding_parity`
+  # only to the bare full suite (not YAML full.labels) so future `exclude_gpu` suites cannot
+  # inherit it and `ctest -L forwarding_parity` always replays the full surface once.
   file(READ "${INSTALL_WRAPPER_TEST_FILE}" _wrapper_install_ctest_text)
   string(REGEX MATCHALL "add_test\\(miopen_wrapper_gtest_forwarding_parity_[^ \r\n]+"
     _wrapper_parity_matches "${_wrapper_install_ctest_text}")
@@ -858,6 +861,12 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     file(APPEND "${INSTALL_WRAPPER_TEST_FILE}"
       "set_tests_properties(${_parity_test_name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77)\n\n")
   endforeach()
+  if(NOT MIOPEN_NO_GPU)
+    set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES
+      LABELS "full;weekly;all;forwarding_parity")
+  endif()
+  file(APPEND "${INSTALL_WRAPPER_TEST_FILE}"
+    "set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES LABELS \"full;weekly;all;forwarding_parity\")\n\n")
   unset(_wrapper_install_ctest_text)
   unset(_wrapper_parity_matches)
   unset(_match)
@@ -868,7 +877,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
     wrapper_unit_tests
     "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
-    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
     "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
@@ -889,7 +898,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
     wrapper_reentry_macro
     "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
-    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
     "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 
@@ -903,7 +912,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
     wrapper_unit_tests
     "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
-    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
     "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 
@@ -932,7 +941,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
     wrapper_reentry_macro
     "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
-    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
     "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 

@@ -1,32 +1,27 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Check the wrapper checks are registered for every architecture with an enabled suite.
+"""Check hipDNN wrapper test and parity registration in build and packaged CTest lists.
 
-    check_wrapper_registration.py --labels "<ex_gpu_a;ex_gpu_b>" \\
-        [--ctest-dir <build dir>] [--packaged <install_CTestTestfile.cmake>]
+    check_wrapper_registration.py [--wrapper-labels "<ex_gpu_a;...>"] \\
+        [--ctest-dir <build dir>] \\
+        [--wrapper-packaged <install_wrapper_CTestTestfile.cmake>] \\
+        [--labels "<ex_gpu_a;ex_gpu_b>" --packaged <install_CTestTestfile.cmake>]
 
-wrapper_abi_check, wrapper_bare_link_check, forwarding_failure_modes and wrapper_reentry_macro
-are registered once bare and once per ex_gpu_<arch> label, each with the tier labels plus the
-arch label, because TheRock's GPU jobs select tests with `-L ^<tier>$ -L ^ex_gpu_<arch>$`.
-If the per-arch entries are dropped, no other test fails, so this check is the only thing
-that notices.
+Validates both:
+- Dedicated wrapper registration (`--ctest-dir` build tree and `--wrapper-packaged`
+  `bin/MIOpenWrapper/CTestTestfile.cmake`): the four tiered parity suites
+  (`miopen_wrapper_gtest_forwarding_parity_{quick,standard,comprehensive,full}_suite`),
+  per-architecture `ex_gpu_<arch>` parity suites for `--wrapper-labels`, the build-tree-only
+  unlabelled `miopen_wrapper_gtest_forwarding_parity` entry for `miopen-check`, and all five
+  fast wrapper checks (`wrapper_unit_tests`, `wrapper_abi_check`, `wrapper_bare_link_check`,
+  `forwarding_failure_modes`, `wrapper_reentry_macro`) bare plus per `--wrapper-labels`.
+- Temporary legacy bridge (`--packaged` `bin/MIOpen/CTestTestfile.cmake` with `--labels`
+  from `test_categories.yaml`): `miopen_gtest_forwarding_parity` and all five fast checks
+  bare plus per `--labels`.
 
---labels is what forwarding_parity_gpu_labels.py prints for test_categories.yaml: the
-architectures that have an enabled suite, the list CMake registers from. A label whose
-suites are all DISABLED is in neither, so it is not checked. It is passed in rather than
-read from the parity entries, so emptying the list in CMake cannot shrink what is expected.
-
-The tier labels come from the bare parity entry (miopen_gtest_forwarding_parity), which
-separate CMake registers, so a check that loses them is caught too. That entry exists only
-in a MIOPEN_TEST_DISCRETE=OFF configure, and in a build tree only if the configure finds a
-GPU or gets a MIOPEN_TEST_GFX* option, so the check cannot run on a tree configured
-otherwise. --ctest-dir reads the build tree through `ctest --show-only=json-v1`;
---packaged reads the shipped test list. Give either or both.
-
-Also reported: an entry no given label asks for, and a packaged entry added more than once
-(the repeat would run the check again, and a mislabelled copy before the right one would be
-hidden).
+Also reported: unexpected check or parity entries, cross-tier or misplaced `forwarding_parity`
+labels, and packaged entries added more than once.
 """
 
 import argparse
@@ -76,7 +71,7 @@ def entries_from_packaged(text):
     are both added and given labels."""
     added = set(ADD_TEST.findall(text))
     return {
-        name: set(labels.split(";"))
+        name: {label for label in labels.split(";") if label}
         for name, labels in PROPERTIES.findall(text)
         if name in added
     }
@@ -86,8 +81,10 @@ def repeated_entries(text):
     """Return the wrapper check or parity entries that a packaged list adds more than once."""
     counts = {}
     for name in ADD_TEST.findall(text):
-        if name.startswith(f"{WRAPPER_PARITY_PREFIX}_") or any(
-            name == check or name.startswith(f"{check}_") for check in CHECKS
+        if (
+            name == WRAPPER_PARITY_PREFIX
+            or name.startswith(f"{WRAPPER_PARITY_PREFIX}_")
+            or any(name == check or name.startswith(f"{check}_") for check in CHECKS)
         ):
             counts[name] = counts.get(name, 0) + 1
     return sorted(name for name, count in counts.items() if count > 1)
@@ -122,9 +119,16 @@ def _check_entries_problems(entries, gpu_labels, tiers, where):
     return found
 
 
-def wrapper_problems(entries, wrapper_gpu_labels, where, require_check_entry=False):
+def wrapper_problems(
+    entries,
+    wrapper_gpu_labels,
+    where,
+    require_check_entry=False,
+    added_names=None,
+):
     """Return what is wrong with the dedicated wrapper registration (build tree or bin/MIOpenWrapper/)."""
     found = []
+    present_names = set(entries) | set(added_names or ())
     if require_check_entry:
         if WRAPPER_PARITY_PREFIX not in entries:
             found.append(
@@ -141,13 +145,16 @@ def wrapper_problems(entries, wrapper_gpu_labels, where, require_check_entry=Fal
                     f"{where}: {WRAPPER_PARITY_PREFIX} must not carry tier or "
                     f"forwarding_parity labels (has {sorted(disallowed)})"
                 )
-    elif WRAPPER_PARITY_PREFIX in entries:
+    elif WRAPPER_PARITY_PREFIX in present_names:
         found.append(
             f"{where}: {WRAPPER_PARITY_PREFIX} is build-tree-only for miopen-check "
             "and must not appear in the packaged wrapper list"
         )
+
+    expected_parity_suites = set()
     for tier in TIERS:
         suite_name = f"{WRAPPER_PARITY_PREFIX}_{tier}_suite"
+        expected_parity_suites.add(suite_name)
         if suite_name not in entries:
             found.append(
                 f"{where}: {suite_name} is not registered (requires MIOPEN_TEST_DISCRETE=OFF "
@@ -155,10 +162,11 @@ def wrapper_problems(entries, wrapper_gpu_labels, where, require_check_entry=Fal
             )
             continue
         labels = entries[suite_name]
-        if tier not in labels:
+        tier_labels = labels & set(TIERS)
+        if tier_labels != {tier}:
             found.append(
-                f"{where}: {suite_name} is missing tier label {tier!r} "
-                f"(has {sorted(labels)})"
+                f"{where}: {suite_name} has tier labels {sorted(tier_labels)}, "
+                f"expected [{tier!r}]"
             )
         if tier == "full" and PARITY_ONLY_LABEL not in labels:
             found.append(
@@ -168,13 +176,50 @@ def wrapper_problems(entries, wrapper_gpu_labels, where, require_check_entry=Fal
         if tier != "full" and PARITY_ONLY_LABEL in labels:
             found.append(
                 f"{where}: {suite_name} must not carry {PARITY_ONLY_LABEL!r} "
-                "(only the full parity suite carries it)"
+                "(only the bare full parity suite carries it)"
             )
         if any(label.startswith("ex_gpu_") for label in labels):
             found.append(
                 f"{where}: {suite_name} must not carry an ex_gpu_* label "
                 f"(has {sorted(labels)})"
             )
+
+    for gpu_label in wrapper_gpu_labels:
+        arch = gpu_label.removeprefix("ex_gpu_")
+        for tier in TIERS:
+            suite_name = f"{WRAPPER_PARITY_PREFIX}_{tier}_{arch}_suite"
+            expected_parity_suites.add(suite_name)
+            if suite_name not in entries:
+                found.append(f"{where}: {suite_name} is not registered")
+                continue
+            labels = entries[suite_name]
+            tier_labels = labels & set(TIERS)
+            if tier_labels != {tier}:
+                found.append(
+                    f"{where}: {suite_name} has tier labels {sorted(tier_labels)}, "
+                    f"expected [{tier!r}]"
+                )
+            gpu_on_suite = {label for label in labels if label.startswith("ex_gpu_")}
+            if gpu_on_suite != {gpu_label}:
+                found.append(
+                    f"{where}: {suite_name} has ex_gpu labels {sorted(gpu_on_suite)}, "
+                    f"expected [{gpu_label!r}]"
+                )
+            if PARITY_ONLY_LABEL in labels:
+                found.append(
+                    f"{where}: {suite_name} must not carry {PARITY_ONLY_LABEL!r} "
+                    "(only the bare full parity suite carries it)"
+                )
+
+    for name in sorted(present_names):
+        if (
+            name.startswith(f"{WRAPPER_PARITY_PREFIX}_")
+            and name not in expected_parity_suites
+        ):
+            found.append(
+                f"{where}: {name} is registered but no given label asks for it"
+            )
+
     found += _check_entries_problems(entries, wrapper_gpu_labels, set(TIERS), where)
     return found
 
@@ -246,7 +291,10 @@ def main(argv=None):
         with open(args.wrapper_packaged, encoding="utf-8") as packaged:
             text = packaged.read()
         found += wrapper_problems(
-            entries_from_packaged(text), wrapper_gpu_labels, "wrapper packaged list"
+            entries_from_packaged(text),
+            wrapper_gpu_labels,
+            "wrapper packaged list",
+            added_names=set(ADD_TEST.findall(text)),
         )
         found += [
             f"wrapper packaged list: {name} is added more than once"

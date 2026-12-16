@@ -33,6 +33,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # which mode a replay actually ran in.
 ENABLED_BANNER = "[MIOpen] MIOPEN_HIPDNN_FORWARDING="
 
+# Caller gtest variables that would alter disabled-test execution or write probe
+# side effects to a caller-owned status path.
+STRIPPED_GTEST_ENV = (
+    "GTEST_ALSO_RUN_DISABLED_TESTS",
+    "GTEST_SHARD_STATUS_FILE",
+)
+
 
 def report_test_counts(report_path):
     """Return (active_count, ran_count) for a gtest JUnit XML, or None if unreadable.
@@ -60,8 +67,11 @@ def report_test_counts(report_path):
 def probe_matching_test_count(gtest, gtest_filter, env):
     """Return the number of enabled tests matching `gtest_filter` across all shards."""
     probe_env = dict(env, GTEST_TOTAL_SHARDS="1", GTEST_SHARD_INDEX="0")
-    # Unset GTEST_OUTPUT so `--gtest_list_tests` cannot overwrite a caller's XML report.
+    # Unset GTEST_OUTPUT and stripped gtest vars so `--gtest_list_tests` cannot
+    # overwrite a caller's XML report or touch a caller's shard status file.
     probe_env.pop("GTEST_OUTPUT", None)
+    for var in STRIPPED_GTEST_ENV:
+        probe_env.pop(var, None)
     argv = [str(gtest), f"--gtest_filter={gtest_filter}", "--gtest_list_tests"]
     result = subprocess.run(
         argv,
@@ -244,6 +254,8 @@ def main(argv=None, windows=ON_WINDOWS):
             GTEST_TOTAL_SHARDS=str(total_shards),
             GTEST_SHARD_INDEX=str(shard_index),
         )
+        for var in STRIPPED_GTEST_ENV:
+            env.pop(var, None)
         env[path_variable] = search_path
         ok = replay(
             [

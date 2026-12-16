@@ -100,7 +100,11 @@ def outcomes(root):
         name = "{}.{}".format(case.get("classname"), case.get("name"))
         if case.find("failure") is not None or case.find("error") is not None:
             status = "failed"
-        elif case.get("status") == "notrun" or case.get("result") == "skipped":
+        elif (
+            case.get("status") == "notrun"
+            or case.get("result") in ("suppressed", "skipped")
+            or case.find("skipped") is not None
+        ):
             status = "skipped"
         else:
             status = "passed"
@@ -182,7 +186,20 @@ def applies(entry, run_device):
 def counts(run):
     """Return (total entries, entries that ran) for one run's outcome map."""
     statuses = [status for entry in run.values() for status in entry]
-    return len(statuses), sum(1 for status in statuses if status != "skipped")
+    return len(statuses), sum(
+        1 for status in statuses if not status.startswith("skipped")
+    )
+
+
+def runtime_skipped_count(root):
+    """Return count of active (non-suppressed) testcases skipped at runtime."""
+    total = 0
+    for case in root.iter("testcase"):
+        if case.get("status") == "notrun" or case.get("result") == "suppressed":
+            continue
+        if case.get("result") == "skipped" or case.find("skipped") is not None:
+            total += 1
+    return total
 
 
 def describe(statuses):
@@ -331,8 +348,14 @@ def main(
     # so CTest marks the shard skipped rather than failing the whole job.
     total_a, ran_a = counts(a)
     total_b, ran_b = counts(b)
+    runtime_skipped_a = runtime_skipped_count(disabled_root)
+    runtime_skipped_b = runtime_skipped_count(enabled_root)
     all_skipped_shard = (
-        allow_all_skipped and total_a > 0 and total_b > 0 and not ran_a and not ran_b
+        allow_all_skipped
+        and runtime_skipped_a > 0
+        and runtime_skipped_b > 0
+        and not ran_a
+        and not ran_b
     )
     if not ran_a and not ran_b and not all_skipped_shard:
         problems.append(
@@ -349,8 +372,8 @@ def main(
 
     if all_skipped_shard:
         print(
-            "forwarding parity skipped: all {} tests assigned to this shard were "
-            "skipped identically under both modes".format(total_a)
+            "forwarding parity skipped: all {} active tests assigned to this shard "
+            "were skipped identically under both modes".format(runtime_skipped_a)
         )
         return SKIP_RETURN_CODE
 
