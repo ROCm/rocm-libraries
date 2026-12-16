@@ -63,6 +63,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     add_kernels_for_embedding(
         TARGET hip_kernel_provider_tests
         FILES "${_hip_mlops_dir}/resample_fwd/kernels/ResampleFwd.cpp"
+              "${_hip_mlops_dir}/prelu/kernels/Prelu.cpp"
               "${_hip_mlops_dir}/resample_bwd/kernels/ResampleBwd.cpp"
               "${_hip_mlops_dir}/layernorm_fwd/kernels/LayernormFwd.cpp"
               "${_hip_mlops_dir}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -82,6 +83,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
+             kernels/Prelu.cpp
              kernels/ResampleBwd.cpp
              kernels/LayernormFwd.cpp
              kernels/LayernormBwd.cpp
@@ -505,6 +507,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 ShipsTheF32Objects
                 RanksTheNarrowerBucketFirst
+                RanksDefaultTilesAboveShortQueryCompanionsAtLongSeq
                 ShipsTheWideAndPairBuckets
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
@@ -577,6 +580,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
@@ -598,6 +602,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(

@@ -24,24 +24,19 @@
 /**
  * @file TestFlydslSdpaBwdSink.cpp
  * @brief The sink, dSink and deterministic-algorithm fields of the FlyDSL SDPA backward graph,
- *        on a gfx950 device, and the split engine's sink handling where no sink twin ships.
+ *        on split (all shipped arches) and merged (where shipped) engines.
  *
- * The split engine serves a sink graph. A graph with a dSink runs the prep sink twin and the
- * dsink_reduce kernel (the prep stage's kernel carries a `dsink_reduce` source); a graph with a
- * sink and no dSink runs the plain prep rows, because the sink is already in the sink-inclusive
- * LSE the caller supplies. The merged engine reads that same LSE, so it serves a sink graph
- * without a dSink (a FLOAT one too, since no kernel reads it) and declines one with a dSink; the
- * split engine declines a FLOAT sink with a dSink and an fp32 graph with a dSink.
+ * The split engine serves a sink graph across 16-bit (bf16, f16) and fp32 I/O, including SK-1
+ * (FLOAT sink and dSink alongside 16-bit Q/K/V) and head dims in (192, 224]. A graph with a
+ * dSink runs the prep sink twin and dsink_reduce; a graph with a sink and no dSink runs the plain
+ * prep rows, because the sink is already in the sink-inclusive LSE the caller supplies. The merged
+ * engine reads that same LSE, so it serves a sink graph without a dSink and declines one with a
+ * dSink.
  *
  * The reference is CpuFpReferenceSdpa: its forward pass, with the sink, gives the O and the
  * sink-inclusive LSE the device is handed, and its backward pass (SdpaBwdOptions::setSink) gives
- * dQ, dK, dV and dSink. The sink and dSink are in the graph's I/O dtype. dQ, dK, dV and dSink are
- * held to the harness's bar (a fraction of each gradient's largest element), and dSink also to
- * cuDNN's (atol 4e-2, rtol 2e-2). Every served case asserts the engine claims the graph, builds
- * the plan through the engine's id, and, for the split engine, which prep rows the plan launches.
- *
- * Determinism: the engines' kernels have one writer per output element, so a graph that sets
- * is_deterministic_algorithm produces bit-identical gradients on a second run.
+ * dQ, dK, dV and dSink. dQ, dK, dV and dSink are held to the harness's bar (a fraction of each
+ * gradient's largest element), and dSink also to cuDNN's (atol 4e-2, rtol 2e-2).
  */
 namespace
 {
@@ -53,38 +48,30 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing::bwd_device
 using Tensorf = hipdnn_data_sdk::utilities::Tensor<float>;
 using Tensori = hipdnn_data_sdk::utilities::Tensor<int32_t>;
 
-/// The ops of both engines: every case here runs on a device that ships all of them.
-inline const std::vector<std::string_view> SINK_OPS{
-    "sdpa_bwd_merged", "sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq"};
-
 class TestGpuFlydslSdpaBwdSink : public FlydslSdpaBwdDevice
 {
 protected:
     TestGpuFlydslSdpaBwdSink()
-        : FlydslSdpaBwdDevice(SINK_OPS)
+        : FlydslSdpaBwdDevice(SPLIT_OPS)
     {
     }
+};
 
-    void SetUp() override
+class TestGpuFlydslSdpaBwdSinkMerged : public FlydslSdpaBwdDevice
+{
+protected:
+    TestGpuFlydslSdpaBwdSinkMerged()
+        : FlydslSdpaBwdDevice(MERGED_OPS)
     {
-        FlydslSdpaBwdDevice::SetUp();
-        if(IsSkipped())
-        {
-            return;
-        }
-        const auto arch = packedArchDeviceProperties().gcnArchName;
-        if(arch.rfind("gfx950", 0) != 0)
-        {
-            GTEST_SKIP() << "the sink twin and dsink_reduce objects ship for gfx950; " << arch
-                         << " is not one";
-        }
     }
 };
 
 // One suite per dtype: the datatype token ends the suite name.
 using TestGpuFlydslSdpaBwdSinkBfp16 = TestGpuFlydslSdpaBwdSink;
 using TestGpuFlydslSdpaBwdSinkFp16 = TestGpuFlydslSdpaBwdSink;
-
+using TestGpuFlydslSdpaBwdSinkFp32 = TestGpuFlydslSdpaBwdSink;
+using TestGpuFlydslSdpaBwdSinkMergedBfp16 = TestGpuFlydslSdpaBwdSinkMerged;
+using TestGpuFlydslSdpaBwdSinkMergedFp16 = TestGpuFlydslSdpaBwdSinkMerged;
 // ---------------------------------------------------------------------------
 // Cases
 // ---------------------------------------------------------------------------
@@ -227,7 +214,8 @@ Staged<T> stageOf(const SinkCase& c)
         {
             value = 2.0 + 2.0 * value;
         }
-        st.sink = widened(roundedTo<T>(raw));
+        const DataType effectiveSinkType = c.sinkType.value_or(s.dtype);
+        st.sink = effectiveSinkType == DataType::FLOAT ? raw : widened(roundedTo<T>(raw));
     }
 
     const std::vector<int64_t> qDims{s.batch, s.heads, s.seqQ, dqk};
@@ -321,7 +309,8 @@ struct Outputs
     std::vector<T> dq;
     std::vector<T> dk;
     std::vector<T> dv;
-    std::vector<T> dsink;
+    std::vector<double> dsink;
+    std::vector<uint8_t> dsinkBytes;
 };
 
 /// The split engine's prep stage launches dsink_reduce after the sink twin exactly when the
@@ -391,23 +380,7 @@ void execute(std::string_view engine, const SinkCase& c, const Staged<T>& staged
     scatter(hostData[views.v.group], staged.v, views.v);
     scatter(hostData[views.o.group], staged.o, views.o);
     scatter(hostData[views.dO.group], staged.dO, views.dO);
-    std::vector<float> statsHost(elements[views.stats.group], 0.0F);
-    {
-        const auto& view = views.stats;
-        size_t next = 0;
-        for(int64_t b = 0; b < view.dims[0]; ++b)
-        {
-            for(int64_t h = 0; h < view.dims[1]; ++h)
-            {
-                for(int64_t row = 0; row < view.dims[2]; ++row)
-                {
-                    statsHost[static_cast<size_t>(b * view.strides[0] + h * view.strides[1]
-                                                  + row * view.strides[2])]
-                        = staged.lse[next++];
-                }
-            }
-        }
-    }
+    const auto statsHost = statsHostOf(views.stats, staged.lse, elements[views.stats.group]);
 
     std::vector<std::unique_ptr<DeviceBuffer>> device(GROUP_COUNT);
     for(size_t group = 0; group < GROUP_COUNT; ++group)
@@ -447,9 +420,9 @@ void execute(std::string_view engine, const SinkCase& c, const Staged<T>& staged
     const auto sinkElements = static_cast<size_t>((s.heads + 7) / 8 * 8);
     std::unique_ptr<DeviceBuffer> sink;
     std::unique_ptr<DeviceBuffer> dsink;
-    if(c.withSink && c.sinkType == DataType::FLOAT)
+    const bool f32Sink = c.sinkType.value_or(s.dtype) == DataType::FLOAT;
+    if(c.withSink && f32Sink)
     {
-        // A FLOAT sink: no kernel reads it without a dSink, but the buffer is the graph's.
         std::vector<float> sinkHost(sinkElements, 0.0F);
         for(size_t h = 0; h < staged.sink.size(); ++h)
         {
@@ -472,7 +445,8 @@ void execute(std::string_view engine, const SinkCase& c, const Staged<T>& staged
     }
     if(c.withDsink)
     {
-        dsink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+        dsink
+            = std::make_unique<DeviceBuffer>(sinkElements * (f32Sink ? sizeof(float) : sizeof(T)));
         dsink->poison();
         buffers.push_back({uid::DSINK, dsink->get()});
     }
@@ -484,6 +458,30 @@ void execute(std::string_view engine, const SinkCase& c, const Staged<T>& staged
         lengthsKv.upload(s.lengthsKv);
         buffers.push_back({uid::SEQ_LEN_Q, lengthsQ.get()});
         buffers.push_back({uid::SEQ_LEN_KV, lengthsKv.get()});
+    }
+    const auto tableQ = packedTable(s.lengthsQ);
+    const auto tableKv = packedTable(s.lengthsKv);
+    DeviceBuffer tablesQ(s.packed ? tableQ.size() * sizeof(int32_t) : 0);
+    DeviceBuffer tablesKv(s.packed ? tableKv.size() * sizeof(int32_t) : 0);
+    if(s.packed)
+    {
+        tablesQ.upload(tableQ);
+        tablesKv.upload(tableKv);
+        for(const auto id : {uid::RAGGED_OFFSET_Q,
+                             uid::RAGGED_OFFSET_O,
+                             uid::RAGGED_OFFSET_DO,
+                             uid::RAGGED_OFFSET_DQ,
+                             uid::RAGGED_OFFSET_STATS})
+        {
+            buffers.push_back({id, tablesQ.get()});
+        }
+        for(const auto id : {uid::RAGGED_OFFSET_K,
+                             uid::RAGGED_OFFSET_V,
+                             uid::RAGGED_OFFSET_DK,
+                             uid::RAGGED_OFFSET_DV})
+        {
+            buffers.push_back({id, tablesKv.get()});
+        }
     }
 
     // Poisoned, so a kernel that reads workspace it did not write fails the case.
@@ -504,7 +502,20 @@ void execute(std::string_view engine, const SinkCase& c, const Staged<T>& staged
     out.dv = device[views.dv.group]->template download<T>();
     if(c.withDsink)
     {
-        out.dsink = dsink->template download<T>();
+        if(f32Sink)
+        {
+            const auto raw = dsink->template download<float>();
+            out.dsinkBytes.resize(raw.size() * sizeof(float));
+            std::memcpy(out.dsinkBytes.data(), raw.data(), out.dsinkBytes.size());
+            out.dsink = widened(raw);
+        }
+        else
+        {
+            const auto raw = dsink->template download<T>();
+            out.dsinkBytes.resize(raw.size() * sizeof(T));
+            std::memcpy(out.dsinkBytes.data(), raw.data(), out.dsinkBytes.size());
+            out.dsink = widened(raw);
+        }
     }
 }
 
@@ -536,8 +547,8 @@ void expectMatchesReference(const SinkCase& c, const Staged<T>& staged, const Ou
     }
     const auto heads = static_cast<size_t>(s.heads);
     ASSERT_GE(out.dsink.size(), heads);
-    const auto got = widened(
-        std::vector<T>(out.dsink.begin(), out.dsink.begin() + static_cast<std::ptrdiff_t>(heads)));
+    const std::vector<double> got(out.dsink.begin(),
+                                  out.dsink.begin() + static_cast<std::ptrdiff_t>(heads));
     expectGradient("dSink", got, staged.expectedDsink, std::vector<bool>(heads, true), tolerance);
     // cuDNN's bar for dSink (fp16.py: atol 4e-2, rtol 2e-2).
     for(size_t h = 0; h < heads; ++h)
@@ -591,7 +602,11 @@ void expectRepeatable(std::string_view engine, const SinkCase& c)
     identical("dV", first.dv, second.dv);
     if(c.withDsink)
     {
-        identical("dSink", first.dsink, second.dsink);
+        ASSERT_EQ(first.dsinkBytes.size(), second.dsinkBytes.size()) << "dSink";
+        EXPECT_EQ(
+            0,
+            std::memcmp(first.dsinkBytes.data(), second.dsinkBytes.data(), first.dsinkBytes.size()))
+            << "dSink differs between two runs of the same graph";
     }
 }
 
@@ -601,10 +616,14 @@ void expectServedAs(std::string_view engine, const SinkCase& c)
     {
         expectServed<hipdnn_data_sdk::types::half>(engine, c);
     }
+    else if(c.shape.dtype == DataType::BFLOAT16)
+    {
+        expectServed<hipdnn_data_sdk::types::bfloat16>(engine, c);
+    }
     else
     {
-        ASSERT_EQ(DataType::BFLOAT16, c.shape.dtype);
-        expectServed<hipdnn_data_sdk::types::bfloat16>(engine, c);
+        ASSERT_EQ(DataType::FLOAT, c.shape.dtype);
+        expectServed<float>(engine, c);
     }
 }
 
@@ -614,15 +633,21 @@ void expectRepeatableAs(std::string_view engine, const SinkCase& c)
     {
         expectRepeatable<hipdnn_data_sdk::types::half>(engine, c);
     }
+    else if(c.shape.dtype == DataType::BFLOAT16)
+    {
+        expectRepeatable<hipdnn_data_sdk::types::bfloat16>(engine, c);
+    }
     else
     {
-        ASSERT_EQ(DataType::BFLOAT16, c.shape.dtype);
-        expectRepeatable<hipdnn_data_sdk::types::bfloat16>(engine, c);
+        ASSERT_EQ(DataType::FLOAT, c.shape.dtype);
+        expectRepeatable<float>(engine, c);
     }
 }
 
 /// Dense and padded, non-causal and causal.
-void expectDsinkGraphsServed(DataType dtype, bool gqa)
+void expectDsinkGraphsServed(DataType dtype,
+                             bool gqa,
+                             std::optional<DataType> sinkType = std::nullopt)
 {
     for(const bool padded : {false, true})
     {
@@ -630,7 +655,9 @@ void expectDsinkGraphsServed(DataType dtype, bool gqa)
         {
             SCOPED_TRACE(std::string(gqa ? "gqa" : "mha") + (padded ? " padded" : " dense")
                          + (causal ? " causal" : " non-causal"));
-            expectServedAs(SPLIT_ENGINE, sinkCase(dtype, gqa, padded, causal));
+            auto c = sinkCase(dtype, gqa, padded, causal);
+            c.sinkType = sinkType;
+            expectServedAs(SPLIT_ENGINE, c);
             if(::testing::Test::HasFatalFailure())
             {
                 return;
@@ -663,6 +690,50 @@ TEST_F(TestGpuFlydslSdpaBwdSinkFp16, SplitServesADsinkGraphOfGqaThroughTheSinkTw
     expectDsinkGraphsServed(DataType::HALF, true);
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitServesAFloatSinkWithDsinkOfMhaAndGqa)
+{
+    expectDsinkGraphsServed(DataType::BFLOAT16, false, DataType::FLOAT);
+    if(!::testing::Test::HasFatalFailure())
+    {
+        expectDsinkGraphsServed(DataType::BFLOAT16, true, DataType::FLOAT);
+    }
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkFp16, SplitServesAFloatSinkWithDsinkOfMhaAndGqa)
+{
+    expectDsinkGraphsServed(DataType::HALF, false, DataType::FLOAT);
+    if(!::testing::Test::HasFatalFailure())
+    {
+        expectDsinkGraphsServed(DataType::HALF, true, DataType::FLOAT);
+    }
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkFp32, SplitServesADsinkGraphOfMhaThroughTheSinkTwin)
+{
+    expectDsinkGraphsServed(DataType::FLOAT, false);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkFp32, SplitServesADsinkGraphOfGqaThroughTheSinkTwin)
+{
+    expectDsinkGraphsServed(DataType::FLOAT, true);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitServesADsinkGraphAtHeadDim208)
+{
+    auto c = sinkCase(DataType::BFLOAT16, false, true, true);
+    c.shape.headDim = 208;
+    c.sinkType = DataType::FLOAT;
+    expectServedAs(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitServesARaggedDsinkGraphWithFloatSink)
+{
+    auto c = sinkCase(DataType::BFLOAT16, true, true, true);
+    c.shape.layout = BwdLayout::SEQ_MAJOR;
+    c.shape.packed = true;
+    c.sinkType = DataType::FLOAT;
+    expectServedAs(SPLIT_ENGINE, c);
+}
 // ---------------------------------------------------------------------------
 // Served: a sink graph with no dSink
 // ---------------------------------------------------------------------------
@@ -704,7 +775,7 @@ void expectMergedServesASinkOnlyGraph(DataType dtype, bool gqa)
 }
 
 // A FLOAT sink without a dSink: no kernel reads it, the sink-inclusive Stats carry it.
-TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, MergedServesAFloatSinkWithoutDsink)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedBfp16, MergedServesAFloatSinkWithoutDsink)
 {
     auto c = sinkCase(DataType::BFLOAT16, true, true, true);
     c.withDsink = false;
@@ -720,22 +791,22 @@ TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitServesAFloatSinkWithoutDsink)
     expectServedAs(SPLIT_ENGINE, c);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, MergedServesASinkOnlyGraphOfMhaThroughTheCallersStats)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedBfp16, MergedServesASinkOnlyGraphOfMhaThroughTheCallersStats)
 {
     expectMergedServesASinkOnlyGraph(DataType::BFLOAT16, false);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, MergedServesASinkOnlyGraphOfGqaThroughTheCallersStats)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedBfp16, MergedServesASinkOnlyGraphOfGqaThroughTheCallersStats)
 {
     expectMergedServesASinkOnlyGraph(DataType::BFLOAT16, true);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSinkFp16, MergedServesASinkOnlyGraphOfMhaThroughTheCallersStats)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedFp16, MergedServesASinkOnlyGraphOfMhaThroughTheCallersStats)
 {
     expectMergedServesASinkOnlyGraph(DataType::HALF, false);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSinkFp16, MergedServesASinkOnlyGraphOfGqaThroughTheCallersStats)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedFp16, MergedServesASinkOnlyGraphOfGqaThroughTheCallersStats)
 {
     expectMergedServesASinkOnlyGraph(DataType::HALF, true);
 }
@@ -744,72 +815,11 @@ TEST_F(TestGpuFlydslSdpaBwdSinkFp16, MergedServesASinkOnlyGraphOfGqaThroughTheCa
 // Declined
 // ---------------------------------------------------------------------------
 
-TEST_F(TestGpuFlydslSdpaBwdSink, SplitDeclinesAFloatSinkWithADsink)
-{
-    auto c = sinkCase(DataType::BFLOAT16, false, false, false);
-    c.sinkType = DataType::FLOAT;
-    c.withDsink = true;
-    expectDeclined(SPLIT_ENGINE, specOfSink(c));
-}
-
-TEST_F(TestGpuFlydslSdpaBwdSink, SplitDeclinesAFloatGraphWithASink)
-{
-    SinkCase c;
-    c.shape.dtype = DataType::FLOAT;
-    expectDeclined(SPLIT_ENGINE, specOfSink(c));
-}
-
-TEST_F(TestGpuFlydslSdpaBwdSink, MergedDeclinesADsinkGraph)
+TEST_F(TestGpuFlydslSdpaBwdSinkMerged, MergedDeclinesADsinkGraph)
 {
     auto c = sinkCase(DataType::BFLOAT16, false, false, false);
     c.withDsink = true;
     expectDeclined(MERGED_ENGINE, specOfSink(c));
-}
-
-// ---------------------------------------------------------------------------
-// The split engine where no sink twin ships (gfx942, gfx90a, gfx11-generic)
-// ---------------------------------------------------------------------------
-
-/// The split engine opts into dSink on every arch, but only the gfx950 content ships the prep
-/// sink twin. Elsewhere no prep row carries `sink=1`, so a dSink graph finds no kernel and the
-/// engine declines it, while a sink-only graph runs the plain prep rows as on gfx950.
-class TestGpuFlydslSdpaBwdSinkNoTwin : public FlydslSdpaBwdDevice
-{
-protected:
-    TestGpuFlydslSdpaBwdSinkNoTwin()
-        : FlydslSdpaBwdDevice(SPLIT_OPS)
-    {
-    }
-
-    void SetUp() override
-    {
-        FlydslSdpaBwdDevice::SetUp();
-        if(IsSkipped())
-        {
-            return;
-        }
-        const auto arch = packedArchDeviceProperties().gcnArchName;
-        if(arch.rfind("gfx950", 0) == 0)
-        {
-            GTEST_SKIP() << "the gfx950 content ships the sink twin";
-        }
-    }
-};
-
-using TestGpuFlydslSdpaBwdSinkNoTwinBfp16 = TestGpuFlydslSdpaBwdSinkNoTwin;
-
-TEST_F(TestGpuFlydslSdpaBwdSinkNoTwinBfp16, SplitDeclinesADsinkGraph)
-{
-    auto c = sinkCase(DataType::BFLOAT16, false, false, false);
-    c.withDsink = true;
-    expectDeclined(SPLIT_ENGINE, specOfSink(c));
-}
-
-TEST_F(TestGpuFlydslSdpaBwdSinkNoTwinBfp16, SplitServesASinkOnlyGraphWithThePlainPrepRows)
-{
-    auto c = sinkCase(DataType::BFLOAT16, false, false, true);
-    c.withDsink = false;
-    expectServedAs(SPLIT_ENGINE, c);
 }
 
 // ---------------------------------------------------------------------------
@@ -825,7 +835,7 @@ TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitIsBitwiseRepeatableWhenTheGraphAsksFo
     expectRepeatableAs(SPLIT_ENGINE, c);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, MergedIsBitwiseRepeatableWhenTheGraphAsksForDeterminism)
+TEST_F(TestGpuFlydslSdpaBwdSinkMergedBfp16, MergedIsBitwiseRepeatableWhenTheGraphAsksForDeterminism)
 {
     auto c = sinkCase(DataType::BFLOAT16, true, true, true);
     c.withSink = false;
@@ -837,6 +847,21 @@ TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, MergedIsBitwiseRepeatableWhenTheGraphAsksF
 TEST_F(TestGpuFlydslSdpaBwdSinkFp16, SplitDsinkIsBitwiseRepeatableWhenTheGraphAsksForDeterminism)
 {
     auto c = sinkCase(DataType::HALF, true, true, true);
+    c.deterministic = true;
+    expectRepeatableAs(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkBfp16, SplitFloatSinkDsinkIsBitwiseRepeatableWhenDeterministic)
+{
+    auto c = sinkCase(DataType::BFLOAT16, true, true, true);
+    c.sinkType = DataType::FLOAT;
+    c.deterministic = true;
+    expectRepeatableAs(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSinkFp32, SplitDsinkIsBitwiseRepeatableWhenTheGraphAsksForDeterminism)
+{
+    auto c = sinkCase(DataType::FLOAT, true, true, true);
     c.deterministic = true;
     expectRepeatableAs(SPLIT_ENGINE, c);
 }
