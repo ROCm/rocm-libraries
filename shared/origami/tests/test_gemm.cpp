@@ -66,6 +66,30 @@ double lookup_cms_main_loop_efficiency(origami::data_type_t mi_dtype,
   return db.lookup(problem, hardware, config).main_loop_efficiency;
 }
 
+/// Look up the MX FP8 wide-tile rule, with every field it keys on exposed as a
+/// parameter so a test can vary one at a time and name the field that mattered.
+origami::heuristic_params_t lookup_mx_fp8_wide_tile(
+    size_t mt_m,
+    size_t mt_n,
+    size_t k,
+    size_t mt_k                    = 128,
+    bool subtile                   = true,
+    origami::transpose_t a_trans   = origami::transpose_t::T,
+    origami::transpose_t b_trans   = origami::transpose_t::N,
+    origami::data_type_t operand   = origami::data_type_t::Float8,
+    int gfx                        = 950) {
+  auto& db      = origami::heuristics_database_t::get_instance();
+  auto hardware = make_hardware(gfx);
+  auto problem  = make_problem(4096, 4096, k, a_trans, b_trans);
+  auto config   = make_config(mt_m, mt_n, mt_k);
+
+  problem.a_dtype = operand;
+  problem.b_dtype = operand;
+  config.subtile  = subtile;
+
+  return db.lookup(problem, hardware, config);
+}
+
 }  // namespace
 
 // Test functions for gemm.hpp/cpp
@@ -1684,6 +1708,70 @@ TEST_CASE("Heuristics: Optimized kernel efficiency lookup", "[heuristics]") {
   auto params = db.lookup(problem, hardware, config);
 
   REQUIRE(params.main_loop_efficiency == Approx(100.0 / 115.0).epsilon(1e-6));
+}
+
+TEST_CASE("Heuristics: MX FP8 wide tiles are rejected below the measured K", "[heuristics]") {
+  // The 320-wide MX FP8 TN subtile tiles cover a problem in fewer, longer
+  // workgroups than the 256-wide ones, which wins only once the main loop is
+  // long enough to pay for the lower occupancy. The model does not place that
+  // crossover, so the database rejects them below a measured K.
+  const size_t min_k = 576;
+
+  for (const auto& tile : {std::make_pair(size_t{320}, size_t{256}),
+                           std::make_pair(size_t{256}, size_t{320})}) {
+    const size_t mt_m = tile.first;
+    const size_t mt_n = tile.second;
+    CAPTURE(mt_m, mt_n);
+
+    REQUIRE(lookup_mx_fp8_wide_tile(mt_m, mt_n, 128).reject);
+    REQUIRE(lookup_mx_fp8_wide_tile(mt_m, mt_n, min_k - 1).reject);
+    REQUIRE_FALSE(lookup_mx_fp8_wide_tile(mt_m, mt_n, min_k).reject);
+    REQUIRE_FALSE(lookup_mx_fp8_wide_tile(mt_m, mt_n, 8192).reject);
+  }
+}
+
+TEST_CASE("Heuristics: the MX FP8 wide-tile reject stops at its own key", "[heuristics]") {
+  // Short enough that a tile the rule covers would be rejected; everything
+  // below differs from the rule's key in exactly one field, so none of them
+  // should be.
+  const size_t short_k = 256;
+
+  REQUIRE(lookup_mx_fp8_wide_tile(320, 256, short_k).reject);
+
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(256, 256, short_k).reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320, 320, short_k).reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320, 256, short_k, 256).reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320, 256, short_k, 128, false).reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(
+                    320, 256, short_k, 128, true, origami::transpose_t::N)
+                    .reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320,
+                                        256,
+                                        short_k,
+                                        128,
+                                        true,
+                                        origami::transpose_t::T,
+                                        origami::transpose_t::T)
+                    .reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320,
+                                        256,
+                                        short_k,
+                                        128,
+                                        true,
+                                        origami::transpose_t::T,
+                                        origami::transpose_t::N,
+                                        origami::data_type_t::BFloat16)
+                    .reject);
+  REQUIRE_FALSE(lookup_mx_fp8_wide_tile(320,
+                                        256,
+                                        short_k,
+                                        128,
+                                        true,
+                                        origami::transpose_t::T,
+                                        origami::transpose_t::N,
+                                        origami::data_type_t::Float8,
+                                        942)
+                    .reject);
 }
 
 TEST_CASE("Heuristics: CMS macrotile differentiation", "[heuristics]") {
