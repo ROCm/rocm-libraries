@@ -118,7 +118,9 @@ No kernel or std path in the tree depends on any of these. They are listed so th
   operations and loop iterations, not VM instructions.
 - **Depth limits.** Language function calls nest at most 1,000 deep (`stack overflow`; Lua allows several hundred
   thousand). Host-call nesting (metamethods, `jitkc` bodies, imports) and syntax nesting stop at 200, as in Lua
-  (`C stack overflow`).
+  (`C stack overflow`). Expression evaluation nests at most 4,000 deep, counted across calls, so a left-deep chain
+  such as `a + a + ...`, `t.b.b...` or `f()()...` of more than about 4,000 terms also stops with `C stack overflow`
+  (Lua runs such chains iteratively).
 - **Memory.** Objects are reference-counted and freed when unreachable (a reference cycle lives until the compile
   ends); every allocation goes through the front end's budgeted allocator (256 MB cap).
 - **Register limit.** Lua rejects an expression or function that needs more than 255 registers; jkl has no
