@@ -378,8 +378,10 @@ def auto_late_row_inputs(spec: "GdnDecodeSpec") -> bool:
     state exceeds the VGPR budget. ``conv_once`` reads ``v`` from LDS, which
     leaves only the state and the norm inputs to hoist; at ``DK = DV = 128``
     with ``WTK`` 4 or 8 and no ``waves_per_eu`` floor hoisting them spills no
-    more than the late order (test_gdn_decode_fused.py pins it), so those
-    tiles load first. Every other single-wave ``fuse_conv`` tile keeps the
+    more than the late order, beyond the per-compiler-build allowances that
+    rocke.tests.pending_lanes measures for some LLVM 24 builds at ``WTK`` 4
+    with an f32 state (test_gdn_decode_fused.py pins it), so those tiles load
+    first. Every other single-wave ``fuse_conv`` tile keeps the
     late order: at the other ``WTK``, at ``DK = DV = 256``, under a
     ``waves_per_eu`` floor and at the other head dims no test shows hoisting
     spill-free. That set (``DK == DV == 128``, ``WTK`` 4 or 8, no

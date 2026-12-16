@@ -522,6 +522,7 @@ set(_HIPTENSOR_HOST_TESTS
   logger_test
   plan_cache_api_test
   operator_validation_test
+  plan_cache_file_test
   plan_cache_key_test
   reduction_cpu_impl_test
   tensor_descriptor_test
@@ -563,6 +564,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
   "backend_seam_test|NONE"
   "scalar_alignment_test|NONE"
@@ -575,6 +577,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -1049,11 +1050,10 @@ TEST(TestFlydslSdpaBwdSplitGraph, BindsTheSinkTokenOnlyForAGraphWithDsink)
     EXPECT_EQ(tokenOf(*graphMatch(withSink(baseSpec(), true)), "flydsl_sdpa_bwd_split.sink"), 1);
 }
 
-TEST(TestFlydslSdpaBwdSplitGraph, ADsinkGraphWithNoTwinRowIsDeclinedAndASinkOnlyOneIsServed)
+TEST(TestFlydslSdpaBwdSplitGraph, ADsinkGraphWithHeadDimIn192To224IsServed)
 {
-    // No sink twin is built at tile 224, so a V head dim in (192, 224] has no row for dSink.
     const auto wide = dimsSpec(2, 8, 16, 16, 208);
-    EXPECT_FALSE(graphMatch(withSink(wide, true)).has_value());
+    EXPECT_TRUE(graphMatch(withSink(wide, true)).has_value());
     EXPECT_TRUE(graphMatch(withSink(wide, false)).has_value());
     EXPECT_TRUE(graphMatch(withSink(dimsSpec(2, 8, 16, 16, 256), true)).has_value());
 }
@@ -2049,6 +2049,86 @@ TEST(TestFlydslSdpaBwdSplitLaunch, ATokenThatDisagreesWithTheSinktermRegionIsRef
             bound["ws.sinkterm.offset"] = int64_t{0};
         });
     });
+}
+
+TEST(TestFlydslSdpaBwdSplitLaunch, VarlenSinkF32IsSetOnlyOnPrepAndDsinkForFloatSinkWithDsink)
+{
+    const auto withF32Sink = [](const SdpaBwdSpec& spec, bool withDsink) {
+        return spec.withEdit([withDsink](SdpaBwdGraph& g) {
+            addSink(g, DataType::FLOAT);
+            if(withDsink)
+            {
+                addDsink(g, DataType::FLOAT);
+            }
+        });
+    };
+    const auto f32Bit = static_cast<uint64_t>(flydsl_sdpa_bwd_native::VARLEN_SINK_F32);
+
+    // 16-bit Q + FLOAT sink/dSink (dense and padded varlen): bit 19 set on prep & dsink,
+    // preserving Q/K varlen bits, and cleared on dkdv & dq.
+    for(const bool padded : {false, true})
+    {
+        const auto base = padded ? withPaddedVarlen(baseSpec()) : baseSpec();
+        const auto spec = withF32Sink(base, true);
+        const auto prepDump = dumpOf(Slot::PREP, spec, twinRow());
+        ASSERT_TRUE(prepDump.dsink);
+        const uint64_t twinBits = twinValuesOf(prepDump).at("varlen_bits");
+        const uint64_t dsinkBits = dsinkValuesOf(prepDump).at("varlen_bits");
+        EXPECT_NE(twinBits & f32Bit, 0U);
+        EXPECT_EQ(dsinkBits, twinBits);
+        if(padded)
+        {
+            const uint64_t plainBits
+                = valuesOf(Slot::PREP, dumpOf(Slot::PREP, base, plainRow())).at("varlen_bits");
+            EXPECT_EQ(twinBits & ~f32Bit, plainBits);
+            EXPECT_NE(plainBits, 0U);
+        }
+        EXPECT_EQ(valuesOf(Slot::DKDV, dumpOf(Slot::DKDV, spec, plainRow())).at("varlen_bits")
+                      & f32Bit,
+                  0U);
+        EXPECT_EQ(valuesOf(Slot::DQ, dumpOf(Slot::DQ, spec, plainRow())).at("varlen_bits") & f32Bit,
+                  0U);
+    }
+
+    // fp32 Q + FLOAT sink/dSink (dense and padded varlen): bit 19 set on prep & dsink, cleared on
+    // dkdv & dq.
+    RowSpec fp32Twin = twinRow();
+    fp32Twin.dtype = "fp32";
+    RowSpec fp32Plain = plainRow();
+    fp32Plain.dtype = "fp32";
+    for(const bool padded : {false, true})
+    {
+        const auto base = padded ? withPaddedVarlen(fp32Spec()) : fp32Spec();
+        const auto spec = withF32Sink(base, true);
+        const auto prepDump = dumpOf(Slot::PREP, spec, fp32Twin);
+        ASSERT_TRUE(prepDump.dsink);
+        const uint64_t twinBits = twinValuesOf(prepDump).at("varlen_bits");
+        const uint64_t dsinkBits = dsinkValuesOf(prepDump).at("varlen_bits");
+        EXPECT_NE(twinBits & f32Bit, 0U);
+        EXPECT_EQ(dsinkBits, twinBits);
+        EXPECT_EQ(valuesOf(Slot::DKDV, dumpOf(Slot::DKDV, spec, fp32Plain)).at("varlen_bits")
+                      & f32Bit,
+                  0U);
+        EXPECT_EQ(valuesOf(Slot::DQ, dumpOf(Slot::DQ, spec, fp32Plain)).at("varlen_bits") & f32Bit,
+                  0U);
+    }
+
+    // 16-bit Q + 16-bit sink/dSink: bit 19 cleared on prep & dsink.
+    {
+        const auto spec = withSink(baseSpec(), true);
+        const auto prepDump = dumpOf(Slot::PREP, spec, twinRow());
+        ASSERT_TRUE(prepDump.dsink);
+        EXPECT_EQ(twinValuesOf(prepDump).at("varlen_bits") & f32Bit, 0U);
+        EXPECT_EQ(dsinkValuesOf(prepDump).at("varlen_bits") & f32Bit, 0U);
+    }
+
+    // Plain prep (FLOAT sink without dSink): bit 19 cleared.
+    {
+        const auto spec = withF32Sink(baseSpec(), false);
+        const auto prepDump = dumpOf(Slot::PREP, spec, plainRow());
+        EXPECT_FALSE(prepDump.dsink);
+        EXPECT_EQ(valuesOf(Slot::PREP, prepDump).at("varlen_bits") & f32Bit, 0U);
+    }
 }
 
 TEST(TestFlydslSdpaBwdSplitLaunch, DkdvAndDqGridsFollowTheRowsGeometry)
@@ -3460,6 +3540,116 @@ TEST(TestFlydslSdpaBwdSplitGfx11Rows, EveryTableClassHasUniqueEnrolledKnobTuples
     }
     EXPECT_TRUE(failures.empty()) << failures.size() << " of " << classes.size()
                                   << " classes:" << report;
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitQHeuristicMatchesVerdictCases)
+{
+    // GQA 16:1, B=1, S=2048, D=128, plain -> activates (> 1) on both arches
+    EXPECT_GT(flydsl_sdpa_bwd_native::computeSplitQ(
+                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
+              1);
+    EXPECT_GT(flydsl_sdpa_bwd_native::computeSplitQ(
+                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
+              1);
+
+    // Saturated control: wgs > 512 -> 1
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  4, 32, 8, 4096, 4096, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
+              1);
+
+    // dBias (shares scratchOffset), dropout, and non-dense (varlen) decline (-> 1)
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, true, false, true, "gfx950", 256),
+              1);
+    // hasBias && !hasDbias activates (B=3, Hq=12, Hkv=2, S=750, D=64 -> 16 splits)
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  3, 12, 2, 750, 750, 64, 64, 32, 64, false, false, false, true, "gfx942", 304),
+              16);
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, true, true, "gfx950", 256),
+              1);
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, false, "gfx950", 256),
+        1);
+
+    // gfx950 D >= 256 caps wgs at 288: wgs=512 -> 1
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  2, 32, 8, 2048, 4096, 256, 256, 32, 64, false, false, false, true, "gfx950", 256),
+              1);
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitKvHeuristicGfx942D16)
+{
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, 8, 4096, 16, 16, 64, false, false, false, true, "gfx942"),
+              16);
+    // Declines on gfx950, D=32, causal, or small Skv
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, 8, 4096, 16, 16, 64, false, false, false, true, "gfx950"),
+              1);
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, 8, 4096, 32, 32, 64, false, false, false, true, "gfx942"),
+              1);
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, 8, 4096, 16, 16, 64, true, false, false, true, "gfx942"),
+              1);
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, 8, 512, 16, 16, 64, false, false, false, true, "gfx942"),
+              1);
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitWorkspaceAndReduceGrid)
+{
+    size_t dkBytes = 0;
+    size_t dvBytes = 0;
+    const auto total
+        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(8, 1, 1, 2048, 128, 128, &dkBytes, &dvBytes);
+    ASSERT_TRUE(total.has_value());
+    EXPECT_EQ(dkBytes, size_t{8} * 1 * 1 * 2048 * 128 * 4);
+    EXPECT_EQ(dvBytes, size_t{8} * 1 * 1 * 2048 * 128 * 4);
+    EXPECT_EQ(*total, flydsl_sdpa_bwd_native::alignedUp(dkBytes) + dvBytes);
+
+    const auto dqBytes = flydsl_sdpa_bwd_native::splitKvWorkspaceBytes(16, 1, 1, 8, 16);
+    ASSERT_TRUE(dqBytes.has_value());
+    EXPECT_EQ(*dqBytes, size_t{16} * 1 * 1 * 8 * 16 * 4);
+
+    const auto grid = flydsl_sdpa_bwd_native::splitReduceGridOf(1, 1, 2048, 128);
+    ASSERT_TRUE(grid.has_value());
+    EXPECT_EQ(grid->x, 256U);
+    EXPECT_EQ(grid->y, 1U);
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitWorkspacePadsRowStrideToMultipleOfEight)
+{
+    size_t dkBytes = 0;
+    size_t dvBytes = 0;
+    // D_qk=65 -> padded 72, D_v=70 -> padded 72
+    const auto total
+        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(4, 1, 2, 1024, 65, 70, &dkBytes, &dvBytes);
+    ASSERT_TRUE(total.has_value());
+    EXPECT_EQ(dkBytes, size_t{4} * 1 * 2 * 1024 * 72 * 4);
+    EXPECT_EQ(dvBytes, size_t{4} * 1 * 2 * 1024 * 72 * 4);
+    EXPECT_EQ(*total, flydsl_sdpa_bwd_native::alignedUp(dkBytes) + dvBytes);
+
+    // D_qk=12 -> padded 16
+    const auto dqBytes = flydsl_sdpa_bwd_native::splitKvWorkspaceBytes(8, 1, 1, 8, 12);
+    ASSERT_TRUE(dqBytes.has_value());
+    EXPECT_EQ(*dqBytes, size_t{8} * 1 * 1 * 8 * 16 * 4);
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitHeuristicsAndWorkspaceRejectOverflow)
+{
+    constexpr int64_t HUGE = std::numeric_limits<int64_t>::max() / 4;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
+                  1, 16, 1, 2048, HUGE, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
+              1);
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
+                  1, 1, HUGE, 4096, 16, 16, 64, false, false, false, true, "gfx942"),
+              1);
+    EXPECT_FALSE(
+        flydsl_sdpa_bwd_native::splitQWorkspaceBytes(8, HUGE, 1, 2048, 128, 128).has_value());
+    EXPECT_FALSE(flydsl_sdpa_bwd_native::splitKvWorkspaceBytes(8, HUGE, 1, 2048, 16).has_value());
 }
 
 } // namespace

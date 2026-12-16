@@ -19,11 +19,16 @@ GOLDEN = Path(__file__).parent / "fixtures" / "winner_lines_golden.jsonl"
 DEVICE = {
     "gcn_arch_name": "gfx950",
     "warp_size": 64,
-    "multi_processor_count": 256,
+    "multi_processor_count": 32,
     "total_global_mem": 309220868096,
     "memory_bus_width": 8192,
     "memory_clock_rate": 1900000,
     "shared_mem_per_block": 163840,
+    "clock_rate": 2200000,
+    "l2_cache_size": 4194304,
+    "regs_per_block": 32768,
+    "xcd_count": 8,
+    "physical_multi_processor_count": 256,
 }
 
 
@@ -37,24 +42,24 @@ def entry(kernel, pack, dispatch, time_ms):
 
 
 def test_the_reducer_reads_the_golden_lines_as_the_sdk_writes_them():
-    v2, dkdv, dq, program = variant_reduce.read_lines(GOLDEN)
+    v4, dkdv, dq, program = variant_reduce.read_lines(GOLDEN)
 
-    assert (v2.version, v2.slot, v2.picks) == (2, None, None)
-    assert v2.entries == [entry(1, 1, 1, 1.5), entry(2, 1, 1, 2.25)]
-    assert (dkdv.version, dkdv.slot) == (3, "dkdv")
+    assert (v4.version, v4.slot, v4.picks) == (4, None, None)
+    assert v4.entries == [entry(1, 1, 1, 1.5), entry(2, 1, 1, 2.25)]
+    assert (dkdv.version, dkdv.slot) == (5, "dkdv")
     assert dkdv.entries == [entry(3, 2, 2, 0.5), entry(4, 2, 2, 0.75)]
-    assert (dq.version, dq.slot) == (3, "dq")
+    assert (dq.version, dq.slot) == (5, "dq")
     assert dq.entries == [entry(5, 3, 3, 1.25)]
-    assert program.version == 3
+    assert program.version == 5
     assert program.picks == (
         ("dkdv", "c3000000-0000-4000-8000-000000000003"),
         ("dq", "c5000000-0000-4000-8000-000000000005"),
     )
     assert program.time_ms == 4.0
-    for line in (v2, dkdv, dq, program):
+    for line in (v4, dkdv, dq, program):
         assert line.device == DEVICE
     # One graph: its Graph.id differs from the zeroed identity, yet every line keys on it.
-    assert len({line.graph for line in (v2, dkdv, dq, program)}) == 1
+    assert len({line.graph for line in (v4, dkdv, dq, program)}) == 1
 
 
 def test_only_the_golden_rankings_are_ranked_and_each_slot_is_its_own_key():
