@@ -174,7 +174,9 @@ if(SUPPORT_MPI)
     # The clients-only build option need not match the installed library. Link
     # against its explicit instantiation without running the probe or starting MPI.
     include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
     function(rocalution_check_installed_complex)
+      cmake_reset_check_state()
       set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
       set(CMAKE_REQUIRED_LIBRARIES roc::rocalution)
       unset(ROCALUTION_TEST_HAS_COMPLEX CACHE)
