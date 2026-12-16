@@ -1,0 +1,15 @@
+{
+  "description": "An unknown opcode listed twice: the unknown opcode is reported before the duplicate.",
+  "valid": false,
+  "error": "unknown operation '*'",
+  "ued": {
+    "version": "1.2",
+    "id": "070e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_unknown_and_duplicate",
+    "metadata": "071e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "*",
+      "*"
+    ]
+  }
+}

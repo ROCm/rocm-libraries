@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "d99582eb-4ebc-49cc-9a3e-f1da8bb08c14",
   "name": "hipkernel:BatchnormTraining",
   "sdk_version": "1.4.0",
@@ -19,5 +19,8 @@
     "runtime_compilation",
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "batchnorm"
+  ]
 }

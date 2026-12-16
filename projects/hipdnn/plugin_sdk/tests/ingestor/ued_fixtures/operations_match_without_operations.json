@@ -1,0 +1,12 @@
+{
+  "description": "`operations_match` qualifies `operations`, so it is refused without it.",
+  "valid": false,
+  "error": "requires key 'operations'",
+  "ued": {
+    "version": "1.2",
+    "id": "0c0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_match_without_operations",
+    "metadata": "0c1e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations_match": "only"
+  }
+}

@@ -167,10 +167,47 @@ DETERMINISTIC_OPS: tuple[str, ...] = (
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
 )
+# The operation families (RFC 0028 opcodes) each engine's UED lists under `operations`: the
+# node type its graph matcher anchors on. The head-pad and dropout-mask helpers serve no
+# graph; they are tagged `sdpa` so that only an SDPA graph completes them. An op absent
+# here authors no `operations` key.
+OPERATIONS_BY_OP: dict[str, tuple[str, ...]] = {
+    "rmsnorm": ("rmsnorm",),
+    "rmsnorm_bwd": ("rmsnorm_bwd",),
+    **{op: ("sdpa",) for op in SDPA_OPS},
+    "sdpa_head_pad": ("sdpa",),
+    "sdpa_dropout_mask": ("sdpa",),
+    "sdpa_bwd_merged": ("sdpa_bwd",),
+    "sdpa_bwd_split": ("sdpa_bwd",),
+}
+# The ops whose UED states `operations_match: "only"` (RFC 0028 section 6): an engine
+# whose graph matcher accepts a single node of its family, so a graph holding any other
+# family never completes it. An op absent here authors no `operations_match` key, which
+# the loader reads as "any".
+OPERATIONS_MATCH_BY_OP: dict[str, str] = {
+    "rmsnorm": "only",
+    "rmsnorm_bwd": "only",
+}
 
-# The slotted descriptor formats (RFC 0021 section 9): UED and KDP are 1.1 only when
-# slotted; every other document stays at DESCRIPTOR_VERSION.
+# The slotted descriptor formats (RFC 0021 section 9): a KDP is 1.1 only when slotted.
+# A UED takes the lowest version its members need (RFC 0028 section 2.2): OPERATIONS_VERSION
+# when it carries `operations`, else SLOTTED_VERSION when slotted, else DESCRIPTOR_VERSION.
+# Every other document stays at DESCRIPTOR_VERSION.
 SLOTTED_VERSION = "1.1"
+OPERATIONS_VERSION = "1.2"
+
+
+def tag_operations(ued: dict[str, Any], op: str) -> None:
+    """Append the op's `operations` (OPERATIONS_BY_OP) and, when set, its
+    `operations_match` (OPERATIONS_MATCH_BY_OP) as the UED's last keys, and restate its
+    version by the rule above."""
+    if op in OPERATIONS_BY_OP:
+        ued["operations"] = list(OPERATIONS_BY_OP[op])
+        if op in OPERATIONS_MATCH_BY_OP:
+            ued["operations_match"] = OPERATIONS_MATCH_BY_OP[op]
+        ued["version"] = OPERATIONS_VERSION
+
+
 # The slotted split engine: its descriptor-only content folder, and the ops that are its
 # slots in declaration (launch) order. A slot is named as its op minus the common prefix.
 SPLIT_ENGINE = "sdpa_bwd_split"
@@ -1107,6 +1144,7 @@ class OpDescriptors:
             engine["behavior_notes"] = ["supports_graph_capture"]
         if self.op in DETERMINISTIC_OPS:
             engine["numerical_notes"] = []
+        tag_operations(engine, self.op)
 
         return {
             **extra_udd,
@@ -1508,6 +1546,7 @@ class SplitEngine:
             ued["behavior_notes"] = ["supports_graph_capture"]
         if SPLIT_ENGINE in DETERMINISTIC_OPS:
             ued["numerical_notes"] = []
+        tag_operations(ued, SPLIT_ENGINE)
         return {
             f"{self.stem}.ued.json": ued,
             f"{self.stem}_engine_estimate.uhd.json": estimate_document(

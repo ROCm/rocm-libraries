@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "34778a01-acef-412d-b11b-cd2ce49c565e",
   "name": "hipkernel:Gfx950ConvFwdAot",
   "sdk_version": "1.0.0",
@@ -55,6 +55,10 @@
     "prefetch_rows",
     "w_fold"
   ],
+  "operations": [
+    "convolution"
+  ],
+  "operations_match": "only",
   "predict_engine": {
     "gfx950": [
       "2f15f022-f8e5-4d85-8fa5-e9d696093ad5"

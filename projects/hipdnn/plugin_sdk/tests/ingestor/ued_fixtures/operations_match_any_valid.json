@@ -1,0 +1,14 @@
+{
+  "description": "An explicit `operations_match: any`, the same verdict as leaving the key out.",
+  "valid": true,
+  "ued": {
+    "version": "1.2",
+    "id": "0a0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_match_any_valid",
+    "metadata": "0a1e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "convolution"
+    ],
+    "operations_match": "any"
+  }
+}

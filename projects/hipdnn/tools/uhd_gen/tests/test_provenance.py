@@ -567,9 +567,64 @@ def test_a_matcher_owned_only_by_another_arch_is_foreign_to_a_slot_ranker(tmp_pa
 def test_version_1_1_descriptors_load_and_unknown_versions_do_not(tmp_path):
     tree = _slotted_tree(tmp_path)
     snapshot_provenance(tree, slot="dq")
-    _write(tree / "engine.ued.json", {"version": "1.2", "id": UED_SLOTTED})
-    with pytest.raises(ProvenanceError, match="unsupported file-format version '1.2'"):
+    _write(tree / "engine.ued.json", {"version": "1.3", "id": UED_SLOTTED})
+    with pytest.raises(ProvenanceError, match="unsupported file-format version '1.3'"):
         snapshot_provenance(tree)
+
+
+def test_a_1_2_ued_with_operations_indexes(tmp_path):
+    """UED 1.2 adds `operations` (RFC 0028); the slot members of 1.1 stay valid."""
+    untagged = snapshot_provenance(_slotted_tree(tmp_path / "untagged"), slot="dq")
+    tree = _slotted_tree(tmp_path / "tagged")
+    ued_path = tree / "engine.ued.json"
+    ued = json.loads(ued_path.read_text(encoding="utf-8"))
+    _write(ued_path, {**ued, "version": "1.2", "operations": ["sdpa_bwd"]})
+    assert snapshot_provenance(tree, slot="dq") == untagged
+
+
+@pytest.mark.parametrize(
+    ("version", "build", "slot"),
+    [("1.0", _tree, None), ("1.1", _slotted_tree, "dq")],
+)
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"operations": ["sdpa_bwd"]},
+        {"operations": ["sdpa_bwd"], "operations_match": "any"},
+        {"operations_match": "any"},
+    ],
+)
+def test_operations_keys_need_ued_file_format_1_2(tmp_path, version, build, slot, edit):
+    """The loader refuses a UED below 1.2 that carries either key (RFC 0028 § 2)."""
+    tree = build(tmp_path)
+    ued_path = tree / "engine.ued.json"
+    ued = json.loads(ued_path.read_text(encoding="utf-8"))
+    assert ued["version"] == version
+    snapshot_provenance(tree, slot=slot)
+    _write(ued_path, {**ued, **edit})
+    with pytest.raises(ProvenanceError, match="require file-format version 1.2"):
+        snapshot_provenance(tree, slot=slot)
+
+
+def test_operations_match_needs_operations(tmp_path):
+    tree = _slotted_tree(tmp_path)
+    ued_path = tree / "engine.ued.json"
+    ued = json.loads(ued_path.read_text(encoding="utf-8"))
+    _write(ued_path, {**ued, "version": "1.2", "operations_match": "any"})
+    with pytest.raises(
+        ProvenanceError, match="key 'operations_match' requires key 'operations'"
+    ):
+        snapshot_provenance(tree, slot="dq")
+
+
+def test_a_kdp_at_1_2_is_still_refused(tmp_path):
+    """Only the UED has a 1.2; a KDP stays at 1.0 or 1.1."""
+    tree = _slotted_tree(tmp_path)
+    pack_path = tree / "pack3.kdp.json"
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    _write(pack_path, {**pack, "version": "1.2"})
+    with pytest.raises(ProvenanceError, match="unsupported file-format version '1.2'"):
+        snapshot_provenance(tree, slot="dq")
 
 
 def _ranker(**overrides):

@@ -1,0 +1,14 @@
+{
+  "description": "Two opcodes, each naming a NodeAttributes arm the engine serves.",
+  "valid": true,
+  "ued": {
+    "version": "1.2",
+    "id": "010e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_valid",
+    "metadata": "011e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "batchnorm_inference",
+      "batchnorm_inference_variance_ext"
+    ]
+  }
+}

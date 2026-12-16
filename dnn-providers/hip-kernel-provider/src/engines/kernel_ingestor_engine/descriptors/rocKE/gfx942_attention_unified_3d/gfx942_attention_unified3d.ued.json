@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "4208dcf6-3128-4146-ab2a-affa5b6ab4eb",
   "name": "hipkernel:Gfx942AttentionUnified3d",
   "sdk_version": "1.0.0",
@@ -17,5 +17,8 @@
     "block_size",
     "num_segments"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }

@@ -7,6 +7,8 @@
 #include <exception>
 #include <map>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -23,9 +25,11 @@
 #include "version.h"
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#include <hipdnn_plugin_sdk/heuristics/uhd/UhdConfig.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
 
+#include "engines/asm_sdpa_engine/AsmL1Catalog.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #endif
 
@@ -46,18 +50,25 @@ namespace
 constexpr const char* SELECTOR_REVISION = "hip-kernel-provider/asm-sdpa/" HKP_ASM_SDPA_REVISION;
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-/// Resolves AsmSdpaEngine::L1_MODEL_IDS through the provider's descriptor catalog. Never
-/// throws: with no descriptor tree nothing resolves and the engine reports UNAVAILABLE.
-/// Each model binds under the metric its own `score.metric` declares.
-void bindDeclaredL1Models(hipdnn_plugin_sdk::uhd::EngineModelBinding& binding)
+/// Resolves AsmSdpaEngine::L1_MODEL_IDS from the UHDs @p roots define, read by
+/// declaredUhdCatalog() rather than a parse of the whole tree. With no descriptor tree
+/// nothing resolves and the engine reports UNAVAILABLE. Each model binds under the metric its
+/// own `score.metric` declares. @p binding is written only after every model has been read
+/// and converted, so a failed read or conversion leaves it empty.
+void bindDeclaredL1Models(hipdnn_plugin_sdk::uhd::EngineModelBinding& binding,
+                          const std::vector<std::filesystem::path>& roots)
 {
     namespace ingestor = hipdnn_plugin_sdk::ingestor;
     std::map<std::string, std::vector<ingestor::DescriptorId>> declared;
+    std::vector<ingestor::DescriptorId> ids;
+    ids.reserve(AsmSdpaEngine::L1_MODEL_IDS.size());
     for(const auto& [arch, id] : AsmSdpaEngine::L1_MODEL_IDS)
     {
         try
         {
-            declared[std::string(arch)].push_back(hipdnn_flatbuffers_sdk::utilities::parseUuid(id));
+            const auto parsed = hipdnn_flatbuffers_sdk::utilities::parseUuid(id);
+            declared[std::string(arch)].push_back(parsed);
+            ids.push_back(parsed);
         }
         catch(const std::exception& error)
         {
@@ -70,16 +81,18 @@ void bindDeclaredL1Models(hipdnn_plugin_sdk::uhd::EngineModelBinding& binding)
     }
 
     const auto resolved = ingestor::resolveDeclaredEnginePredictions(
-        hip_kernel_provider::kernel_ingestor_engine::descriptorCatalog(),
-        AsmSdpaEngine::engineName(),
-        SELECTOR_REVISION,
-        declared);
+        declaredUhdCatalog(roots, ids), AsmSdpaEngine::engineName(), SELECTOR_REVISION, declared);
+    std::vector<std::tuple<std::string, std::string, hipdnn_plugin_sdk::uhd::UhdConfig>> models;
     for(const auto& [metric, byArch] : resolved.byMetric)
     {
         for(const auto& [arch, model] : byArch)
         {
-            binding.bind(metric, arch, ingestor::UhdKernelHeuristic::configFrom(model));
+            models.emplace_back(metric, arch, ingestor::UhdKernelHeuristic::configFrom(model));
         }
+    }
+    for(auto& [metric, arch, config] : models)
+    {
+        binding.bind(metric, arch, std::move(config));
     }
     for(const auto& [metric, byArch] : resolved.refused)
     {
@@ -93,12 +106,41 @@ void bindDeclaredL1Models(hipdnn_plugin_sdk::uhd::EngineModelBinding& binding)
 
 } // namespace
 
-AsmSdpaEngine::AsmSdpaEngine()
+AsmSdpaEngine::AsmSdpaEngine(DescriptorRoots l1Roots)
 {
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-    bindDeclaredL1Models(_l1Models);
+    _l1Roots = std::move(l1Roots);
+#else
+    static_cast<void>(l1Roots);
 #endif
 }
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+void AsmSdpaEngine::bindL1ModelsOnce() const
+{
+    std::call_once(_l1Once, [this]() {
+        // Every exception stops here: one leaving call_once would leave the flag unset, and
+        // each later estimate would read the tree again.
+        try
+        {
+            namespace kie = hip_kernel_provider::kernel_ingestor_engine;
+            bindDeclaredL1Models(_l1Models,
+                                 _l1Roots ? _l1Roots() : kie::descriptorSearchDirectories());
+        }
+        catch(const std::exception& error)
+        {
+            HIPDNN_PLUGIN_LOG_ERROR("asm sdpa: reading the declared L1 models failed, so the "
+                                    "engine reports no estimate: "
+                                    << error.what());
+        }
+        catch(...)
+        {
+            HIPDNN_PLUGIN_LOG_ERROR("asm sdpa: reading the declared L1 models failed with a "
+                                    "non-standard exception, so the engine reports no estimate");
+        }
+    });
+}
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
 
 void AsmSdpaEngine::addPlanBuilder(std::unique_ptr<IPlanBuilder>&& planBuilder)
 {
@@ -208,6 +250,8 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
             result.reason = "ASM SDPA serves no plan for this graph";
             return result;
         }
+        // Bound here, not at construction: only an estimate for a served graph reads a model.
+        bindL1ModelsOnce();
         const auto& device = deviceOf();
         const auto features = hipdnn_plugin_sdk::heuristics::engineFeatures(graph, config, device);
         return _l1Models.predict(id(),

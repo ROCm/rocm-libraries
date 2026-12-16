@@ -59,6 +59,13 @@ from codegen.models import EngineSpec  # noqa: E402
 #: The default architecture. Its engine, like every other's, is the adapter's
 #: ``TARGETS[arch].engine`` (:func:`product_engine`), read once rocKE is bound.
 DEFAULT_ARCH = "gfx950"
+#: RFC 0028 § 2: the operation family every shipped dgrad engine's graph matcher anchors
+#: on (one backward-data convolution node). A borrowing test engine stays untagged, as
+#: test descriptors exercise an absent key.
+PRODUCT_OPERATIONS = ("convolution_bwd_data",)
+#: RFC 0028 § 6: every shipped dgrad engine's graph matcher accepts only a one-node
+#: graph, so a graph holding any family besides `convolution_bwd_data` never completes it.
+PRODUCT_OPERATIONS_MATCH = "only"
 #: The rocKE adapter every kernel of every dgrad bundle is built by.
 ADAPTER_SOURCE = "builders/common/convolution_backward_data.py"
 #: The in-repo rocKE tree, the default ``--rocke-root``.
@@ -659,7 +666,10 @@ def build_config(
         "knobs": list(engine_knobs(arch)),
         "heuristic": "native",
     }
-    if engine_name != product:
+    if engine_name == product:
+        engine["operations"] = list(PRODUCT_OPERATIONS)
+        engine["operations_match"] = PRODUCT_OPERATIONS_MATCH
+    else:
         engine["native_symbols_from"] = product_native_namespace(arch)
     return {
         "dialect": "packaged",

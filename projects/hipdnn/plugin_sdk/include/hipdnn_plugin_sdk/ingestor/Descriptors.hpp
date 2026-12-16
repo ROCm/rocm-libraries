@@ -467,6 +467,16 @@ inline bool operator!=(const SlotDescriptor& lhs, const SlotDescriptor& rhs)
     return !(lhs == rhs);
 }
 
+/// RFC 0028 § 2.1: how a graph's operation families must relate to an engine's `operations`
+/// (UED key `operations_match`) for the engine to be considered.
+///
+/// Introduced in hipdnn_plugin_sdk 1.3.0.
+enum class OperationsMatch : uint8_t
+{
+    ANY, ///< `"any"`: the graph holds at least one listed family.
+    ONLY, ///< `"only"`: every family of the graph is listed.
+};
+
 /// UED: the engine itself, carrying no logic of its own. `name` hashes into hipDNN's
 /// engine-id space; must be globally unique, e.g. "rocke:SDPA".
 ///
@@ -512,6 +522,18 @@ struct EngineDescriptor
     std::vector<SlotDescriptor> slots;
     /// RFC 0021 §6 bound token holding the shared workspace region's size; empty when none.
     std::string sharedWorkspaceToken;
+    /// RFC 0028 § 2.1 operation families this engine serves, as opcodes of OperationFamily.hpp,
+    /// in authored order. Empty when the UED has no `operations` key: the engine is then
+    /// considered for every graph. The loader rejects an authored empty list.
+    ///
+    /// Introduced in hipdnn_plugin_sdk 1.3.0.
+    std::vector<std::string> operations;
+    /// RFC 0028 § 2.1 `operations_match`: @ref operations must meet any (default) or only
+    /// (every family of the graph listed) of a graph's families. The loader accepts the key only
+    /// beside `operations`.
+    ///
+    /// Introduced in hipdnn_plugin_sdk 1.3.0.
+    OperationsMatch operationsMatch = OperationsMatch::ANY;
 };
 
 inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
@@ -529,7 +551,9 @@ inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
                     lhs.graphMatchNativeSymbol,
                     lhs.revision,
                     lhs.slots,
-                    lhs.sharedWorkspaceToken)
+                    lhs.sharedWorkspaceToken,
+                    lhs.operations,
+                    lhs.operationsMatch)
            == std::tie(rhs.id,
                        rhs.name,
                        rhs.sortKernelCatalog,
@@ -543,7 +567,9 @@ inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
                        rhs.graphMatchNativeSymbol,
                        rhs.revision,
                        rhs.slots,
-                       rhs.sharedWorkspaceToken);
+                       rhs.sharedWorkspaceToken,
+                       rhs.operations,
+                       rhs.operationsMatch);
 }
 
 inline bool operator!=(const EngineDescriptor& lhs, const EngineDescriptor& rhs)

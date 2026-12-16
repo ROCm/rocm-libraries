@@ -13,6 +13,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -45,6 +46,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelIngestorStateManager.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
+#include <hipdnn_plugin_sdk/ingestor/OperationFamily.hpp>
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
 #include <hipdnn_plugin_sdk/ingestor/detail/TopLevelArraySax.hpp>
 
@@ -328,6 +330,14 @@ inline constexpr int UKD_SOURCES_MINOR = 1;
 /// The first UKD minor whose packed sources may carry `identity`.
 inline constexpr int UKD_IDENTITY_MINOR = 2;
 
+/// The UED version this build reads. 1.1 added the slot members and 1.2 `operations` and
+/// `operations_match` (RFC 0028 § 2.2): an older reader skips such a file at the version gate,
+/// and parseEngineDescriptor() refuses either key under a document that declares an older minor.
+inline constexpr int UED_VERSION_MAJOR = 1;
+inline constexpr int UED_VERSION_MINOR = 2;
+/// The first UED minor that may carry `operations` and `operations_match`.
+inline constexpr int UED_OPERATIONS_MINOR = 2;
+
 /// Parses `<major>.<minor>` as two separate integers, not a decimal fraction: RFC 0020
 /// §11.1 compares them as integers, so `1.10` is newer than `1.9` -- reading the field as
 /// a float would order those two backwards.
@@ -427,6 +437,22 @@ inline void requireSlotVersion(const nlohmann::json& document,
     {
         fail(where + " declares version " + text + " but uses slot member '" + std::string(member)
              + "'; slot members require version 1.1");
+    }
+}
+
+/// RFC 0028 § 2.2: @p key (`operations` or `operations_match`) exists from UED 1.2, so an older
+/// label on a document that uses it is a mislabelled file, rejected as a 1.0 document carrying
+/// a slot member is.
+inline void requireOperationsVersion(const nlohmann::json& document,
+                                     std::string_view key,
+                                     const std::string& where)
+{
+    const auto text = requireString(document, "version", where);
+    if(parseDescriptorVersion(text, where).minor < UED_OPERATIONS_MINOR)
+    {
+        const std::string quoted = "'" + std::string(key) + "'";
+        fail(where + " declares version " + text + " but uses " + quoted + "; " + quoted
+             + " requires version 1.2");
     }
 }
 
@@ -1029,7 +1055,9 @@ inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const 
                       "numerical_notes",
                       "graph_match",
                       "slots",
-                      "shared_workspace"},
+                      "shared_workspace",
+                      "operations",
+                      "operations_match"},
                      where);
 
     EngineDescriptor engine;
@@ -1241,6 +1269,59 @@ inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const 
         if(engine.graphMatchNativeSymbol.empty())
         {
             fail("key 'shared_workspace' in " + where + " requires a native graph_match");
+        }
+    }
+
+    // RFC 0028 § 2.1: the operation families the engine serves. Absent leaves the list empty, and
+    // the engine is considered for every graph; that is the only wildcard, so an authored
+    // empty list, an opcode outside the vocabulary (`"*"` included) and a repeated opcode are
+    // refused. Checked in that order, after the version; the shared loader/packer corpus
+    // (tests/ingestor/ued_fixtures/operations_*.json) pins the order and each first message.
+    if(root.contains("operations"))
+    {
+        requireOperationsVersion(root, "operations", where);
+        engine.operations = optionalStringArray(root, "operations", where);
+        if(engine.operations.empty())
+        {
+            fail("key 'operations' in " + where + " must be a non-empty array of opcodes");
+        }
+        for(const auto& opcode : engine.operations)
+        {
+            if(!findOperationArm(opcode))
+            {
+                std::string message = "unknown operation '";
+                message += opcode;
+                message += "' in ";
+                message += where;
+                fail(message);
+            }
+        }
+        requireNoDuplicates(engine.operations, "operation", where);
+    }
+
+    // `operations_match` qualifies `operations`: `"any"` (the default) or `"only"`. Checked after
+    // `operations`, in this order: the version, the presence of `operations`, the value. The
+    // same corpus pins each first message.
+    if(root.contains("operations_match"))
+    {
+        requireOperationsVersion(root, "operations_match", where);
+        if(!root.contains("operations"))
+        {
+            fail("key 'operations_match' in " + where + " requires key 'operations'");
+        }
+        const auto match = requireString(root, "operations_match", where);
+        if(match == "any")
+        {
+            engine.operationsMatch = OperationsMatch::ANY;
+        }
+        else if(match == "only")
+        {
+            engine.operationsMatch = OperationsMatch::ONLY;
+        }
+        else
+        {
+            fail("unknown operations_match '" + match + "' in " + where
+                 + "; expected 'any' or 'only'");
         }
     }
     return engine;
@@ -2194,8 +2275,8 @@ inline constexpr std::array FILE_TYPES{
                      c.heuristics, parseHeuristicDescriptor(f.document, f.path), f.path);
              }},
     FileType{SUFFIX_UED,
-             1,
-             1,
+             UED_VERSION_MAJOR,
+             UED_VERSION_MINOR,
              false,
              [](DescriptorCatalog& c, const DescriptorFile& f) {
                  auto parsed = parseEngineDescriptor(f.document, f.path.string());
@@ -2423,6 +2504,101 @@ inline void settleCatalog(DescriptorCatalog& catalog, const std::filesystem::pat
     settle(catalog.kernels);
 }
 
+/// A check run on a file's document as soon as it is read; an exception from it fails the
+/// file as one that fails to parse.
+using DocumentCheck = std::function<void(const nlohmann::json&)>;
+
+/// Parses one file into @p catalog. @p check, when set, runs on the document before the
+/// version gate; the lazy catalog uses it to fail a file whose full parse disagrees with the
+/// leading keys its descriptor index read.
+inline void loadDescriptorFile(const std::filesystem::path& path,
+                               const FileType& fileType,
+                               DescriptorCatalog& catalog,
+                               const DocumentCheck& check = nullptr)
+{
+    nlohmann::json document;
+    std::string text;
+    PackScan scan;
+    try
+    {
+        // Comments only, no trailing commas: RFC 0020 §4.3's authored form strips
+        // `//` and `/* */` before validation, narrower than what "JSONC" commonly
+        // implies (VS Code, tsconfig) -- a trailing comma is still a hard nlohmann
+        // parse_error.101. Only the parser ever sees the comments --
+        // `insertCatalogEntry` compares the parsed descriptors (RFC 0020 §13.2.1), so
+        // a comment cannot make two copies of one descriptor look like a collision.
+        if(fileType.suffix == SUFFIX_UHD)
+        {
+            // Size-bounded, and a repeated key is refused rather than resolved to its
+            // last spelling: a UHD can name code to load and a model to trust.
+            document = uhd::readUhdDocument(path);
+        }
+        else
+        {
+            std::ifstream file(path, std::ios::binary);
+            if(!file.is_open())
+            {
+                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: failed to open " << path);
+                return;
+            }
+            if(fileType.headerOnly)
+            {
+                // Read whole, in one read sized up front: a layout the single pass
+                // cannot finish is lexed again. A stream that cannot report its size
+                // leaves the text empty, which fails as an empty input.
+                file.seekg(0, std::ios::end);
+                const std::streamoff size = file.tellg();
+                if(size > 0)
+                {
+                    text.resize(static_cast<size_t>(size));
+                    file.seekg(0, std::ios::beg);
+                    file.read(text.data(), static_cast<std::streamsize>(size));
+                    text.resize(static_cast<size_t>(file.gcount()));
+                }
+                scanKernelDescriptorPack(
+                    text, document, scan, path.string(), fileType.major, fileType.minor);
+            }
+            else
+            {
+                document = nlohmann::json::parse(file,
+                                                 nullptr,
+                                                 /*allow_exceptions=*/true,
+                                                 /*ignore_comments=*/true);
+            }
+        }
+        if(check)
+        {
+            check(document);
+        }
+    }
+    catch(const std::exception& parseError)
+    {
+        HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: failed to parse " << path << ": "
+                                                                      << parseError.what());
+        return;
+    }
+
+    try
+    {
+        requireObject(document, "the document root");
+        // Version before the insert: a file from a newer toolchain is rejected for the
+        // version it names rather than for whatever its body does with keys this build
+        // has never heard of, and RFC 0020 §13.2.1's version-before-duplicate ordering
+        // is unaffected.
+        if(!versionIsSupported(document, fileType.major, fileType.minor, path.string()))
+        {
+            return;
+        }
+        fileType.insert(
+            catalog, DescriptorFile{document, text, fileType.headerOnly ? &scan : nullptr, path});
+    }
+    catch(const std::exception& formatError)
+    {
+        HIPDNN_PLUGIN_LOG_ERROR(
+            "descriptor loader: " << path << " is not a valid descriptor: " << formatError.what());
+    }
+}
+
 /// Parses one root's files into @p catalog, in the order they were collected.
 inline void
     loadDescriptorFiles(const std::vector<std::pair<std::filesystem::path, const FileType*>>& files,
@@ -2430,84 +2606,7 @@ inline void
 {
     for(const auto& [path, fileType] : files)
     {
-        nlohmann::json document;
-        std::string text;
-        PackScan scan;
-        try
-        {
-            // Comments only, no trailing commas: RFC 0020 §4.3's authored form strips
-            // `//` and `/* */` before validation, narrower than what "JSONC" commonly
-            // implies (VS Code, tsconfig) -- a trailing comma is still a hard nlohmann
-            // parse_error.101. Only the parser ever sees the comments --
-            // `insertCatalogEntry` compares the parsed descriptors (RFC 0020 §13.2.1), so
-            // a comment cannot make two copies of one descriptor look like a collision.
-            if(fileType->suffix == SUFFIX_UHD)
-            {
-                // Size-bounded, and a repeated key is refused rather than resolved to its
-                // last spelling: a UHD can name code to load and a model to trust.
-                document = uhd::readUhdDocument(path);
-            }
-            else
-            {
-                std::ifstream file(path, std::ios::binary);
-                if(!file.is_open())
-                {
-                    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: failed to open " << path);
-                    continue;
-                }
-                if(fileType->headerOnly)
-                {
-                    // Read whole, in one read sized up front: a layout the single pass
-                    // cannot finish is lexed again. A stream that cannot report its size
-                    // leaves the text empty, which fails as an empty input.
-                    file.seekg(0, std::ios::end);
-                    const std::streamoff size = file.tellg();
-                    if(size > 0)
-                    {
-                        text.resize(static_cast<size_t>(size));
-                        file.seekg(0, std::ios::beg);
-                        file.read(text.data(), static_cast<std::streamsize>(size));
-                        text.resize(static_cast<size_t>(file.gcount()));
-                    }
-                    scanKernelDescriptorPack(
-                        text, document, scan, path.string(), fileType->major, fileType->minor);
-                }
-                else
-                {
-                    document = nlohmann::json::parse(file,
-                                                     nullptr,
-                                                     /*allow_exceptions=*/true,
-                                                     /*ignore_comments=*/true);
-                }
-            }
-        }
-        catch(const std::exception& parseError)
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: failed to parse " << path << ": "
-                                                                          << parseError.what());
-            continue;
-        }
-
-        try
-        {
-            requireObject(document, "the document root");
-            // Version before the insert: a file from a newer toolchain is rejected for the
-            // version it names rather than for whatever its body does with keys this build
-            // has never heard of, and RFC 0020 §13.2.1's version-before-duplicate ordering
-            // is unaffected.
-            if(!versionIsSupported(document, fileType->major, fileType->minor, path.string()))
-            {
-                continue;
-            }
-            fileType->insert(
-                catalog,
-                DescriptorFile{document, text, fileType->headerOnly ? &scan : nullptr, path});
-        }
-        catch(const std::exception& formatError)
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << path << " is not a valid descriptor: "
-                                                          << formatError.what());
-        }
+        loadDescriptorFile(path, *fileType, catalog);
     }
 }
 
@@ -3002,25 +3101,20 @@ inline void refreshSlotDefaultRanker(SlotDescriptorSet& slot)
     }
 }
 
-} // namespace detail
-
 /**
- * @brief Groups @p catalog into one DescriptorSet per engine whose references all resolve.
+ * @brief The UED-level rules of resolveDescriptorSets: the engines of @p engines that may be
+ * resolved, in ascending id order.
  *
- * Engines are walked in ascending id order, and each set's matchers, dispatches and packs
- * are deduplicated and sorted by id, so a DescriptorSet is a deterministic function of the
- * file contents rather than of hash-map or filesystem order. Container::copyEngineIds and
- * the container constructor both walk the resulting vector and must agree index for index.
- *
- * Takes @p catalog by value and moves each pack's kernels into its set rather than copying
- * them: they are the bulk of a large tree, and a pack belongs to exactly one engine. Pass
- * an rvalue; an lvalue caller pays for the copy it asked for.
+ * Applies the `HIPDNN_DISABLE_ENGINES` filter, then drops a conflicted UED and every UED of a
+ * name more than one claims, each with an ERROR. Shared by resolveDescriptorSets and the lazy
+ * UED stage (LazyDescriptorCatalog.hpp), so the two keep one copy of these rules.
  */
-inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalog)
+inline std::vector<const CatalogEntry<EngineDescriptor>*>
+    admitEngineEntries(const DescriptorMap<EngineDescriptor>& engines)
 {
     std::vector<const CatalogEntry<EngineDescriptor>*> engineEntries;
-    engineEntries.reserve(catalog.engines.size());
-    for(const auto& [id, entry] : catalog.engines)
+    engineEntries.reserve(engines.size());
+    for(const auto& [id, entry] : engines)
     {
         engineEntries.push_back(&entry);
     }
@@ -3034,12 +3128,11 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
     // RFC 0020 §12: disabled engines leave before anything claims a name, which is what
     // makes the variable the recovery lever for the collision rule below -- disabling one
     // of two same-name UEDs lets the other load.
-    engineEntries.erase(std::remove_if(engineEntries.begin(),
-                                       engineEntries.end(),
-                                       [](const auto* entry) {
-                                           return detail::isEngineDisabled(entry->descriptor);
-                                       }),
-                        engineEntries.end());
+    engineEntries.erase(
+        std::remove_if(engineEntries.begin(),
+                       engineEntries.end(),
+                       [](const auto* entry) { return isEngineDisabled(entry->descriptor); }),
+        engineEntries.end());
 
     // RFC 0020 §13.2.1: every UED in a name collision is dropped, not just the ones after
     // the first. Load order is filesystem order, so keep-the-first would leave which
@@ -3058,8 +3151,8 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         ++nameClaims[hipdnn_data_sdk::utilities::engineNameToId(engineEntry->descriptor.name)];
     }
 
-    std::vector<DescriptorSet> sets;
-
+    std::vector<const CatalogEntry<EngineDescriptor>*> admitted;
+    admitted.reserve(engineEntries.size());
     for(const auto* engineEntry : engineEntries)
     {
         const auto& engine = engineEntry->descriptor;
@@ -3079,6 +3172,39 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
                                     << ". Disable all but one with HIPDNN_DISABLE_ENGINES");
             continue;
         }
+        admitted.push_back(engineEntry);
+    }
+    return admitted;
+}
+
+/**
+ * @brief The per-engine stage of resolveDescriptorSets: one DescriptorSet per entry of
+ * @p engineEntries whose references resolve against @p catalog, in the order given.
+ *
+ * Moves each resolved pack's kernels out of @p catalog. When an engine is dropped and
+ * @p dropReason is set, it receives the dropping diagnostic (without the log prefix); a caller
+ * resolving one engine reads it as the cause. Shared by resolveDescriptorSets and the lazy
+ * per-engine completion (LazyDescriptorCatalog.hpp).
+ */
+inline std::vector<DescriptorSet>
+    resolveEngineSets(DescriptorCatalog& catalog,
+                      const std::vector<const CatalogEntry<EngineDescriptor>*>& engineEntries,
+                      std::string* dropReason = nullptr)
+{
+    // Logs one engine-dropping diagnostic and keeps it as the cause.
+    const auto dropped = [dropReason](const std::string& message) {
+        HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << message);
+        if(dropReason != nullptr)
+        {
+            *dropReason = message;
+        }
+    };
+
+    std::vector<DescriptorSet> sets;
+
+    for(const auto* engineEntry : engineEntries)
+    {
+        const auto& engine = engineEntry->descriptor;
 
         const bool slotted = !engine.slots.empty();
         const MetadataSchema* schema = nullptr;
@@ -3093,17 +3219,14 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
             const auto* resolved = detail::findDescriptor(catalog.schemas, schemaId);
             if(resolved == nullptr)
             {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: "
-                                        << label << " names metadata schema " << toString(schemaId)
-                                        << ", which no descriptor defines; dropping it");
+                dropped(label + " names metadata schema " + toString(schemaId)
+                        + ", which no descriptor defines; dropping it");
                 return resolved;
             }
             if(const auto* undeclared = findUndeclaredKnob(knobs, resolved->fields))
             {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: "
-                                        << label << " exposes knob '" << *undeclared
-                                        << "', which metadata schema '" << resolved->name
-                                        << "' does not declare; dropping it");
+                dropped(label + " exposes knob '" + *undeclared + "', which metadata schema '"
+                        + resolved->name + "' does not declare; dropping it");
                 return nullptr;
             }
             return resolved;
@@ -3169,6 +3292,8 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         // step.
         std::map<DescriptorId, MatchDescriptor> matchers;
         std::map<DescriptorId, DispatchDescriptor> dispatches;
+        // The last pack dropped below, so an engine left with no pack names why.
+        std::string lastPackDrop;
 
         for(auto* packEntry : packEntries)
         {
@@ -3180,8 +3305,9 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
             // pack (RFC 0021 §8). RFC 0017 §10 wants only the colliding kernel dropped; the
             // upgrade is making that constructor log and drop rather than throw, in one place,
             // so hand-built packs get the same behavior.
-            // The kernels move; the rest of the pack is copied, because the orphan and
-            // unreferenced-kernel diagnostics below still read ids and arch from the catalog.
+            // The kernels move; the rest of the pack is copied, because the eager resolver runs
+            // reportOrphanPacks and reportUnreferencedKernels after this stage, and both still
+            // read ids and arch from the catalog.
             auto kernels = std::move(packEntry->descriptor.kernels);
             KernelDescriptorPack pack = packEntry->descriptor;
             pack.kernels = std::move(kernels);
@@ -3343,9 +3469,9 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
 
             if(!reason.empty())
             {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: pack '"
-                                        << pack.name << "' id=" << toString(pack.id) << " "
-                                        << reason << "; dropping the pack");
+                lastPackDrop = "pack '" + pack.name + "' id=" + toString(pack.id) + " " + reason;
+                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << lastPackDrop
+                                                              << "; dropping the pack");
                 continue;
             }
 
@@ -3374,8 +3500,13 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         if(!slotted && set.packs.empty())
         {
             // An engine with no kernels can never match, so advertising it is noise.
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                    << engine.name << "' has no loadable kernel pack; dropping it");
+            std::string message
+                = "engine '" + engine.name + "' has no loadable kernel pack; dropping it";
+            if(!lastPackDrop.empty())
+            {
+                message += " (last pack dropped: " + lastPackDrop + ")";
+            }
+            dropped(message);
             continue;
         }
         // RFC 0021 §8: an empty slot makes a slotted engine decline every graph, which is
@@ -3402,8 +3533,9 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
 
         // Every role and arch is checked now; artifacts load lazily at rank time. A model
         // whose features this build computes differently (FeatureSemantics.hpp) is refused.
-        // Set when a slot ranker declares a metric: RFC 0021 §8 rejects the engine.
-        bool slotMetricViolation = false;
+        // Set to the diagnostic when a slot ranker declares a metric: RFC 0021 §8 rejects the
+        // engine.
+        std::string slotMetricViolation;
         // @p slot is the slot whose ranker @p model is, or nullptr for an engine-level model.
         const auto provenanceError = [&](const HeuristicDescriptor& model,
                                          const std::string& arch,
@@ -3455,12 +3587,12 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
                         // none; a metric would promise a comparable number it cannot give.
                         if(slot != nullptr && !model->score.metric.empty())
                         {
-                            HIPDNN_PLUGIN_LOG_ERROR(
-                                "descriptor loader: engine '"
-                                << engine.name << "' slot '" << slot->name << "' ranker "
-                                << toString(id) << " declares score.metric '" << model->score.metric
-                                << "'; a slot ranker must be metric-less; dropping the engine");
-                            slotMetricViolation = true;
+                            slotMetricViolation = "engine '" + engine.name + "' slot '" + slot->name
+                                                  + "' ranker " + toString(id)
+                                                  + " declares score.metric '" + model->score.metric
+                                                  + "'; a slot ranker must be metric-less; "
+                                                    "dropping the engine";
+                            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << slotMetricViolation);
                             continue;
                         }
                         // An estimate is compared across engines, so it needs a named metric
@@ -3560,8 +3692,12 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
                                slot.unavailableHeuristicArches,
                                &slot);
         }
-        if(slotMetricViolation)
+        if(!slotMetricViolation.empty())
         {
+            if(dropReason != nullptr)
+            {
+                *dropReason = slotMetricViolation;
+            }
             continue;
         }
         // Validated for its diagnostics only; nothing consumes a candidate generator yet.
@@ -3588,34 +3724,51 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         sets.push_back(std::move(set));
     }
 
-    // Packs are only ever reached through the per-engine scan above, so a pack naming an
-    // id no UED defines would otherwise vanish with no diagnostic -- the one silent
+    return sets;
+}
+
+/// Logs one pack, named @p name with id @p id, that names engine @p engineId, which no
+/// descriptor defines. Shared by reportOrphanPacks and the lazy catalog's whole-tree
+/// diagnostics (LazyDescriptorCatalog.hpp), so both log the same line.
+inline void
+    reportOrphanPack(const std::string& name, const DescriptorId& id, const DescriptorId& engineId)
+{
+    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: pack '"
+                            << name << "' id=" << toString(id) << " names engine "
+                            << toString(engineId) << ", which no descriptor defines; dropping it");
+}
+
+/// Logs every pack of @p packs that names an engine @p engines does not hold. Diagnostics only.
+inline void reportOrphanPacks(const PackMap& packs, const DescriptorMap<EngineDescriptor>& engines)
+{
+    // Packs are only ever reached through the per-engine scan of resolveEngineSets, so a pack
+    // naming an id no UED defines would otherwise vanish with no diagnostic -- the one silent
     // failure in a loader where every other rejection is logged. Diagnostics only; never
     // changes what gets loaded.
     std::vector<const CatalogEntry<KernelDescriptorPack>*> orphans;
-    for(const auto& [key, entry] : catalog.packs)
+    for(const auto& [key, entry] : packs)
     {
-        if(!entry.conflicted
-           && catalog.engines.find(entry.descriptor.engineId) == catalog.engines.end())
+        if(!entry.conflicted && engines.find(entry.descriptor.engineId) == engines.end())
         {
             orphans.push_back(&entry);
         }
     }
     for(const auto* entry : orphans)
     {
-        HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: pack '"
-                                << entry->descriptor.name
-                                << "' id=" << toString(entry->descriptor.id) << " names engine "
-                                << toString(entry->descriptor.engineId)
-                                << ", which no descriptor defines; dropping it");
+        reportOrphanPack(entry->descriptor.name, entry->descriptor.id, entry->descriptor.engineId);
     }
+}
 
-    // Same argument one level down: a standalone kernel is reachable only through a pack's
-    // reference list, so one nobody names does nothing and says nothing. WARN, not ERROR --
-    // an unreferenced kernel costs no engine, and a typo'd reference already dropped its
-    // pack loudly above; this is the other half of that story.
+/// Logs every standalone kernel of @p kernels that no pack of @p packs resolves to. Diagnostics
+/// only.
+inline void reportUnreferencedKernels(const PackMap& packs, const KernelMap& kernels)
+{
+    // Same argument as reportOrphanPacks one level down: a standalone kernel is reachable only
+    // through a pack's reference list, so one nobody names does nothing and says nothing. WARN,
+    // not ERROR -- an unreferenced kernel costs no engine, and a typo'd reference already
+    // dropped its pack loudly; this is the other half of that story.
     std::vector<const CatalogEntry<KernelDescriptor>*> unreferenced;
-    for(const auto& kernelEntry : catalog.kernels)
+    for(const auto& kernelEntry : kernels)
     {
         if(kernelEntry.second.conflicted)
         {
@@ -3625,22 +3778,21 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         // Naming the id is not enough: a gfx942 pack naming this id resolves to the gfx942
         // kernel, which says nothing about the gfx950 entry under the same id. The pack
         // must actually resolve to *this* entry.
-        const bool named
-            = std::any_of(catalog.packs.begin(), catalog.packs.end(), [&](const auto& packEntry) {
-                  const auto& pack = packEntry.second.descriptor;
-                  const auto& ids = pack.kernelIds;
-                  return !packEntry.second.conflicted
-                         && std::find(ids.begin(), ids.end(), kernelId) != ids.end()
-                         && detail::findKernelForPack(catalog.kernels, kernelId, pack.arch).kernel
-                                == &kernelEntry.second.descriptor;
-              });
+        const bool named = std::any_of(packs.begin(), packs.end(), [&](const auto& packEntry) {
+            const auto& pack = packEntry.second.descriptor;
+            const auto& ids = pack.kernelIds;
+            return !packEntry.second.conflicted
+                   && std::find(ids.begin(), ids.end(), kernelId) != ids.end()
+                   && findKernelForPack(kernels, kernelId, pack.arch).kernel
+                          == &kernelEntry.second.descriptor;
+        });
         if(!named)
         {
             unreferenced.push_back(&kernelEntry.second);
         }
     }
-    // No sort: catalog.kernels is ordered by (id, arch), and an id alone no longer orders
-    // these -- it repeats across shards.
+    // No sort: @p kernels is ordered by (id, arch), and an id alone no longer orders these --
+    // it repeats across shards.
     for(const auto* entry : unreferenced)
     {
         HIPDNN_PLUGIN_LOG_WARN("descriptor loader: kernel '"
@@ -3648,7 +3800,27 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
                                << toString(entry->descriptor.id) << " loaded from " << entry->path
                                << ", but no pack references it; it will never be dispatched");
     }
+}
 
+} // namespace detail
+
+/**
+ * @brief Groups @p catalog into one DescriptorSet per engine whose references all resolve.
+ *
+ * Engines are walked in ascending id order, and each set's matchers, dispatches and packs
+ * are deduplicated and sorted by id, so a DescriptorSet is a deterministic function of the
+ * file contents rather than of hash-map or filesystem order. Container::copyEngineIds and
+ * the container constructor both walk the resulting vector and must agree index for index.
+ *
+ * Takes @p catalog by value and moves each pack's kernels into its set rather than copying
+ * them: they are the bulk of a large tree, and a pack belongs to exactly one engine. Pass
+ * an rvalue; an lvalue caller pays for the copy it asked for.
+ */
+inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalog)
+{
+    auto sets = detail::resolveEngineSets(catalog, detail::admitEngineEntries(catalog.engines));
+    detail::reportOrphanPacks(catalog.packs, catalog.engines);
+    detail::reportUnreferencedKernels(catalog.packs, catalog.kernels);
     return sets;
 }
 
@@ -3827,6 +3999,205 @@ inline std::deque<std::string>& registeredEngineNames()
     return s_names;
 }
 
+/// RFC 0020 §12 step 2: logs and returns the diagnostic when @p engine names a `graph_match`
+/// symbol nobody registered; empty when it names none or a registered one. Shared by the
+/// per-set validation below and the lazy UED stage.
+inline std::string missingGraphMatchSymbol(const EngineDescriptor& engine)
+{
+    if(engine.graphMatchNativeSymbol.empty()
+       || GraphMatchRegistry::isRegistered(engine.graphMatchNativeSymbol))
+    {
+        return {};
+    }
+    std::string message = "engine '" + engine.name + "' names unregistered graph_match symbol '"
+                          + engine.graphMatchNativeSymbol + "'; dropping it";
+    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << message);
+    return message;
+}
+
+/// Logs and returns the diagnostic when @p name hashes onto an engine id someone other than
+/// this loader registered; empty otherwise. Shared by the per-set validation below and the
+/// lazy UED stage.
+///
+/// A name hashing onto an engine someone else already registered is dropped and the
+/// incumbent stands (RFC 0020 §13.2.1's drop-all applies to UEDs in a collision, not to a
+/// hand-written engine); skipped for a name this loader itself registered, so reloading a
+/// directory is idempotent. Rarely reachable by design -- §4.2 requires a scoped
+/// `namespace:local` name and every built-in is unscoped, so this needs an FNV-1a collision
+/// between the two spellings, not a literal name clash.
+///
+/// What this check can't see: getEngineIdToNameMap()'s registry is private to one plugin
+/// (hidden visibility, --exclude-libs=ALL), so a name colliding with a DIFFERENT plugin's
+/// engine is invisible to this local lookup. That collision is still caught, just elsewhere
+/// and more harshly: EnginePluginManager::validateBeforeAdding tracks every id already loaded
+/// and rejects a later plugin outright on overlap, so the whole plugin fails to load -- every
+/// engine it ships, not just the one that collided. In-process pairs neither check can see
+/// (two hand-written engines, or anything registering after load) are caught by
+/// EngineManager::addEngine, which logs the duplicate instead of letting the map discard it in
+/// silence.
+inline std::string foreignEngineIdCollision(const std::string& name)
+{
+    const auto& registered = hipdnn_data_sdk::utilities::getEngineIdToNameMap();
+    const auto claimed = registered.find(hipdnn_data_sdk::utilities::engineNameToId(name));
+    const auto& ours = registeredEngineNames();
+    if(claimed == registered.end() || std::find(ours.begin(), ours.end(), name) != ours.end())
+    {
+        return {};
+    }
+    std::string message = "engine '" + name + "' collides with already-registered '"
+                          + std::string(claimed->second) + "' on engine id "
+                          + hipdnn_data_sdk::utilities::formatEngineIdHex(claimed->first)
+                          + "; dropping it";
+    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << message);
+    return message;
+}
+
+/// Registers @p name for diagnostics. Best-effort: the collision check rejects real name
+/// collisions, so a throw here means an earlier call already registered this name.
+inline void registerEngineName(const std::string& name)
+{
+    auto& registeredNames = registeredEngineNames();
+    try
+    {
+        registeredNames.push_back(name);
+        const hipdnn_data_sdk::utilities::EngineRegistrar registrar{registeredNames.back()};
+        static_cast<void>(registrar);
+    }
+    catch(const std::exception& error)
+    {
+        registeredNames.pop_back();
+        HIPDNN_PLUGIN_LOG_INFO("descriptor loader: engine name '"
+                               << name << "' was not registered for diagnostics: " << error.what());
+    }
+}
+
+/**
+ * @brief The per-set stage of loadValidatedDescriptorSets: checks @p set and builds its state
+ * manager, or returns null when the set is dropped.
+ *
+ * Checks every native symbol the set names, prunes the models whose pre-flight fails, checks the
+ * engine id against foreign registrations, and builds the state manager. Each drop is logged at
+ * ERROR; when @p dropReason is set it receives the first dropping diagnostic (without the log
+ * prefix). Registers nothing. Shared by loadValidatedDescriptorSets and the lazy per-engine
+ * completion (LazyDescriptorCatalog.hpp).
+ */
+template <typename THandle>
+inline std::unique_ptr<KernelIngestorStateManager<THandle>>
+    validateDescriptorSet(DescriptorSet& set, std::string* dropReason = nullptr)
+{
+    std::string cause;
+    // Records a diagnostic already logged as the cause, keeping the first.
+    const auto note = [&cause](const std::string& message) {
+        if(cause.empty())
+        {
+            cause = message;
+        }
+    };
+    const auto drop = [&note](const std::string& message) {
+        HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << message);
+        note(message);
+    };
+
+    // Checked here rather than inside KernelIngestorStateManager's constructor, where
+    // the other cross-reference validation lives, because getDispatchDetails() throws
+    // only *after* applicability has told hipDNN the engine will serve the graph --
+    // far too late to skip a descriptor.
+    bool resolvable = true;
+    for(const auto& matcher : set.matchers)
+    {
+        const bool registered = matcher.scope == MatchScope::GRAPH
+                                    ? GraphCriterionRegistry::isRegistered(matcher.matchSymbol)
+                                    : KernelMatcherRegistry::isRegistered(matcher.matchSymbol);
+        if(!registered)
+        {
+            drop("engine '" + set.engine.name + "' names unregistered match symbol '"
+                 + matcher.matchSymbol + "'; dropping it");
+            resolvable = false;
+        }
+    }
+    if(const auto message = missingGraphMatchSymbol(set.engine); !message.empty())
+    {
+        note(message);
+        resolvable = false;
+    }
+    for(const auto& dispatch : set.dispatches)
+    {
+        if(!DispatchRegistry<THandle>::isRegistered(dispatch.dispatchSymbol))
+        {
+            drop("engine '" + set.engine.name + "' names unregistered dispatch symbol '"
+                 + dispatch.dispatchSymbol + "'; dropping it");
+            resolvable = false;
+        }
+    }
+    // Prediction models get the same pre-flight as ranking models, per metric: a failed
+    // (metric, arch) entry is withheld without touching that arch's other metrics.
+    const auto prune = [&set](
+                           auto& byMetric, auto& unavailable, const char* absent, bool uhdScorer) {
+        for(auto metricIt = byMetric.begin(); metricIt != byMetric.end();)
+        {
+            auto& byArch = metricIt->second;
+            for(auto modelIt = byArch.begin(); modelIt != byArch.end();)
+            {
+                if(usableModel(set.engine.name, modelIt->first, modelIt->second, absent, uhdScorer))
+                {
+                    ++modelIt;
+                    continue;
+                }
+                unavailable[metricIt->first].insert(modelIt->first);
+                modelIt = byArch.erase(modelIt);
+            }
+            metricIt = byArch.empty() ? byMetric.erase(metricIt) : std::next(metricIt);
+        }
+    };
+    prune(set.heuristicsByMetric,
+          set.unavailableHeuristicArches,
+          "kernels will rank by priority, then descriptor id",
+          /*uhdScorer=*/false);
+    prune(set.enginePredictionsByMetric,
+          set.unavailableEnginePredictionArches,
+          "the engine reports no prediction",
+          /*uhdScorer=*/true);
+    for(auto& slot : set.slots)
+    {
+        // A slot ranker is pruned like an engine-level one, per slot (RFC 0021 §8: the
+        // RFC 0019 §6.3 checks run per slot).
+        prune(slot.heuristicsByMetric,
+              slot.unavailableHeuristicArches,
+              "kernels will rank by priority, then descriptor id",
+              /*uhdScorer=*/false);
+        refreshSlotDefaultRanker(slot);
+    }
+    refreshDefaultRanker(set);
+
+    if(const auto message = foreignEngineIdCollision(set.engine.name); !message.empty())
+    {
+        note(message);
+        resolvable = false;
+    }
+
+    std::unique_ptr<KernelIngestorStateManager<THandle>> built;
+    if(resolvable)
+    {
+        try
+        {
+            // Built to prove the set validates -- an engine id advertised for a set that fails
+            // to construct could never serve -- and returned with the set, so an engine
+            // constructed from it is not built twice.
+            built = makeStateManager<THandle>(set, set.engine.graphMatchNativeSymbol);
+        }
+        catch(const std::exception& error)
+        {
+            drop("engine '" + set.engine.name + "' does not validate: " + error.what()
+                 + "; dropping it");
+        }
+    }
+    if(built == nullptr && dropReason != nullptr)
+    {
+        *dropReason = cause;
+    }
+    return built;
+}
+
 } // namespace detail
 
 /// A descriptor set that passed validation, with the state manager validation built for it.
@@ -3870,156 +4241,13 @@ inline std::vector<ValidatedSet<THandle>> loadValidatedDescriptorSets(Descriptor
 
     for(auto& set : resolveDescriptorSets(std::move(catalog)))
     {
-        // Checked here rather than inside KernelIngestorStateManager's constructor, where
-        // the other cross-reference validation lives, because getDispatchDetails() throws
-        // only *after* applicability has told hipDNN the engine will serve the graph --
-        // far too late to skip a descriptor.
-        bool resolvable = true;
-        for(const auto& matcher : set.matchers)
-        {
-            const bool registered = matcher.scope == MatchScope::GRAPH
-                                        ? GraphCriterionRegistry::isRegistered(matcher.matchSymbol)
-                                        : KernelMatcherRegistry::isRegistered(matcher.matchSymbol);
-            if(!registered)
-            {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                        << set.engine.name << "' names unregistered match symbol '"
-                                        << matcher.matchSymbol << "'; dropping it");
-                resolvable = false;
-            }
-        }
-        if(!set.engine.graphMatchNativeSymbol.empty()
-           && !GraphMatchRegistry::isRegistered(set.engine.graphMatchNativeSymbol))
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                    << set.engine.name
-                                    << "' names unregistered graph_match symbol '"
-                                    << set.engine.graphMatchNativeSymbol << "'; dropping it");
-            resolvable = false;
-        }
-        for(const auto& dispatch : set.dispatches)
-        {
-            if(!DispatchRegistry<THandle>::isRegistered(dispatch.dispatchSymbol))
-            {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                        << set.engine.name
-                                        << "' names unregistered dispatch symbol '"
-                                        << dispatch.dispatchSymbol << "'; dropping it");
-                resolvable = false;
-            }
-        }
-        // Prediction models get the same pre-flight as ranking models, per metric: a failed
-        // (metric, arch) entry is withheld without touching that arch's other metrics.
-        const auto prune =
-            [&set](auto& byMetric, auto& unavailable, const char* absent, bool uhdScorer) {
-                for(auto metricIt = byMetric.begin(); metricIt != byMetric.end();)
-                {
-                    auto& byArch = metricIt->second;
-                    for(auto modelIt = byArch.begin(); modelIt != byArch.end();)
-                    {
-                        if(detail::usableModel(
-                               set.engine.name, modelIt->first, modelIt->second, absent, uhdScorer))
-                        {
-                            ++modelIt;
-                            continue;
-                        }
-                        unavailable[metricIt->first].insert(modelIt->first);
-                        modelIt = byArch.erase(modelIt);
-                    }
-                    metricIt = byArch.empty() ? byMetric.erase(metricIt) : std::next(metricIt);
-                }
-            };
-        prune(set.heuristicsByMetric,
-              set.unavailableHeuristicArches,
-              "kernels will rank by priority, then descriptor id",
-              /*uhdScorer=*/false);
-        prune(set.enginePredictionsByMetric,
-              set.unavailableEnginePredictionArches,
-              "the engine reports no prediction",
-              /*uhdScorer=*/true);
-        for(auto& slot : set.slots)
-        {
-            // A slot ranker is pruned like an engine-level one, per slot (RFC 0021 §8: the
-            // RFC 0019 §6.3 checks run per slot).
-            prune(slot.heuristicsByMetric,
-                  slot.unavailableHeuristicArches,
-                  "kernels will rank by priority, then descriptor id",
-                  /*uhdScorer=*/false);
-            detail::refreshSlotDefaultRanker(slot);
-        }
-        detail::refreshDefaultRanker(set);
-
-        // A name hashing onto an engine someone else already registered is dropped and the
-        // incumbent stands (RFC 0020 §13.2.1's drop-all applies to UEDs in a collision, not
-        // to a hand-written engine); skipped for a name this loader itself registered, so
-        // reloading a directory is idempotent. Rarely reachable by design -- §4.2 requires
-        // a scoped `namespace:local` name and every built-in is unscoped, so this needs an
-        // FNV-1a collision between the two spellings, not a literal name clash.
-        //
-        // What this check can't see: getEngineIdToNameMap()'s registry is private to one
-        // plugin (hidden visibility, --exclude-libs=ALL), so a name colliding with a
-        // DIFFERENT plugin's engine is invisible to this local lookup. That collision is
-        // still caught, just elsewhere and more harshly: EnginePluginManager::
-        // validateBeforeAdding tracks every id already loaded and rejects a later plugin
-        // outright on overlap, so the whole plugin fails to load -- every engine it ships,
-        // not just the one that collided. In-process pairs neither check can see (two
-        // hand-written engines, or anything registering after load) are caught by
-        // EngineManager::addEngine, which logs the duplicate instead of letting the map
-        // discard it in silence.
-        const auto& registered = hipdnn_data_sdk::utilities::getEngineIdToNameMap();
-        const auto claimed
-            = registered.find(hipdnn_data_sdk::utilities::engineNameToId(set.engine.name));
-        const auto& ours = detail::registeredEngineNames();
-        if(claimed != registered.end()
-           && std::find(ours.begin(), ours.end(), set.engine.name) == ours.end())
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                    << set.engine.name << "' collides with already-registered '"
-                                    << claimed->second << "' on engine id "
-                                    << hipdnn_data_sdk::utilities::formatEngineIdHex(claimed->first)
-                                    << "; dropping it");
-            resolvable = false;
-        }
-        if(!resolvable)
+        auto built = detail::validateDescriptorSet<THandle>(set);
+        if(built == nullptr)
         {
             ++dropped;
             continue;
         }
-
-        std::unique_ptr<KernelIngestorStateManager<THandle>> built;
-        try
-        {
-            // Built to prove the set validates -- Container::copyEngineIds is static and
-            // would otherwise advertise an id for a set that fails to construct -- and
-            // returned with the set, so an engine constructed from it is not built twice.
-            built = makeStateManager<THandle>(set, set.engine.graphMatchNativeSymbol);
-        }
-        catch(const std::exception& error)
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: engine '"
-                                    << set.engine.name << "' does not validate: " << error.what()
-                                    << "; dropping it");
-            ++dropped;
-            continue;
-        }
-
-        // Best-effort: the checks above reject real name collisions, so a throw here means an
-        // earlier call already registered this name.
-        auto& registeredNames = detail::registeredEngineNames();
-        try
-        {
-            registeredNames.push_back(set.engine.name);
-            const hipdnn_data_sdk::utilities::EngineRegistrar registrar{registeredNames.back()};
-            static_cast<void>(registrar);
-        }
-        catch(const std::exception& error)
-        {
-            registeredNames.pop_back();
-            HIPDNN_PLUGIN_LOG_INFO("descriptor loader: engine name '"
-                                   << set.engine.name
-                                   << "' was not registered for diagnostics: " << error.what());
-        }
-
+        detail::registerEngineName(set.engine.name);
         validated.push_back(ValidatedSet<THandle>{std::move(set), std::move(built)});
     }
 

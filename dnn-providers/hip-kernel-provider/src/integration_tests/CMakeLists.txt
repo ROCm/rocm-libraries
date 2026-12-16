@@ -218,8 +218,43 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_sources(hip_kernel_provider_integration_tests PRIVATE
         kernel_ingestor_engine/IntegrationGpuKernelIngestor.cpp
         kernel_ingestor_engine/IntegrationGpuKernelIngestorKpack.cpp
+        kernel_ingestor_engine/IntegrationGpuLazyEngineReload.cpp
         kernel_ingestor_engine/IntegrationGraphVerificationContext.cpp
     )
+    # The lazy runtime across plugin reloads (IntegrationGpuLazyEngineReload.cpp), with the
+    # LazyDecline fixture root the unit tests stage (HKP_LAZY_DECLINE_BUILD_DIR,
+    # ../tests/CMakeLists.txt) added to the descriptor path, so its decline case runs here and
+    # HKP_REQUIRE_LAZY_DECLINE_ROOT turns a missing root into a failure. HKP_REQUIRE_RELOAD
+    # turns the cases' other skips (no device, or a provider that stays mapped after its last
+    # handle) into failures, so a pass of this entry means a reload happened. Every other run
+    # of this binary skips the decline case and keeps those skips. The entry exists for
+    # build-tree runs only: the fixture tree is installed with the test descriptors, but the
+    # entry's HIPDNN_DESCRIPTOR_PATH is an absolute build-tree path, so the installed CTest
+    # file (HIPKERNELPROVIDER_CTEST_INSTALL_FILE, TheRock's GPU jobs) has no such entry.
+    if(HKP_LAZY_DECLINE_BUILD_DIR)
+        add_test(NAME hip-kernel-provider-lazy-reload
+                 COMMAND hip_kernel_provider_integration_tests
+                         "--gtest_filter=IntegrationGpuLazyEngineReload.*"
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set(_hkp_lazy_reload_environment
+            ${TEST_ENVIRONMENT}
+            "HIPDNN_DESCRIPTOR_PATH=${HKP_LAZY_DECLINE_BUILD_DIR}"
+            "HKP_REQUIRE_LAZY_DECLINE_ROOT=1"
+            "HKP_REQUIRE_RELOAD=1")
+        set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
+            LABELS "integration_test;hip-kernel-provider"
+            ENVIRONMENT "${_hkp_lazy_reload_environment}")
+        if(TEST_ENVIRONMENT_MODIFICATION)
+            set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
+                ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+        endif()
+        # Its tier comes from HIP_KERNEL_PROVIDER_test_categories_external.yaml, applied here
+        # because the label pass must run in the directory scope of the add_test().
+        if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED AND COMMAND apply_ctest_category_labels)
+            apply_ctest_category_labels("${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
+                                        EXPLICIT_TESTS hip-kernel-provider-lazy-reload)
+        endif()
+    endif()
     # This target links only the SDKs, not hip_kernel_provider_private, so it does not
     # inherit the provider's gate and needs the definition set directly.
     target_compile_definitions(hip_kernel_provider_integration_tests

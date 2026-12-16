@@ -66,6 +66,13 @@ INSTANCE_UUID_NAMESPACE = _common.INSTANCE_UUID_NAMESPACE
 #: The shipped engine. Its native symbols are the ones every bundle this tool emits
 #: names; another engine name (a test-only subset of the catalog) borrows them.
 PRODUCT_ENGINE = "hipkernel:Gfx950ConvFwdAot"
+#: RFC 0028 § 2: the operation family the shipped engine's graph matcher anchors on (one
+#: forward-convolution node). A test-only engine over the same code stays untagged, as
+#: test descriptors exercise an absent key.
+PRODUCT_OPERATIONS = ("convolution",)
+#: RFC 0028 § 6: the graph matcher accepts only a one-node graph, so a graph holding any
+#: family besides `convolution` never completes the engine.
+PRODUCT_OPERATIONS_MATCH = "only"
 
 _UUID = _common._UUID
 _kernels = _common._kernels
@@ -465,7 +472,10 @@ def build_config(
         "knobs": list(ENGINE_KNOBS),
         "heuristic": "native",
     }
-    if engine_name != PRODUCT_ENGINE:
+    if engine_name == PRODUCT_ENGINE:
+        engine["operations"] = list(PRODUCT_OPERATIONS)
+        engine["operations_match"] = PRODUCT_OPERATIONS_MATCH
+    else:
         engine["native_symbols_from"] = PRODUCT_NATIVE_NAMESPACE
     return {
         "dialect": "packaged",

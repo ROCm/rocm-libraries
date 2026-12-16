@@ -4,7 +4,9 @@
 # CTest categories for the two families descriptor-packaging/cmake/HkpPackaging.cmake
 # pre-registers via add_test() rather than through a GTest binary: the hkp pytest entries
 # (hkp_register_tests) and the census entries (hkp_register_census_tests). flydsl/ adds
-# two more pytest entries of the same kind, for its drift guards.
+# two more pytest entries of the same kind, for its drift guards, and src/tests/ adds two
+# filtered runs of hip_kernel_provider_tests: the FlyDSL backward host suites and the
+# lazy-decline fixture suite (hip-kernel-provider-lazy-decline).
 #
 # The two pytest entries of each family run DISJOINT sets -- quick is `-m quick` (the
 # basic device-free subset: no compile, DVC content or staged shard), standard is
@@ -34,12 +36,13 @@
 # dnn-providers/cmake/Tests.cmake falls back to `ctest -L unit_test`.
 test_categories:
   quick:
-    description: "hkp descriptor-packaging pytest (no-compile subset), the descriptor census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, the FlyDSL drift-guard quick tests and the FlyDSL backward host suites"
+    description: "hkp descriptor-packaging pytest (no-compile subset), the descriptor census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, the FlyDSL drift-guard quick tests, the FlyDSL backward host suites and the lazy-decline fixture suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack-quick"
       - "hip-kernel-provider-hkp-census-.*"
       - "hip-kernel-provider-flydsl-drift-guards-quick"
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
+      - "hip-kernel-provider-lazy-decline"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
       - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
@@ -50,12 +53,13 @@ test_categories:
       - "host"
 
   ffm-quick:
-    description: "Fast-feedback mechanism (FFM) descriptor-packaging no-compile checks, census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, FlyDSL drift-guard quick tests and FlyDSL backward host suites"
+    description: "Fast-feedback mechanism (FFM) descriptor-packaging no-compile checks, census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, FlyDSL drift-guard quick tests, FlyDSL backward host suites and the lazy-decline fixture suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack-quick"
       - "hip-kernel-provider-hkp-census-.*"
       - "hip-kernel-provider-flydsl-drift-guards-quick"
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
+      - "hip-kernel-provider-lazy-decline"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
       - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"

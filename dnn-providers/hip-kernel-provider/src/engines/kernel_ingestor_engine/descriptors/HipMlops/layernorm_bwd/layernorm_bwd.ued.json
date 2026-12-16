@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "9b809ca2-625f-46d7-a7de-65227a8772ab",
   "name": "hipkernel:LayernormBwd",
   "sdk_version": "1.4.0",
@@ -18,5 +18,8 @@
     "runtime_compilation",
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "layernorm_bwd"
+  ]
 }

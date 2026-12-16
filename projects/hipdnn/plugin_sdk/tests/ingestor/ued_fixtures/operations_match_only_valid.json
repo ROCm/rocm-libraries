@@ -1,0 +1,14 @@
+{
+  "description": "`operations_match: only` with one family: the engine serves only graphs made entirely of pointwise nodes.",
+  "valid": true,
+  "ued": {
+    "version": "1.2",
+    "id": "090e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_match_only_valid",
+    "metadata": "091e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "pointwise"
+    ],
+    "operations_match": "only"
+  }
+}

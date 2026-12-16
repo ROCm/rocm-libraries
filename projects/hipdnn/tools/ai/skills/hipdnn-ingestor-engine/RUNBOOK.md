@@ -275,6 +275,32 @@ only for an engine being replaced or renamed. [extend.md](extend.md) states what
 extension must keep, and the *Descriptor ids* section of `$GEN/README.md` has the rules
 (lookup order, matching, retunes, the `Ids:` line, warnings, refusals, siblings).
 
+**Tag the engine before generating.** Set `engine.operations` in `$CONFIG` (and in
+`$MANIFEST`'s `engine:` block, which the enumerator copies into it) to the operation
+families the engine serves; the generator then renders the UED at version `1.2` (RFC 0028).
+The provider reads only UEDs at plugin load and completes an engine on the first graph that
+passes its tag, so a wrong tag leaves the engine unselectable with no error. Choose the
+families as follows; the vocabulary, the validation rules and the shipped tags are in
+`$PROVIDER/src/engines/kernel_ingestor_engine/descriptors/README.md`
+(*Operation-family tags*) and the config keys in `$GEN/README.md`'s *Config surface*:
+
+- **From the engine's own match.** List each family whose graphs the native `graph_match`
+  and the plan builder accept, by the opcodes of `OPERATION_FAMILIES`
+  (`$REPO/projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor/OperationFamily.hpp`):
+  an attention engine is `[sdpa]`, a fused convolution-and-bias engine `[convolution]`, an
+  engine that serves two node types lists both. Record in `$EVIDENCE` the `graph_match`
+  lines each family is read from.
+- **`operations_match: only`** for an engine that accepts nothing but graphs whose every
+  node is a listed family. A single-node engine, whose matcher rejects `nodeCount() != 1`,
+  can ship `only`; the descriptors README lists the shipped engines that do today (the SDPA
+  engines are single-node and ship `any`). Leave it out otherwise; absent means `any`.
+- **Helper engines.** An engine whose `graph_match` admits no graph, and whose kernels other
+  engines load directly, takes the family of the engines that load it (the FlyDSL
+  `sdpa_dropout_mask` and `sdpa_head_pad` helpers are `[sdpa]`).
+- **No wildcard.** Leaving `operations` out makes the engine considered for every graph;
+  every shipped engine carries a tag. An unknown opcode, `*`, an empty list or a repeat is
+  a config error here and an engine drop in the loader.
+
 ```bash
 "$PY" "$GEN/generate.py" --config "$CONFIG" \
   --output-dir "$GENERATED" --dry-run
@@ -891,6 +917,13 @@ Keep verbose output in the retained log. **`--output-on-failure` hides passing s
 case counts; an all-skip suite can still report CTest PASS.** Record selected, served,
 skipped/declined and failed counts with observed reasons. Missing registration, zero
 selected, all-skipped support, wrong engine/path or numerical failure blocks this gate.
+A listed engine id proves only that the engine's UED loaded: the provider completes an
+engine (reads its other descriptors and builds it) on the first graph that passes its tag.
+Run the device suite with `HIPDNN_LOG_LEVEL=info` and keep the log. It must hold
+`ingestor: engine '<name>' completed (graph|by-id): N file(s), M kernel(s)` for the engine
+and no `engine '<name>' declined at completion` ERROR; a decline names its cause and
+blocks this gate, because every later request to that engine is declined until the plugin
+library is loaded again.
 Resolve the exact UED name → engine ID from the installation; a prefix or registry
 listing is not dispatch attribution.
 
@@ -1184,8 +1217,9 @@ pass. See "Packaging probes" in the descriptor-packaging README.
 A slotted engine selects one kernel per slot, in slot order, on one stream: UED → slots →
 KDPs → UKDs. Each slot has its own KMD, packs, knobs, optional ranker and winner records.
 Kernels whose choices depend on each other belong in **one** slot, launched by that slot's
-dispatch handler. Only slot-bearing UED, KDP and UHD files are version `1.1`, and a UKD is
-`1.1` only when it carries `sources` (slotted or not); every other file stays `1.0`.
+dispatch handler. A UED that carries `operations` is version `1.2`, a slotted one included;
+otherwise slot-bearing UED files are `1.1`. Slot-bearing KDP and UHD files are `1.1`, and a
+UKD is `1.1` only when it carries `sources` (slotted or not); every other file stays `1.0`.
 
 - **Authoring.** Config keys and refusals (`engine.shared_workspace`, `slots[]`, a `slot` on
   every pack): the IngestorGenerator README ("Slotted engines"). A slot name matches

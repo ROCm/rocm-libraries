@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "e4eb0bd2-2325-4326-b51a-50c657784041",
   "name": "hipkernel:Gfx1151WmmaAttentionDecode",
   "sdk_version": "1.2.0",
@@ -16,5 +16,8 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }
