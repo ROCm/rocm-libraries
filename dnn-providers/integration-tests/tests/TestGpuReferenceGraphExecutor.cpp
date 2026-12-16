@@ -1312,6 +1312,138 @@ TEST(TestGpuReferenceGraphExecutor, ResolveDoubleScalarOperandHandlesPbvAndRejec
     }
 }
 
+TEST(TestGpuReferenceGraphExecutorDevice, ResolveDoubleScalarOperandReadsDeviceResidentScalars)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_integration_tests::gpu_graph_executor::detail::resolveDoubleScalarOperand;
+
+    const auto makeDeviceScalarAttr = [](int64_t uid, DataType dt) {
+        TensorAttributesT t;
+        t.uid = uid;
+        t.data_type = dt;
+        t.dims = {1};
+        t.strides = {1};
+        return t;
+    };
+
+    hipdnn_data_sdk::utilities::Tensor<double> doubleScalar({1}, {1});
+    hipdnn_data_sdk::utilities::Tensor<float> floatScalar({1}, {1});
+    hipdnn_data_sdk::utilities::Tensor<hipdnn_data_sdk::types::half> halfScalar({1}, {1});
+    hipdnn_data_sdk::utilities::Tensor<hipdnn_data_sdk::types::bfloat16> bf16Scalar({1}, {1});
+
+    doubleScalar.fillWithValue(1.25);
+    floatScalar.fillWithValue(2.5f);
+    halfScalar.fillWithValue(hipdnn_data_sdk::types::half(3.5f));
+    bf16Scalar.fillWithValue(hipdnn_data_sdk::types::bfloat16(4.0f));
+
+    const std::unordered_map<int64_t, void*> scalarPack = {
+        {1, doubleScalar.rawDeviceData()},
+        {2, floatScalar.rawDeviceData()},
+        {3, halfScalar.rawDeviceData()},
+        {4, bf16Scalar.rawDeviceData()},
+    };
+
+    EXPECT_DOUBLE_EQ(
+        resolveDoubleScalarOperand(makeDeviceScalarAttr(1, DataType::DOUBLE), scalarPack, "s"),
+        1.25);
+    EXPECT_DOUBLE_EQ(
+        resolveDoubleScalarOperand(makeDeviceScalarAttr(2, DataType::FLOAT), scalarPack, "s"), 2.5);
+    EXPECT_DOUBLE_EQ(
+        resolveDoubleScalarOperand(makeDeviceScalarAttr(3, DataType::HALF), scalarPack, "s"), 3.5);
+    EXPECT_DOUBLE_EQ(
+        resolveDoubleScalarOperand(makeDeviceScalarAttr(4, DataType::BFLOAT16), scalarPack, "s"),
+        4.0);
+
+    // End-to-end execution of a LayerNorm Fwd graph whose epsilon is a device-resident FLOAT
+    // scalar (TensorValue::NONE, is_runtime_pass_by_value = false, dims = {1}, strides = {1}).
+    const std::vector<int64_t> dims = {2, 3, 4};
+    const std::vector<int64_t> normDims = {1, 3, 4};
+    const std::vector<int64_t> scalarDims = {1};
+    const auto ioStrides = generateStrides(dims);
+    const auto normStrides = generateStrides(normDims);
+    const std::vector<int64_t> scalarStrides = {1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 10, "x", DataType::FLOAT, &ioStrides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 11, "y", DataType::FLOAT, &ioStrides, &dims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 12, "scale", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 13, "bias", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 14, "epsilon", DataType::FLOAT, &scalarStrides, &scalarDims));
+
+    const auto lnAttrs = CreateLayernormAttributes(builder,
+                                                   10,
+                                                   12,
+                                                   13,
+                                                   14,
+                                                   11,
+                                                   2,
+                                                   flatbuffers::nullopt,
+                                                   flatbuffers::nullopt,
+                                                   NormFwdPhase::INFERENCE);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "layernorm_fwd_dev_eps",
+                                     DataType::FLOAT,
+                                     NodeAttributes::LayernormAttributes,
+                                     lnAttrs.Union()));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "LayernormDeviceEpsilonGraph",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     &tensors,
+                                     &nodes));
+
+    GpuReferenceGraphExecutor gpuExecutor;
+    EXPECT_TRUE(gpuExecutor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+
+    hipdnn_data_sdk::utilities::Tensor<float> xTensor(dims, ioStrides);
+    hipdnn_data_sdk::utilities::Tensor<float> yTensor(dims, ioStrides);
+    hipdnn_data_sdk::utilities::Tensor<float> scaleTensor(normDims, normStrides);
+    hipdnn_data_sdk::utilities::Tensor<float> biasTensor(normDims, normStrides);
+    hipdnn_data_sdk::utilities::Tensor<float> epsilonTensor(scalarDims, scalarStrides);
+
+    fillWithRandomValues(xTensor, -1.0f, 1.0f);
+    fillWithRandomValues(scaleTensor, -1.0f, 1.0f);
+    fillWithRandomValues(biasTensor, -1.0f, 1.0f);
+    epsilonTensor.fillWithValue(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
+
+    xTensor.memory().hostData();
+    scaleTensor.memory().hostData();
+    biasTensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[10] = xTensor.rawDeviceData();
+    variantPack[11] = yTensor.rawDeviceData();
+    variantPack[12] = scaleTensor.rawDeviceData();
+    variantPack[13] = biasTensor.rawDeviceData();
+    variantPack[14] = epsilonTensor.rawDeviceData();
+
+    gpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), variantPack);
+    yTensor.markDeviceModified();
+
+    hipdnn_data_sdk::utilities::Tensor<float> refYTensor(dims, ioStrides);
+    hipdnn_test_sdk::utilities::CpuFpReferenceLayernorm::fprop(
+        xTensor, &scaleTensor, &biasTensor, refYTensor, LAYERNORM_DEFAULT_EPSILON, 2);
+    refYTensor.markHostModified();
+
+    const auto* yData = static_cast<const float*>(yTensor.rawHostData());
+    const auto* refYData = static_cast<const float*>(refYTensor.rawHostData());
+    for(size_t i = 0; i < yTensor.elementCount(); ++i)
+    {
+        EXPECT_NEAR(
+            yData[i], refYData[i], hipdnn_test_sdk::utilities::layernorm::getTolerance<float>())
+            << "Mismatch in y at index " << i;
+    }
+}
+
 TEST(TestGpuReferenceGraphExecutorDevice, CustomOpThrows)
 {
     SKIP_IF_NO_DEVICES();

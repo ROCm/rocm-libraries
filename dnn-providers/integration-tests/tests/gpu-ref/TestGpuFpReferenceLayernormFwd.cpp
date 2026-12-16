@@ -424,6 +424,160 @@ TEST(TestGpuLayernormFwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
     assertAllClose(rstdCpu, rstdGpu, getTolerance<double>());
 }
 
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacity)
+{
+    SKIP_IF_NO_DEVICES();
+
+    struct SplitRankCase
+    {
+        std::vector<int64_t> dims;
+        int64_t normalizedDimCount;
+    };
+
+    const std::vector<SplitRankCase> cases = {
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 3}, 1}, // 9 + 1
+        {{3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 1 + 9
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 2, 3}, 2}, // 9 + 2
+        {{2, 3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 2 + 9
+    };
+
+    const auto makeNonPackedStrides = [](const std::vector<int64_t>& shape) {
+        auto strides = generateStrides(shape);
+        for(auto& s : strides)
+        {
+            s *= 2;
+        }
+        if(!strides.empty())
+        {
+            strides[0] += 7;
+        }
+        return strides;
+    };
+
+    unsigned int seed = getGlobalTestSeed();
+    for(const auto& tc : cases)
+    {
+        const size_t rank = tc.dims.size();
+        const size_t batchRank = rank - static_cast<size_t>(tc.normalizedDimCount);
+
+        std::vector<int64_t> affineDims(rank, 1);
+        std::vector<int64_t> statDims(rank, 1);
+        for(size_t i = 0; i < batchRank; ++i)
+        {
+            statDims[i] = tc.dims[i];
+        }
+        for(size_t i = batchRank; i < rank; ++i)
+        {
+            affineDims[i] = tc.dims[i];
+        }
+
+        const auto ioStrides = makeNonPackedStrides(tc.dims);
+        const auto affineStrides = makeNonPackedStrides(affineDims);
+        const auto statStrides = makeNonPackedStrides(statDims);
+
+        Tensor<float> x(tc.dims, ioStrides);
+        Tensor<float> scale(affineDims, affineStrides);
+        Tensor<float> bias(affineDims, affineStrides);
+        Tensor<float> yCpu(tc.dims, ioStrides);
+        Tensor<float> yGpu(tc.dims, ioStrides);
+        Tensor<double> meanCpu(statDims, statStrides);
+        Tensor<double> meanGpu(statDims, statStrides);
+        Tensor<double> rstdCpu(statDims, statStrides);
+        Tensor<double> rstdGpu(statDims, statStrides);
+
+        fillWithRandomValues(x, -1.0f, 1.0f, seed);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+        fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+        seed += 3;
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float, float, float, double>(x,
+                                                                    &scale,
+                                                                    &bias,
+                                                                    yCpu,
+                                                                    LAYERNORM_DEFAULT_EPSILON,
+                                                                    tc.normalizedDimCount,
+                                                                    &meanCpu,
+                                                                    &rstdCpu);
+        GpuFpReferenceLayernorm::fprop<float, float, float, double>(x,
+                                                                    &scale,
+                                                                    &bias,
+                                                                    yGpu,
+                                                                    LAYERNORM_DEFAULT_EPSILON,
+                                                                    tc.normalizedDimCount,
+                                                                    &meanGpu,
+                                                                    &rstdGpu);
+
+        assertAllClose(yCpu, yGpu, getTolerance<float>(), "y");
+        assertAllClose(meanCpu, meanGpu, getTolerance<double>(), "mean");
+        assertAllClose(rstdCpu, rstdGpu, getTolerance<double>(), "rstd");
+    }
+}
+
+TEST(TestGpuLayernormFwdRefParity, LargeOffsetAndLargeExtentMatchDoubleAccumulation)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr double EPSILON = 1e-5;
+
+    // Large-offset small-variance case where float-only accumulation collapses variance.
+    {
+        Tensor<float> x({1, 2});
+        Tensor<float> scale({1, 2});
+        Tensor<float> bias({1, 2});
+        Tensor<float> yCpu({1, 2});
+        Tensor<float> yGpu({1, 2});
+
+        x.setHostValue(100000.0f, 0, 0);
+        x.setHostValue(100000.0078125f, 0, 1);
+        scale.fillWithValue(1.0f);
+        bias.fillWithValue(0.0f);
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float, float, float, double, double>(
+            x, &scale, &bias, yCpu, EPSILON, 1);
+        GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+            x, &scale, &bias, yGpu, EPSILON, 1);
+
+        assertAllClose(yCpu, yGpu, 1e-4f, "y");
+    }
+
+    // Large-extent case (> 4096) with constant large offset + small deterministic oscillation.
+    {
+        constexpr int64_t BATCH = 2;
+        constexpr int64_t EXTENT = 16384;
+        Tensor<float> x({BATCH, EXTENT});
+        Tensor<float> scale({1, EXTENT});
+        Tensor<float> bias({1, EXTENT});
+        Tensor<float> yCpu({BATCH, EXTENT});
+        Tensor<float> yGpu({BATCH, EXTENT});
+
+        for(int64_t r = 0; r < BATCH; ++r)
+        {
+            for(int64_t c = 0; c < EXTENT; ++c)
+            {
+                x.setHostValue(1000.0f + (((r + c) % 2 == 0) ? 0.015625f : -0.015625f), r, c);
+            }
+        }
+        scale.fillWithValue(1.0f);
+        bias.fillWithValue(0.0f);
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float, float, float, double, double>(
+            x, &scale, &bias, yCpu, EPSILON, 1);
+        GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+            x, &scale, &bias, yGpu, EPSILON, 1);
+
+        assertAllClose(yCpu, yGpu, 1e-4f, "y");
+    }
+}
+
 // --- Mixed type tests ---
 
 TEST(TestGpuLayernormFwdRefMixedType, FloatInputHalfScaleBias)

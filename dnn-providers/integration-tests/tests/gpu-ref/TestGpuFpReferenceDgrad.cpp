@@ -435,7 +435,7 @@ TEST(TestGpuConvBwdRefNd, MatchesCpuRefPackedAndNonPacked)
     for(const auto mode : {ConvMode::CROSS_CORRELATION, ConvMode::CONVOLUTION})
     {
         const std::vector<int64_t> dxDims = {2, 4, 4, 3, 4, 3};
-        const std::vector<int64_t> dxStrides = {600, 144, 40, 13, 3, 1};
+        const std::vector<int64_t> dxStrides = {640, 160, 40, 13, 3, 1};
         const std::vector<int64_t> wDims = {6, 2, 2, 2, 3, 2};
         const std::vector<int64_t> dyDims = {2, 6, 3, 2, 3, 2};
         const std::vector<int64_t> dyStrides = {240, 38, 12, 6, 2, 1};

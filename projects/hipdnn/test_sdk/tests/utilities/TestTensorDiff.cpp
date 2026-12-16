@@ -484,14 +484,6 @@ TEST(TestComputeTensorDiff, PackedFourBitDetectsMismatches)
     EXPECT_EQ(computeTensorDiff<fp4_e2m1>(ref, same, 0.0f, 0.0f).mismatchCount, 0u);
     EXPECT_EQ(computeTensorDiff<fp4_e2m1>(ref, diff, 0.0f, 0.0f).mismatchCount, 0u);
 
-    diff.setHostValue(fp4_e2m1(6.0f), std::vector<int64_t>{1, 2});
-    if(static_cast<float>(diff.getHostValue({1, 2})) == 6.0f)
-    {
-        // Ensure a difference regardless of random draw at (1, 2)
-        const auto refVal
-            = static_cast<float>(computeTensorDiff<fp4_e2m1>(ref, ref, 0.0f, 0.0f).maxAbsDiff);
-        (void)refVal;
-    }
     Tensor<fp4_e2m1> refFixed(dims);
     refFixed.fillTensorWithValue(1.0f);
     PackedFp4Tensor packedFixed(dims, strides);
@@ -511,7 +503,6 @@ TEST(TestComputeTensorDiff, PackedFourBitNonRowMajorMatchesUnpacked)
     const std::vector<int64_t> dims = {2, 2, 3};
     const std::vector<int64_t> nhwcStrides = {6, 1, 2};
     PackedFp4Tensor packed(dims, nhwcStrides);
-    const Tensor<fp4_e2m1> unpacked(dims);
 
     packed.fillTensorWithRandomValues(-4.0f, 4.0f, 99);
     // Use same strides so random draws match coordinate-for-coordinate
@@ -520,7 +511,6 @@ TEST(TestComputeTensorDiff, PackedFourBitNonRowMajorMatchesUnpacked)
 
     EXPECT_EQ(computeTensorDiff<fp4_e2m1>(packed, unpackedSameStrides, 0.0f, 0.0f).mismatchCount,
               0u);
-    (void)unpacked;
 }
 
 TEST(TestComputeTensorDiff, PackedSixBitFirstFormatDetectsMismatches)

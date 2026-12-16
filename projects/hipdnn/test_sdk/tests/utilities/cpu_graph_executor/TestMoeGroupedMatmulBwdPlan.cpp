@@ -343,7 +343,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicableRejectsInvalidShapesAndPass
                                                        false,
                                                        TensorValue::NONE,
                                                        0,
-                                                       false,
                                                        tokenPbv));
         tensors.push_back(CreateTensorAttributesDirect(
             builder, 3, "first_token_offset", DataType::INT32, &offsetStrides, &offsetDims));
@@ -366,6 +365,12 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicableRejectsInvalidShapesAndPass
         return builder;
     };
 
+    // Valid baseline.
+    {
+        const auto g = buildShapedGraph({1, 4, 5}, {1, 4, 3}, {2, 1, 1}, {2, 3, 5}, {15, 5, 1});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_TRUE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
     // Rank != 3.
     {
         const auto g = buildShapedGraph({4, 5}, {1, 4, 3}, {2, 1, 1}, {2, 3, 5}, {15, 5, 1});

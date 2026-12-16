@@ -872,7 +872,7 @@ TEST(TestGpuConvFwdRefNd, MatchesCpuRefPackedAndNonPacked)
     {
         // Grouped 4D spatial (rank 6) with non-packed x and y strides
         const std::vector<int64_t> xDims = {2, 4, 4, 3, 4, 3};
-        const std::vector<int64_t> xStrides = {600, 144, 40, 13, 3, 1};
+        const std::vector<int64_t> xStrides = {640, 160, 40, 13, 3, 1};
         const std::vector<int64_t> wDims = {6, 2, 2, 2, 3, 2};
         const std::vector<int64_t> yDims = {2, 6, 3, 2, 3, 2};
         const std::vector<int64_t> yStrides = {240, 38, 12, 6, 2, 1};

@@ -1277,17 +1277,13 @@ TEST(TestCpuFpReferenceValidationFourBit, UnpackedPackedAndMixedCompareLogically
     nhwcUnpacked.fillTensorWithRandomValues(-4.0f, 4.0f, 77);
     EXPECT_TRUE(validator->allClose(nhwcPacked, nhwcUnpacked));
 
-    unpackedSame.setHostValue(fp4_e2m1(6.0f), 1, 2, 1);
-    if(static_cast<float>(unpackedSame.getHostValue(1, 2, 1)) == 6.0f)
-    {
-        Tensor<fp4_e2m1> fixedUnpacked(dims);
-        PackedFp4Tensor fixedPacked(dims, strides);
-        fixedUnpacked.fillTensorWithValue(1.0f);
-        fixedPacked.fillTensorWithValue(1.0f);
-        fixedUnpacked.setHostValue(fp4_e2m1(3.0f), 1, 1, 1);
-        EXPECT_FALSE(validator->allClose(fixedPacked, fixedUnpacked));
-        EXPECT_FALSE(validator->allClose(fixedUnpacked, fixedPacked));
-    }
+    Tensor<fp4_e2m1> fixedUnpacked(dims);
+    PackedFp4Tensor fixedPacked(dims, strides);
+    fixedUnpacked.fillTensorWithValue(1.0f);
+    fixedPacked.fillTensorWithValue(1.0f);
+    fixedUnpacked.setHostValue(fp4_e2m1(3.0f), 1, 1, 1);
+    EXPECT_FALSE(validator->allClose(fixedPacked, fixedUnpacked));
+    EXPECT_FALSE(validator->allClose(fixedUnpacked, fixedPacked));
 }
 
 TEST(TestCpuFpReferenceValidationSixBit, UnpackedPackedAndMixedCompareLogically)

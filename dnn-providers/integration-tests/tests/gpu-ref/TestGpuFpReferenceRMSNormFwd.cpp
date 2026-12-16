@@ -387,6 +387,83 @@ TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
     assertAllClose(invRmsCpu, invRmsGpu, getTolerance<double>());
 }
 
+TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacity)
+{
+    SKIP_IF_NO_DEVICES();
+
+    struct SplitRankCase
+    {
+        std::vector<int64_t> dims;
+        int64_t normalizedDimCount;
+    };
+
+    const std::vector<SplitRankCase> cases = {
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 3}, 1}, // 9 + 1
+        {{3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 1 + 9
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 2, 3}, 2}, // 9 + 2
+        {{2, 3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 2 + 9
+    };
+
+    const auto makeNonPackedStrides = [](const std::vector<int64_t>& shape) {
+        auto strides = generateStrides(shape);
+        for(auto& s : strides)
+        {
+            s *= 2;
+        }
+        if(!strides.empty())
+        {
+            strides[0] += 7;
+        }
+        return strides;
+    };
+
+    unsigned int seed = getGlobalTestSeed();
+    for(const auto& tc : cases)
+    {
+        const size_t rank = tc.dims.size();
+        const size_t leadRank = rank - static_cast<size_t>(tc.normalizedDimCount);
+
+        std::vector<int64_t> scaleDims(rank, 1);
+        std::vector<int64_t> invRmsDims(rank, 1);
+        for(size_t i = 0; i < leadRank; ++i)
+        {
+            invRmsDims[i] = tc.dims[i];
+        }
+        for(size_t i = leadRank; i < rank; ++i)
+        {
+            scaleDims[i] = tc.dims[i];
+        }
+
+        const auto ioStrides = makeNonPackedStrides(tc.dims);
+        const auto scaleStrides = makeNonPackedStrides(scaleDims);
+        const auto invRmsStrides = makeNonPackedStrides(invRmsDims);
+
+        Tensor<float> x(tc.dims, ioStrides);
+        Tensor<float> scale(scaleDims, scaleStrides);
+        Tensor<float> bias(scaleDims, scaleStrides);
+        Tensor<float> yCpu(tc.dims, ioStrides);
+        Tensor<float> yGpu(tc.dims, ioStrides);
+        Tensor<double> invRmsCpu(invRmsDims, invRmsStrides);
+        Tensor<double> invRmsGpu(invRmsDims, invRmsStrides);
+
+        fillWithRandomValues(x, -1.0f, 1.0f, seed);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+        fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+        seed += 3;
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceRMSNorm::forward<float, float, float, double>(
+            x, scale, yCpu, 1e-5, &invRmsCpu, &bias);
+        GpuFpReferenceRMSNorm::fprop<float, float, float, double>(
+            x, scale, yGpu, 1e-5, &invRmsGpu, &bias);
+
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+        assertAllClose(invRmsCpu, invRmsGpu, getTolerance<double>());
+    }
+}
+
 // --- Mixed type tests ---
 
 TEST(TestGpuRMSNormFwdRefMixedType, FloatInputHalfScale)

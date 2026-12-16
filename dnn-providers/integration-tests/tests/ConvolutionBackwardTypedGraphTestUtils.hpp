@@ -143,6 +143,11 @@ inline ConvAgreementTolerance
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
+    if(outputType == DataType::DOUBLE && computeType == DataType::DOUBLE)
+    {
+        return ConvAgreementTolerance{1e-12, 1e-12};
+    }
+
     ConvAgreementTolerance tolerance{1e-4, 1e-4};
     if(computeType == DataType::HALF)
     {

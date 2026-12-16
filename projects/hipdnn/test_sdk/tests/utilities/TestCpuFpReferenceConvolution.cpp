@@ -2966,3 +2966,64 @@ TEST(TestCpuFpReferenceConvolution, QuantizedUnsignedAndSignedAccumulation)
     EXPECT_EQ(y.getHostValue(0, 0, 0, 0), 550);
     EXPECT_EQ(y.getHostValue(0, 0, 0, 1), 210);
 }
+
+TEST(TestCpuFpReferenceConvolution, QuantizedNarrowOutputAcrossAllDirections)
+{
+    // Forward: int8 x, uint8 w -> int8 y with int32 compute.
+    {
+        Tensor<int8_t> x({1, 1, 1, 4});
+        Tensor<uint8_t> w({1, 1, 1, 2});
+        Tensor<int8_t> y({1, 1, 1, 3});
+        x.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        x.setHostValue(int8_t{0}, 0, 0, 0, 1);
+        x.setHostValue(int8_t{63}, 0, 0, 0, 2);
+        x.setHostValue(int8_t{1}, 0, 0, 0, 3);
+        w.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        w.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::fprop<int8_t, uint8_t, int8_t, int32_t>(
+            x, w, y, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 1), int8_t{63});
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 2), int8_t{127});
+    }
+
+    // Backward data: int8 dy, uint8 w -> int8 dx with int32 compute.
+    {
+        Tensor<int8_t> dy({1, 1, 1, 3});
+        Tensor<uint8_t> w({1, 1, 1, 2});
+        Tensor<int8_t> dx({1, 1, 1, 4});
+        dy.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        dy.setHostValue(int8_t{1}, 0, 0, 0, 1);
+        dy.setHostValue(int8_t{63}, 0, 0, 0, 2);
+        w.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        w.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::dgrad<int8_t, uint8_t, int8_t, int32_t>(
+            dx, w, dy, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 1), int8_t{-62});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 2), int8_t{127});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 3), int8_t{63});
+    }
+
+    // Backward weights: int8 x, uint8 dy -> int8 dw with int32 compute.
+    {
+        Tensor<int8_t> x({1, 1, 1, 3});
+        Tensor<uint8_t> dy({1, 1, 1, 2});
+        Tensor<int8_t> dw({1, 1, 1, 2});
+        x.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        x.setHostValue(int8_t{0}, 0, 0, 0, 1);
+        x.setHostValue(int8_t{127}, 0, 0, 0, 2);
+        dy.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        dy.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::wgrad<int8_t, int8_t, uint8_t, int32_t>(
+            x, dw, dy, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(dw.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(dw.getHostValue(0, 0, 0, 1), int8_t{127});
+    }
+}

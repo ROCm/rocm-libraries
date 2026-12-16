@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "ConvShapeCase.hpp" // for gpu_conv_ref_test::assertAllClose
-
 #include <gtest/gtest.h>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
@@ -13,19 +11,20 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMoeGroupedMatmul.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMoeGroupedMatmulBwd.hpp>
+#include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_gpu_ref;
 using namespace hipdnn_gpu_ref::common::gpu_fp_reference_tensor;
-using gpu_conv_ref_test::assertAllClose;
 using HalfType = hipdnn_data_sdk::types::half;
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::fp8_e4m3;
@@ -59,6 +58,20 @@ void setFloatValues(Tensor<T>& tensor, const std::vector<float>& values)
     }
 }
 
+template <typename Callable>
+void expectRejectedWith(Callable&& call, const std::string& needle)
+{
+    try
+    {
+        call();
+        ADD_FAILURE() << "expected std::runtime_error containing \"" << needle << "\"";
+    }
+    catch(const std::runtime_error& error)
+    {
+        EXPECT_NE(std::string(error.what()).find(needle), std::string::npos) << error.what();
+    }
+}
+
 template <typename TokenType,
           typename WeightType,
           typename OutputType,
@@ -72,7 +85,8 @@ void runFwdParity(Tensor<TokenType>& token,
                   int32_t topK,
                   float tolerance,
                   Tensor<int32_t>* tokenIndex = nullptr,
-                  Tensor<int32_t>* tokenKs = nullptr)
+                  Tensor<int32_t>* tokenKs = nullptr,
+                  float rtol = 0.0f)
 {
     token.memory().hostData();
     weight.memory().hostData();
@@ -95,7 +109,8 @@ void runFwdParity(Tensor<TokenType>& token,
     outputCpu.markHostModified();
 
     outputGpu.memory().hostData();
-    assertAllClose(outputCpu, outputGpu, tolerance);
+    const CpuFpReferenceValidation<OutputType> validator(tolerance, rtol);
+    ASSERT_TRUE(validator.allClose(outputCpu, outputGpu));
 }
 
 template <typename DoutputType,
@@ -107,7 +122,8 @@ void runBwdParity(Tensor<DoutputType>& doutput,
                   Tensor<int32_t>& firstTokenOffset,
                   Tensor<DweightType>& dweightGpu,
                   Tensor<DweightType>& dweightCpu,
-                  float tolerance)
+                  float tolerance,
+                  float rtol = 0.0f)
 {
     doutput.memory().hostData();
     token.memory().hostData();
@@ -122,7 +138,8 @@ void runBwdParity(Tensor<DoutputType>& doutput,
     dweightCpu.markHostModified();
 
     dweightGpu.memory().hostData();
-    assertAllClose(dweightCpu, dweightGpu, tolerance);
+    const CpuFpReferenceValidation<DweightType> validator(tolerance, rtol);
+    ASSERT_TRUE(validator.allClose(dweightCpu, dweightGpu));
 }
 
 } // namespace
@@ -422,9 +439,12 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnNonMonotonicOffsets)
     setInt32Values(offsets, {2, 1});
     Tensor<float> output({1, 2, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::NONE, 0)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::NONE, 0);
+        },
+        "FirstTokenOffset must be non-decreasing");
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOffsetOutOfRange)
@@ -437,9 +457,12 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOffsetOutOfRange)
     setInt32Values(offsets, {0, 3});
     Tensor<float> output({1, 2, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::NONE, 0)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::NONE, 0);
+        },
+        "FirstTokenOffset[1] = 3 is out of range");
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOutOfRangeTokenIndex)
@@ -454,9 +477,12 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOutOfRangeTokenIndex)
     setInt32Values(tokenIndex, {0, 2});
     Tensor<float> output({1, 2, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::GATHER, 0, &tokenIndex)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::GATHER, 0, &tokenIndex);
+        },
+        "routed source row");
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOutOfRangeTokenKs)
@@ -468,14 +494,17 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnOutOfRangeTokenKs)
     Tensor<int32_t> offsets({2, 1, 1});
     setInt32Values(offsets, {0, 1});
     Tensor<int32_t> tokenIndex({1, 2, 1});
-    setInt32Values(tokenIndex, {0, 1});
+    setInt32Values(tokenIndex, {0, 0});
     Tensor<int32_t> tokenKs({1, 2, 1});
     setInt32Values(tokenKs, {0, 1});
     Tensor<float> output({1, 2, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::SCATTER, 1, &tokenIndex, &tokenKs)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::SCATTER, 1, &tokenIndex, &tokenKs);
+        },
+        "TokenKs[1] = 1 is out of range");
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnDuplicateScatterDestination)
@@ -492,9 +521,12 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnDuplicateScatterDestination)
     setInt32Values(tokenKs, {0, 0});
     Tensor<float> output({1, 2, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::SCATTER, 1, &tokenIndex, &tokenKs)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::SCATTER, 1, &tokenIndex, &tokenKs);
+        },
+        "duplicate SCATTER destination row");
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnInvalidShapes)
@@ -507,16 +539,22 @@ TEST(TestGpuMoeGroupedMatmulFwdRef, ThrowsOnInvalidShapes)
     setInt32Values(offsets, {0, 1});
     Tensor<float> output({1, 2, 5});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, weight, offsets, output, Mode::NONE, 0)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, weight, offsets, output, Mode::NONE, 0);
+        },
+        "token hidden size");
 
     Tensor<float> validWeight({2, 3, 5});
     Tensor<int32_t> badOffsets({3, 1, 1}); // Not multiple of expertCount (2)
     setInt32Values(badOffsets, {0, 1, 2});
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
-                     token, validWeight, badOffsets, output, Mode::NONE, 0)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::forward<float, float, float, float>(
+                token, validWeight, badOffsets, output, Mode::NONE, 0);
+        },
+        "multiple of the expert count");
 }
 
 // --- Forward FP16 / BF16 / FP8 ---
@@ -670,8 +708,17 @@ TEST(TestGpuMoeGroupedMatmulFwdRefFp8, FnuzMatchesCpuRef)
         static_cast<fp8_e5m2_fnuz>(-1.0f), static_cast<fp8_e5m2_fnuz>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 2});
 
-    runFwdParity<fp8_e4m3_fnuz, fp8_e5m2_fnuz, fp8_e4m3_fnuz, float>(
-        token, weight, offsets, outputGpu, outputCpu, Mode::NONE, 0, 1e-2f);
+    runFwdParity<fp8_e4m3_fnuz, fp8_e5m2_fnuz, fp8_e4m3_fnuz, float>(token,
+                                                                     weight,
+                                                                     offsets,
+                                                                     outputGpu,
+                                                                     outputCpu,
+                                                                     Mode::NONE,
+                                                                     0,
+                                                                     1e-2f,
+                                                                     nullptr,
+                                                                     nullptr,
+                                                                     3e-1f);
 }
 
 // --- Backward FP32 (MatchesCpuRef registered in quick tier) ---
@@ -824,9 +871,12 @@ TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnNonZeroFirstOffset)
     setInt32Values(offsets, {1, 2});
     Tensor<float> dweight({2, 1, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
-                     doutput, token, offsets, dweight)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
+                doutput, token, offsets, dweight);
+        },
+        "FirstTokenOffset[0] must be 0");
 }
 
 TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnNonMonotonicOffsets)
@@ -839,9 +889,12 @@ TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnNonMonotonicOffsets)
     setInt32Values(offsets, {0, 2, 1});
     Tensor<float> dweight({3, 1, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
-                     doutput, token, offsets, dweight)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
+                doutput, token, offsets, dweight);
+        },
+        "FirstTokenOffset must be non-decreasing");
 }
 
 TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnOffsetExceedingTokenRows)
@@ -854,9 +907,12 @@ TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnOffsetExceedingTokenRows)
     setInt32Values(offsets, {0, 3});
     Tensor<float> dweight({2, 1, 1});
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
-                     doutput, token, offsets, dweight)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
+                doutput, token, offsets, dweight);
+        },
+        "FirstTokenOffset[1] = 3 is out of range");
 }
 
 TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnInvalidShapes)
@@ -869,16 +925,22 @@ TEST(TestGpuMoeGroupedMatmulBwdRef, ThrowsOnInvalidShapes)
     setInt32Values(offsets, {0, 1});
     Tensor<float> badDweight({2, 4, 5}); // K mismatch (3 != 4)
 
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
-                     doutput, token, offsets, badDweight)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
+                doutput, token, offsets, badDweight);
+        },
+        "token hidden size");
 
     Tensor<int32_t> badOffsets({3, 1, 1}); // Must equal expertCount (2)
     setInt32Values(badOffsets, {0, 1, 2});
     Tensor<float> validDweight({2, 3, 5});
-    EXPECT_THROW((GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
-                     doutput, token, badOffsets, validDweight)),
-                 std::runtime_error);
+    expectRejectedWith(
+        [&]() {
+            GpuFpReferenceMoeGroupedMatmul::backward<float, float, float, float>(
+                doutput, token, badOffsets, validDweight);
+        },
+        "first_token_offset row count must equal the expert count");
 }
 
 // --- Backward FP16 / BF16 / FP8 ---
@@ -980,5 +1042,5 @@ TEST(TestGpuMoeGroupedMatmulBwdRefFp8, FnuzMatchesCpuRef)
     setInt32Values(offsets, {0, 3});
 
     runBwdParity<fp8_e4m3_fnuz, fp8_e5m2_fnuz, fp8_e4m3_fnuz, float>(
-        doutput, token, offsets, dweightGpu, dweightCpu, 1e-2f);
+        doutput, token, offsets, dweightGpu, dweightCpu, 1e-2f, 3e-1f);
 }

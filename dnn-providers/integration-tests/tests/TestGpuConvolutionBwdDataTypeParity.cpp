@@ -127,6 +127,7 @@ const std::vector<BwdAgreementCase> STANDARD_AGREEMENT_CASES = {
      DataType::DOUBLE,
      DataType::DOUBLE},
     {"Int8_Uint8_Int32_Int32", DataType::INT8, DataType::UINT8, DataType::INT32, DataType::INT32},
+    {"Int8_Uint8_Int8_Int32", DataType::INT8, DataType::UINT8, DataType::INT8, DataType::INT32},
     {"Uint8_Int8_Float_Int32", DataType::UINT8, DataType::INT8, DataType::FLOAT, DataType::INT32},
 };
 

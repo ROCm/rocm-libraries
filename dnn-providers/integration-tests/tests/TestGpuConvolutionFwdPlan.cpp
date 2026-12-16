@@ -184,7 +184,9 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                             DataType yEnum,
                             float tolerance,
                             ConvMode convMode = ConvMode::CROSS_CORRELATION,
-                            DataType computeEnum = DataType::FLOAT)
+                            DataType computeEnum = DataType::FLOAT,
+                            float fillMin = -1.0f,
+                            float fillMax = 1.0f)
 {
     constexpr int64_t X_UID = 1;
     constexpr int64_t W_UID = 2;
@@ -250,8 +252,8 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
     hipdnn_data_sdk::utilities::Tensor<YType> cpuY(yDims, yStrides);
 
     constexpr unsigned int SEED = 42;
-    fillWithRandomValues(cpuX, static_cast<XType>(-1), static_cast<XType>(1), SEED);
-    fillWithRandomValues(cpuW, static_cast<WType>(-1), static_cast<WType>(1), SEED + 1);
+    fillWithRandomValues(cpuX, static_cast<XType>(fillMin), static_cast<XType>(fillMax), SEED);
+    fillWithRandomValues(cpuW, static_cast<WType>(fillMin), static_cast<WType>(fillMax), SEED + 1);
 
     // Allocate device buffers (RAII — freed automatically)
     const hipdnn_data_sdk::utilities::Workspace dX(xCount * sizeof(XType));
@@ -716,4 +718,23 @@ TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanQuantized)
                                                              0.0f,
                                                              ConvMode::CONVOLUTION,
                                                              DataType::INT32);
+}
+
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanQuantizedNarrowOutput)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runPlanExecuteVsCpuRef<int8_t, int8_t, int8_t, int32_t>({1, 2, 4, 4},
+                                                            {2, 2, 3, 3},
+                                                            {1, 2, 2, 2},
+                                                            {0, 0},
+                                                            {1, 1},
+                                                            {1, 1},
+                                                            DataType::INT8,
+                                                            DataType::INT8,
+                                                            0.0f,
+                                                            ConvMode::CONVOLUTION,
+                                                            DataType::INT32,
+                                                            -4.0f,
+                                                            4.0f);
 }
