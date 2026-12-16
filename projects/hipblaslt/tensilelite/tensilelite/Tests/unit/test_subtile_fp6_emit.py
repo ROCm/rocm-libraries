@@ -317,8 +317,7 @@ def test_ring_beside_cacheline_images(gp_gfx950, gfx950_iim, assembler):
     [16, 16, 128, 1, 1, 10, 2, 2, 2],   # MT320x64: a partial second load
 ])
 def test_scale_tile_over_several_loads(gp_gfx950, gfx950_iim, assembler, mi):
-    # A scale tile larger than one 16 B load per thread takes several: load j
-    # copies chunk serial + j * NumThreads, with its own global offset and m0.
+    # Each load has its own global offset and m0.
     # 256 threads load 4 KB at a time, 8 groups of 32 rows x 16 B, so A's 8 KB
     # (MT512x64) or 5 KB (MT320x64, a partial second load) of scales at
     # DepthU 512 is two loads: the second 8 groups on globally, 4 KB on in LDS.
