@@ -64,6 +64,12 @@ struct LoadedCodeObject
     std::unique_ptr<IRunnableKernel> kernel;
 };
 
+enum class ModuleLoadLeakCheck
+{
+    ENABLED,
+    PROCESS_LIFETIME,
+};
+
 /// Loads @p bytes as a module on @p deviceOrdinal and resolves @p symbol from it. Works
 /// for a code object of any source kind. Uses no module cache, so each call loads its own
 /// module.
@@ -74,7 +80,9 @@ struct LoadedCodeObject
 LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
                                         const std::string& symbol,
                                         int deviceOrdinal,
-                                        const std::string& label);
+                                        const std::string& label,
+                                        ModuleLoadLeakCheck leakCheck
+                                        = ModuleLoadLeakCheck::ENABLED);
 
 } // namespace hip_kernel_provider::compilation
 
