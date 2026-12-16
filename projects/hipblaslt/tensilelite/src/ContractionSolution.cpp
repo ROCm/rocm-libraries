@@ -2439,6 +2439,13 @@ namespace TensileLite
         if(mxoptXcdPad && mxoptLastArrivalHost(*this, problem))
             rv.numWorkGroups.x = 160;
 
+        // weight-sharing-xcd-map.host: the sharing layout records 192 physical workers.
+        const char* mxoptSharing = std::getenv("MXOPT_WEIGHT_SHARING_XCD_MAP_HOST");
+        if(mxoptLastArrivalHost(*this, problem) && mxoptSharing
+           && std::string(mxoptSharing) == "1"
+           && std::find(mxopts.begin(), mxopts.end(), "weight-sharing-xcd-map") != mxopts.end())
+            rv.numWorkGroups.x = 192;
+
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
