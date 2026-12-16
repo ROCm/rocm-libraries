@@ -1052,6 +1052,10 @@ class LocalReadMFMA(LocalRead):
             needPack |= needPackMetadata
         else:
             needPack = blockWidth == 0.25
+            # gfx11: a tile-major read wider than one element returns [tile
+            # elements] per K and must be transposed, as on the ECC/gfx12 path.
+            needPack |= (tP["bpeDS"] < 4 and not kernel["UnrollMajorLDS%s"%tc]
+                         and not tP["isM"] and lrvwTile > 1)
         needPack |= (kernel["ConvertAfterDS"] and (tP["bpe"] != tP["bpeDS"]))
         needPack |= kernel["UseF32XEmulation"]
         if isgfx950mx:
