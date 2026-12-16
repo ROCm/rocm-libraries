@@ -950,3 +950,16 @@ def test_an_alpha_wider_than_a_double_must_fit_one(handle, alpha):
     p = Problem(np.float64, 8, 8, 8)
     with pytest.raises(ValueError, match="alpha doesn't fit in a float64"):
         p.run(handle, p.heuristic(handle)[0], alpha=value)
+
+
+def test_an_aux_stride_hipblaslt_would_compute_past_32_bits_is_refused(handle):
+    # With a batch stride of 0, hipBLASLt uses AUX_LD times D's columns as the AUX stride, and
+    # the kernel takes it as uint32_t. 2**31 times 16 columns would narrow to 0.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, p.dd.ptr)
+    p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**31)
+    _refused(handle, p, r, "doesn't fit in the 32 bits the kernel takes")
+    # Without an AUX output, AUX_LD isn't used.
+    p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, None)
+    p.check(p.run(handle, r))

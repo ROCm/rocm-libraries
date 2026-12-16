@@ -543,6 +543,22 @@ namespace
         check_operand(d, ld, "D", true);
         check_dimensions(desc, la, lb, lc, ld);
         check_shared_buffers(a, b, c, lc, d, ld, workspace);
+        // For an AUX output with a batch stride of 0, hipBLASLt computes the stride as AUX_LD
+        // times D's columns, and the kernel takes it as uint32_t. (The setter limits AUX_LD and
+        // an explicit stride to 32 bits, but can't see the columns.)
+        if(desc_attr<void*>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER)
+           && desc_attr<int64_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE) == 0)
+        {
+            uint64_t aux_ld = desc_attr<int64_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD);
+            uint64_t cols   = layout_attr<uint64_t>(ld, HIPBLASLT_MATRIX_LAYOUT_COLS);
+            uint64_t stride = 0;
+            if(__builtin_mul_overflow(aux_ld, cols, &stride) || stride > UINT32_MAX)
+                throw nb::value_error(("matmul: EPILOGUE_AUX_BATCH_STRIDE is 0, so hipBLASLt uses "
+                                       "EPILOGUE_AUX_LD times D's columns ("
+                                       + std::to_string(aux_ld) + " x " + std::to_string(cols)
+                                       + "), which doesn't fit in the 32 bits the kernel takes")
+                                          .c_str());
+        }
         if(result.problem)
         {
             Problem now = problem_of(desc, la, lb, lc, ld);
