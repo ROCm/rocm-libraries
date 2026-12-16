@@ -131,7 +131,7 @@ namespace rocwmma
         //! @typedef coop_col_major_2d
         //! @brief  A cooperative scheduling strategy where each wave in the 2d threadblock
         //! will contribute to the fragment operation in col_major grid order.
-        //! All waves are scheduled in row_major order.
+        //! All waves are scheduled in col_major order.
         //! E.g. (TBlockX, TBlockY) => 2x2 waves
         //! w0 = (0, 0),  w2 = (0, 1),
         //! w1 = (1, 0),  w3 = (1, 1)
@@ -170,9 +170,15 @@ namespace rocwmma
         //! @typedef single
         //! @brief  A cooperative scheduling strategy where only one wave in
         //! the thread block will participate.
+        //! Waves are numbered in hardware order, the same as coop_col_major_2d:
+        //! WaveIdx = threadIdx.x / WaveSize + threadIdx.y * (TBlockX / WaveSize),
+        //! which is the flat thread id divided by the wave size.
+        //! E.g. (TBlockX, TBlockY) => 2x2 waves
+        //! w0 = (0, 0),  w2 = (0, 1),
+        //! w1 = (1, 0),  w3 = (1, 1)
         //! @tparam TBlockX the size of the thread-block in the X dimension
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @tparam WaveIdx the index of the wave which will participate
+        //! @tparam WaveIdx the index of the wave which will participate, in [0, wave count)
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx = 0u>
         using single = IOScheduler::Single<TBlockX, TBlockY, WaveIdx>;
 

@@ -124,8 +124,15 @@ namespace rocwmma
 
         //! @struct Single
         //! @brief Only a single wave out of the thread block will act
+        //! Waves are numbered in hardware order, the same as ColMajor2d:
+        //! WaveIdx = threadIdx.x / WaveSize + threadIdx.y * (TBlockX / WaveSize),
+        //! which is the flat thread id divided by the wave size.
+        //! E.g. (TBlockX, TBlockY) => 2x2 waves
+        //! w0 = (0, 0),  w2 = (0, 1),
+        //! w1 = (1, 0),  w3 = (1, 1)
         //! @tparam TBlockX the X dimension of the cooperative thread-block
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
+        //! @tparam WaveIdx the index of the wave which will participate
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx = 0u>
         struct Single
         {
