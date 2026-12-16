@@ -567,11 +567,25 @@ def _dense_wgrad_step(identity, problem, split, dy_bytes, x_bytes, pointers, lau
     return _wgrad_step("nchw_wgrad", launch, grid, block, pointers, list(vals.values())[3:]), spec
 
 
+def _cast_step(ws_off, dst, wg_m, wg_n, ws_bytes, dst_bytes) -> str:
+    """The cast of a two-stage plan: rocKE's direct_wgrad_reduce at one replica
+    (wgrad_reduce_grid / wgrad_reduce_signature of WgradReduceSpec's default tiles)."""
+    from kernels.common.conv_wgrad_workspace_reduce import _DEFAULT_TILE_M, _DEFAULT_TILE_N
+
+    grid = (-(-wg_n // _DEFAULT_TILE_N), -(-wg_m // _DEFAULT_TILE_M), 1)
+    block = _DEFAULT_TILE_M * _DEFAULT_TILE_N
+    if not _launch_fits(grid, block) or max(ws_bytes, dst_bytes) > OOB_BASE:
+        return None
+    return _wgrad_step("cast", "cast", grid, block, (f"ws@{ws_off}", dst), [wg_m, wg_n, ws_bytes, dst_bytes, 1])
+
+
 def wgrad_record(identity, label, problem, rocke) -> str:
     """rocKE's plan of a native wgrad catalog entry on ``problem`` ("D" for a decline):
-    "A|zero=<dW memset>|ws=<workspace bytes>|<step>|..."."""
+    "A|zero=<dW memset>|ws=<workspace bytes>[|zws=<offset>:<bytes>]|<step>|..." (zws: the
+    fp32 workspace region a two-stage plan zeroes)."""
     DirectConvProblem, identity_supports_problem, plan_for, _ = rocke
     recipe, bare, split = wgrad_parts(label)
+    ts = bool((json.loads(identity.knobs) if identity.knobs else {}).get("two_stage"))
     n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
     if h == 1 and kh == 1 and ph == 0 and sh == 1:
         # parse_miopen_cmd_direct: a 1-D conv's single output row makes its column
@@ -597,6 +611,13 @@ def wgrad_record(identity, label, problem, rocke) -> str:
             return "D"
         if identity.algorithm in WGRAD_FOLDED:
             return _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke)
+        if ts:
+            acc = 4 * k * (c // g) * kh * kw
+            got = _dense_wgrad_step(identity, p, split, dy_bytes, x_bytes, ("dy", "x", "ws@0"), "conv", rocke)
+            cast = _cast_step(0, "dw", k, (c // g) * kh * kw, acc, dw_bytes)
+            if got is None or cast is None:
+                return "D"
+            return "|".join(["A", "zero=0", f"ws={acc}", f"zws=0:{acc}", got[0], cast])
         got = _dense_wgrad_step(identity, p, split, dy_bytes, x_bytes, ("dy", "x", "dw"), "", rocke)
         if got is None:
             return "D"
@@ -621,7 +642,10 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)
         if not ok:
             return "D"
-        got = _dense_wgrad_step(identity, q, split, dy_bytes, xs_bytes, ("dy", "ws@0", "dw"), "conv", rocke)
+        acc_off = -(-xs_bytes // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
+        acc = 4 * zel
+        out = f"ws@{acc_off}" if ts else "dw"
+        got = _dense_wgrad_step(identity, q, split, dy_bytes, xs_bytes, ("dy", "ws@0", out), "conv", rocke)
         if got is None:
             return "D"
         ss = SubsampleSpec(dtype=dt)
@@ -631,6 +655,11 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         names = ("n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo")
         sub = _wgrad_step("subsample", "subsample", ss.grid(p), ss.block()[0], ("x", "ws@0", "dw"),
                           [vals[x] for x in names])
+        if ts:
+            cast = _cast_step(acc_off, "dw", k, c, acc, dw_bytes)
+            if cast is None:
+                return "D"
+            return "|".join(["A", "zero=0", f"ws={acc_off + acc}", f"zws={acc_off}:{acc}", sub, got[0], cast])
         return "|".join(["A", "zero=0", f"ws={xs_bytes}", sub, got[0]])
     # stem
     from kernels.common import conv_direct_nchw_stem_wgrad as sw_
@@ -650,7 +679,9 @@ def wgrad_record(identity, label, problem, rocke) -> str:
     wp_off = -(-x_bytes // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
     if zel % 8 or zel // 8 > pgrid[0] * ps.block()[0] or 2 * zel > OOB_BASE:
         return "D"
-    got = _dense_wgrad_step(identity, q, split, dy_bytes, x_bytes, ("dy", "ws@0", f"ws@{wp_off}"), "conv", rocke)
+    acc_off = -(-(wp_off + 2 * zel) // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
+    out = f"ws@{acc_off}" if ts else f"ws@{wp_off}"
+    got = _dense_wgrad_step(identity, q, split, dy_bytes, x_bytes, ("dy", "ws@0", out), "conv", rocke)
     if got is None:
         return "D"
     gs = sw_.StemGatherSpec(R=kh, P=ph, dtype=dt)
@@ -662,6 +693,12 @@ def wgrad_record(identity, label, problem, rocke) -> str:
                              [sv[x] for x in ("n16", "H", "W", "z8")])
     gather = _wgrad_step("gather", "gather", gs.grid(p), gs.block()[0], (f"ws@{wp_off}", "dw"),
                          [gv["n"], gv["C"]])
+    if ts:
+        cast = _cast_step(acc_off, f"ws@{wp_off}", q.total_k, q.total_c * t * t, 4 * zel, 2 * zel)
+        if cast is None:
+            return "D"
+        return "|".join(["A", "zero=0", f"ws={acc_off + 4 * zel}", f"zws={acc_off}:{4 * zel}", split_step,
+                         got[0], cast, gather])
     return "|".join(["A", "zero=0", f"ws={wp_off + 2 * zel}", split_step, got[0], gather])
 
 
