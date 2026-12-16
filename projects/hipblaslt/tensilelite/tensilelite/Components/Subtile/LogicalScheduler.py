@@ -30,6 +30,7 @@ from bisect import bisect_left
 import copy
 import io
 import math
+import os
 
 from rocisa.instruction import SBitcmp1B32
 
@@ -5737,6 +5738,12 @@ class LogicalScheduler:
         minGapDsReadToWait = (_MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250
                               if isGfx1250
                               else _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT)
+        # DEBUG: the default is the "compute this more accurately" the constant
+        # itself asks for.  Four MFMAs is 64 clk on gfx950 and a ds_read wants
+        # about twice that, so the value wants sweeping before it is a default.
+        _gap = os.environ.get("TENSILE_SUBTILE_DS_GAP", "")
+        if _gap:
+            minGapDsReadToWait = int(_gap)
         followerSlots = (mxFollowerSlots(writer.states.miLatencyLeft)
                          if self.halfDisjoint else None)
 
