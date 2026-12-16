@@ -17,8 +17,13 @@ real kernels:
     and that a register read in one region is not fixed up in another;
   * that a path may not leave the module with a read in flight;
   * that the check runs for every kernel that prefetches, even tiles
-    included, and refuses mutations of a real kernel with the path named.
+    included, and refuses mutations of a real kernel with the path named;
+  * that the loops of the fused-store arms are walked under their own
+    names, that an indirect call leaves only a full drain, and that a
+    kernel whose bodies the check cannot walk stops the build.
 """
+
+import types
 
 import re
 
@@ -46,7 +51,8 @@ def _builders():
     from rocisa.container import DSModifiers, VOP3PModifiers, sgpr, vgpr
     from rocisa.enum import InstType
     from rocisa.instruction import (
-        DSLoadB32, DSLoadB128, MXMFMAInstruction, SBranch, SCBranchSCC0, SLoadB32, SWaitCnt, VMovB32, VPermB32)
+        DSLoadB32, DSLoadB128, MXMFMAInstruction, SBranch, SCBranchSCC0, SLoadB32, SSetPCB64, SWaitCnt, VMovB32,
+        VPermB32)
     read = lambda dst: DSLoadB32(dst=vgpr(dst), src=vgpr(20), ds=DSModifiers(offset=0), comment="")
     wait = lambda count: SWaitCnt(dscnt=count, vlcnt=-1, vscnt=-1, comment="")
     mfma = lambda sa: MXMFMAInstruction(
@@ -64,6 +70,7 @@ def _builders():
         "top": lambda: Label("LoopBeginL", ""), "exit": lambda: Label("ExitC0", ""), "end": lambda: Label("SkipToEnd", ""),
         "back": lambda: SCBranchSCC0("label_LoopBeginL", ""), "toexit": lambda: SCBranchSCC0("label_ExitC0", ""),
         "toend": lambda: SBranch("label_SkipToEnd", ""), "outside": lambda: SBranch("label_NotInTheModule", ""),
+        "call": lambda: SSetPCB64(src=sgpr(44, 2), comment=""),
     }
 
 
@@ -199,6 +206,14 @@ def test_register_read_in_another_region_takes_no_fix_up():
 
 def test_any_instruction_that_reads_the_register_counts_as_a_consumer():
     _refused(_loop(c0="valu3 wait0 mfma3 mfma5"), r"v3 is read before its read .*: v_mov_b32 ")
+
+
+def test_indirect_call_leaves_only_a_full_drain():
+    """A jump through a register returns behind it, and the callee may have issued anything."""
+    called = "-: top | MAINLOOP_C0: %%s | MAINLOOP_C1: %s | -: call back wait0 outside" % _C1
+    _check(called % "wait1 mfma3 mfma5".replace("wait1", "wait0"))
+    _refused(called % "wait1 mfma3 mfma5", r"v3 is read before its read .* \[MAINLOOP_C0\]")
+    _check("-: top | MAINLOOP_C0: wait1 mfma3 mfma5 | MAINLOOP_C1: %s | -: back wait0 outside" % _C1)     # the control: no call
 
 
 def test_every_read_reports_its_first_failure_when_asked():
@@ -389,3 +404,83 @@ def test_prefetch_read_missing_from_the_final_order_is_an_error(gp_gfx950, gfx95
                    check(module, selectors, where, regions, set(), failures))
         with pytest.raises(OddScaleSchemeError, match=r"scale prefetch \(final order\): 0 of the \d+ scale reads placed for the next epoch"):
             _emit(gfx950_iim, assembler, _ODD_9X8, **_DU128)
+
+
+# ---------------------------------------------------------------------------
+# The fused-store arms, and what the check does not walk
+# ---------------------------------------------------------------------------
+_FUSED_5X4 = [16, 16, 128, 1, 1, 5, 4, 2, 2]     # with StreamK 3 the kernel has the fused store (PostLoopStoreInNll)
+
+
+@pytest.fixture(scope="module")
+def fused_kernel(gp_gfx950, gfx950_iim, assembler):
+    import tensilelite.Components.Subtile.LogicalScheduler as LS
+    seen = []
+    check = LS.checkScalePrefetchPaths
+
+    def record(module, selectorVgprs, where, regions, nextEpochReads=(), failures=None):
+        counts = check(module, selectorVgprs, where, regions, nextEpochReads, failures)
+        seen.append(((module, set(selectorVgprs), where, dict(regions), set(nextEpochReads)), counts))
+        return counts
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(LS, "checkScalePrefetchPaths", record)
+        _emit(gfx950_iim, assembler, _FUSED_5X4, StreamK=3, **_DU128)
+    assert len(seen) == 1
+    return seen[0]
+
+
+_FUSED_ARMS = ("NGLL_C0_INIT", "NLL_C0_FUSED", "NGLL_C1_INIT", "NLL_C1_FUSED")
+
+
+def test_fused_store_arms_are_walked_under_their_own_names(fused_kernel):
+    """The loop of an arm is woven into a module of another name; the check is told which it is."""
+    args, counts = fused_kernel
+    assert set(_FUSED_ARMS) <= set(args[3].values())
+    # the arm behind C1 consumes what C1's tail read for the next epoch, the arm that runs the next epoch what the
+    # exit body ahead of it loaded
+    assert counts["consumerRegions"].get("NGLL_C1_INIT") and counts["consumerRegions"].get("NLL_C0_FUSED")
+
+
+def test_fused_arm_that_consumes_ahead_of_its_wait_is_refused(fused_kernel):
+    args, _counts = fused_kernel
+    saved = _snapshot(args[0])
+    try:
+        _first_mfma_ahead_of_the_drain(args, "NGLL_C1_INIT")
+        _refuses(args, r"in MAINLOOP_C1\) has been waited for: v_mfma.*\[NGLL_C1_INIT\] \(path: MAINLOOP_C1 -> .*NGLL_C1_INIT\)")
+    finally:
+        _restore(saved)
+    _run(args)
+
+
+def _scheduler(**over):
+    from rocisa.code import Module
+    scheduler = types.SimpleNamespace(
+        halfDisjoint=True, _entry_scales_qualify=lambda: True, _nextEpochScaleReads=[], _tail_merged_scheduler=None,
+        _fusedExitArms={}, _regionLabels=set(), config=types.SimpleNamespace(scaleGroupReadTensors=()),
+        _emitter=types.SimpleNamespace(tileInfoMap={}))
+    scheduler.__dict__.update(over)
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(kernelName="some_kernel"))
+    return scheduler, writer, Module("MainAndExitLoops")
+
+
+def test_kernel_with_a_four_deep_tail_that_prefetches_stops_the_build():
+    """The tail is another schedule with registers and reads of its own: not walked, so not accepted silently."""
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
+    scheduler, writer, module = _scheduler(_tail_merged_scheduler=object())
+    with pytest.raises(OddScaleSchemeError, match=r"^some_kernel: scale prefetch \(final order\): the kernel prefetches entry scales "
+                                                  r"and has a four-deep tail, whose bodies this check does not walk"):
+        LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)
+    # a kernel that does not prefetch is not this check's business
+    scheduler, writer, module = _scheduler(_tail_merged_scheduler=object(), _entry_scales_qualify=lambda: False)
+    LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)
+
+
+def test_fused_arm_outside_the_loop_module_stops_the_build():
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
+    scheduler, writer, module = _scheduler(_fusedExitArms={"NLL_C0_FUSED": [Module("elsewhere")]})
+    with pytest.raises(OddScaleSchemeError, match=r"the fused-store arms NLL_C0_FUSED are not part of the loop and its exits"):
+        LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)

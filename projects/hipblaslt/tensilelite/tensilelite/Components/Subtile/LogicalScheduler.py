@@ -307,7 +307,9 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
         behind the exits (the store, the tail loop) is not walked.
 
     A jump through a register loaded elsewhere (the activation call of a
-    fused store) is taken as a call that returns behind the jump.
+    fused store) is taken as a call that returns behind the jump, and what
+    the callee issues is not known: from there on only lgkmcnt(0) covers a
+    read, as with a scalar load in flight.
 
     Returns counts: the scale reads walked, how many were read in one region
     and first consumed in another, the next-epoch reads found, the paths, and
@@ -513,7 +515,9 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                 for target, edge in following[1:]:
                     stack.append((target, behind, fullDrainOnly, covered, at, path, i))
                 target, edge = following[0]
-                if edge is not None and edge is not _INDIRECT_CALL:
+                if edge is _INDIRECT_CALL:
+                    fullDrainOnly = True
+                elif edge is not None:
                     path = path + ("branch to " + edge,)
                 i, cameFrom = target, i
         counts["crossRegionReads"] += crossRegion
@@ -6827,26 +6831,45 @@ class LogicalScheduler:
         that moves or drops an instruction (the pad of
         _holdScaleFixesInFinalOrder included).  An even kernel is held to it
         like an odd one: it has no selector register and no fix-up.
+
+        The walk covers what is in module, the fused-store arms included.
+        The tail loop is emitted behind it (emitTailLoop) with registers of
+        its own, and is covered by the rule that no path leaves module with
+        a read in flight.  A kernel with a four-deep tail is refused.
         """
         from .InstructionPredicates import _isCodeModule
         from .SubtileScaleEmit import OddScaleSchemeError
         nextEpoch, self._nextEpochScaleReads = self._nextEpochScaleReads, []
         if not (self.halfDisjoint and self._entry_scales_qualify()):
             return
-        regions = {}
+        where = "%s: scale prefetch (final order)" % writer.states.kernelName
+        # The four-deep tail is another schedule, with registers of its own primed by a
+        # separate read pass (_build_tail_merged); the reads it places are not the ones
+        # handed over here, so its bodies cannot be held to the next-epoch rule.
+        if self._tail_merged_scheduler is not None:
+            raise OddScaleSchemeError(
+                "%s: the kernel prefetches entry scales and has a four-deep tail, whose bodies this check does not walk" % where)
+        # The loop of a fused-store arm (NGLL_C<n>_INIT, NLL_C<n>_FUSED) is woven with
+        # hoisted instructions into a module of another name, and the arm's store runs
+        # behind it: _fusedExitArms has both.
+        regions = {id(arm): (label if position == 0 else "%s store" % label)
+                   for label, modules in self._fusedExitArms.items() for position, arm in enumerate(modules)}
+        named = set()
 
         def walk(container):
             for item in container.items():
                 if _isCodeModule(item):
-                    if getattr(item, "name", None) in self._regionLabels:
+                    named.add(id(item))
+                    if id(item) not in regions and getattr(item, "name", None) in self._regionLabels:
                         regions[id(item)] = item.name
-                    else:
-                        walk(item)
+                    walk(item)
 
         walk(module)
+        missing = sorted(label for label, modules in self._fusedExitArms.items() if any(id(arm) not in named for arm in modules))
+        if missing:
+            raise OddScaleSchemeError("%s: the fused-store arms %s are not part of the loop and its exits" % (where, ", ".join(missing)))
         scaleInfo = self._emitter.tileInfoMap
         selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
-        where = "%s: scale prefetch (final order)" % writer.states.kernelName
         counts = checkScalePrefetchPaths(module, selectors, where, regions, {id(read) for read in nextEpoch})
         # A pass that rebuilt the reads would leave the next-epoch rule with nothing to look at.
         if counts["nextEpochReads"] != len(nextEpoch):
