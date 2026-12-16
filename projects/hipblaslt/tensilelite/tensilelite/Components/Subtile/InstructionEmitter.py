@@ -9,6 +9,8 @@ instructions by dispatching each opType to its emit method.
 
 from __future__ import annotations
 
+import os
+
 from .Kernel import emitMfmaInstruction
 from .SubtileGREmit import (
     emitSingleBufferLoad, globalReadPtrUpdates, globalReadLDSBufferSwap,
@@ -510,6 +512,17 @@ class InstructionEmitter:
                      counts.SA * grMap['SA'] +
                      counts.SB * grMap['SB'])
             label = "per-subIterK"
+        # DEBUG: a bigger vmcnt lets more loads stay in flight, so a positive
+        # delta loosens this wait.  RLP issues a slipped slice one position
+        # later than the canonical order this count was derived from, and the
+        # reference implementation tightens the wait by one issue's loads to
+        # pay for that.  We do not; loosening the canonical kernel by a known
+        # amount and watching for a wrong answer measures the slack we are
+        # relying on instead.
+        _delta = os.environ.get("TENSILE_SUBTILE_GR_WAIT_DELTA", "")
+        if _delta:
+            grCnt = max(0, grCnt + int(_delta))
+            label += f" {int(_delta):+d}"
         swait = SWaitCntEx(vlcnt=grCnt, vscnt=-1,
                            adjustVmcnt=source.adjustVmcnt,
                            comment=f"Wait GR ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")
