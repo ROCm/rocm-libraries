@@ -29,4 +29,9 @@ for order in range(3):
  with (out/f'chain-r{order}.log').open('w') as log:
   p=subprocess.run(['bash',str(root/'launch_timing.sh'),gpu,case,str(order),'chain'],stdout=log,stderr=subprocess.STDOUT)
  if p.returncode:sys.exit(p.returncode)
+chains=[json.loads((out/f'chain-r{i}.json').read_text()) for i in range(3)]
+drift={name:(max(v)-min(v))/min(v)*100 for name in chains[0]['metadata'] if (v:=[q['medians_us'][name] for q in chains])}
+chain_pass=all(v<=2 for v in drift.values()) and all(abs(q['noise_copy_gap_us'])<=1 for q in chains)
+(out/'chain-gate.json').write_text(json.dumps(dict(pass_=chain_pass,run_drift_pct=drift,noise_copy_gap_us=[q['noise_copy_gap_us'] for q in chains]),indent=2)+'\n')
+if not chain_pass:sys.exit(2)
 print('CASE_DONE',case,flush=True)
