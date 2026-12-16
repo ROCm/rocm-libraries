@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <random>
@@ -496,6 +497,18 @@ inline std::vector<T> get_random_data(size_t size, U min, V max, seed_type seed_
     std::vector<T> data(size);
     engine_type    gen(seed_value);
     generate_random_data_n(data.begin(), size, min, max, gen);
+    if constexpr(common::is_custom_type_copyable<T>::value)
+    {
+        // Zero the struct padding (e.g. custom_type_copyable<char, double>) so the input
+        // copied to the device holds no uninitialised bytes (reported by valgrind).
+        for(auto& value : data)
+        {
+            const T tmp = value;
+            std::memset(static_cast<void*>(&value), 0, sizeof(T));
+            value.x = tmp.x;
+            value.y = tmp.y;
+        }
+    }
     return data;
 }
 

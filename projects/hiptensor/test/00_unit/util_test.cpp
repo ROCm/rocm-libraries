@@ -76,6 +76,27 @@ TEST(elementSpaceFromLengthsAndStridesTest, UtilTest)
     EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{}), 12u);
 }
 
+TEST(elementsAreContiguousTest, UtilTest)
+{
+    using V = std::vector<std::size_t>;
+
+    // Packed strides, in any mode order, and modes of extent 1 with any stride.
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{1, 3, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{20, 5, 1}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{4, 1, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 1, 4}, V{1, 100, 3}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{}, V{}));
+
+    // Padded, strided or overlapping elements.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 10}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{4}, V{2}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 0}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 1}));
+
+    // Without matching strides.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{}));
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}

@@ -75,6 +75,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanMultiKernelCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanLaunchContractGoldens.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwiseV2.cpp
 )
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability
@@ -112,6 +113,13 @@ if(HKP_HIP_MLOPS_SHIPPED)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsBatchnormTrainingPack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsDeterminism.cpp
     )
+endif()
+
+# The PReLU pack is independently selectable as a production descriptor root.
+hkp_product_offers_engine(_hkp_prelu_shipped "hipkernel:PRelu")
+if(_hkp_prelu_shipped)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsPreluPack.cpp)
 endif()
 
 # Some host tests check the engine's C++ restatements of rocKE rules (admission, split
