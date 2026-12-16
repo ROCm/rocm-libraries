@@ -360,9 +360,8 @@ RppStatus rppt_non_linear_blend(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr 
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return non_linear_blend_host_tensor(
-                    src1, src2, srcDescPtr, dst, dstDescPtr, stdDevTensor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return non_linear_blend_host_tensor(src1, src2, srcDescPtr, dst, dstDescPtr,
+                                                    stdDevTensor, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_non_linear_blend_tensor(

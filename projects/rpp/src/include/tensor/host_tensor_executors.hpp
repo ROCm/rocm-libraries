@@ -535,25 +535,12 @@ RppStatus gaussian_noise_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr sr
 
 // -------------------- non_linear_blend --------------------
 
-RppStatus non_linear_blend_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                       Rpp8u* dstPtr, RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus non_linear_blend_host_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
+                                       RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus non_linear_blend_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptDescPtr srcDescPtr,
-                                       Rpp32f* dstPtr, RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus non_linear_blend_host_tensor(Rpp8s* srcPtr1, Rpp8s* srcPtr2, RpptDescPtr srcDescPtr,
-                                       Rpp8s* dstPtr, RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus non_linear_blend_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2, RpptDescPtr srcDescPtr,
-                                       Rpp16f* dstPtr, RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
+                                       rpp::Handle& handle);
 
 // -------------------- jitter --------------------
 
