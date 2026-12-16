@@ -222,7 +222,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--vgpr-msb-mode=") || arg == "--vgpr-msb-unused-slots-dont-care" ||
                 arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--from-label" ||
                 arg == "--to-label" || arg.starts_with("--keep-authored=") ||
-                isKernelConfigArg(arg))
+                arg.starts_with("--optimization-pipeline=") || isKernelConfigArg(arg))
                 continue;
             // Two-arg flags: skip both the flag and its value so the value
             // doesn't get mistaken for a pass name and the flag doesn't get
@@ -399,6 +399,17 @@ int main(int argc, char** argv) {
         std::cerr << "                   With -O<N>: the pipeline leaves these parts of the\n";
         std::cerr << "                   input as written: nop, mov, reuse (ModuleOptions\n";
         std::cerr << "                   KeepAuthored)\n";
+        std::cerr << "  --optimization-pipeline=<name>\n";
+        std::cerr << "                   With -O<N>: the gfx1250 pipeline to run (ModuleOptions\n";
+        std::cerr << "                   OptimizationPipeline). Empty (the default): the full\n";
+        std::cerr << "                   pipeline; fmha-minimal: VRegPlacementPass and\n";
+        std::cerr << "                   InsertVgprMsbPass only. fmha-minimal needs -O0 and\n";
+        std::cerr << "                   --keep-authored=nop,mov,reuse; a module it refuses\n";
+        std::cerr << "                   stops with FATAL ERROR naming every reason. Under\n";
+        std::cerr << "                   fmha-minimal the tool does not set\n";
+        std::cerr << "                   RequiresXCntForVolatileVMEM and EnableXnackReplay,\n";
+        std::cerr << "                   which it sets for gfx1250 otherwise: the passes that\n";
+        std::cerr << "                   honour them do not run.\n";
         std::cerr << "  --remarks        Enable optimization remarks on stderr\n";
         std::cerr << "  --verify-each    Verify StinkyTofu ASM IR after every pass\n";
         std::cerr << "  --dump-passes    Dump IR before/after each pass into before.txt and\n";
@@ -471,6 +482,17 @@ int main(int argc, char** argv) {
         std::cerr << "                   With -O<N>: the pipeline leaves these parts of the\n";
         std::cerr << "                   input as written: nop, mov, reuse (ModuleOptions\n";
         std::cerr << "                   KeepAuthored)\n";
+        std::cerr << "  --optimization-pipeline=<name>\n";
+        std::cerr << "                   With -O<N>: the gfx1250 pipeline to run (ModuleOptions\n";
+        std::cerr << "                   OptimizationPipeline). Empty (the default): the full\n";
+        std::cerr << "                   pipeline; fmha-minimal: VRegPlacementPass and\n";
+        std::cerr << "                   InsertVgprMsbPass only. fmha-minimal needs -O0 and\n";
+        std::cerr << "                   --keep-authored=nop,mov,reuse; a module it refuses\n";
+        std::cerr << "                   stops with FATAL ERROR naming every reason. Under\n";
+        std::cerr << "                   fmha-minimal the tool does not set\n";
+        std::cerr << "                   RequiresXCntForVolatileVMEM and EnableXnackReplay,\n";
+        std::cerr << "                   which it sets for gfx1250 otherwise: the passes that\n";
+        std::cerr << "                   honour them do not run.\n";
         std::cerr << "  --remarks        Enable optimization remarks on stderr\n";
         std::cerr << "  --verify-each    Verify StinkyTofu ASM IR after every pass\n";
         std::cerr << "  --dump-passes    Dump IR before/after each pass into before.txt and\n";
@@ -765,6 +787,7 @@ int main(int argc, char** argv) {
     std::string fromLabel;
     std::string toLabel;
     std::optional<std::string> keepAuthored;
+    std::optional<std::string> optimizationPipeline;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--print-output") printOutput = true;
         if (std::string(argv[i]) == "--emit-asm") emitAsm = true;
@@ -784,6 +807,9 @@ int main(int argc, char** argv) {
         if (std::string(argv[i]) == "--to-label" && i + 1 < argc) toLabel = argv[++i];
         if (std::string(argv[i]).starts_with("--keep-authored="))
             keepAuthored = std::string(argv[i]).substr(std::strlen("--keep-authored="));
+        if (std::string(argv[i]).starts_with("--optimization-pipeline="))
+            optimizationPipeline =
+                std::string(argv[i]).substr(std::strlen("--optimization-pipeline="));
     }
 
     // KeepAuthored gates passes of the registered pipeline, so it needs -O<N>, and a
@@ -799,6 +825,26 @@ int main(int argc, char** argv) {
             std::cerr << "Error: " << parts.getError() << "\n";
             return 1;
         }
+    }
+
+    // OptimizationPipeline picks the pipeline -O<N> runs, so it needs -O<N> too, and an
+    // unknown name is reported here as a KeepAuthored token is. A module the named pipeline
+    // refuses is reported by the gfx1250 pipeline builder (FATAL ERROR, every reason).
+    bool fmhaMinimalPipeline = false;
+    if (optimizationPipeline) {
+        if (optLevel < 0) {
+            std::cerr << "Error: --optimization-pipeline applies to the -O<N> pipeline only\n";
+            return 1;
+        }
+        stinkytofu::StinkyAsmModule::ModuleOptions options{};
+        options.OptimizationPipeline = *optimizationPipeline;
+        const auto kind = options.pipeline();
+        if (kind.hasError()) {
+            std::cerr << "Error: " << kind.getError() << "\n";
+            return 1;
+        }
+        fmhaMinimalPipeline =
+            *kind == stinkytofu::StinkyAsmModule::ModuleOptions::PipelineKind::FmhaMinimal;
     }
 
     // Auto-detect assembly input by file extension (.s)
@@ -999,6 +1045,7 @@ int main(int argc, char** argv) {
             moduleOpts.VerifyEach = verifyEach;
             moduleOpts.TimePasses = timePasses;
             moduleOpts.KeepAuthored = keepAuthored.value_or("");
+            moduleOpts.OptimizationPipeline = optimizationPipeline.value_or("");
             // The --Tile*/--NumGR*/--NumWaves flags are parsed for both modes but
             // used to be applied only in individual-pass mode, so pipeline mode
             // silently ran every kernel with a zeroed tile config. Backend's entry
@@ -1020,10 +1067,13 @@ int main(int argc, char** argv) {
             // having neither XNACK replay nor the volatile-VMEM requirement, and
             // every pass that drains on those would go quiet. Both branches have
             // to answer alike, or -O<N> and the same passes named individually
-            // optimise two different machines.
+            // optimise two different machines. fmha-minimal runs none of the passes
+            // that read the two (Gfx1250XnackHazardPass, the SW instruction prefetch
+            // passes, EpilogueStoreSinkPass, register allocation) and refuses a module
+            // that sets them, so there they stay unset.
             const bool isGfx1250 = arch == std::array<int, 3>{12, 5, 0};
-            moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250;
-            moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff;
+            moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250 && !fmhaMinimalPipeline;
+            moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff && !fmhaMinimalPipeline;
             moduleOpts.VgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             stinkytofu::StinkyAsmModule module(parsedFunc->funcName, arch, moduleOpts);
 

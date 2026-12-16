@@ -3,7 +3,18 @@
 import gc
 
 import pytest
-from stinkytofu import AsmBuilder, Register, emit_asm, sgpr, vgpr
+from stinkytofu import (
+    AsmBuilder,
+    LogicalModule,
+    PipelineExtensionPoint,
+    Register,
+    SEndpgm,
+    VAddF32,
+    emit_asm,
+    lower_logical_module,
+    sgpr,
+    vgpr,
+)
 
 
 def _lines(text):
@@ -587,6 +598,43 @@ def test_set_group_range_after_the_pipeline_raises(allocate):
         ),
         ("gfx1250", {"ArchName": "gfx950"}, "option 'ArchName' names 'gfx950'"),
         ("gfx1250", {"wavefrontSize": 64}, "option 'wavefrontSize' is 64"),
+        (
+            "gfx1250",
+            {"OptimizationPipeline": 1},
+            "option 'OptimizationPipeline' has the wrong type",
+        ),
+        (
+            "gfx1250",
+            {"OptimizationPipeline": "minimal"},
+            (
+                r"^AsmBuilder\.__init__: OptimizationPipeline: unknown value 'minimal' "
+                r"\(known: '', 'fmha-minimal'\)$"
+            ),
+        ),
+        (
+            "gfx1250",
+            {"OptimizationPipeline": "fmha-minimal"},
+            (
+                r"^AsmBuilder\.__init__: OptimizationPipeline 'fmha-minimal' refused: "
+                r"KeepAuthored is '', must name nop, mov and reuse\. Unset "
+                r"OptimizationPipeline to run the full gfx1250 pipeline\.$"
+            ),
+        ),
+        (
+            "gfx1250",
+            {
+                "OptimizationPipeline": "fmha-minimal",
+                "KeepAuthored": "nop,mov,reuse",
+                "OptLevel": 1,
+                "RegisterAllocation": 2,
+                "EnableWaitCntInsertion": True,
+                "VerifyEach": True,
+            },
+            (
+                r"refused: OptLevel is 1, must be 0; RegisterAllocation is 2, must be 0; "
+                r"EnableWaitCntInsertion is set; VerifyEach is set\. Unset"
+            ),
+        ),
     ],
 )
 def test_constructor_rejects_bad_arguments(arch, options, message):
@@ -697,3 +745,103 @@ def test_keep_authored_nop_also_covers_the_wait_insertion_region():
         return _lines(module.emitAssembly())
 
     assert output("nop").count("s_nop 0") == output(None).count("s_nop 0") + 1
+
+
+# The options OptimizationPipeline "fmha-minimal" takes (Module.hpp). VgprMsbMode is
+# pinned, so the host's comgr does not decide whether there is an s_set_vgpr_msb.
+_KEEP_ALL = {"OptLevel": 0, "KeepAuthored": "nop,mov,reuse", "VgprMsbMode": 2}
+_MINIMAL = {**_KEEP_ALL, "OptimizationPipeline": "fmha-minimal"}
+
+
+def _optimized(options, build=_keep_authored_kernel):
+    builder = AsmBuilder("gfx1250", "kernel", options)
+    build(builder)
+    module = builder.finish()
+    module.runOptimizationPipeline()
+    return module
+
+
+def test_fmha_minimal_accepts_the_options_it_needs_and_inert_ones():
+    AsmBuilder(
+        "gfx1250",
+        "kernel",
+        {**_MINIMAL, "EnableRemarks": True, "TimePasses": True, "TileA0": 1},
+    )
+
+
+# The entry prologue InsertInitialUnclausedVmemPass writes in the default pipeline
+# without register allocation (Gfx1250Backend.cpp). fmha-minimal does not run it.
+_ENTRY_PROLOGUE = (
+    "s_mov_b64 s[64:65], 0\n"
+    "v_nop\n"
+    "global_prefetch_b8 v0, s[64:65] th:TH_LOAD_RT scope:SCOPE_SE\n"
+)
+
+
+def test_fmha_minimal_writes_the_default_pipelines_straight_line_code_without_prologue():
+    default = _optimized(_KEEP_ALL)
+    minimal = _optimized(_MINIMAL)
+    assert default.emitAssembly() == _ENTRY_PROLOGUE + minimal.emitAssembly()
+    # The prologue's s[64:65] is the default's highest SGPR; the kernel's own is s30.
+    assert default.getRequiredSgprCount(0, [0, 0, 0]) == 66
+    assert minimal.getRequiredSgprCount(0, [0, 0, 0]) == 31
+    # AccumulateInstructionSizePass, which stores the byte total, does not run.
+    assert default.getTotalInstructionBytes() == 60
+    assert minimal.getTotalInstructionBytes() == -1
+
+
+def _wmma_then_a_reader(builder):
+    builder.instruction(
+        "v_wmma_f32_16x16x32_bf16",
+        [vgpr(64, 8)],
+        [vgpr(72, 8), vgpr(80, 8), vgpr(64, 8)],
+    )
+    builder.instruction("v_add_f32", [vgpr(100)], [vgpr(64), vgpr(65)])
+    builder.instruction("s_endpgm", [], [])
+
+
+def test_fmha_minimal_leaves_the_coexec_gap_to_the_producer():
+    # By default InsertCoexecHazardPass puts v_nop between a WMMA and a VALU that
+    # reads its result. fmha-minimal does not run it, and nothing reports the gap.
+    def gap(options):
+        lines = _lines(_optimized(options, _wmma_then_a_reader).emitAssembly())
+        wmma = next(i for i, line in enumerate(lines) if line.startswith("v_wmma"))
+        return lines[wmma + 1 : lines.index("v_add_f32 v100, v64, v65")]
+
+    assert gap(_KEEP_ALL) == ["v_nop"] * 4
+    assert gap(_MINIMAL) == []
+
+
+def test_a_pass_registered_after_finish_refuses_fmha_minimal_and_changes_nothing():
+    # AsmBuilder checks the options; an extension-point pass can only be added to
+    # the finished module, so runOptimizationPipeline checks again.
+    builder = AsmBuilder("gfx1250", "kernel", _MINIMAL)
+    _keep_authored_kernel(builder)
+    module = builder.finish()
+    module.registerPassAtExtensionPoint(PipelineExtensionPoint.EndOfPipeline, "x")
+    before = module.emitAssembly()
+    with pytest.raises(
+        ValueError,
+        match=r"^runOptimizationPipeline: OptimizationPipeline 'fmha-minimal' refused: "
+        r"a pass is registered at an extension point \(this pipeline has none\)\.",
+    ):
+        module.runOptimizationPipeline()
+    assert module.emitAssembly() == before
+
+
+def test_run_optimization_pipeline_refuses_options_of_a_module_not_built_by_asm_builder():
+    # lower_logical_module takes the options without AsmBuilder's check.
+    logical = LogicalModule("kernel")
+    logical.add(VAddF32(dest=vgpr(0), src0=vgpr(1), src1=vgpr(2)))
+    logical.add(SEndpgm())
+    module = lower_logical_module(
+        logical, [12, 5, 0], {"OptimizationPipeline": "fmha-minimal"}
+    )
+    before = module.emitAssembly()
+    with pytest.raises(
+        ValueError,
+        match=r"^runOptimizationPipeline: OptimizationPipeline 'fmha-minimal' refused: "
+        r"KeepAuthored is '', must name nop, mov and reuse\. Unset",
+    ):
+        module.runOptimizationPipeline()
+    assert module.emitAssembly() == before

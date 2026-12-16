@@ -81,6 +81,9 @@ class STINKYTOFU_EXPORT PassBuilder {
     void applyExtensionPoint(PipelineExtensionPoint EP, PassManager& PM,
                              StinkyAsmModule& module) const;
 
+    /// True when a callback is registered at any extension point.
+    bool hasExtensionCallbacks() const;
+
     /// Factory type: creates a pass given a module reference.
     /// Plugins that need module data (e.g., pluginDataI64/Str) use this signature.
     using PassFactory = std::function<std::unique_ptr<Pass>(StinkyAsmModule&)>;

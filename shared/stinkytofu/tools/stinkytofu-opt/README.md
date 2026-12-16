@@ -72,6 +72,16 @@ stinkytofu-opt [options] <ir_file> [--pass1] [--pass2] ...
   list of `nop`, `mov` and `reuse` naming the parts of the input the gfx1250 pipeline leaves as
   written (`nop`: StinkyRemoveNopPass does not run; `mov`: AsmMovePropagationPass does not run;
   `reuse`: SetMatrixReusePass does not run). An unknown token is an error.
+- `--optimization-pipeline=<name>`: With `-O<N>`, sets `ModuleOptions.OptimizationPipeline`, the
+  gfx1250 pipeline `-O<N>` runs: empty (the default) is the full pipeline, `fmha-minimal` runs
+  only `VRegPlacementPass` and `InsertVgprMsbPass` (see the option's note in `Module.hpp`).
+  `fmha-minimal` needs `-O0` and `--keep-authored=nop,mov,reuse`; a module it refuses (for
+  example under `-O1` or `--verify-each`) stops the tool with
+  `FATAL ERROR: OptimizationPipeline 'fmha-minimal' refused: ...`, which names every reason, and
+  a non-zero exit status. Under `fmha-minimal` the tool does not set `RequiresXCntForVolatileVMEM`
+  and `EnableXnackReplay`, which it otherwise sets for gfx1250 in place of rocisa's archCaps: the
+  passes that honour them do not run, and the pipeline refuses a module that sets them. An
+  unknown name is an error.
 - `--list-passes`: Display all available optimization passes
 - `--help`: Show usage information
 

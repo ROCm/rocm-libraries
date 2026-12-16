@@ -1138,6 +1138,9 @@ class AsmBuilder {
             fail(0, keep.getError());
 
         module_ = std::make_shared<StinkyAsmModule>(moduleName, triple, moduleOptions);
+        // The option rules of OptimizationPipeline, early; runOptimizationPipeline checks again.
+        if (const std::string refusal = module_->pipelineRefusal(); !refusal.empty())
+            fail(0, refusal);
         for (const auto& groupName : pipeline->groupNames) module_->addGroup(groupName);
         builder_ = std::make_unique<AsmIRBuilder>(*module_->getFunction().getEntryBlock(), arch_);
     }
@@ -1438,7 +1441,9 @@ Raises:
         options key that is not a ModuleOptions field, or a value of another type (bool and int
         are not interchangeable); ArchName or wavefrontSize disagreeing with arch (ArchName
         must be a target name that denotes arch's target; a feature suffix such as ":xnack-"
-        is not part of one); a KeepAuthored token other than nop, mov and reuse.
+        is not part of one); a KeepAuthored token other than nop, mov and reuse; an
+        OptimizationPipeline other than "" and "fmha-minimal", or options "fmha-minimal"
+        refuses (every reason in one message; see the option's note in Module.hpp).
 )doc")
         .def("read_write_dests", &AsmBuilder::readWriteDests, nb::arg("mnemonic"),
              nb::arg("promoted") = false,
