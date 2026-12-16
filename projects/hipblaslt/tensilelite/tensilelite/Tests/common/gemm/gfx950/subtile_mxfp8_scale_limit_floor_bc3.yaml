@@ -1,0 +1,247 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Same groups as subtile_mxfp8_scale_limit_floor.yaml (single scale row tiles, LocalSplitU 2 and 4 at
+# DepthU 512 and 1024, dual-period DepthU 128; see there for why) under BoundsCheck 3 (GuardPageBack),
+# which puts every tensor, the scales included, against an unmapped page, so an unbounded over-read at
+# the end of a scale tensor faults.  UseBeta is False because the shared subtile epilogue reads C past
+# partial 16x16 blocks, which BoundsCheck 3 turns into a fault unrelated to the scale limit.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 3
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  ########################################
+  # 1) 2D A scale, MT32x32, LocalSplitU 2 and 4, DepthU 512 and 1024, PGR 2 and 3
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16,16,128,1,1,2,2,1,1]  # MT32x32, one wave
+        - WorkGroup:
+          - [16,16,2]
+          - [16,16,4]
+        - DepthU: [512, 1024]
+        - PrefetchGlobalRead: [2, 3]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LocalReadVectorWidth: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - WorkAssignment: [StaticGrid]
+        - GlobalSplitU: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [16, 64, 1, 512]
+          - Exact: [32, 32, 1, 512]
+          - Exact: [1, 64, 1, 512]
+          - Exact: [16, 64, 1, 640]
+          - Exact: [32, 64, 1, 256]
+          - Exact: [32, 64, 1, 384]
+          - Exact: [16, 64, 1, 128]
+          - Exact: [33, 64, 1, 512]
+          - Exact: [100, 130, 1, 1152]
+          - Exact: [1000, 70, 1, 640]
+          - Exact: [17, 130, 1, 1536]
+          - Exact: [16, 64, 1, 1024]
+          - Exact: [32, 64, 1, 768]
+          - Exact: [32, 64, 1, 1152]
+          - Exact: [33, 64, 1, 1024]
+          - Exact: [100, 130, 1, 2048]
+  ########################################
+  # 2) 2D A scale, MT16x32, LocalSplitU 2 and 4, DepthU 512 and 1024, PGR 2 and 3
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16,16,128,1,1,1,2,1,1]  # MT16x32, one wave
+        - WorkGroup:
+          - [16,16,2]
+          - [16,16,4]
+        - DepthU: [512, 1024]
+        - PrefetchGlobalRead: [2, 3]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LocalReadVectorWidth: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - WorkAssignment: [StaticGrid]
+        - GlobalSplitU: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [16, 64, 1, 512]
+          - Exact: [32, 32, 1, 512]
+          - Exact: [1, 64, 1, 512]
+          - Exact: [16, 64, 1, 640]
+          - Exact: [32, 64, 1, 256]
+          - Exact: [32, 64, 1, 384]
+          - Exact: [16, 64, 1, 128]
+          - Exact: [33, 64, 1, 512]
+          - Exact: [100, 130, 1, 1152]
+          - Exact: [1000, 70, 1, 640]
+          - Exact: [17, 130, 1, 1536]
+          - Exact: [16, 64, 1, 1024]
+          - Exact: [32, 64, 1, 768]
+          - Exact: [32, 64, 1, 1152]
+          - Exact: [33, 64, 1, 1024]
+          - Exact: [100, 130, 1, 2048]
+  ########################################
+  # 3) Dual-period DepthU 128, 1D scales, one-row and partial-edge grids
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 8, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - WorkGroupMapping: [4]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1, 256, 1, 128]
+          - Exact: [16, 256, 1, 256]
+          - Exact: [32, 256, 1, 384]
+          - Exact: [33, 256, 1, 256]
+          - Exact: [256, 1, 1, 256]
+          - Exact: [256, 16, 1, 384]
+          - Exact: [256, 32, 1, 128]
+          - Exact: [256, 33, 1, 256]
+          - Exact: [16, 16, 1, 256]
+          - Exact: [17, 32, 1, 2176]
+          - Exact: [100, 256, 1, 512]
+  ########################################
+  # 4) Dual-period DepthU 128, 2D A scale, one-row and partial-edge grids
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 8, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - WorkGroupMapping: [4]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1, 256, 1, 128]
+          - Exact: [16, 256, 1, 256]
+          - Exact: [32, 256, 1, 384]
+          - Exact: [33, 256, 1, 256]
+          - Exact: [256, 1, 1, 256]
+          - Exact: [256, 16, 1, 384]
+          - Exact: [256, 32, 1, 128]
+          - Exact: [256, 33, 1, 256]
+          - Exact: [16, 16, 1, 256]
+          - Exact: [17, 32, 1, 2176]
+          - Exact: [100, 256, 1, 512]
+
+LibraryLogic:
+    ScheduleName: "gfx950"
+    DeviceNames: ["Device 75a0"]
+    ArchitectureName: "gfx950"
+    LibraryType: "Prediction"
+
+LibraryClient:
