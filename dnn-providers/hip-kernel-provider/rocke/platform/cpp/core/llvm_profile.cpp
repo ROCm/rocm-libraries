@@ -23,7 +23,7 @@ static const ckc::rocke_ll_emission_profile_t ROCKE_LL_PROFILE_LLVM23
        ckc::ROCKE_LL_DECLARATION_ABI_LLVM23,
        ckc::ROCKE_LL_CAP_LLVM23_TARGET_OPS};
 static const ckc::rocke_ll_emission_profile_t ROCKE_LL_PROFILE_LLVM24
-    = {ckc::ROCKE_LL_DATALAYOUT_PROFILE_LLVM23,
+    = {ckc::ROCKE_LL_DATALAYOUT_PROFILE_LLVM24,
        ckc::ROCKE_LL_DECLARATION_ABI_LLVM24,
        ckc::ROCKE_LL_CAP_LLVM23_TARGET_OPS | ckc::ROCKE_LL_CAP_NAMED_BARRIER_AS15};
 
@@ -187,6 +187,15 @@ const char* const ROCKE_LL_DATALAYOUT_LLVM23
       "-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048"
       "-n32:64-S32-A5-G1-ni:7:8:9";
 
+/* The llvm23 layout without p12:32:32: upstream b1d84248e1d8 reserves address
+ * space 12 at the default pointer size (rocke.core.llvm_profile._DATALAYOUT_LLVM24). */
+const char* const ROCKE_LL_DATALAYOUT_LLVM24
+    = "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32"
+      "-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32"
+      "-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32"
+      "-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048"
+      "-n32:64-S32-A5-G1-ni:7:8:9";
+
 const char* const ROCKE_LL_DATALAYOUT = ROCKE_LL_DATALAYOUT_LLVM20;
 const char* const ROCKE_LL_TRIPLE = "amdgcn-amd-amdhsa";
 
@@ -195,11 +204,19 @@ const char* rocke_ll_datalayout_for_flavor(rocke_llvm_flavor_t flavor)
     const rocke_ll_emission_profile_t* profile = rocke_ll_emission_profile(flavor);
     if(!profile)
         return NULL;
-    if(profile->datalayout == ROCKE_LL_DATALAYOUT_PROFILE_LLVM20)
+    /* No default: -Wswitch names a datalayout profile added without its string. */
+    switch(profile->datalayout)
+    {
+    case ROCKE_LL_DATALAYOUT_PROFILE_LLVM20:
         return ROCKE_LL_DATALAYOUT_LLVM20;
-    if(profile->datalayout == ROCKE_LL_DATALAYOUT_PROFILE_LLVM23)
+    case ROCKE_LL_DATALAYOUT_PROFILE_LLVM22:
+        return ROCKE_LL_DATALAYOUT_LLVM22;
+    case ROCKE_LL_DATALAYOUT_PROFILE_LLVM23:
         return ROCKE_LL_DATALAYOUT_LLVM23;
-    return ROCKE_LL_DATALAYOUT_LLVM22;
+    case ROCKE_LL_DATALAYOUT_PROFILE_LLVM24:
+        return ROCKE_LL_DATALAYOUT_LLVM24;
+    }
+    return NULL;
 }
 
 } // namespace ckc

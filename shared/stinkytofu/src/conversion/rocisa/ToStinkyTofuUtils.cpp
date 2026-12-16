@@ -1699,12 +1699,25 @@ static std::shared_ptr<StinkyAsmModule> toStinkyTofuModule(
                 realized->addModifier<GirActionData>(girActionOf(*girAction));
         }
 
+        // Same rule as the logical-IR path (LowerLogicalModulePipeline): an instruction inside
+        // the noDsSpread group carries NoDsSpreadData.
+        const bool noDsSpread = std::any_of(
+            moduleNames.begin(), moduleNames.end(),
+            [](const std::string* name) { return name && *name == kNoDsSpreadGroupName; });
+        if (noDsSpread) {
+            for (StinkyInstruction* realized : stinkyInsts)
+                realized->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+        }
+
         Legalized legalizedInsts =
             legalizeInstruction(stinkyInst, inst, irBuilder, archId, asmCaps, archCaps, hasVgprMsb);
 
         if (legalizedInsts.first != nullptr) {
             StinkyInstruction* currentStinkyInst = legalizedInsts.first;
             while (currentStinkyInst != legalizedInsts.last->getNext()) {
+                if (noDsSpread && currentStinkyInst->getModifier<NoDsSpreadData>() == nullptr) {
+                    currentStinkyInst->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+                }
                 if (girAction) {
                     if (auto* existing = currentStinkyInst->getModifier<GirActionData>()) {
                         *existing = girActionOf(*girAction);
@@ -2270,6 +2283,20 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                // Yaml may pass DsCatchUpMode as "Manual" or "Auto", but the module option is an
+                // int (0 or 1), so rewrite a recognized token before the options are read.
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 
                 bool hasSetOptions = false;
                 std::unordered_set<std::string> knownOptions;

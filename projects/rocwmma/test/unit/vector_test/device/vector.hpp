@@ -40,10 +40,10 @@ namespace rocwmma
 
         auto vec = make_vector<DataT, VecSize>(5.0f);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -56,11 +56,11 @@ namespace rocwmma
         auto                 vec0 = make_vector<DataT, VecSize>(5.0f);
         VecT<DataT, VecSize> vec1{vec0};
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != static_cast<DataT>(5.0f));
-            err |= (get<i>(vec1) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != static_cast<DataT>(5.0f));
+            err |= (vec1[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -73,10 +73,10 @@ namespace rocwmma
         auto                 vec0 = make_vector<DataT, VecSize>(5.0f);
         VecT<DataT, VecSize> vec1{std::move(vec0)};
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec1) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec1[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -91,11 +91,11 @@ namespace rocwmma
 
         vec1 = vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != static_cast<DataT>(5.0f));
-            err |= (get<i>(vec1) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != static_cast<DataT>(5.0f));
+            err |= (vec1[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -110,10 +110,10 @@ namespace rocwmma
 
         vec1 = std::move(vec0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec1) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec1[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -127,13 +127,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         vec0 += vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) + static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -147,14 +147,14 @@ namespace rocwmma
         auto vec1 = vec0 + static_cast<DataT>(3.0f);
         auto vec2 = static_cast<DataT>(3.0f) + vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) + static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) + static_cast<DataT>(3.0f)));
-        });
+        }
 
         return err;
     }
@@ -168,15 +168,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         auto vec2 = vec0 + vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) + static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -190,13 +190,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         vec0 -= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) - static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -210,14 +210,14 @@ namespace rocwmma
         auto vec1 = vec0 - static_cast<DataT>(3.0f);
         auto vec2 = static_cast<DataT>(3.0f) - vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) - static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(3.0f) - static_cast<DataT>(5.0f)));
-        });
+        }
 
         return err;
     }
@@ -231,15 +231,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         auto vec2 = vec0 - vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) - static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -253,13 +253,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         vec0 *= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) * static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -273,14 +273,14 @@ namespace rocwmma
         auto vec1 = vec0 * static_cast<DataT>(3.0f);
         auto vec2 = static_cast<DataT>(3.0f) * vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) * static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) * static_cast<DataT>(3.0f)));
-        });
+        }
 
         return err;
     }
@@ -294,15 +294,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         auto vec2 = vec0 * vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(5.0f) * static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -316,13 +316,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         vec0 /= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(6.0f) / static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -336,14 +336,14 @@ namespace rocwmma
         auto vec1 = vec0 / static_cast<DataT>(3.0f);
         auto vec2 = static_cast<DataT>(3.0f) / vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(6.0f)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(6.0f)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(6.0f) / static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(3.0f) / static_cast<DataT>(6.0f)));
-        });
+        }
 
         return err;
     }
@@ -357,15 +357,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(3.0f);
         auto vec2 = vec0 / vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(6.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(6.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(6.0f) / static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -379,12 +379,12 @@ namespace rocwmma
         auto vec1 = vec0++;
         auto vec2 = ++vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(7.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec2) != (static_cast<DataT>(7.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(7.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec2[i] != (static_cast<DataT>(7.0f)));
+        }
 
         return err;
     }
@@ -398,12 +398,12 @@ namespace rocwmma
         auto vec1 = vec0--;
         auto vec2 = --vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(5.0f)));
-            err |= (get<i>(vec2) != (static_cast<DataT>(3.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(5.0f)));
+            err |= (vec2[i] != (static_cast<DataT>(3.0f)));
+        }
 
         return err;
     }
@@ -419,13 +419,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(4.0f);
         vec0 %= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(6u) % static_cast<DataT>(4u)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(4u)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(4u)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -440,12 +440,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(6u);
         auto vec1 = vec0 % static_cast<DataT>(4u);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(6u)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(6u)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(6u) % static_cast<DataT>(4u)));
-        });
+        }
 
         return err;
     }
@@ -461,15 +461,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(4u);
         auto vec2 = vec0 % vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(6u)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(4u)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(6u)));
+            err |= (vec1[i] != (static_cast<DataT>(4u)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(6u) % static_cast<DataT>(4u)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -515,13 +515,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         vec0 &= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) & static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -536,12 +536,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = vec0 & static_cast<DataT>(0xF0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) & static_cast<DataT>(0xF0)));
-        });
+        }
 
         return err;
     }
@@ -557,15 +557,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         auto vec2 = vec0 & vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) & static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -611,13 +611,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         vec0 |= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) | static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -632,12 +632,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = vec0 | static_cast<DataT>(0xF0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) | static_cast<DataT>(0xF0)));
-        });
+        }
 
         return err;
     }
@@ -653,15 +653,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         auto vec2 = vec0 | vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) | static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -707,13 +707,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         vec0 ^= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) ^ static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -728,12 +728,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = vec0 ^ static_cast<DataT>(0xF0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) ^ static_cast<DataT>(0xF0)));
-        });
+        }
 
         return err;
     }
@@ -749,15 +749,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0xF0);
         auto vec2 = vec0 ^ vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != (static_cast<DataT>(0xF0)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) ^ static_cast<DataT>(0xF0)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -803,13 +803,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0x03);
         vec0 >>= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) >> static_cast<DataT>(0x03)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0x03)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(0x03)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -824,12 +824,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = vec0 >> static_cast<DataT>(0x03);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) >> static_cast<DataT>(0x03)));
-        });
+        }
 
         return err;
     }
@@ -845,15 +845,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0x03);
         auto vec2 = vec0 >> vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0x03)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != (static_cast<DataT>(0x03)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) >> static_cast<DataT>(0x03)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -899,13 +899,13 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0x03);
         vec0 <<= vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) << static_cast<DataT>(0x03)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0x03)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+            err |= (vec1[i] != (static_cast<DataT>(0x03)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -920,12 +920,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = vec0 << static_cast<DataT>(0x03);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) << static_cast<DataT>(0x03)));
-        });
+        }
 
         return err;
     }
@@ -941,15 +941,15 @@ namespace rocwmma
         auto vec1 = make_vector<DataT, VecSize>(0x03);
         auto vec2 = vec0 << vec1;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(0x03)));
-            err |= (get<i>(vec2)
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != (static_cast<DataT>(0x03)));
+            err |= (vec2[i]
                     != static_cast<DataT>(static_cast<DataT>(0x0F) << static_cast<DataT>(0x03)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-            err |= (get<i>(vec1) == (get<i>(vec2)));
-        });
+            err |= (vec0[i] == (vec1[i]));
+            err |= (vec1[i] == (vec2[i]));
+        }
 
         return err;
     }
@@ -994,12 +994,12 @@ namespace rocwmma
         auto vec0 = make_vector<DataT, VecSize>(0x0F);
         auto vec1 = ~vec0;
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(0x0F)));
-            err |= (get<i>(vec1) != static_cast<DataT>(static_cast<DataT>(~0x0F)));
-            err |= (get<i>(vec0) == (get<i>(vec1)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(0x0F)));
+            err |= (vec1[i] != static_cast<DataT>(static_cast<DataT>(~0x0F)));
+            err |= (vec0[i] == (vec1[i]));
+        }
 
         return err;
     }
@@ -1023,10 +1023,10 @@ namespace rocwmma
         auto res1 = (vec0 == static_cast<DataT>(3.0f));
         auto res2 = (static_cast<DataT>(11.0f) == vec0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(3.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(3.0f)));
+        }
 
         err |= (res1 != true);
         err |= (res2 != false);
@@ -1045,12 +1045,12 @@ namespace rocwmma
         auto res1 = (vec0 == vec1);
         auto res2 = (vec1 == vec2);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2) != (static_cast<DataT>(5.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i] != (static_cast<DataT>(5.0f)));
+        }
 
         err |= (res1 != true);
         err |= (res2 != false);
@@ -1067,10 +1067,10 @@ namespace rocwmma
         auto res1 = (vec0 != static_cast<DataT>(3.0f));
         auto res2 = (static_cast<DataT>(11.0f) != vec0);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(3.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(3.0f)));
+        }
 
         err |= (res1 != false);
         err |= (res2 != true);
@@ -1089,12 +1089,12 @@ namespace rocwmma
         auto res1 = (vec0 != vec1);
         auto res2 = (vec1 != vec2);
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec0) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec1) != (static_cast<DataT>(3.0f)));
-            err |= (get<i>(vec2) != (static_cast<DataT>(5.0f)));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec0[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec1[i] != (static_cast<DataT>(3.0f)));
+            err |= (vec2[i] != (static_cast<DataT>(5.0f)));
+        }
 
         err |= (res1 != false);
         err |= (res2 != true);

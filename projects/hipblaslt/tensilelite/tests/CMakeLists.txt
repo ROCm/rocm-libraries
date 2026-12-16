@@ -19,10 +19,15 @@ endforeach()
 target_sources(tensilelite-tests
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HostMiscCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HipSolutionAdapterCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceDataInitCoverage_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/AlmostEqual_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/BenchmarkTimer_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/CachingLibrary_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSelectionLibrary_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionProblemCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSolutionCoverage_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientProblemFactorySplit_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SplitPlacement_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SliceAlignment_test.cpp"

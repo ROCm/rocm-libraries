@@ -68,6 +68,10 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _activationOut;
 };
 
+/// The launch heuristics' configuration for @p params: a workgroup sized to the row length,
+/// the same way defaultLayernormFwdConfig() sizes LayernormFwd's.
+RMSnormConfig defaultRMSnormFwdConfig(const RMSnormFwdParams& params);
+
 /// The compile options and single launch of the RMSnormFwd kernel for @p params on
 /// @p gcnArchName, in workgroups of @p config's size. A fused activation is compiled in; its
 /// alpha and beta are launch arguments.

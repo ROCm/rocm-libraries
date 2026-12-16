@@ -321,9 +321,9 @@ namespace TensileLite
             split = std::max(size_t{1}, split);
             if(in.unevenParts)
             {
-                const size_t units = itersPerTile / kGran;
-                d.split            = static_cast<uint32_t>(std::min(split, units));
-                d.itersPerWI       = static_cast<uint32_t>(kGran * (units / d.split));
+                d.split = static_cast<uint32_t>(std::min(split, itersPerTile / kGran));
+                d.itersPerWI
+                    = static_cast<uint32_t>(StreamK::evenSplitBase(itersPerTile, kGran, d.split));
             }
             else
             {
@@ -334,18 +334,32 @@ namespace TensileLite
             d.tiles = static_cast<uint32_t>(skTiles);
             d.totalItems
                 = static_cast<uint32_t>((in.totalTiles - skTiles) + skTiles * size_t{d.split});
-            d.grid = static_cast<uint32_t>(
-                in.maxGrid > 0 ? std::min(size_t{d.totalItems}, in.maxGrid) : size_t{d.totalItems});
+            // Whole tiles never touch the flag region, so only a launch that
+            // splits tiles keeps its grid within the flag slots. Arrival splits
+            // use the flags; parallel splits don't but share the bound.
+            size_t gridBound = in.residentGrid;
+            if(skTiles > 0 && in.flagSlots > 0)
+                gridBound = gridBound > 0 ? std::min(gridBound, in.flagSlots) : in.flagSlots;
+            d.grid = static_cast<uint32_t>(gridBound > 0 ? std::min(size_t{d.totalItems}, gridBound)
+                                                         : size_t{d.totalItems});
             return d;
         };
         // Whole tiles are packed with this split.
         constexpr size_t      defaultSplit = 2;
         const KernelArguments allWhole     = splitTiles(0, defaultSplit);
 
-        // The partials a split needs must fit the workspace and the flag region.
+        // Parallel reduction needs every tile split into at least two parts.
+        auto canReduceInParallel = [&](KernelArguments const& d) {
+            return in.allowParallel && in.parallelSelected && d.tiles > 0
+                   && d.tiles == in.totalTiles && d.split >= 2;
+        };
+
+        // The partials a split needs must fit the workspace; the arrival fixup's
+        // must also fit the flag region.
         auto partialsFit = [&](KernelArguments const& d) {
             const size_t slots = d.partialSlots();
-            return slots <= in.flagSlots && slots * in.partialTileBytes <= in.workspaceBytes;
+            return (d.parallel || slots <= in.flagSlots)
+                   && slots * in.partialTileBytes <= in.workspaceBytes;
         };
 
         // Debug overrides replace the policy below; uniform summation order
@@ -355,15 +369,27 @@ namespace TensileLite
         {
             const size_t skTiles
                 = std::min(in.totalTiles, size_t(in.overrideTiles > -1 ? in.overrideTiles : 0));
-            const KernelArguments d
+            KernelArguments d
                 = splitTiles(skTiles, in.overrideSplit > -1 ? in.overrideSplit : defaultSplit);
+            d.parallel            = canReduceInParallel(d);
             const bool rowUniform = isRowUniform(d, in.totalTiles);
             const bool overrideApplies
-                = !in.uniformSummationOrder || d.tiles == 0 || (rowUniform && in.allowSplit);
+                = !in.uniformSummationOrder || d.tiles == 0
+                  || (rowUniform && (in.allowSplit || d.parallel));
             if(overrideApplies)
                 return (d.tiles == 0 || partialsFit(d)) ? d : allWhole;
             if(!rowUniform)
                 warnPartialSplitOverrideOnce(d.tiles, in.totalTiles);
+        }
+
+        if(in.allowParallel && in.parallelSelected && in.totalTiles > 0)
+        {
+            // Static parallel packing cuts each tile into grid / tiles parts,
+            // rounded down for a grid that is not a multiple of the tiles.
+            KernelArguments d = splitTiles(in.totalTiles, in.parallelGrid / in.totalTiles);
+            d.parallel        = canReduceInParallel(d);
+            if(d.parallel && partialsFit(d))
+                return d;
         }
 
         // Split as static StreamK does: staticGrid / totalTiles parts per tile.
@@ -386,24 +412,21 @@ namespace TensileLite
     {
         // Mirrors StreamK.py's dynamicPartRange: the leftover is clamped at zero,
         // so an equal-parts split decodes as part * itersPerWI.
-        const size_t      g          = std::max(size_t{1}, kGranularity);
-        const size_t      ipt        = std::max(size_t{1}, itersPerTile);
-        const size_t      padded     = StreamK::paddedItersPerTile(ipt, g);
-        const size_t      covered    = size_t{d.split} * d.itersPerWI;
-        const size_t      extraUnits = padded > covered ? (padded - covered) / g : 0;
-        Static::IterRange r;
-        r.start = part * d.itersPerWI + g * std::min(part, extraUnits);
-        r.end   = std::min(r.start + d.itersPerWI + (part < extraUnits ? g : 0), ipt);
+        const size_t      g      = std::max(size_t{1}, kGranularity);
+        const size_t      ipt    = std::max(size_t{1}, itersPerTile);
+        const size_t      padded = StreamK::paddedItersPerTile(ipt, g);
+        Static::IterRange r      = evenSplitRange(padded, g, d.split, d.itersPerWI, part);
+        r.end                    = std::min(r.end, ipt);
         return r;
     }
 
-    size_t StreamK::Dynamic::maxGrid(AMDGPU const& gpu, int cuOccupancy)
+    size_t StreamK::Dynamic::residentGrid(AMDGPU const& gpu, int cuOccupancy)
     {
         const size_t occupancy = std::max(cuOccupancy, 1);
-        size_t       maxGrid   = gpu.computeUnitCount * std::min(occupancy, MaxOccupancy);
+        size_t       grid      = gpu.computeUnitCount * occupancy;
         if(gpu.persistentMaxCUs > 0)
-            maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentMaxCUs));
-        return maxGrid;
+            grid = std::min(grid, static_cast<size_t>(gpu.persistentMaxCUs));
+        return grid;
     }
 
     StreamK::Dynamic::KernelArguments

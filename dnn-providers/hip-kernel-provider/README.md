@@ -33,6 +33,49 @@ HipKernelEngine
 - **Kernels** (`kernels/`): Device-side kernel source code embedded at build time
 - **Plugin SDK Integration**: Implements `IPlan`, `IPlanBuilder`, `IEngine` interfaces
 
+### Native kernel-ingestor bindings
+
+With `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, the pointwise and convolution reference
+engines publish bindings through the plugin SDK's
+[`BindingPublication.hpp`](../../projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor/BindingPublication.hpp),
+which documents every published field. Pointwise tensor roots are `input_a`,
+`input_b`, and `output`; convolution roots are `x`, `w`, and `y`. Node roots are
+separate from tensor roots: `pointwise` exposes `operation`, `compute_data_type`,
+and scalar pointwise attributes present on the node (including `axis_tensor_uid`,
+an axis index); `conv` exposes `conv_mode` and `compute_data_type`. Compute types
+come from the node, not graph defaults. Vector attributes and tensor-edge UIDs are
+omitted. Both reference engines reject pass-by-value (stored or runtime) and
+virtual operands, so their bindings never contain `.value_f32`.
+
+Reference-engine limits:
+
+- **Pointwise:** binary operations on single-element, rank-four or rank-five
+    tensors, with channel-first or channel-last stride order. Graph matching requires
+    uniform dtype; kernel criteria select the matching dtype.
+- **Convolution:** rank-four FLOAT/HALF tensors, unit stride and dilation, no
+    padding, cross-correlation, and exact row-major strides, including singletons.
+
+Packedness does not relax these limits. Launch dimensions and grid sizes must
+fit their kernel and HIP argument types.
+
+Each engine's UED fills `graph_match` with one of two arms. The shipped UEDs use
+`native`, which names the registered C++ match above. A UED may instead carry a
+declarative `graph_match.nodes` pattern
+([RFC 0020 §4.3](../../projects/hipdnn/docs/rfcs/0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative))
+and keep the native criteria and dispatch. The pattern checks topology only, so
+these limits are enforced again by the criteria both arms run: the pointwise
+operation criteria re-check the bound operands and their roles, and the
+convolution kernel criterion re-checks the bound operands and reads stride,
+dilation, and padding from the node. Use the node ids `pointwise` and `conv` and
+the tensor roots above, or the criteria decline the graph.
+
+Bindings own their data and are created once per engine reached during a catalog
+build. Cached catalogs reuse them for criteria, ranking, workspace queries, and
+plan construction. Operation and dtype criteria read published values; dispatch
+uses bound UIDs and dimensions, accessing raw tensors only for compile options.
+Prepared dispatch owns its launch state and can run after the graph and bindings
+are destroyed. Eviction or an uncacheable graph requires a new catalog build.
+
 ### HIP MLops normalization fusion
 
 The HIP MLops batch normalization and RMS normalization engines support
@@ -103,7 +146,7 @@ Beyond the shared third-party set, the prefixes must provide HIP/HIPRTC, `hipdnn
 - C++17 compatible compiler (amdclang++ recommended)
 - GoogleTest including GoogleMock for tests (see [Third-Party Libraries](../../projects/hipdnn/docs/Building.md#third-party-libraries))
 
-The kernel ingestor and its descriptor packaging (`HIPDNN_ENABLE_KERNEL_INGESTOR`, on by default) additionally require a hipDNN SDK built with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (also its default), at least one concrete gfx architecture in `GPU_TARGETS` (`find_package(hip)` sets it only when it detects a GPU), the `rocm-kpack` CMake package, a supplied `Python3_EXECUTABLE` with `msgpack` and `zstandard`, and a kpack source tree (`HIPKERNELPROVIDER_KPACK_PYTHON_DIR`, or `HIPKERNELPROVIDER_KPACK_ALLOW_FETCH=ON`). Configure fails naming whichever is missing; `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` builds without all of them, but then the provider serves none of the HIP MLops operations. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it also requires pip in that interpreter and local rocKE wheels. The `hkp_rocke_wheel_python_interp` target installs those wheels only into build-owned storage with no index access or dependency resolution, then uses the supplied interpreter with a subprocess-scoped private import path. It does not install rocKE into the parent Python environment. With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF` no wheel is needed: the hip producer packs alone, the `rocKE/` family folder is excluded from every root and any other `rocke` UKD is pruned like an arch-pruned one. See [Kernel packing](../../projects/hipdnn/docs/Building.md#kernel-packing-rocm_kpack) for wheel supply modes and prerequisites.
+The kernel ingestor and its descriptor packaging (`HIPDNN_ENABLE_KERNEL_INGESTOR`, on by default) additionally require a hipDNN SDK built with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (also its default) that provides the ingestor headers (`hipdnn_plugin_sdk/ingestor/BindingPublication.hpp` and the UED pattern matcher), at least one concrete gfx architecture in `GPU_TARGETS` (`find_package(hip)` sets it only when it detects a GPU), the `rocm-kpack` CMake package, a supplied `Python3_EXECUTABLE` with `msgpack` and `zstandard`, and a kpack source tree (`HIPKERNELPROVIDER_KPACK_PYTHON_DIR`, or `HIPKERNELPROVIDER_KPACK_ALLOW_FETCH=ON`). Configure fails naming whichever is missing; `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` builds without all of them, but then the provider serves none of the HIP MLops operations. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it also requires pip in that interpreter and local rocKE wheels. The `hkp_rocke_wheel_python_interp` target installs those wheels only into build-owned storage with no index access or dependency resolution, then uses the supplied interpreter with a subprocess-scoped private import path. It does not install rocKE into the parent Python environment. With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF` no wheel is needed: the hip producer packs alone, the `rocKE/` family folder is excluded from every root and any other `rocke` UKD is pruned like an arch-pruned one. See [Kernel packing](../../projects/hipdnn/docs/Building.md#kernel-packing-rocm_kpack) for wheel supply modes and prerequisites.
 
 Packaging probes pack descriptors with the real packer for one explicit architecture, independent of the build's `GPU_TARGETS`, and assert the output. Every architecture named by an explicit `arch` on a production KDP or UKD gets an automatic probe in each build that does not target it; wildcard descriptors (no `arch`) are excluded, since every build's own pack covers them. An automatic probe packs, per compile group, one UKD, or for rocKE enough UKDs that each value of each varying `spec` field is packed once (value combinations are not guaranteed). An integration that needs specific UKDs packed adds a named probe, `hkp_add_packaging_probe(ARCH <gfx> NAME <integration> UKDS <ukd-name>...)`, in `descriptor-packaging/probes/probes.cmake`. Probes are superbuild-only: the `HIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES` option is `OFF` by default. They do not cover device behavior, install staging, or standalone-UKD references (probe derive fails configure on those). See the [descriptor-packaging README](descriptor-packaging/README.md#packaging-probes).
 

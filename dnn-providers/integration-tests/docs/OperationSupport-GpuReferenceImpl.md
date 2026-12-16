@@ -331,11 +331,11 @@ Design, the full feature table for both references, and how they are tested:
 |---------|--------------------|---------------------|
 | Log-sum-exp `stats` output | Supported | Supported (`FP32`): dense `[B, H, Sq, 1]`, or ragged with its own `INT32` `ragged_offset` in any layout the ragged container accepts (`[H, T]` or `[T, H]`), with Q's per-batch lengths |
 | Variable sequence lengths (`seq_len_q` / `seq_len_kv`, padding) | Supported: both INT32 tensors, one value per batch; matches the CPU reference | Supported, both or neither: they bound the per-batch lengths. Without them each `ragged_offset` block, clamped to `S_max`, is the length |
-| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Not supported | Not supported |
+| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Supported: INT32 `[B + 1, 1, 1, 1]` with stride 1; requires `padding_mask = true` and a length tensor on both sides (`cu_seq_len_*` or `seq_len_*`); effective length `clamp(cu[b + 1] - cu[b], 0, S_max)` | Supported under the same validation rules (native and through the dense rewrite) |
 | FP8 (descale) inputs | `FP8_E4M3`, `FP8_E5M2` and their FNUZ forms (Q = K = V one type; `O` any float storage type, per the rule); requires all three `FLOAT` Q/K/V descales (scalar or `[B, H_kv, 1, 1]`; a paged K or V needs a scalar), rejected for other inputs. Q/K/V are dequantized on the device first, as in the CPU reference. cuDNN `sdpa_fp8` softmax and output scaling (`scale_s` with `descale_s`, `scale_o`, `amax_s`, `amax_o`; one-element `FLOAT`; not with dropout) as in the CPU reference (SEM-024) | `FP8_E4M3` Q/K/V with `BFP16` output natively. Optional `FLOAT` Q/K/V descales (scalar `[1]` or per KV head `[B, H_kv, 1, 1]`) for any Q/K/V type; softmax descale, softmax/output scales and amax go through the dense rewrite |
 | Paged KV cache (cuDNN layout; requires both seq_len tensors) | Supported: K/V read in place through INT32 page tables, as the CPU reference (SEM-009) | Through the dense rewrite (ragged Q over paged K/V) |
 | ALiBi (`alibi_mask`) | Supported: cuDNN slopes, `(skv - sq) * slope(h)` added after the bias; needs top-left causal (`right_bound = 0`) (SEM-021) | Through the dense rewrite |
-| `padding_mask` without both seq_len tensors | Not supported | Not supported |
+| `padding_mask` without both length tensors (`seq_len_q/kv` or `cu_seq_len_q/kv`) | Not supported | Not supported |
 | Attention sink (`sink_token`: absent, FLOAT, or Q's data type; `[1, H, 1, 1]`; backward `dsink_token`: absent, FLOAT, or Q's data type) | Supported | Through the dense rewrite |
 | Dropout with an explicit mask (`dropout_mask` + `dropout_scale`; backward `dropout_scale_inv`) | Supported (forward and backward) | Through the dense rewrite |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`) | cuDNN semantics: `left_bound = L` keeps L keys up to and including the diagonal, `right_bound = R` keeps R keys past it; `left_bound = 0` is rejected | Same (band anchored per the ragged batch's lengths) |
@@ -347,8 +347,9 @@ Design, the full feature table for both references, and how they are tested:
 The ragged plan requires RFC-0014 tensors with logical `[B, H, S, D]` dims, an `INT32` `ragged_offset`
 aux on every primary, and strides the ragged container accepts: token-major, head-major, a padded token
 stride, and shifted or non-monotonic origins with `seq_len`. The container rejects layouts that alias. Applicability sees only graph attributes, not offset values: layouts that depend on the values are rejected when the tensor is built (bundle load), or with `std::invalid_argument` at execute for callers passing raw pointers.
-Per-batch lengths come from `seq_len_q/kv` when bound (both or neither; a `padding_mask` only with
-both), else from the `ragged_offset` blocks clamped to `S_max`. A node is keyed as ragged when any of
+Per-batch lengths come from `seq_len_q/kv` or `cu_seq_len_q/kv` when bound (both sides when
+cumulative or with `padding_mask`, else both or neither for `seq_len_*`), else from the
+`ragged_offset` blocks clamped to `S_max`. A node is keyed as ragged when any of
 its Q/K/V/O tensors has a `ragged_offset`. The ragged plan needs all four to be ragged, and the dense
 plan rejects any ragged tensor. So a partly ragged node is declined by both plans and goes to the dense
 rewrite. The CPU reference keys and gates ragged nodes the same way. "Through the dense rewrite" in the
