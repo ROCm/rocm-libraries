@@ -1,0 +1,120 @@
+# gfx950 tiled 2D `use_exp2_fast`: paired A/B results
+
+Measured scope: forward attention through the rocKE tiled 2D kernel on one gfx950 node
+(256 CUs, `gfx950:sramecc+:xnack-`), bf16 and fp16, head sizes 64, 128 and 256, paged K/V
+cache, causal masks, single-sequence and multi-sequence prefill, sliding window, sinks and
+short decode. The only difference between the two arms is the spec field `use_exp2_fast`:
+the baseline arm takes P and alpha of the online softmax through the guarded `exp2`, the
+treatment arm through the single-instruction `exp2_fast`. Both arms passed an on-silicon
+numeric gate against an fp32 reference in every measured run. This file records how the
+selection layer's default for the knob was decided; it is a result record for these
+measured configurations, not a general performance statement.
+
+## Method
+
+- **Arms.** Baseline: `_tiled_spec_from_problem(problem, "gfx950")` with the knob off.
+  Treatment: the same call with `overrides={"use_exp2_fast": True}`. The harness asserted at
+  export and again at run time that the two specs differ in that one field, and that the
+  kernel names and code objects differ. A third arm, the baseline code object loaded a second
+  time, was the noise control (its bias to the baseline stayed below the smallest cohort effect).
+- **Launch.** The production helpers: `_tiled_cache_key`, `_get_2d_launch_meta`, `_attn_values`
+  and the kernel launcher, on a paged K/V cache in random page order, with the node's CU count
+  set on the problem so that routing matches the device.
+- **Compiler.** LLVM flavor llvm22 through COMGR for the LLVM-direct route, and hipcc for the
+  specs the selector compiles through the HIP C++ route. The HIP lowering of `math.exp2_fast`
+  is `__builtin_amdgcn_exp2f`, one `v_exp_f32`; knob-on code objects built with the library's
+  own lowering match the ones measured, instruction for instruction.
+- **Numeric gate.** Relative L2 error and the repo's element-wise attention tolerance against
+  an fp32 reference on sampled rows of up to three sequences (first, middle, last), finite
+  output checked on the whole tensor, before and after timing, for every arm. No arm failed it.
+- **Timing.** A fresh process per attempt (13 attempts for the prefill cohorts, 5 for decode),
+  a discarded cold run, then three rounds of the mirrored orders `A B A'` and `A' B A`. Clocks
+  were not pinned. One paired value per mirrored half: the log of the geometric mean of the two
+  baseline loads minus the log of the treatment time. Per shape: median ratio with a
+  distribution-free 95% confidence interval from order statistics. Per cohort: the median of
+  the shape medians with a 10,000-resample bootstrap interval over shapes.
+- **Decision rule.** A cohort's default flips only if its median-ratio interval lies above 1.0
+  and no shape in it has an interval wholly below 1.0.
+- **Cohorts.** The 2026-09-02 Solera export and the epic's bench-set list were not reachable;
+  the shapes are an in-tree substitute: model-shaped single-sequence and multi-sequence prefill
+  groups, the gpt-oss sink prefill rows, the unified-attention prefill bench rows (bf16 and
+  fp16 at head size 128, bf16 at head size 64), the head size 256 prefill rows, a head size 128
+  sliding-window pair and short decode at head sizes 64, 128 and 256. Comparisons with the
+  epic's tables are limited accordingly.
+
+## Result per dispatcher cohort
+
+The selector can only act on the resolved spec body, so the measurement cohorts are regrouped
+by body. Ratio is baseline time over treatment time (above 1.0: the knob is faster).
+
+| Dispatcher cohort (resolved body) | Shapes | Median ratio | 95% interval | Shapes win / neutral / loss | Default |
+|---|---|---|---|---|---|
+| Head size 128, single-sequence prefill, softmax-MFMA interleave body, bf16 and fp16, sliding window included | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
+| Head size 128, same body, fp16 only | 38 | 1.044 | 1.041 to 1.056 | 38 / 0 / 0 | on |
+| Head size 64 prefill, bf16, combo, fast K/V descriptor, narrow, sinks and window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
+| Head size 64, hipcc route only | 13 | 1.299 | 1.281 to 1.342 | 13 / 0 / 0 | on |
+| Register-P body, bf16, short decode at head sizes 64, 128 and 256 | 15 | 1.042 | 1.031 to 1.061 | 12 / 3 / 0 | on |
+| Head size 128, multi-sequence prefill (transposed body, no interleave) | 18 | 1.005 | 0.984 to 1.010 | 11 / 0 / 7 | off |
+| Head size 256 prefill (mask phase split, hipcc) | 3 | 1.097 | 1.073 to 1.109 | 3 / 0 / 0 | off |
+
+- **Head size 128 multi-sequence prefill** stays off. The interval contains 1.0 and seven
+  shapes are slower: winners and losers share one kernel, so no predicate on the resolved spec
+  separates them (the selector never reads the sequence length). On the hipcc route the
+  treatment kernel uses more vector registers.
+- **Head size 256 prefill** stays off although its timing is ahead: the treatment output was
+  not bitwise equal to the baseline on ordinary random inputs (one bf16 ulp on a handful of
+  elements, identical in every attempt), which fails the contract below.
+- **Specs the knob stays off for.** ALiBi, softcap, QQ bias, additive bias, FP8 K/V storage
+  and LSE output: their numerics with the knob were checked (see below) but their timing was
+  not measured, and a default flips only for a measured cohort.
+
+## Correctness
+
+- **Contract.** `exp2_fast` equals `exp2` bit for bit for every argument at or above -126, and
+  returns zero where `exp2` would return a value below 2^-126. The online softmax only ever
+  gives `exp2_fast` arguments that are `<= 0` or `-inf`.
+- **Bitwise.** With the knob on, the output matched the knob-off output bit for bit on every
+  measured shape except the three head size 256 prefill shapes.
+- **Stress.** Inputs that drive exponent arguments below -126 (additive bias, ALiBi over a
+  long range, softcap, sinks, windowed rows with fully masked leading tiles) stay within one
+  ULP of the output dtype and keep the normalizer bitwise equal.
+- **Wider sweep.** The repo's other gfx950 tiled 2D numeric test files, run with the knob
+  forced on for every spec they build (additive bias, FP8 K/V, LSE, window, sinks), passed;
+  the failures in that run were the same ones the knob-off run has (no HIP headers on the node
+  for the hipcc additive-bias cases).
+
+## Static artifact
+
+Per iteration of the KV loop the guard disappears: every exponential loses its `v_ldexp_f32`
+and two of its `v_cndmask_f32`, and `v_exp_f32`, `v_mfma`, `s_waitcnt` and `ds_read` counts
+are unchanged. Vector register use drops on the LLVM-direct route in most measured bodies;
+one head size 64 combo shape at the 128-register cap gains two spills and is still faster, and
+the head size 128 multi-sequence hipcc kernel uses more vector registers. Counters on one
+representative shape per cohort show vector-ALU instructions falling while MFMA instruction
+counts stay equal, so the kernels are not MFMA-bound at these shapes.
+
+## Against the ROCm flash backend, same session
+
+Rows: single-sequence, equal query and key lengths, no sinks, no window (107 shapes). The
+reference is the torch scaled-dot-product-attention flash backend (AOTriton on ROCm) on
+contiguous dense tensors built from the same data, so layouts differ and the comparison is
+indicative. FlyDSL and AITER were not available on the node.
+
+| Group | Shapes | Share of shapes where rocKE is faster, before | after |
+|---|---|---|---|
+| all | 107 | 0.32 | 0.47 |
+| GQA | 83 | 0.33 | 0.47 |
+| MHA | 24 | 0.29 | 0.46 |
+
+The share stays below the 0.75 bar for every group; the residual gap is outside this change.
+
+## Limits and caveats
+
+- Clocks were not pinned; the paired, mirrored design and the noise control are the mitigation.
+- The cohort list is a substitute for the epic's (above).
+- The sibling knobs (permlane32 swap, lazy rescale, boundary-tile masking) were absent in both
+  arms; whichever lands next re-runs its A/B on top of this default.
+- FP8 K/V, ALiBi, softcap, QQ-bias, additive-bias and LSE timing, fp16 outside the head size
+  128 interleave body, and fp16 decode were not measured.
+- Raw per-attempt data and the harness are kept in an approved internal record, not in this
+  repository.
