@@ -30,6 +30,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_ricap` returns `RPP_ERROR_INVALID_ARGUMENTS` when a `permutationTensor` entry is not smaller than the batch size. HIP `rppt_ricap` copies the permutation on the handle's stream instead of calling the synchronous `hipMemcpy`.
 - `rppt_crop`, `rppt_flip` and `rppt_crop_mirror_normalize` treat a null ROI tensor as the full image on both backends.
 - HIP `rppt_crop`, `rppt_crop_and_patch`, `rppt_crop_mirror_normalize`, `rppt_flip` and `rppt_ricap` now process exactly `n` images. Previously they launched work for the handle's full batch size.
+- HIP `rppt_erase` and `rppt_cutout_dropout` now find each image's boxes and colours at a stride of `max(numBoxesTensor)`, like HOST and the `rppt_cutout_dropout` documentation. Previously HIP used each image's own count as the stride, so batches with different counts per image read the wrong boxes.
+- `rppt_grid_dropout` no longer uses `maxHoleW` and `maxHoleH`; each box is a whole hole on both backends. Previously HIP cut holes larger than `maxHoleW` x `maxHoleH`.
+- HIP `rppt_erase`, `rppt_cutout_dropout`, `rppt_coarse_dropout`, `rppt_grid_dropout` and `rppt_random_erase` copy the source in the same kernel that writes the boxes, and no longer block the host. They copy their box, colour, count, noise and ROI tensors to the GPU on the handle's stream when these are in host memory. With `numBoxesTensor` in device memory, `rppt_erase` and `rppt_cutout_dropout` wait for the stream to read the counts.
+- HIP `rppt_ricap` reads `permutationTensor` in place when it is in device memory.
 
 ### Resolved issues
 
@@ -57,6 +61,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_ricap` now splits the four regions at the exact pixel when a crop width is not a multiple of 8. HOST `rppt_ricap` no longer writes past the destination when the crops are larger than it.
 - HIP `rppt_crop`, `rppt_crop_mirror_normalize` and `rppt_flip` no longer convert the caller's ROI buffer to LTRB in place, and no longer write past the ROI width at the end of each row.
 - HOST ops that read 3-channel NHWC rows into vector registers no longer read up to 5 elements past the end of the source on the last row.
+- `rppt_erase`, `rppt_cutout_dropout`, `rppt_coarse_dropout`, `rppt_grid_dropout` and `rppt_random_erase` now apply their boxes under a partial ROI. Previously HOST copied the ROI without the boxes, or put them in the wrong place, and HIP left the ROI unwritten. HIP no longer converts the caller's LTRB ROI buffer to XYWH in place.
 
 ### Removed
 

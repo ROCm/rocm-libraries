@@ -426,7 +426,9 @@ RppStatus rppt_gaussian_noise_voxel(RppPtr_t srcPtr, RpptGenericDescPtr srcGener
  >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr)
  * \param [in] anchorBoxInfoTensor anchorBoxInfo values of type RpptRoiLtrb for each erase-region
  inside each image in the batch (tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- backend)). Restrictions -
+ backend)), with max(numBoxesTensor) entries per image: region k of image n is at
+ [n * max(numBoxesTensor) + k], and its colour for channel c in colorsTensor at
+ [(n * max(numBoxesTensor) + k) * channels + c]. Restrictions -
             - 0 <= anchorBoxInfo[i] < respective image width/height
             - Erase-region anchor boxes on each image given by the user must not overlap
  * \param [in] colorsTensor RGB values to use for each erase-region inside each image in the batch
@@ -791,8 +793,9 @@ RppStatus rppt_cutout_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
  * anchorBoxInfoTensor Precomputed grid erase regions for the batch in pinned / HIP memory (for HIP
  * backend) or HOST memory (for HOST backend), stored as an array of RpptRoiLtrb of size (batchSize
  * * boxesInEachImage) \param [in] boxesInEachImage Number of grid boxes per image (Data Type -
- * Rpp32u) \param [in] maxHoleW Maximum hole width across all grid boxes (Data Type - Rpp32u) \param
- * [in] maxHoleH Maximum hole height across all grid boxes (Data Type - Rpp32u) \param [in]
+ * Rpp32u) \param [in] maxHoleW Maximum hole width across all grid boxes (Data Type - Rpp32u; not
+ * used, each box is a whole hole) \param [in] maxHoleH Maximum hole height across all grid boxes
+ * (Data Type - Rpp32u; not used) \param [in]
  * roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend), for
  * each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x, xy.y,
  * roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
