@@ -659,7 +659,8 @@ inline std::map<std::string, int> initRegisterCaps(const IsaVersion&           i
     else if(isaVersion[0] == 11)
         rv["PhysicalMaxVgprCU"] = 2 /*two SIMDs per CU*/ * rv["PhysicalMaxVgpr"] * 32;
     else if(isaVersion[0] == 12)
-        rv["PhysicalMaxVgprCU"] = isaVersion[1] == 5? 4096 * 32 : 2 * 1536 * 32;
+        // gfx1250: 2 SIMDs per CU * 1024 VGPRs per SIMD * 32 lanes.
+        rv["PhysicalMaxVgprCU"] = isaVersion[1] == 5 ? 2 * 1024 * 32 : 2 * 1536 * 32;
     else if(isaVersion[0] == 9)
         if(archCaps["ArchAccUnifiedRegs"])
             rv["PhysicalMaxVgprCU"] = 2048 * 64;
