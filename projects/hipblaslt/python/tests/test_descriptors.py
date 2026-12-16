@@ -8,7 +8,6 @@ or out-of-range value, and these tests prove it for every attribute.
 """
 
 import enum
-import functools
 
 import pytest
 
@@ -55,38 +54,6 @@ _VALUE = {
     ("MatmulDescAttr", "EPILOGUE_AUX_LD"): 2**32 - 1,
     ("MatmulDescAttr", "EPILOGUE_AUX_BATCH_STRIDE"): 2**32 - 1,
 }
-
-# Older hipBLASLt accepts these but has no getter: reading one back returns
-# HIPBLAS_STATUS_INVALID_VALUE (ROCM-34603). #16990 adds the getters; drop this set once the pinned
-# nightly has them.
-_WRITE_ONLY = {
-    ("MatmulDescAttr", n)
-    for n in (
-        "C_SCALE_POINTER",
-        "D_SCALE_POINTER",
-        "EPILOGUE_AUX_SCALE_POINTER",
-        "EPILOGUE_AUX_POINTER",
-        "EPILOGUE_AUX_LD",
-        "EPILOGUE_AUX_BATCH_STRIDE",
-        "EPILOGUE_ACT_ARG0_EXT",
-        "EPILOGUE_ACT_ARG1_EXT",
-    )
-}
-
-
-@functools.cache
-def _reads_back_write_only() -> bool:
-    """Whether this hipBLASLt has the getters for _WRITE_ONLY's attributes (#16990): the pinned
-    nightly doesn't, a build of this checkout does. All of them behave the same way either way.
-    """
-    d = _new("MatmulDescAttr")
-    d.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 8)
-    try:
-        return d.get_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD) == 8
-    except hipblaslt.HipblasLtError as e:
-        assert "INVALID_VALUE" in str(e)
-        return False
-
 
 # A non-NULL value is documented as not supported (no kernel scales the AUX output).
 _VALUE[("MatmulDescAttr", "EPILOGUE_AUX_SCALE_POINTER")] = None
@@ -138,10 +105,6 @@ def test_round_trip(enum_name, attr, kind, value):
             "grouped layouts aren't bound yet; see test_grouped_only_attributes_are_rejected"
         )
     obj.set_attribute(attr, value)
-    if key in _WRITE_ONLY and not _reads_back_write_only():
-        with pytest.raises(hipblaslt.HipblasLtError, match="INVALID_VALUE"):
-            obj.get_attribute(attr)
-        return
     got = obj.get_attribute(attr)
     assert got == (0 if value is None else value)
     if kind == "float32":

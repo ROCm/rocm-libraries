@@ -42,17 +42,9 @@ def test_handle_without_a_device_raises():
     assert "raised:" in r.stdout and "no HIP device is visible" in r.stdout
 
 
-# ROCM-32008: hipblasLtCreate calls exit(EXIT_FAILURE) when there's no device
-# (library/src/amd_detail/hipblaslt.cpp, through CHECK_HIP_ERROR), so a caller can't recover.
-# This asserts the fixed behavior, an error status, and is quarantined until the fix lands.
-# Time-box: revisit by the next ROCm release. Delete this marker in the PR that fixes
-# ROCM-32008.
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ROCM-32008: hipblasLtCreate exits the process instead of returning an error",
-)
-def test_rocm_32008_create_without_a_device_returns_an_error():
+# ROCM-32008 (fixed by #17650): hipblasLtCreate used to call exit(EXIT_FAILURE) when there was
+# no device, so a caller couldn't recover. It returns an error status now.
+def test_create_without_a_device_returns_an_error():
     r = _child(
         """
         import warnings; warnings.simplefilter("ignore")
@@ -151,6 +143,33 @@ def test_handle_as_a_context_manager():
     with c.Handle() as h:
         assert h.ptr
     assert h.closed
+
+
+@pytest.mark.gpu
+def test_a_failed_destroy_is_reported_and_the_handle_released():
+    # hipblasLtDestroy refuses during a global-mode stream capture. close() says so, and the
+    # handle is gone either way, since the call consumes it.
+    import ctypes
+
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    h = c.Handle()
+    before = c._live_handles()
+    stream, graph = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+        assert hip.hipStreamBeginCapture(stream, 0) == 0  # global
+        with pytest.raises(hipblaslt.HipblasLtError, match="hipblasLtDestroy"):
+            h.close()
+    finally:
+        if stream.value:
+            hip.hipStreamEndCapture(stream, ctypes.byref(graph))
+            if graph.value:
+                hip.hipGraphDestroy(graph)
+            hip.hipStreamDestroy(stream)
+        hip.hipGetLastError()
+    assert h.closed
+    assert c._live_handles() == before - 1
+    h.close()  # nothing left to release
 
 
 @pytest.mark.gpu
