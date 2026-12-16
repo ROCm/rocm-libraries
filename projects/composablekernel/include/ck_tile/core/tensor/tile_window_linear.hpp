@@ -702,8 +702,6 @@ struct tile_window_linear
 
         using vector_t = typename Base::Traits::vector_t;
 
-        constexpr auto tile_dstr = typename Base::TileDstr{};
-
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
             constexpr auto IAccess          = number<i_access_>{};
@@ -742,7 +740,6 @@ struct tile_window_linear
     {
         using vector_t = typename Base::Traits::vector_t;
 
-        constexpr auto tile_dstr                    = typename Base::TileDstr{};
         static constexpr bool oob_conditional_check = true;
 
         // loop over thread tensor space [y0, y1, ...]
@@ -782,8 +779,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-
-        constexpr auto tile_dstr = typename Base::TileDstr{};
 
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
@@ -826,8 +821,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-
-        constexpr auto tile_dstr = typename Base::TileDstr{};
 
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
