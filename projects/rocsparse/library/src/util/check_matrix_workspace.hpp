@@ -129,13 +129,23 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
+    // Keys that one block of the segmented sort configured in
+    // rocsparse_segmented_radix_sort_keys.cpp (rocprim::kernel_config<256, 16>) handles per
+    // tile of a long segment.
+    constexpr int64_t check_matrix_ell_sort_tile = 256 * 16;
+
     // Limits of one batch of the unsorted ELL duplicate pass, which sorts whole rows as the
     // segments of rocprim::segmented_radix_sort_keys.
     struct check_matrix_ell_sort_limits
     {
         // The sort takes the number of keys and segments as unsigned int and reads each
-        // segment offset as unsigned int.
-        int64_t entries = std::numeric_limits<uint32_t>::max();
+        // segment offset as unsigned int. It steps through a long segment one tile at a time
+        // with an unsigned int offset, so the last tile of a segment must start below
+        // 2^32 - check_matrix_ell_sort_tile, or the step past it wraps to the start of the
+        // batch. The segment offsets of a batch start at 0, so a batch of at most
+        // 2^32 - check_matrix_ell_sort_tile entries keeps every tile below that.
+        int64_t entries
+            = int64_t(std::numeric_limits<uint32_t>::max()) - (check_matrix_ell_sort_tile - 1);
 
         // The sort configured in rocsparse_segmented_radix_sort_keys.cpp gives a segment at
         // most one block of 256 threads, and the work-items of one launch must fit in 32 bits.
