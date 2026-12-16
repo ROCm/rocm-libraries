@@ -3,7 +3,7 @@
 Measured scope: forward attention through the rocKE tiled 2D kernel on one gfx950 node
 (256 CUs, `gfx950:sramecc+:xnack-`), bf16 and fp16, head sizes 64, 128 and 256, paged K/V
 cache, causal masks, single-sequence and multi-sequence prefill, sliding window, sinks and
-short decode. The only difference between the two arms is the spec field `use_exp2_fast`:
+one-token register-P decode. The only difference between the two arms is the spec field `use_exp2_fast`:
 the baseline arm takes P and alpha of the online softmax through the guarded `exp2`, the
 treatment arm through the single-instruction `exp2_fast`. Both arms passed an on-silicon
 numeric gate against an fp32 reference in every measured run. This file records how the
@@ -34,12 +34,13 @@ measured configurations, not a general performance statement.
   distribution-free 95% confidence interval from order statistics. Per cohort: the median of
   the shape medians with a 10,000-resample bootstrap interval over shapes.
 - **Decision rule.** A cohort's default flips only if its median-ratio interval lies above 1.0
-  and no shape in it has an interval wholly below 1.0.
+  and no shape in it has an interval wholly below 1.0. The default is turned on for the
+  resolved kernel bodies the cohort's shapes resolved to, and for no other body.
 - **Cohorts.** The 2026-09-02 Solera export and the epic's bench-set list were not reachable;
   the shapes are an in-tree substitute: model-shaped single-sequence and multi-sequence prefill
   groups, the gpt-oss sink prefill rows, the unified-attention prefill bench rows (bf16 and
   fp16 at head size 128, bf16 at head size 64), the head size 256 prefill rows, a head size 128
-  sliding-window pair and short decode at head sizes 64, 128 and 256. Comparisons with the
+  sliding-window pair and one-token decode at head sizes 64, 128 and 256. Comparisons with the
   epic's tables are limited accordingly.
 
 ## Result per dispatcher cohort
@@ -49,11 +50,11 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 
 | Dispatcher cohort (resolved body) | Shapes | Median ratio | 95% interval | Shapes win / neutral / loss | Default |
 |---|---|---|---|---|---|
-| Head size 128, single-sequence prefill, softmax-MFMA interleave body, bf16 and fp16, sliding window included | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
+| Head size 128, single-sequence prefill, softmax-MFMA interleave body at block size 16 and 64, no sinks, bf16 and fp16 | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
 | Head size 128, same body, fp16 only | 38 | 1.044 | 1.041 to 1.056 | 38 / 0 / 0 | on |
-| Head size 64 prefill, bf16, combo, fast K/V descriptor, narrow, sinks and window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
+| Head size 64 prefill, bf16, group size 8: block size 32 combo (fast K/V descriptor and narrow), single-sequence block size 16 sink combo with and without a window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
 | Head size 64, hipcc route only | 13 | 1.299 | 1.281 to 1.342 | 13 / 0 / 0 | on |
-| Register-P body, bf16, short decode at head sizes 64, 128 and 256 | 15 | 1.042 | 1.031 to 1.061 | 12 / 3 / 0 | on |
+| Register-P body, bf16, one-token decode: head size 64 at block size 16, head sizes 128 and 256 at block size 64 | 15 | 1.042 | 1.031 to 1.061 | 12 / 3 / 0 | on |
 | Head size 128, multi-sequence prefill (transposed body, no interleave) | 18 | 1.005 | 0.984 to 1.010 | 11 / 0 / 7 | off |
 | Head size 256 prefill (mask phase split, hipcc) | 3 | 1.097 | 1.073 to 1.109 | 3 / 0 / 0 | off |
 
@@ -64,6 +65,15 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 - **Head size 256 prefill** stays off although its timing is ahead: the treatment output was
   not bitwise equal to the baseline on ordinary random inputs (one bf16 ulp on a handful of
   elements, identical in every attempt), which fails the contract below.
+- **Head size 128 sliding window** is a separate two-shape bf16 measurement (block size 16,
+  window 4096) that met the rule on its own, so the sliding-window case of the interleave
+  body is on for bf16 only. fp16 with a window was not measured and stays off.
+- **Bodies the knob stays off for because they were not measured.** The head size 64 block
+  size 16 bodies that are not the single-sequence sink combo (multi-sequence prefill, the
+  16x16 P-through-LDS sink and window body, group size 1), the head size 64 block size 32
+  combo with sinks or a window, register-P prefill at any head size, one-token decode at
+  block sizes other than the measured ones, head size 128 interleave with sinks, and
+  non-default masks (top-left alignment, a right bound).
 - **Specs the knob stays off for.** ALiBi, softcap, QQ bias, additive bias, FP8 K/V storage
   and LSE output: their numerics with the knob were checked (see below) but their timing was
   not measured, and a default flips only for a measured cohort.
@@ -75,11 +85,12 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
   gives `exp2_fast` arguments that are `<= 0` or `-inf`.
 - **Bitwise.** With the knob on, the output matched the knob-off output bit for bit on every
   measured shape except the three head size 256 prefill shapes.
-- **Stress.** Inputs that drive exponent arguments below -126 (additive bias, ALiBi over a
-  long range, softcap, sinks, windowed rows with fully masked leading tiles) stay within one
-  ULP of the output dtype and keep the normalizer bitwise equal.
+- **Stress.** Inputs that drive exponent arguments below -126 (ALiBi over a long range,
+  logits scaled by a power of two with and without softcap, sinks with a window that leaves
+  leading tiles masked) stay within one ULP of the output dtype.
 - **Wider sweep.** The repo's other gfx950 tiled 2D numeric test files, run with the knob
-  forced on for every spec they build (additive bias, FP8 K/V, LSE, window, sinks), passed;
+  forced on for every spec they build (additive bias, FP8 K/V, LSE, window, sinks), met their
+  tolerances, including the LSE tolerance;
   the failures in that run were the same ones the knob-off run has (no HIP headers on the node
   for the hipcc additive-bias cases).
 
@@ -89,9 +100,10 @@ Per iteration of the KV loop the guard disappears: every exponential loses its `
 and two of its `v_cndmask_f32`, and `v_exp_f32`, `v_mfma`, `s_waitcnt` and `ds_read` counts
 are unchanged. Vector register use drops on the LLVM-direct route in most measured bodies;
 one head size 64 combo shape at the 128-register cap gains two spills and is still faster, and
-the head size 128 multi-sequence hipcc kernel uses more vector registers. Counters on one
-representative shape per cohort show vector-ALU instructions falling while MFMA instruction
-counts stay equal, so the kernels are not MFMA-bound at these shapes.
+the head size 128 multi-sequence hipcc kernel uses more vector registers. Counters on six
+representative prefill shapes show vector-ALU instructions falling while MFMA instruction
+counts stay equal, so the kernels are not MFMA-bound at these shapes. The ISA diff and the
+counters cover prefill shapes of each prefill cohort; no register-P decode shape was profiled.
 
 ## Against the ROCm flash backend, same session
 

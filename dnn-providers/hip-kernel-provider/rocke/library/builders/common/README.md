@@ -202,13 +202,18 @@ unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
 alpha can differ, by far less than an output ULP.  The softcap helper's own
 exponential pair stays guarded.  The spec-selection layer
 (`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
-native `spec_gfx950_generic`) turns it on for the cohorts a paired A/B on gfx950
-silicon put ahead, by resolved spec body and never by sequence length: the
-single-sequence softmax-MFMA interleave body at head size 128 (bf16 and fp16),
-every head size 64 bf16 body, and the register-P body at head sizes 128 and 256
-(bf16).  It stays off for head size 128 multi-sequence prefill, head size 256
-prefill, and every spec with softcap, ALiBi, QQ bias, additive bias, FP8 K/V
-storage or an LSE output.  The decision is part of `_tiled_cache_key`.  Explicit
+native `spec_gfx950_generic`) turns it on only for the kernel bodies a paired A/B on
+gfx950 silicon measured and put ahead, by resolved spec body and never by sequence
+length: the single-sequence softmax-MFMA interleave body at head size 128 (block
+size 16 or 64, no sinks; bf16 and fp16, fp16 only without a window); at head size
+64, bf16, group size 8, the no-window no-sinks block size 32 combo and the
+single-sequence block size 16 sink combo; and the register-P body for one-token
+queries (head size 64 at block size 16, head sizes 128 and 256 at block size 64).
+It stays off for every other body (including the 16x16 P-through-LDS bodies,
+multi-sequence sink bodies and register-P prefill), for head size 128
+multi-sequence prefill, head size 256 prefill, and for every spec with softcap,
+ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a non-default
+mask.  The decision is part of `_tiled_cache_key`.  Explicit
 tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
 is False it stays out of the tuning cache key and the config defaults
 fingerprint, so stored ids do not move.  Both engines carry the field; the fastKV

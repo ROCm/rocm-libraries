@@ -1119,15 +1119,20 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
 }
 
 /* Python: _enable_2d_exp2_fast(problem, arch). gfx950 tiled 2D takes P and alpha
- * through the single-instruction exp2_fast for the cohorts an on-silicon A/B put
- * ahead, chosen by the resolved spec body and never by sequence length:
+ * through the single-instruction exp2_fast, and only for the kernel bodies an
+ * on-silicon A/B put ahead as a whole cohort. A body is a resolved spec family,
+ * never a sequence length:
  *   - head size 128, bf16 / fp16: the single-sequence softmax-MFMA interleave body
- *     (sliding window included);
- *   - head size 64, bf16: every 2D body, sinks and sliding window included;
- *   - head sizes 128 and 256, bf16: the register-P body (short decode).
- * Off for head size 128 multi-sequence prefill, head size 256 prefill, every other
- * dtype or head size, and any spec with softcap, ALiBi, QQ bias, additive bias,
- * FP8 K/V storage or an LSE output. */
+ *     at block size 16 or 64, no sinks; bf16 only with a sliding window;
+ *   - head size 64, bf16, group size 8, tile 64 or 128: the no-window, no-sinks
+ *     transposed combo at block size 32, and the single-sequence sink combo at
+ *     block size 16 (window included);
+ *   - register-resident P, bf16, one-token queries: head size 64 at block 16 /
+ *     tile 32, head sizes 128 and 256 at block 64 / tile 128.
+ * Off for everything else, notably head size 128 multi-sequence prefill and head
+ * size 256 prefill (measured, rejected), every body that was not measured, fp16
+ * with a window, non-default masks, and any spec with softcap, ALiBi, QQ bias,
+ * additive bias, FP8 K/V storage or an LSE output. */
 bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
                                             const char* arch)
 {
@@ -1135,29 +1140,60 @@ bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_proble
     {
         return false;
     }
-    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8
-       || rocke_unified_attn_kv_storage_dtype(p) != NULL || p->emit_lse)
+    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8 || p->emit_lse || p->causal_top_left
+       || p->right_bound != 0)
     {
         return false;
     }
     const bool bf16 = strcmp(p->dtype, "bf16") == 0;
-    if(p->head_size == 64)
-    {
-        return bf16;
-    }
-    if(p->head_size == 128)
+    if(p->head_size == 128 && (p->block_size == 16 || p->block_size == 64) && !p->use_sinks)
     {
         if(enable_softmax_mfma_interleave(p, arch))
         {
-            return bf16 || strcmp(p->dtype, "fp16") == 0;
+            return bf16 || (strcmp(p->dtype, "fp16") == 0 && p->sliding_window == 0);
         }
-        return bf16 && enable_register_pv(p, arch);
     }
-    if(p->head_size == 256)
+    if(!bf16)
     {
-        return bf16 && !d256_gfx950_fast(p, arch) && enable_register_pv(p, arch);
+        return false;
     }
-    return false;
+    if(p->head_size == 64 && nqpk(p) == 8)
+    {
+        const int tile = select_2d_tile_size(p, arch);
+        if(tile == 64 || tile == 128)
+        {
+            if(p->use_sinks)
+            {
+                if(p->block_size == 16 && p->num_seqs == 1 && enable_single_batch_combo(p, arch))
+                {
+                    return true;
+                }
+            }
+            else if(p->sliding_window == 0 && enable_combo_2d(p, arch))
+            {
+                return true;
+            }
+        }
+    }
+    /* Register-P decode bodies: (block size, tile size) by head size. */
+    int block = 0;
+    int tile = 0;
+    switch(p->head_size)
+    {
+    case 64:
+        block = 16;
+        tile = 32;
+        break;
+    case 128:
+    case 256:
+        block = 64;
+        tile = 128;
+        break;
+    default:
+        return false;
+    }
+    return p->max_seqlen_q == 1 && p->block_size == block && select_2d_tile_size(p, arch) == tile
+           && !d256_gfx950_fast(p, arch) && enable_register_pv(p, arch);
 }
 
 bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,

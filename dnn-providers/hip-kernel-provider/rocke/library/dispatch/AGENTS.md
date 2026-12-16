@@ -263,9 +263,11 @@ fingerprint and the explicit cache key while False (`DEFAULT_OFF_KERNEL_OPTIONS`
 in `common.py`), so no stored gfx950 2D `tuning_id` or `spec_hash` changes. Do not
 add another defaulted kernel field to that tuple without the same reason. The
 spec-selection layer (`_enable_2d_exp2_fast`) turns the flag on for the measured
-cohorts, so a launch for those cohorts resolves a different kernel and a different
-`_tiled_cache_key` than before; explicit tuning variants never set it and keep
-their ids.
+kernel bodies, so a launch for those bodies resolves a different kernel and a
+different `_tiled_cache_key` than before. Explicit tuning variants are knob-off
+unless the knob axis sets it, and no production stack does: a tuned pin or an
+explicit spec of a body the selector turns on keeps the guarded exponential and
+its id.
 
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.
