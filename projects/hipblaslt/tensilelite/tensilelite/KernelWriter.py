@@ -13694,7 +13694,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         else:
           flatLeaves.append((item, mod, pos))
 
-    _flattenLeaves(rootModule)
+    try:
+      _flattenLeaves(rootModule)
+    finally:
+      # The recursive closure holds flatLeaves, which holds the kernel tree.
+      # Break its self-reference so the tree can be freed without cyclic GC.
+      del _flattenLeaves
 
     labelDefIndex = {}
     for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
