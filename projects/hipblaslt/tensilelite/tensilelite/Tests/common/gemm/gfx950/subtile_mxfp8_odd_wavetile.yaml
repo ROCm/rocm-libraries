@@ -11,9 +11,16 @@
 #   "modtile"  two or more waves: each wave owns whole groups and one "mod"
 #              tile behind them, in the global read, the stores and the edge
 #              guards.
-# The kernels below take "perm" on M, on both dimensions and read in pieces
-# (13 tiles), and "modtile" on M, on N and on both, at DepthU 128 (dual-period)
-# and DepthU 256 (single-period, Stream-K), with float32 and bf16 destinations.
+# Covered below (the groups are numbered in the file):
+#   DepthU 128 (dual-period, PGR2)
+#     3 and 5 tiles per wave (1, 2): "perm" on M and on both dimensions,
+#       "modtile" on M, on N and on both;
+#     7, 9 and 13 tiles per wave (5): "perm" on M, on N and on both, "modtile"
+#       on M, on N and on both (13 tiles: "perm" on M and N, "modtile" on M).
+#   DepthU 256 (single-period, PGR1, Stream-K) (3, 4): "perm" on M (7 tiles,
+#     and 13 tiles read in two pieces) and on both dimensions, "modtile" on M,
+#     on N and on both.
+# Groups 1, 3 and 5 have a float32 destination, 2 and 4 a bf16 one.
 # The epilogue vectors (bias, ScaleAlphaVec) of these kernels are in
 # subtile_mxfp8_odd_wavetile_bias_sav.yaml, which needs other data.
 #
@@ -207,3 +214,45 @@ BenchmarkProblems:
           - Exact: [416, 320, 1, 512]
           - Exact: [368, 304, 1, 800]
           - Exact: [209, 131, 1, 352]
+  ########################################
+  # 5) float32 destination, DepthU 128 (dual-period, PGR2): 7, 9 and 13 tiles
+  #    per wave
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 7, 7, 1, 1]   # MT112x112  "perm" on M and N, 7 tiles
+          - [16, 16, 128, 1, 1, 9, 8, 1, 2]   # MT144x256  "perm" on M, 9 tiles
+          - [16, 16, 128, 1, 1, 13, 4, 1, 4]  # MT208x256  "perm" on M, 13 tiles
+          - [16, 16, 128, 1, 1, 4, 13, 4, 1]  # MT256x208  "perm" on N, 13 tiles
+          - [16, 16, 128, 1, 1, 7, 8, 2, 2]   # MT224x256  "modtile" on M, 7 tiles
+          - [16, 16, 128, 1, 1, 8, 9, 2, 2]   # MT256x288  "modtile" on N, 9 tiles
+          - [16, 16, 128, 1, 1, 9, 7, 2, 2]   # MT288x224  "modtile" on M (9) and N (7)
+          - [16, 16, 128, 1, 1, 13, 4, 2, 2]  # MT416x128  "modtile" on M, 13 tiles
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0]
+        - DepthU: [128]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [832, 576, 1, 384]   # whole 208 / 416 and 288 tiles, K = 3 * DepthU
+          - Exact: [624, 560, 1, 352]   # partial last macrotile in M and N, K tail of 96
+          - Exact: [240, 272, 1, 608]   # other tile boundaries, K = 4 * DepthU + 96
+          - Exact: [433, 301, 1, 480]   # sizes that are not a multiple of 16
+          - Exact: [209, 207, 1, 128]   # one element past / short of a 208 tile, K = DepthU
