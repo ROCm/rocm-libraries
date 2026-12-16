@@ -46,10 +46,13 @@ NB_MODULE(_hostnumerics, module) {
     module.def("sum", withNegativeAxes(&roc::hostnumerics::sum), "input"_a, "axis"_a,
                "keepdims"_a = false,
                "Sum a Float32 or Float64 tensor along an axis, propagating NaNs. Empty "
-               "slices sum to zero.");
+               "slices sum to zero. Adds in order along the axis in Float64, then converts "
+               "to the input type.");
     module.def("mean", withNegativeAxes(&roc::hostnumerics::mean), "input"_a, "axis"_a,
                "keepdims"_a = false,
-               "Average a Float32 or Float64 tensor along a nonempty axis, propagating NaNs.");
+               "Average a Float32 or Float64 tensor along a nonempty axis, propagating NaNs. "
+               "Adds in order along the axis in Float64, divides by the count, then "
+               "converts to the input type.");
     module.def("max", withNegativeAxes(&roc::hostnumerics::maximum), "input"_a, "axis"_a,
                "keepdims"_a = false,
                "Signed maximum of a Float32 or Float64 tensor along a nonempty axis, "
