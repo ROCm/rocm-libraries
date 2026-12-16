@@ -57,6 +57,8 @@
 #  include <cstdlib>
 #  include <cstring>
 
+#  include "test_env.hpp"
+
 namespace rocthrust_test
 {
 namespace xnack_config_check_detail
@@ -203,14 +205,14 @@ inline void warn_on_xnack_config_mismatch()
 #  endif
   const bool have_targets = compiled_targets != nullptr && compiled_targets[0] != '\0';
 
-  const char* hsa_xnack_env = std::getenv("HSA_XNACK");
-
   int device_count = 0;
   if (hipGetDeviceCount(&device_count) != hipSuccess)
   {
     (void)hipGetLastError(); // don't leave a sticky error behind for the tests
     return;
   }
+
+  char* hsa_xnack_env = test::get_env("HSA_XNACK");
 
   bool printed_header = false;
   for (int device = 0; device < device_count; ++device)
@@ -315,6 +317,7 @@ inline void warn_on_xnack_config_mismatch()
                   "device-side address sanitizer requires XNACK. Run with HSA_XNACK=1.\n");
     }
   }
+  test::clean_env(hsa_xnack_env);
   std::fflush(stdout);
 }
 

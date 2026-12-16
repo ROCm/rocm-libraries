@@ -32,6 +32,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "test_env.hpp"
 #include "test_seed.hpp"
 #include "bitwise_repro/bwr_db.hpp"
 
@@ -117,33 +118,6 @@ bool should_skip()
 
 namespace test
 {
-
-inline char* get_env(const char* name)
-{
-  char* env;
-#ifdef _MSC_VER
-  size_t len;
-  errno_t err = _dupenv_s(&env, &len, name);
-  if (err)
-  {
-    return nullptr;
-  }
-#else
-  env = std::getenv(name);
-#endif
-  return env;
-}
-
-inline void clean_env(char* name)
-{
-#ifdef _MSC_VER
-  if (name != nullptr)
-  {
-    free(name);
-  }
-#endif
-  (void) name;
-}
 
 inline int set_device_from_ctest()
 {
