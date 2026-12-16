@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-include_guard(GLOBAL)
+include_guard(DIRECTORY)
 
 option(BUILD_OFFLOAD_COMPRESS "Build with offload compression" ON)
 
