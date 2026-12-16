@@ -1723,6 +1723,24 @@ TEST_F(PrecondItilu0, sync_split_rejected_last_sweep_reports_a_zero_pivot)
     EXPECT_EQ(out.nmaxiter, 50);
 }
 
+// An overflowing correction is a breakdown even if the residual overflows too: in float,
+// from A = [[-1, 0.25], [M, 1]] with M = FLT_MAX, L(1,0) goes from M to -M.
+TEST_F(PrecondItilu0, sync_split_infinite_correction_is_a_breakdown_with_the_residual)
+{
+    const float       big = std::numeric_limits<float>::max();
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {-1.0f, 0.25f, big, 1.0f};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 2));
+    const auto out = r.compute(handle, 1.0e-6f);
+    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+    EXPECT_EQ(out.nmaxiter, 1);
+}
+
 // A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
 // [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
 // correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).

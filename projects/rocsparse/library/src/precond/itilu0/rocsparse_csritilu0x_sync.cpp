@@ -1031,7 +1031,9 @@ public:
                     last_sweep_rejected = (rejected != 0);
                     // An overflowing residual entry is not a breakdown: keep iterating.
                     const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
-                    if(std::isnan(nrm_indicator)
+                    const bool correction_breakdown
+                        = compute_nrm_corr && (std::isinf(nrm_corr) || std::isnan(nrm_corr));
+                    if(correction_breakdown || std::isnan(nrm_indicator)
                        || (std::isinf(nrm_indicator) && !residual_overflow))
                     {
 
