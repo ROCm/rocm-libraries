@@ -1,0 +1,33 @@
+{
+  "v21": {
+    "hsaco_sha256": "ca174c152acb46d2649512bf6527e09773e8d25872f558438c91fc1fbb42b111",
+    "temps": "percall",
+    "layout": "p",
+    "grid": 144,
+    "wgm_word": "0x40010001"
+  },
+  "corrected": {
+    "hsaco_sha256": "ca174c152acb46d2649512bf6527e09773e8d25872f558438c91fc1fbb42b111",
+    "temps": "percall",
+    "layout": "p",
+    "grid": 144,
+    "wgm_word": "0x40010001"
+  },
+  "exact": {
+    "hsaco_sha256": true,
+    "temps": true,
+    "layout": true,
+    "grid": true,
+    "wgm_word": true
+  },
+  "argument_patches_match": true,
+  "slot_contract_match": true,
+  "same_source_tensor_binding": {
+    "same_X_bytes": true,
+    "same_W_bytes": true
+  },
+  "fixture_sha_equal": true,
+  "lab_sha_equal": true,
+  "timer_note": "Both use30 samples,4 alternating passes,5 warmups,5 replays,2*S calls; source diff only adds optional quick-run settings in v21.",
+  "kernel_identity_matches": true
+}

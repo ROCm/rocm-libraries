@@ -1,0 +1,3 @@
+PASS
+ ! PROPOSAL k-loop-unroll4: closest ['k-loop-unroll'] -- review overlap
+ hack LOC: [('specialized-prologue', 614), ('preshuffle-to-registers', 535), ('kernarg-preload-loads', 344), ('AIHPBLAS-5998-preshuffle', 173), ('custom-store-epilogue', 150), ('copy-issue-order', 77)]

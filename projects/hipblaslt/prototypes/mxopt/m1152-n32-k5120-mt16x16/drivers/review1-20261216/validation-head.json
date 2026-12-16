@@ -11,661 +11,450 @@
     "check",
     "results/cap/hipbmm-32_5120_1152",
     "--out",
-    "results/validation/m1152-n32-k5120-mt16x16-negative.json",
+    "results/review1/validation/m1152-n32-k5120-mt16x16-head.json",
     "--v",
-    "prod=plain:prod:0:0",
+    "prod=plain:prod:0:1073741824",
     "--v",
-    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
-    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
-    "old--base_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--base_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--base_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--base_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--custom_store_epilogue_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--custom_store_epilogue_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--custom_store_epilogue_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--custom_store_epilogue_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--specialized_prologue_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--specialized_prologue_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--specialized_prologue_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--specialized_prologue_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--aihpblas5998_preshuffle_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--aihpblas5998_preshuffle_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--aihpblas5998_preshuffle_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--aihpblas5998_preshuffle_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--preshuffle_to_registers_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--preshuffle_to_registers_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--preshuffle_to_registers_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--preshuffle_to_registers_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--output_store_hint_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--output_store_hint_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--output_store_hint_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--output_store_hint_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--kernarg_preload_loads_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--kernarg_preload_loads_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--kernarg_preload_loads_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--kernarg_preload_loads_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--copy_issue_order_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "old--copy_issue_order_p1=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "old--copy_issue_order_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "old--copy_issue_order_p0=p:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--preshuffle_to_registers_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "early--preshuffle_to_registers_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--output_store_hint_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "early--output_store_hint_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--kernarg_preload_loads_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "early--kernarg_preload_loads_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--copy_issue_order_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "early--copy_issue_order_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "end--copy_issue_order_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s:144:65537:block=64,info0=1,nosk=1",
+    "end--copy_issue_order_p1=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--preshuffle_to_registers_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "early--preshuffle_to_registers_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--output_store_hint_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "early--output_store_hint_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--kernarg_preload_loads_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "early--kernarg_preload_loads_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "early--copy_issue_order_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s:144:65537:block=64,info0=1,nosk=1",
+    "early--copy_issue_order_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s:144:1073807361:block=64,info0=1,nosk=1",
     "--v",
-    "end--copy_issue_order_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s:144:65537:block=64,info0=1,nosk=1",
-    "--negative"
+    "end--copy_issue_order_p0=pc:/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s:144:1073807361:block=64,info0=1,nosk=1"
   ],
   "check": {
     "prod": {
-      "ok": false,
-      "rel_l2": 1.0621711015701294,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621711015701294,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
-      "bitwise_equal_capture": false,
-      "out_sha256": "8f8968cb64043105",
-      "stress_reference": "own slot-0 output",
+      "bitwise_equal_capture": true,
+      "out_sha256": "989d7313afb2ab27",
+      "stress_reference": "production",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--tuned_p1": {
-      "ok": false,
-      "rel_l2": 1.0621711015701294,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621711015701294,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "cd009cd4d27b069a",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--tuned_p0": {
-      "ok": false,
-      "rel_l2": 1.0621711015701294,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621711015701294,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "cd009cd4d27b069a",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--base_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--base_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--custom_store_epilogue_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--custom_store_epilogue_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--specialized_prologue_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--specialized_prologue_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--aihpblas5998_preshuffle_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--aihpblas5998_preshuffle_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--preshuffle_to_registers_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--preshuffle_to_registers_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--output_store_hint_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--output_store_hint_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--kernarg_preload_loads_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--kernarg_preload_loads_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--copy_issue_order_p1": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "old--copy_issue_order_p0": {
-      "ok": false,
-      "rel_l2": 1.0621708631515503,
-      "bad_elems": 18353,
-      "max_err_over_bound": 27261.68359375,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.0621708631515503,
-        "bad_elems": 18353,
-        "max_err_over_bound": 27261.68359375
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "8308dd84317a1975",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--preshuffle_to_registers_p1": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--output_store_hint_p1": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--kernarg_preload_loads_p1": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--copy_issue_order_p1": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "end--copy_issue_order_p1": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--preshuffle_to_registers_p0": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--output_store_hint_p0": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--kernarg_preload_loads_p0": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "early--copy_issue_order_p0": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "end--copy_issue_order_p0": {
-      "ok": false,
-      "rel_l2": 1.1673299074172974,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "failing_slot": 1,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673299074172974,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "0ab2d92d4bdc9847",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
     },
     "flydsl": {
-      "ok": false,
-      "rel_l2": 1.1673297882080078,
-      "bad_elems": 36689,
-      "max_err_over_bound": 3825.821044921875,
-      "equal_to_unbound_fixture": false,
-      "failing_slot": 0,
-      "slot_result": {
-        "ok": false,
-        "rel_l2": 1.1673297882080078,
-        "bad_elems": 36689,
-        "max_err_over_bound": 3825.821044921875
-      },
+      "ok": true,
+      "rel_l2": 0.00165482796728611,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4716487228870392,
+      "equal_to_unbound_fixture": true,
       "deterministic": true,
       "stress_launches": 300,
       "stress_mismatches": 0,
@@ -777,14 +566,14 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631964532736,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139697619992576,
+        "SW": 139698107580416,
+        "X": 139698845777920,
+        "SX": 139698849972224
       },
       "layout": "plain",
       "grid": 0,
-      "wgm_word": "0x0",
+      "wgm_word": "0x40000000",
       "reconstructed": null,
       "captured_resets": [],
       "invocation": "full live torch.ops.aiter.hipb_mm, heuristic per call"
@@ -802,7 +591,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -893,15 +682,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631575658496,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695248113664,
+        "SW": 139697996431360,
+        "X": 139698006917120,
+        "SX": 139698002722816
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s",
       "source_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -912,7 +701,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -921,25 +710,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -959,7 +748,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -1050,15 +839,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631576551424,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695214559232,
+        "SW": 139697683955712,
+        "X": 139697876893696,
+        "SX": 139697688150016
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s",
       "source_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -1069,7 +858,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -1078,25 +867,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1195,16 +984,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695181004800,
+        "SW": 139697344217088,
+        "X": 139697535057920,
+        "SX": 139697352605696
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin1.s",
       "source_sha256": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1219,13 +1008,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1324,16 +1113,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631576477696,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695147450368,
+        "SW": 139695484043264,
+        "X": 139695517597696,
+        "SX": 139695507111936
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--base--plsin0.s",
       "source_sha256": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1348,13 +1137,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1453,16 +1242,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695113895936,
+        "SW": 139695213510656,
+        "X": 139695230287872,
+        "SX": 139695221899264
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin1.s",
       "source_sha256": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1477,13 +1266,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1582,16 +1371,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695080341504,
+        "SW": 139695112847360,
+        "X": 139695129624576,
+        "SX": 139695121235968
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--custom_store_epilogue--plsin0.s",
       "source_sha256": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1606,13 +1395,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1711,16 +1500,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631576477696,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695042592768,
+        "SW": 139695041544192,
+        "X": 139695050981376,
+        "SX": 139695049932800
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin1.s",
       "source_sha256": "314f90933e3d58da539e0632a14f9096c2d027f147841545b85bcf63bca45e47",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1735,13 +1524,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1840,16 +1629,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631888572416,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139695000649728,
+        "SW": 139694999601152,
+        "X": 139695009038336,
+        "SX": 139695007989760
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--specialized_prologue--plsin0.s",
       "source_sha256": "314f90933e3d58da539e0632a14f9096c2d027f147841545b85bcf63bca45e47",
       "layout": "plain",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1864,13 +1653,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1969,16 +1758,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694688174080,
+        "SW": 139694695514112,
+        "X": 139694697611264,
+        "SX": 139694696562688
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin1.s",
       "source_sha256": "f2c28f54e7c3c5cc6cfd27aff5d35256f80a413a84b695f86a1c512d0c5e11da",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -1993,13 +1782,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2098,16 +1887,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631576477696,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694646231040,
+        "SW": 139694653571072,
+        "X": 139694655668224,
+        "SX": 139694654619648
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--aihpblas5998_preshuffle--plsin0.s",
       "source_sha256": "f2c28f54e7c3c5cc6cfd27aff5d35256f80a413a84b695f86a1c512d0c5e11da",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2122,13 +1911,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2227,16 +2016,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694604288000,
+        "SW": 139694611628032,
+        "X": 139694613725184,
+        "SX": 139694612676608
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin1.s",
       "source_sha256": "498a024639117f4448da22cc3cf1377b8f2594e24ac3b3f667b9b0a2a4c919b6",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2251,13 +2040,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2356,16 +2145,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694562344960,
+        "SW": 139694569684992,
+        "X": 139694571782144,
+        "SX": 139694570733568
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--preshuffle_to_registers--plsin0.s",
       "source_sha256": "498a024639117f4448da22cc3cf1377b8f2594e24ac3b3f667b9b0a2a4c919b6",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2380,13 +2169,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2485,16 +2274,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631576477696,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694520401920,
+        "SW": 139694527741952,
+        "X": 139694529839104,
+        "SX": 139694528790528
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin1.s",
       "source_sha256": "33e7950f3fc1b3f51c5d9204a1841505888dd96ad1a2a3aaf60238bf305f70c4",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2509,13 +2298,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2614,16 +2403,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694478458880,
+        "SW": 139694485798912,
+        "X": 139694487896064,
+        "SX": 139694486847488
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--output_store_hint--plsin0.s",
       "source_sha256": "33e7950f3fc1b3f51c5d9204a1841505888dd96ad1a2a3aaf60238bf305f70c4",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2638,13 +2427,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2743,16 +2532,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694436515840,
+        "SW": 139694443855872,
+        "X": 139694445953024,
+        "SX": 139694444904448
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin1.s",
       "source_sha256": "cdcadb2e1a46f36c3cd0450d633e22bc9b4ab4c9e50ed3864e4e2fadde4a23e2",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2767,13 +2556,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -2872,16 +2661,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631576477696,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694394572800,
+        "SW": 139694401912832,
+        "X": 139694404009984,
+        "SX": 139694402961408
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--kernarg_preload_loads--plsin0.s",
       "source_sha256": "cdcadb2e1a46f36c3cd0450d633e22bc9b4ab4c9e50ed3864e4e2fadde4a23e2",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -2896,13 +2685,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3001,16 +2790,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694352629760,
+        "SW": 139694359969792,
+        "X": 139694362066944,
+        "SX": 139694361018368
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin1.s",
       "source_sha256": "38a28c18978b1cefe27fd67c6abd5f7986c69607bea9f3ce3b8f035fa4deb4f7",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3025,13 +2814,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3130,16 +2919,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137631575584768,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694310686720,
+        "SW": 139694318026752,
+        "X": 139694320123904,
+        "SX": 139694319075328
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--copy_issue_order--plsin0.s",
       "source_sha256": "38a28c18978b1cefe27fd67c6abd5f7986c69607bea9f3ce3b8f035fa4deb4f7",
       "layout": "p",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3154,13 +2943,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3259,16 +3048,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694268743680,
+        "SW": 139694276083712,
+        "X": 139694278180864,
+        "SX": 139694277132288
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin1.s",
       "source_sha256": "2d7f5716b288e9a96a53f4c78af3d257bd70625a75ef74073ac8b8637633ea60",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3283,13 +3072,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3388,16 +3177,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694226800640,
+        "SW": 139694234140672,
+        "X": 139694236237824,
+        "SX": 139694235189248
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin1.s",
       "source_sha256": "d7ca3e8670fa05f27a82d1d841f04ab1d4d40e53cacbf71de904341bc1bdacd4",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3412,13 +3201,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3517,16 +3306,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139694184857600,
+        "SW": 139694192197632,
+        "X": 139694194294784,
+        "SX": 139694193246208
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin1.s",
       "source_sha256": "f646e7c1ff80775145cd1a265a1ca7def5ab1a0a0ccc9091221a53c40861120c",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3541,13 +3330,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3646,16 +3435,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693603946496,
+        "SW": 139693611286528,
+        "X": 139693613383680,
+        "SX": 139693612335104
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s",
       "source_sha256": "434f65d1402b828e710cf40da605d69bfc4beefc8b0e6ca34c254c816521e80a",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3670,13 +3459,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3775,16 +3564,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693562003456,
+        "SW": 139693569343488,
+        "X": 139693571440640,
+        "SX": 139693570392064
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin1.s",
       "source_sha256": "434f65d1402b828e710cf40da605d69bfc4beefc8b0e6ca34c254c816521e80a",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3799,13 +3588,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -3904,16 +3693,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693520060416,
+        "SW": 139693527400448,
+        "X": 139693529497600,
+        "SX": 139693528449024
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--preshuffle_to_registers--plsin0.s",
       "source_sha256": "2d7f5716b288e9a96a53f4c78af3d257bd70625a75ef74073ac8b8637633ea60",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -3928,13 +3717,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -4033,16 +3822,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693478117376,
+        "SW": 139693485457408,
+        "X": 139693487554560,
+        "SX": 139693486505984
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--output_store_hint--plsin0.s",
       "source_sha256": "d7ca3e8670fa05f27a82d1d841f04ab1d4d40e53cacbf71de904341bc1bdacd4",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -4057,13 +3846,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -4162,16 +3951,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693436174336,
+        "SW": 139693443514368,
+        "X": 139693445611520,
+        "SX": 139693444562944
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--kernarg_preload_loads--plsin0.s",
       "source_sha256": "f646e7c1ff80775145cd1a265a1ca7def5ab1a0a0ccc9091221a53c40861120c",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -4186,13 +3975,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -4291,16 +4080,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693394231296,
+        "SW": 139693401571328,
+        "X": 139693403668480,
+        "SX": 139693402619904
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s",
       "source_sha256": "434f65d1402b828e710cf40da605d69bfc4beefc8b0e6ca34c254c816521e80a",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -4315,13 +4104,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -4420,16 +4209,16 @@
         ]
       },
       "input_ptrs": {
-        "W": 137631966953472,
-        "SW": 137632807897600,
-        "X": 137631962963968,
-        "SX": 137632806002688
+        "W": 139693352288256,
+        "SW": 139693359628288,
+        "X": 139693361725440,
+        "SX": 139693360676864
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120-mt16x16--early--copy_issue_order--plsin0.s",
       "source_sha256": "434f65d1402b828e710cf40da605d69bfc4beefc8b0e6ca34c254c816521e80a",
       "layout": "pc",
       "grid": 144,
-      "wgm_word": "0x10001",
+      "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
           "block": [
@@ -4444,13 +4233,13 @@
           ],
           "args": {
             "numWG": 144,
-            "kernel info1": 65537,
+            "kernel info1": 1073807361,
             "kernel info0": 1
           }
         },
         "argument_patches": {
           "numWG": 144,
-          "kernel info1": 65537,
+          "kernel info1": 1073807361,
           "kernel info0": 1
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
