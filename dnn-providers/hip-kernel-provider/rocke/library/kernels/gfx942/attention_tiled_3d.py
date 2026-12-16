@@ -31,7 +31,7 @@ See the gfx950 module docstring for the split-KV grid / workspace layout.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import ClassVar, Optional, Tuple
 
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
@@ -40,7 +40,12 @@ from kernels.common._attention_strided_kv import (
     strided_kv_offset,
     strided_kv_resource,
 )
-from kernels.common._lse_store import lse_row_has_mass, lse_store
+from kernels.common._lse_store import emit_lse_field, reduce_lse_store
+from kernels.common._spec_checks import require_bool
+from kernels.common.attention_split_kv_reduce import (
+    split_kv_reduce_spec,
+    tiled_reduce_unsupported_reason,
+)
 
 from rocke.core.ir import (
     BF16,
@@ -253,6 +258,16 @@ class UnifiedAttention3DTiledSpec:
             if self.tile_size_override is not None
             else self.block_size
         )
+
+    def resolved_tile_size_override(self) -> int:
+        """The KV tile the kernel runs (``None`` -> one block per tile), so a
+        catalog can record the knob as a non-null value."""
+        return self.tile_size
+
+    def resolved_num_queries_per_kv(self) -> int:
+        """The GQA ratio the kernel bakes (the head counts are kernargs), so a
+        catalog can bind it as a method like ``resolved_tile_size_override``."""
+        return self.num_queries_per_kv
 
     @property
     def dtype_ir(self) -> Type:
@@ -1329,18 +1344,10 @@ class UnifiedAttentionReduceTiledSpec:
     dtype: str
     num_segments: int
     waves_per_eu: Optional[int] = None
-    # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
-    #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
-    #   Off by default; off adds no LSE parameter and no LSE store. (The reduce IR
-    #   still differs from before LSE existed: the masked-segment merge fix below
-    #   applies with LSE on or off.)
-    emit_lse: bool = field(default=False, kw_only=True)
+    emit_lse: bool = emit_lse_field()
 
     def __post_init__(self) -> None:
-        if type(self.emit_lse) is not bool:
-            raise ValueError(
-                f"emit_lse must be a bool, got {type(self.emit_lse).__name__}"
-            )
+        require_bool("emit_lse", self.emit_lse)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
 
@@ -1511,24 +1518,34 @@ def build_unified_attention_reduce_tiled(
         b.global_store(out, out_idx, scalar_out, align=2)
 
     if spec.emit_lse:
-        # Every lane holds the same butterfly-reduced overall_max/expsum, so one
-        # lane writes. overall_max is in log2 units (segm_max carries
-        # scale*log2e); lse_store converts to natural log and writes -inf for a
-        # row with no mass (every segment empty, sum 0), whose O is already 0.
-        # A NaN sum (NaN query row) keeps NaN, as O does: the same !(l == 0)
-        # test the tiled 2D epilogues use, never l > 0.
-        with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-            lse_index = b.add(b.mul(q_token, num_qh_p), q_head)
-            lse_store(
-                b,
-                lse,
-                lse_index,
-                overall_max,
-                overall_expsum,
-                row_has_mass=lse_row_has_mass(b, overall_expsum),
-            )
+        reduce_lse_store(
+            b,
+            lse,
+            tid=tid,
+            q_token=q_token,
+            q_head=q_head,
+            num_heads=num_qh_p,
+            overall_max=overall_max,
+            overall_expsum=overall_expsum,
+        )
 
     return b.kernel
+
+
+def supports_tiled_reduce_spec(
+    spec: UnifiedAttentionReduceTiledSpec, *, arch: str = "gfx942"
+) -> Tuple[bool, str]:
+    """Spec-first predicate for the split-KV reduce kernel (functional limits only).
+
+    Applies the one copy of the reduce rules in
+    ``kernels.common.attention_split_kv_reduce.tiled_reduce_unsupported_reason``
+    (wave64 arch, fp16/bf16, ``head_size`` a positive multiple of 64, segment-factor
+    cache fits LDS); the gfx950 module adds a head-grouping check on top, this one
+    has none. Typed with this module's reduce spec class, which ``hkp_pack`` matches
+    predicates by.
+    """
+    reason = tiled_reduce_unsupported_reason(spec, arch=arch)
+    return (False, reason) if reason is not None else (True, "supported")
 
 
 def supports_tiled_3d_spec(
@@ -1556,4 +1573,79 @@ def supports_tiled_3d_spec(
         q_dtype=spec.dtype,
         kv_storage_dtype=spec.kv_storage_dtype,
         arch=arch,
+    )
+
+
+def reduce_spec_for(
+    spec: UnifiedAttention3DTiledSpec, *, emit_lse: bool = False
+) -> UnifiedAttentionReduceTiledSpec:
+    """The reduce kernel that consumes ``spec``'s per-segment workspace.
+
+    Mirrors the reduce spec the runtime pairs with a segment
+    (``_strided_3d_specs_from_problem`` and ``_get_3d_pipeline`` in
+    ``kernels.common.attention_unified``): the segment's head shape, dtype,
+    ``num_segments`` and ``waves_per_eu``, derived through
+    ``kernels.common.attention_split_kv_reduce.split_kv_reduce_spec`` like the
+    gfx950 module's ``reduce_spec_for``. ``emit_lse`` comes from the request, not
+    the segment spec: it defaults off, as on the strided decode path.
+    """
+    return split_kv_reduce_spec(
+        UnifiedAttentionReduceTiledSpec, spec, emit_lse=emit_lse
+    )
+
+
+def supports_unified_attention_3d_tiled_module(
+    spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx942"
+) -> Tuple[bool, str]:
+    """Spec-first predicate for :func:`build_unified_attention_3d_tiled_module`.
+
+    Functional limits only: the segment kernel's shape gate, its KV tile, its Q/K/V
+    tiles fitting LDS (the same bound the strided runtime enforces), and the reduce
+    kernel derived by :func:`reduce_spec_for`.
+
+    The KV tile (``spec.tile_size``: ``tile_size_override``, else ``block_size``) must
+    be a positive multiple of ``MFMA_N`` that divides ``block_size``: the builder walks
+    a page in whole tiles and a tile in whole 16-wide MFMA steps. With the gate's head
+    sizes (multiples of 64) that also splits a tile into whole async K/V copies.
+    """
+    from ..common.attention_unified import _strided_3d_lds_reason
+
+    ok, reason = supports_tiled_3d_spec(spec, arch=arch)
+    if not ok:
+        return False, reason
+    tile = spec.tile_size
+    if tile <= 0 or tile % MFMA_N != 0 or spec.block_size % tile != 0:
+        return (
+            False,
+            f"tiled 3D kernel needs a KV tile that is a positive multiple of {MFMA_N} "
+            f"dividing block_size {spec.block_size} (tile_size_override "
+            f"{spec.tile_size_override})",
+        )
+    reduce = reduce_spec_for(spec)
+    ok, reason = supports_tiled_reduce_spec(reduce, arch=arch)
+    if not ok:
+        return False, reason
+    reason = _strided_3d_lds_reason(spec, reduce, arch=arch)
+    return (False, reason) if reason is not None else (True, "supported")
+
+
+def build_unified_attention_3d_tiled_module(
+    spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx942"
+):
+    """The split-KV segment kernel with its reduce kernel as one code object.
+
+    Returns ``rocke.helpers.KernelModule(primary=<segment>, companions={"reduce":
+    <reduce>})`` for :func:`rocke.helpers.compile_module` / hkp_pack. The reduce is
+    :func:`reduce_spec_for` ``(spec)``, so every packed segment variant carries the
+    reduce that matches its ``num_segments``.
+    """
+    from rocke.helpers import KernelModule
+
+    return KernelModule(
+        primary=build_unified_attention_3d_tiled(spec, arch=arch),
+        companions={
+            "reduce": build_unified_attention_reduce_tiled(
+                reduce_spec_for(spec), arch=arch
+            )
+        },
     )

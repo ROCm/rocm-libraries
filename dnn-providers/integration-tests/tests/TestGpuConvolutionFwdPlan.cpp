@@ -293,7 +293,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 // FP32 plan execution tests
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -308,7 +308,7 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlan)
                                                        1e-5f);
 }
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlanMultiChannel)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanMultiChannel)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -324,7 +324,7 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlanMultiChannel)
         1e-5f);
 }
 
-TEST(TestGpuConvolutionFwdPlan, ExecutePlanStride2)
+TEST(TestGpuConvolutionFwdPlanDevice, ExecutePlanStride2)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -344,7 +344,7 @@ TEST(TestGpuConvolutionFwdPlan, ExecutePlanStride2)
 // FP16 plan execution tests (Signatures #2 and #4)
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDeviceFp16, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -365,7 +365,7 @@ TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlan)
                                                     tolerance);
 }
 
-TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlanMixedOutput)
+TEST(TestGpuConvolutionFwdPlanDeviceFp16, ExecutePlanMixedOutput)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -390,7 +390,7 @@ TEST(TestGpuConvolutionFwdPlanFp16, ExecutePlanMixedOutput)
 // BF16 plan execution tests (Signatures #3 and #5)
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlan)
+TEST(TestGpuConvolutionFwdPlanDeviceBfp16, ExecutePlan)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -411,7 +411,7 @@ TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlan)
                                                                 tolerance);
 }
 
-TEST(TestGpuConvolutionFwdPlanBfp16, ExecutePlanMixedOutput)
+TEST(TestGpuConvolutionFwdPlanDeviceBfp16, ExecutePlanMixedOutput)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -445,4 +445,48 @@ TEST(TestGpuConvolutionFwdPlanBuilder, UnregisteredSignatureThrows)
         DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
 
     EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
+}
+
+TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForConvolutionMode)
+{
+    constexpr int64_t X_UID = 10;
+    constexpr int64_t W_UID = 11;
+    constexpr int64_t Y_UID = 12;
+
+    const std::vector<int64_t> xDims = {1, 1, 2, 2};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 2, 2};
+
+    auto graphBuilder = createConvFwdGraph(X_UID,
+                                           W_UID,
+                                           Y_UID,
+                                           xDims,
+                                           wDims,
+                                           yDims,
+                                           generateStrides(xDims),
+                                           generateStrides(wDims),
+                                           generateStrides(yDims),
+                                           {0, 0},
+                                           {1, 1},
+                                           {1, 1},
+                                           DataType::FLOAT);
+
+    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+
+    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
+                                       DataType::FLOAT,
+                                       DataType::FLOAT,
+                                       DataType::FLOAT>
+        patient;
+
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+
+    // The kernels are cross-correlation only, so true convolution must be rejected.
+    auto* attributes = const_cast<ConvolutionFwdAttributes*>(
+        graphWrap.getNode(0).attributes_as_ConvolutionFwdAttributes());
+    ASSERT_NE(attributes, nullptr);
+    ASSERT_TRUE(attributes->mutate_conv_mode(ConvMode::CONVOLUTION));
+
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
