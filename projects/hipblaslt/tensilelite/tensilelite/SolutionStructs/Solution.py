@@ -111,7 +111,7 @@ from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXSca
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
 from ..Common.Utilities import TILE16_ROWS, isSubtileSwizzledFp6Tensor
-from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -7278,12 +7278,6 @@ class Solution(collections.abc.Mapping):
             state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], state["_DepthUMXSB"])
           state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], 16)
 
-      # The DepthU ceiling belongs to the subtile pre-shuffled global read, whose K
-      # step rides in the MUBUF immediate. The classic swizzle path builds its step
-      # differently and ships above the ceiling -- gfx942 F8 swizzle-A logic carries
-      # DepthU 1024 -- so only ask on the subtile path.
-      subtileSwizzled = isSubtileSwizzledTensor(state)
-
       # One lane reads exactly one swizzle row per load, so GRVW is pinned to the lane size.
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
@@ -7294,7 +7288,11 @@ class Solution(collections.abc.Mapping):
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")
             continue
-          if subtileSwizzled:
+          # The DepthU ceiling belongs to the subtile pre-shuffled global read, whose K
+          # step rides in the MUBUF immediate. The classic swizzle path builds its step
+          # differently and ships above the ceiling -- gfx942 F8 swizzle-A logic carries
+          # DepthU 1024 -- so only ask on the subtile path.
+          if isSubtileSwizzledMxf4Tensor(state, tc):
             rowsPerBlock = state["MatrixInstM"] if tc == "A" else state["MatrixInstN"]
             maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, state["ProblemType"][f"DataType{tc}"].numBytes())
             if state["DepthU"] > maxDepthU:
