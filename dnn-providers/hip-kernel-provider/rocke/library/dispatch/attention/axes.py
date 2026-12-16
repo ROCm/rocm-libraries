@@ -124,6 +124,7 @@ _GFX942_2D_AXES: Tuple[KnobAxis, ...] = (
     _values("kv_cache_policy", "stream", ("stream", "all", "global", "nt")),
     _flag("use_q_major_grid"),
     _flag("use_causal_mask_phase_split"),
+    _flag("use_exp2_fast"),
 )
 
 # The K/V cache policy's base value follows the problem (``_kv_cache_policy_3d``).

@@ -520,6 +520,19 @@ class UnifiedAttention2DTiledSpec:
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
     # path); no-op-guarded to sliding_window==0.
     use_causal_mask_phase_split: bool = False
+    # use_exp2_fast: take P and alpha through the single-instruction ``exp2_fast``
+    #   (``v_exp_f32``, no range-reduction guard) instead of the guarded ``exp2``.
+    #   Every exponent argument of the online softmax is ``s - m_new`` or
+    #   ``m_old - m_new`` with ``m_new`` the running max, so it is ``<= 0`` or
+    #   ``-inf``. ``exp2_fast`` equals ``exp2`` bit for bit down to -126 and flushes
+    #   the results below 2^-126 to zero; the running sum ``l`` is at least 1 once a
+    #   key is seen, so the flush cannot move it. Covers the narrow and the wide
+    #   (including transposed) score layouts. The softcap helper's own
+    #   exponential pair is outside this knob, and so is the 4-wave GQA builder
+    #   (which names its kernels from this spec and chooses its exponential on its
+    #   own). Off emits no new IR; the on/off decision for a cohort belongs to the
+    #   dispatcher, never to the emitter.
+    use_exp2_fast: bool = field(default=False, kw_only=True)
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
@@ -1080,6 +1093,7 @@ class UnifiedAttention2DTiledSpec:
             "iglp1" if self.use_iglp_opt else "",
             "cmps" if self.use_causal_mask_phase_split else "",
             "k1buf" if self.use_k_single_buffer else "",
+            "e2f" if self.use_exp2_fast else "",
             "lse" if self.emit_lse else "",
         )
 
@@ -1551,6 +1565,9 @@ def build_unified_attention_2d_tiled(
 
     name = spec.kernel_name()
     b = IRBuilder(name)
+    # Single-instruction exp2 for P and alpha when the spec asks for it (see
+    # ``use_exp2_fast``); the softcap helper keeps its own guarded pair.
+    _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
     b.kernel.attrs["max_workgroup_size"] = THREADS
     if spec.waves_per_eu is not None:
         b.kernel.attrs["waves_per_eu"] = spec.waves_per_eu
@@ -4761,7 +4778,7 @@ def build_unified_attention_2d_tiled(
                 for group_idx in range(len(st_groups)):
                     for n in range(QK_N_TILES):
                         for reg in range(16):
-                            p_t = b.exp2(
+                            p_t = _exp2(
                                 b.fsub(st_scores[(group_idx, n, reg)], st_m_new)
                             )
                             PT32_groups[group_idx][n][reg] = p_t
@@ -4983,7 +5000,7 @@ def build_unified_attention_2d_tiled(
                 row = hoist_row[reg]
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
-                    p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    p = _exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
                     col = _mfma_32x32_c_col(b, lane, n)
                     b.smem_store_vN(P_lds, [row, col], b.cast_f32_to(p, dtype), 1)
                     sum_p = b.fadd(sum_p, p)
@@ -5079,7 +5096,7 @@ def build_unified_attention_2d_tiled(
             for reg in range(REGS_PER_LANE):
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
-                    p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    p = _exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
                     p_regs_f32[reg][n] = p
                     if not REGISTER_PV:
                         row = hoist_row[reg]
@@ -5099,7 +5116,7 @@ def build_unified_attention_2d_tiled(
 
         # alpha and L update (still per-lane registers; matches FA-2 paper)
         alpha_regs = [
-            b.exp2(b.fsub(m_vals[r], m_new[r])) for r in range(SOFTMAX_STATE_SLOTS)
+            _exp2(b.fsub(m_vals[r], m_new[r])) for r in range(SOFTMAX_STATE_SLOTS)
         ]
         new_l_vals = [
             b.fadd(b.fmul(l_vals[r], alpha_regs[r]), l_local[r])

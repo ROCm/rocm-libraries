@@ -98,8 +98,8 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 # Default-off split-KV reduce flags omitted from tuning cache keys and defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
-# Default-off kernel flags of the gfx950 tiled 2D spec, omitted the same way: a
-# kernel that has not opted in keeps the config_key, tuning_id and spec_hash it had
+# Default-off kernel flags of the gfx942 and gfx950 tiled 2D specs, omitted the same way:
+# a kernel that has not opted in keeps the config_key, tuning_id and spec_hash it had
 # before the flag existed.
 DEFAULT_OFF_KERNEL_OPTIONS = ("use_exp2_fast",)
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
