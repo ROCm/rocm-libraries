@@ -706,14 +706,14 @@ add_test(
 set_tests_properties(${FMHA_BWD_RECEIPT4_DET_PY_TEST}
     PROPERTIES LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
 
-# gfx12 hdim 256 backward: which instances use the head-dimension-split kernels and skip
+# gfx12 hdim 32/64/128/256 backward: which instances use the direct-gradient kernels and skip
 # convert_dq. No GPU required.
 add_test(
-    NAME test_ck_tile_fmha_bwd_d256_gfx12_codegen
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_bwd_d256_gfx12_codegen.py -v
+    NAME test_ck_tile_fmha_bwd_gfx12_direct_codegen
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_bwd_gfx12_direct_codegen.py -v
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
-set_tests_properties(test_ck_tile_fmha_bwd_d256_gfx12_codegen PROPERTIES
+set_tests_properties(test_ck_tile_fmha_bwd_gfx12_direct_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
 
 # Umbrella target to build and run all ck_tile fmha tests
