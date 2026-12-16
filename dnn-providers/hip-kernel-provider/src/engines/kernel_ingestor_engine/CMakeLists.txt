@@ -253,6 +253,7 @@ endif()
 set(HKP_HIP_MLOPS_INGESTOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/descriptors/HipMlops")
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/HipMlopsNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/PreluNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/ApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleFwdKernel.cpp
@@ -274,6 +275,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
 add_kernels_for_embedding(
     TARGET hip_kernel_provider_impl
     FILES "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_fwd/kernels/ResampleFwd.cpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/prelu/kernels/Prelu.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_bwd/kernels/ResampleBwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_fwd/kernels/LayernormFwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -293,6 +295,7 @@ add_kernels_for_embedding(
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelActivation.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelMath.hpp"
     KEYS kernels/ResampleFwd.cpp
+         kernels/Prelu.cpp
          kernels/ResampleBwd.cpp
          kernels/LayernormFwd.cpp
          kernels/LayernormBwd.cpp
