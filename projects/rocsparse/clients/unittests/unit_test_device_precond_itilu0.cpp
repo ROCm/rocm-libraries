@@ -1633,7 +1633,11 @@ TEST_F(PrecondItilu0, sync_split_overflowing_residual_does_not_converge)
     const auto out = r.compute(handle, 1.0e-6f);
     ASSERT_EQ(out.compute_status, rocsparse_status_success);
     EXPECT_GT(out.nmaxiter, 1);
-    EXPECT_NEAR(to_host(r.dilu)[2], -0.5f, 1.0e-6f);
+    EXPECT_LT(out.nmaxiter, 20);
+    const auto ilu = to_host(r.dilu);
+    EXPECT_NEAR(ilu[2], -0.5f, 1.0e-6f);
+    // D(1) = 2e20 - L(1,0) U(0,1): the overflowing diagonal has recovered.
+    EXPECT_NEAR(ilu[3], 1.5e20f, 1.5e20f * 1.0e-5f);
 }
 
 // An overflowing correction is a breakdown even if the residual overflows too: in float,
