@@ -455,24 +455,25 @@ ROCWMMA_FP8_VISIBILITY inline hip_fp8_e5m2& operator/=(hip_fp8_e5m2& a, hip_fp8_
 }
 
 // Comparison operators
+// Compare as float, so that NaN is unequal to everything and +0 == -0.
 ROCWMMA_FP8_VISIBILITY inline bool operator==(hip_fp8_e4m3 a, hip_fp8_e4m3 b)
 {
-    return (a.__x == b.__x);
+    return float(a) == float(b);
 }
 
 ROCWMMA_FP8_VISIBILITY inline bool operator==(hip_fp8_e5m2 a, hip_fp8_e5m2 b)
 {
-    return (a.__x == b.__x);
+    return float(a) == float(b);
 }
 
 ROCWMMA_FP8_VISIBILITY inline bool operator!=(hip_fp8_e4m3 a, hip_fp8_e4m3 b)
 {
-    return (a.__x != b.__x);
+    return float(a) != float(b);
 }
 
 ROCWMMA_FP8_VISIBILITY inline bool operator!=(hip_fp8_e5m2 a, hip_fp8_e5m2 b)
 {
-    return (a.__x != b.__x);
+    return float(a) != float(b);
 }
 
 ROCWMMA_FP8_VISIBILITY inline bool operator<(hip_fp8_e4m3 a, hip_fp8_e4m3 b)
@@ -964,24 +965,25 @@ ROCWMMA_FP8_FNUZ_VISIBILITY inline hip_fp8_e5m2_fnuz& operator/=(hip_fp8_e5m2_fn
 }
 
 // Comparison operators
+// Compare as float, so that NaN is unequal to everything, including itself.
 ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator==(hip_fp8_e4m3_fnuz a, hip_fp8_e4m3_fnuz b)
 {
-    return (a.__x == b.__x);
+    return float(a) == float(b);
 }
 
 ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator==(hip_fp8_e5m2_fnuz a, hip_fp8_e5m2_fnuz b)
 {
-    return (a.__x == b.__x);
+    return float(a) == float(b);
 }
 
 ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator!=(hip_fp8_e4m3_fnuz a, hip_fp8_e4m3_fnuz b)
 {
-    return (a.__x != b.__x);
+    return float(a) != float(b);
 }
 
 ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator!=(hip_fp8_e5m2_fnuz a, hip_fp8_e5m2_fnuz b)
 {
-    return (a.__x != b.__x);
+    return float(a) != float(b);
 }
 
 ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator<(hip_fp8_e4m3_fnuz a, hip_fp8_e4m3_fnuz b)

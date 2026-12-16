@@ -29,6 +29,7 @@
 #include <gtest/gtest.h> // Include Google Test framework
 #include <iomanip> // For std::hex, std::fixed, std::setprecision
 #include <limits>
+#include <sstream>
 
 namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 {
@@ -375,9 +376,44 @@ TEST_F(XFloat32Test, ComparisonOperators)
     EXPECT_FALSE(nan_xf == nan_xf) << "NaN == NaN is false";
     EXPECT_FALSE(nan_xf < a) << "NaN < any is false";
     EXPECT_FALSE(nan_xf > a) << "NaN > any is false";
-    // EXPECT_FALSE(nan_xf <= a) << "NaN <= any is false";
-    // EXPECT_FALSE(nan_xf >= a) << "NaN >= any is false";
+    EXPECT_FALSE(nan_xf <= a) << "NaN <= any is false";
+    EXPECT_FALSE(nan_xf >= a) << "NaN >= any is false";
+    EXPECT_FALSE(a <= nan_xf) << "any <= NaN is false";
+    EXPECT_FALSE(a >= nan_xf) << "any >= NaN is false";
     EXPECT_TRUE(nan_xf != a) << "NaN != any is true";
+}
+
+// Test Case: Comparison truth table
+// Every operator must give the same result as the float comparison, including
+// for NaN, +0 and -0, and infinities.
+TEST_F(XFloat32Test, ComparisonTruthTable)
+{
+    const float values[] = {-std::numeric_limits<float>::infinity(),
+                            -1.0f,
+                            -0.0f,
+                            0.0f,
+                            1.0f,
+                            std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN(),
+                            float_from_bits(0x7FA00000), // signaling NaN
+                            float_from_bits(0xFFC00000)}; // negative NaN
+
+    for(float fa : values)
+    {
+        for(float fb : values)
+        {
+            rocwmma_xfloat32   a(fa);
+            rocwmma_xfloat32   b(fb);
+            std::ostringstream ctx;
+            ctx << std::hex << "a=0x" << get_float_bits(fa) << " b=0x" << get_float_bits(fb);
+            EXPECT_EQ(fa == fb, a == b) << "== " << ctx.str();
+            EXPECT_EQ(fa != fb, a != b) << "!= " << ctx.str();
+            EXPECT_EQ(fa < fb, a < b) << "< " << ctx.str();
+            EXPECT_EQ(fa <= fb, a <= b) << "<= " << ctx.str();
+            EXPECT_EQ(fa > fb, a > b) << "> " << ctx.str();
+            EXPECT_EQ(fa >= fb, a >= b) << ">= " << ctx.str();
+        }
+    }
 }
 
 // Test Case: Compound Assignment Operators

@@ -285,7 +285,8 @@ inline ROCWMMA_HOST_DEVICE bool operator>(rocwmma_xfloat32 a, rocwmma_xfloat32 b
 
 inline ROCWMMA_HOST_DEVICE bool operator<=(rocwmma_xfloat32 a, rocwmma_xfloat32 b)
 {
-    return !(a > b);
+    // Compare as float, so that the result is false if either value is NaN
+    return float(a) <= float(b);
 }
 
 inline ROCWMMA_HOST_DEVICE bool operator!=(rocwmma_xfloat32 a, rocwmma_xfloat32 b)
@@ -295,7 +296,8 @@ inline ROCWMMA_HOST_DEVICE bool operator!=(rocwmma_xfloat32 a, rocwmma_xfloat32 
 
 inline ROCWMMA_HOST_DEVICE bool operator>=(rocwmma_xfloat32 a, rocwmma_xfloat32 b)
 {
-    return !(a < b);
+    // Compare as float, so that the result is false if either value is NaN
+    return float(a) >= float(b);
 }
 
 inline ROCWMMA_HOST_DEVICE rocwmma_xfloat32& operator+=(rocwmma_xfloat32& a, rocwmma_xfloat32 b)

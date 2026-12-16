@@ -967,6 +967,75 @@ TEST_F(Float8Test, ComparisonGreaterThanOrEqualE5M2Fnuz)
     EXPECT_TRUE(a >= c);
 }
 
+// --- Comparison truth tables ---
+// Every operator must give the same result as comparing the float values,
+// for every pair of encodings. This covers NaN (never equal, not even to
+// itself) and +0 == -0.
+template <typename T, typename MakeT>
+void checkComparisonTruthTable(MakeT make)
+{
+    int failures = 0;
+    for(int i = 0; i < 256; ++i)
+    {
+        for(int j = 0; j < 256; ++j)
+        {
+            T     a  = make(static_cast<__hip_fp8_storage_t>(i));
+            T     b  = make(static_cast<__hip_fp8_storage_t>(j));
+            float fa = static_cast<float>(a);
+            float fb = static_cast<float>(b);
+
+            bool ok = ((a == b) == (fa == fb)) && ((a != b) == (fa != fb)) && ((a < b) == (fa < fb))
+                      && ((a <= b) == (fa <= fb)) && ((a > b) == (fa > fb))
+                      && ((a >= b) == (fa >= fb));
+            if(!ok && failures++ < 8)
+            {
+                ADD_FAILURE() << std::hex << "a=0x" << i << " b=0x" << j << " (" << fa << ", " << fb
+                              << ")";
+            }
+        }
+    }
+    EXPECT_EQ(failures, 0);
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE4M3)
+{
+    checkComparisonTruthTable<hip_fp8_e4m3>(make_hip_fp8_e4m3_from_bits);
+
+    // NaN is not equal to itself, and +0 == -0
+    auto nan = make_hip_fp8_e4m3_from_bits(0x7F);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+    EXPECT_TRUE(make_hip_fp8_e4m3_from_bits(0x00) == make_hip_fp8_e4m3_from_bits(0x80));
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE5M2)
+{
+    checkComparisonTruthTable<hip_fp8_e5m2>(make_hip_fp8_e5m2_from_bits);
+
+    auto nan = make_hip_fp8_e5m2_from_bits(0x7E);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+    EXPECT_TRUE(make_hip_fp8_e5m2_from_bits(0x00) == make_hip_fp8_e5m2_from_bits(0x80));
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE4M3Fnuz)
+{
+    checkComparisonTruthTable<hip_fp8_e4m3_fnuz>(make_hip_fp8_e4m3_fnuz_from_bits);
+
+    auto nan = make_hip_fp8_e4m3_fnuz_from_bits(0x80);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE5M2Fnuz)
+{
+    checkComparisonTruthTable<hip_fp8_e5m2_fnuz>(make_hip_fp8_e5m2_fnuz_from_bits);
+
+    auto nan = make_hip_fp8_e5m2_fnuz_from_bits(0x80);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+}
+
 // --- Tests for Numeric Limits (hip_fp8_e4m3) ---
 TEST_F(Float8Test, NumericLimitsE4M3)
 {
