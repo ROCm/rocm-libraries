@@ -240,6 +240,10 @@ if(HIPBLASLT_ENABLE_OPENMP)
     find_package(OpenMP REQUIRED)
 endif()
 
+if(HIPBLASLT_ENABLE_COVERAGE)
+    find_package(Threads REQUIRED)
+endif()
+
 if(HIPBLASLT_ENABLE_YAML)
     find_package(LLVM REQUIRED)
 endif()
@@ -688,6 +692,10 @@ if(_hipblaslt_export_targets)
 
         if(TARGET hipblaslt)
             get_target_property(_hipblaslt_target_type hipblaslt TYPE)
+        endif()
+
+        if(HIPBLASLT_ENABLE_COVERAGE AND _hipblaslt_target_type STREQUAL "STATIC_LIBRARY")
+            list(APPEND _hipblaslt_static_depends PACKAGE Threads)
         endif()
 
         if(NOT HIPBLASLT_ENABLE_YAML AND _hipblaslt_target_type STREQUAL "STATIC_LIBRARY")
@@ -1187,6 +1195,9 @@ if(HIPBLASLT_ENABLE_COVERAGE)
         "$<$<COMPILE_LANGUAGE:C>:-fcoverage-mapping>"
     )
     target_link_options(hipblaslt PUBLIC "SHELL:-Xarch_host -fprofile-instr-generate")
+    # The LLVM profile runtime needs libdl and pthread on glibc 2.28.
+    # hipblaslt already links ${CMAKE_DL_LIBS} for its loader.
+    target_link_libraries(hipblaslt PRIVATE Threads::Threads)
 
     target_compile_options(hipblaslt-clients-common PRIVATE
         -g
@@ -1197,6 +1208,7 @@ if(HIPBLASLT_ENABLE_COVERAGE)
         "$<$<COMPILE_LANGUAGE:C>:-fcoverage-mapping>"
     )
     target_link_options(hipblaslt-clients-common PUBLIC "SHELL:-Xarch_host -fprofile-instr-generate")
+    target_link_libraries(hipblaslt-clients-common PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
     target_compile_definitions(hipblaslt-clients-common PRIVATE CODE_COVERAGE)
 
     set(coverage_dir "${CMAKE_CURRENT_BINARY_DIR}/coverage-report")
