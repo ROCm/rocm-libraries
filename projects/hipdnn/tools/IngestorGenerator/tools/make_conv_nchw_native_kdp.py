@@ -316,6 +316,14 @@ def main(argv=None) -> int:
         "twin (the label with two_stage=true, fp32 workspace + cast) instead of the "
         "single-stage 16-bit-atomic form; split-1 entries stay as they are",
     )
+    parser.add_argument(
+        "--wgrad-two-stage-tail",
+        action="store_true",
+        help="wgrad (with --wgrad-two-stage): also write a split-1 entry whose kernel is a "
+        "w_tail binary as its two-stage twin: the odd-extent end fix adds a second "
+        "16-bit partial to dW after the epilogue, which leaves the accumulation-aware "
+        "tolerance (every row with W or Wo odd), the fp32 workspace form does not",
+    )
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -402,8 +410,15 @@ def main(argv=None) -> int:
                 args.wgrad_two_stage
                 and identity.algorithm == SPLIT_ALGORITHM
                 and split_degree is not None
-                and split_degree > 1
                 and not is_two_stage(identity)
+                and (
+                    split_degree > 1
+                    or (
+                        args.wgrad_two_stage_tail
+                        and not recipe
+                        and getattr(native.probe_spec(instance_id), "w_tail", False)
+                    )
+                )
             ):
                 twin = two_stage_twin(identity)
                 twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
