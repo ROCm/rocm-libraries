@@ -659,7 +659,7 @@ struct rocblas_hipblaslt_plan_cache
 
     // The cache of this handle, created on first use. nullptr when the cache is off:
     // ROCBLAS_HIPBLASLT_PLAN_CACHE=0, or hipBLASLt runtime tuning, where the heuristic's answer
-    // can change between calls.
+    // can change between calls; or when there is no memory to create it.
     static rocblas_hipblaslt_plan_cache* get_plan_cache(rocblas_handle handle)
     {
         static const bool enabled = [] {
@@ -675,7 +675,17 @@ struct rocblas_hipblaslt_plan_cache
         }
         if(!handle->hipblaslt_plan_cache)
         {
-            handle->hipblaslt_plan_cache = std::make_shared<rocblas_hipblaslt_plan_cache>();
+            try
+            {
+                handle->hipblaslt_plan_cache = std::make_shared<rocblas_hipblaslt_plan_cache>();
+            }
+            catch(const std::bad_alloc&)
+            {
+                // No memory for the cache. It is optional: this GEMM runs without it, and
+                // an exception here would leave runContractionProblemHipBlasLT before its try
+                // block, so the caller would give up on hipBLASLt.
+                return nullptr;
+            }
         }
         return handle->hipblaslt_plan_cache.get();
     }
