@@ -24,12 +24,14 @@ arch the table does not list, every skip is allowed (its coverage is unknown).
 ``test_kernel_abis`` launches the packings the examples do not reach (FP8 K / V,
 bhsd, sinks, expert-pinned dense kernels with and without LSE, and pinned tuned
 unified kernels), per arch from :data:`ABI_CASES`: gfx950, and gfx942 (no FP8:
-gfx942's FNUZ K / V is not run yet), which the PR runners' GPU lane covers.
+gfx942's FNUZ K / V is not run yet). Only the gfx950 cases have run on
+silicon. No CI lane builds rocKE yet, so none runs this file; once CI builds
+rocKE, the gfx942 pull-request lane runs the gfx942 cases (``TESTING.md``), and
+no pull-request lane tests gfx950.
 
 Enrolled in ``rocke_library_gpu_pytest`` (``tests/ctest_lists.cmake``). On
-gfx950 the whole file takes under a minute (53 s); its slowest tests, the two
-full-size decode checks, about 16 s each, under half the entry's 120 s
-per-test limit.
+gfx950 every test, the full-size decode checks included, stays well under the
+entry's per-test limit.
 """
 
 from __future__ import annotations
@@ -303,11 +305,10 @@ def test_kernel_abis(name, overrides, expected):
 
 def test_timing_reports_one_sample_per_batch():
     """``iters`` / ``batches`` reach the timer: one positive sample per batch,
-    ``us`` their median after the first is dropped."""
-    from dispatch.attention_spec.run import run
-
+    ``us`` their median after the first is dropped. A spec the device cannot
+    run takes the file's skip path, as the examples do."""
     spec = load_spec(dict(_BASE, seq_len={"q": 128}))
-    res = run(spec, iters=2, warmup=1, batches=2)["fwd"]
+    res = _run("timing", spec, iters=2, warmup=1, batches=2)["fwd"]
     assert len(res.samples_us) == 2
     assert all(t > 0 for t in res.samples_us)
     assert res.us == res.samples_us[1]

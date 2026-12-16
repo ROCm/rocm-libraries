@@ -37,7 +37,7 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 | `run.py` | `run(spec)`: launch, check against the float64 reference, time (see [Run it](#run-it)). GPU. |
 | `cli.py` | `rocke-attention-spec validate \| explain \| run`. |
 | `features.py` | Generates [`FEATURES.md`](FEATURES.md), what each arch serves. |
-| `examples/` | Example specs; every one is loaded by the tests and run by the GPU tests. |
+| `examples/` | Example specs; every one is loaded by the tests, and every one except `softcap_sinks` (no gfx942 / gfx950 forward kernel serves softcap) is run by the GPU tests. |
 
 A follow-up change builds the attention benchmark harness on `run()`.
 
@@ -352,32 +352,35 @@ Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the
 forward's own O and LSE. `--check` passes O and the gradients when, over the
 reference's finite cells, `max|got - ref| <= atol + r * max|ref|`: the
-norm-relative bound and values of the hipDNN backward tests
-(`tests/sdpa/bwd_cases.py`, `TOLERANCE_BWD`): bf16 atol 1e-3, rtol 2.5e-2;
-fp16 atol 1e-4, rtol 4e-3. Forward, `r = rtol` (O is a softmax-weighted
-average, its error does not grow with the KV length); backward,
-`r = min(rtol * g, 1/2)` with that test's KV growth `g = max(1, sqrt(max_kv /
-1024))`. FP8 K/V takes the values of the spec's `dtype`: the reference reads the
+norm-relative bound of the hipDNN backward tests, with their `atol` / `rtol`
+per dtype. [`tests/sdpa/bwd_cases.py`](../../tests/sdpa/bwd_cases.py) owns the
+values (`TOLERANCE_BWD`, `ROW_FLOOR_BWD`, `kv_growth`), and
+`test_run_layout.py` fails if `run.py`'s copies differ. Forward, `r = rtol` (O
+is a softmax-weighted average, its error does not grow with the KV length);
+backward, `r = min(rtol * g, 1/2)` with that test's KV growth `g`. FP8 K/V takes the values of the spec's `dtype`: the reference reads the
 same rounded K/V. An all-zero output therefore fails at any KV length unless
 `max|ref| <= 2 * atol`. On top of that tensor-wide bound, as `compare_bwd` does,
 each row (a query row of O / dQ, a key row of dK / dV; per head, over the head
-dim) must hold `max|got - ref| <= atol + r * max(max|ref_row|, 0.05 * max|ref|)`
-(`ROW_FLOOR_BWD`), which catches an error confined to one row, such as a
+dim) must hold `max|got - ref| <= atol + r * max(max|ref_row|, f * max|ref|)`
+(`f` = `ROW_FLOOR_BWD`), which catches an error confined to one row, such as a
 dropped key zeroing a dK / dV row; and a query row the mask leaves no key
 (without sinks) must hold `|O|, |dQ| <= atol`. The LSE is graded per element,
-as the hipDNN forward tests grade it (`TOLERANCE_LSE` in
-`tests/sdpa/helpers.py`): `|got - ref| <= 1e-2 + 1e-2 * |ref|` in every cell,
-with no KV growth; an empty row's `-inf` LSE (without sinks) must come back as
+as the hipDNN forward tests grade it, `|got - ref| <= atol + rtol * |ref|` in
+every cell with no KV growth (`TOLERANCE_LSE` in
+[`tests/sdpa/helpers.py`](../../tests/sdpa/helpers.py) owns the values); an empty row's `-inf` LSE (without sinks) must come back as
 `-inf`. `DirectionRun.tolerance` holds each output's tensor-wide bound (the
 LSE's worst cell's) and `DirectionRun.problems` names each failed check.
-`test_run_layout.py` pins these values to the hipDNN tables.
 
 The forward takes the backward test values without a forward calibration of
-its own. Measured on gfx950 over the example specs and the packing cases of
-`test_run_numeric.py`, the largest error is 0.16 of its tensor-wide bound and
-0.2 of its row bound, forward and backward alike: about 5x headroom, so a
-false failure needs an error several times what those kernels show. The
-blind spot is the other side: an output with `max|ref| <= 2 * atol`.
+its own. In the gfx950 run of `test_run_numeric.py` (the example specs and the
+packing cases) on this change, the largest error is 0.15 of its tensor-wide
+bound and 0.2 of its row bound, forward and backward alike: about 5x headroom,
+so a false failure needs an error several times what those kernels show. The
+blind spot is the other side: any error under the bounds passes, and they are
+wide at long KV. An all-zero output passes when `max|ref| <= 2 * atol`. On a
+random bf16 problem at KV 32K, a kernel that drops the last 1% of the keys
+stays under both the O and the LSE bound, and an LSE off by 0.1 passes (the
+LSE there is about 10, so its bound is about 0.11).
 
 `run` launches the forward through the same route production uses (unified
 2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned

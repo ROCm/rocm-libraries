@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from rocke.numeric.storage import round_to
 
 from dispatch.attention_spec import load_spec
 from dispatch.attention_spec import run as R
@@ -174,6 +175,20 @@ class TestPagedCache:
     def test_the_cache_encodes_in_every_kv_type(self, dtype):
         _s, _k, cache, _table = self._cache(page=4, **self.UNEVEN)
         R._encode(cache, dtype)
+
+    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3"])
+    def test_the_sentinel_survives_every_kv_type(self, dtype):
+        """The spare pages' value is exact and finite in every K / V storage
+        type, so a kernel that reads one reads the sentinel itself."""
+        stored = round_to(np.array([R.SPARE_PAGE_VALUE]), dtype)
+        assert np.isfinite(stored).all()
+        assert stored[0] == R.SPARE_PAGE_VALUE
+
+    def test_the_sentinel_is_far_outside_the_inputs(self):
+        """Read in place of a real page, the sentinel moves O far past any
+        bound: K / V inputs are drawn with std 0.5."""
+        kv_std = max(R._INPUT_STD["k"], R._INPUT_STD["v"])
+        assert R.SPARE_PAGE_VALUE >= 100 * kv_std
 
     def test_varlen_sequences_page_their_own_rows(self):
         _s, k, cache, table = self._cache(page=4, **self.UNEVEN)
@@ -395,7 +410,7 @@ class TestForwardBuffers:
     def test_inputs_are_rounded_to_the_storage_type(self):
         spec = _spec()
         _req, _s, logical = self._bufs(spec, "gfx950")
-        assert np.array_equal(R._rounded(logical["q"], "bf16"), logical["q"])
+        assert np.array_equal(round_to(logical["q"], "bf16"), logical["q"])
 
     def test_a_given_input_of_the_wrong_shape_is_refused(self):
         spec = _spec()
@@ -460,27 +475,28 @@ class TestFwdAbiChoice:
         r = self._result(
             "attention_unified_2d", "unified_2d", SimpleNamespace(path="2d")
         )
-        assert R._fwd_abi(r) == "unified_route"
+        assert R._fwd_abi(r, "gfx950") == "unified_route"
 
     def test_tuned_unified(self):
         spec = SimpleNamespace(path="3d", kernel_spec=object())
         r = self._result("attention_gfx950_u3d_splitkv_seg2_t1xb", "tuning", spec)
-        assert R._fwd_abi(r) == "unified_tuned"
+        assert R._fwd_abi(r, "gfx950") == "unified_tuned"
 
     def test_dense(self):
         spec = SimpleNamespace(path="dense")
         r = self._result("attention_gfx950_dense_grid", "dense", spec)
-        assert R._fwd_abi(r) == "dense"
+        assert R._fwd_abi(r, "gfx950") == "dense"
 
-    def test_rdna_is_not_run_until_verified_on_hardware(self):
+    @pytest.mark.parametrize("arch", ["gfx1100", "gfx1151", "gfx1201"])
+    def test_rdna_is_not_run_until_verified_on_hardware(self, arch):
         r = self._result("attention_rdna_wmma_decode", "wmma", SimpleNamespace())
         with pytest.raises(R.NotRunnable, match="RDNA hardware"):
-            R._fwd_abi(r)
+            R._fwd_abi(r, arch)
 
     def test_anything_else_is_not_run_yet(self):
         r = self._result("attention_gfx1250_wmma", "wmma", SimpleNamespace())
-        with pytest.raises(R.NotRunnable, match="attention_gfx1250_wmma"):
-            R._fwd_abi(r)
+        with pytest.raises(R.NotRunnable, match="no tensor builder.*gfx1250_wmma"):
+            R._fwd_abi(r, "gfx1250")
 
 
 class TestBackwardBuffers:
@@ -538,6 +554,24 @@ class TestBackwardBuffers:
         )
         assert np.array_equal(view, logical["lse"])
 
+    def test_the_lse_is_placed_through_the_plan_strides(self, monkeypatch):
+        """A non-dense LSE layout from the plan (token-major, padded batches):
+        every logical element lands at the plan's offset, so a builder that
+        ignored ``lse_kernarg_strides`` and wrote a dense LSE fails."""
+        import kernels.common.attention_bwd_plan as plan
+
+        strides = (24 * 4 + 5, 1, 4)  # (batch, head, token); Hq 4, Sq 24
+        monkeypatch.setattr(plan, "lse_kernarg_strides", lambda problem: strides)
+        _spec_, _req, _s, logical, bufs = self._bufs(
+            batch=2, seq_len={"q": 24, "kv": 40}
+        )
+        lse = bufs["lse"]
+        assert lse.view_strides == strides
+        flat = lse.host.reshape(-1)
+        for b, h, t in ((0, 0, 0), (1, 3, 23), (1, 2, 7), (0, 1, 11)):
+            offset = b * strides[0] + h * strides[1] + t * strides[2]
+            assert flat[offset] == logical["lse"][b, h, t]
+
     def test_thd_offsets_are_element_offsets(self):
         *_rest, bufs = self._bufs(varlen={"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]})
         assert bufs["offsets_q"].host.tolist() == [0, 3 * 4 * 64, 8 * 4 * 64]
@@ -565,6 +599,39 @@ class TestBackwardBuffers:
         problem = SimpleNamespace(ragged_offset_dtype="int32")
         with pytest.raises(ValueError, match="offsets_kv.*do not fit i32"):
             R.bwd_buffers(spec, s, problem, logical)
+
+    @pytest.mark.parametrize(
+        "name, values, match",
+        [
+            ("offsets_q", lambda o: o[[0, 2, 1]], "decreases"),
+            ("offsets_kv", lambda o: o + np.array([0, 1, 1]), "whole token"),
+            ("offsets_kv", lambda o: o + 2 * 64, "ends at token 17"),  # 1 token on
+        ],
+        ids=["not_monotonic", "not_a_whole_token", "past_the_token_extent"],
+    )
+    def test_a_broken_thd_offset_is_refused(self, name, values, match):
+        """The backward kernels' own length check runs on the offsets
+        ``bwd_buffers`` builds: each mutation is refused."""
+        _spec_, req, s, _logical, bufs = self._bufs(
+            varlen={"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]}
+        )
+        R.check_bwd_offsets(req.problem, s, bufs)  # the built offsets pass
+        broken = dict(bufs)
+        host = bufs[name].host
+        broken[name] = R.Buffer(values(host).astype(host.dtype), bufs[name].dtype)
+        with pytest.raises(ValueError, match=match):
+            R.check_bwd_offsets(req.problem, s, broken)
+
+    def test_bwd_buffers_runs_the_offset_check(self, monkeypatch):
+        """``bwd_buffers`` itself checks the offsets it builds (a direct caller,
+        such as a benchmark harness, gets the check too)."""
+        seen = []
+        monkeypatch.setattr(
+            R, "check_bwd_offsets", lambda problem, s, bufs: seen.append(bufs)
+        )
+        *_rest, bufs = self._bufs(varlen={"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]})
+        assert len(seen) == 1
+        assert seen[0]["offsets_kv"] is bufs["offsets_kv"]
 
     def test_a_wrong_shape_out_or_lse_is_refused(self):
         spec = load_spec(dict(BASE, batch=2, seq_len={"q": 24}, bwd={}))
@@ -621,6 +688,36 @@ class TestReferenceBand:
         assert (o[:, 0, :6] > 0).sum(axis=1).tolist() == [1, 2, 3, 3, 3, 3]
 
 
+@pytest.mark.parametrize(
+    "mask, lens",
+    [
+        ("causal", {"seq_len": {"q": 12, "kv": 5}}),
+        ({"type": "causal", "align": "top_left"}, {"seq_len": {"q": 12, "kv": 5}}),
+        ({"type": "sliding_window", "left": 2}, {"seq_len": {"q": 12, "kv": 5}}),
+        ({"type": "sliding_window", "left": 2, "right": None,
+          "align": "top_left"}, {"seq_len": {"q": 9, "kv": 12}}),
+        ({"type": "sliding_window", "left": 3, "right": 2},
+         {"varlen": {"seq_lens_q": [7, 2], "seq_lens_kv": [3, 9]}}),
+        ("none", {"seq_len": {"q": 6, "kv": 4}}),
+    ],
+    ids=["causal_br", "causal_tl", "window_br", "window_tl_open", "varlen", "none"],
+)  # fmt: skip
+def test_dead_rows_are_the_reference_empty_rows(mask, lens):
+    """``_dead_query_rows`` re-derives the band; it must name exactly the rows
+    whose reference LSE is ``-inf`` (no key in the mask)."""
+    from rocke.numeric.sdpa_reference import sdpa_reference
+
+    spec = _spec(mask=mask, **lens)
+    s = R.logical_shapes(spec)
+    logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+    _o, lse = sdpa_reference(
+        *(s.tokens(logical[n], n) for n in ("q", "k", "v")),
+        q_offsets=s.cu_q, kv_offsets=s.cu_kv, **R.reference_band(spec),
+    )  # fmt: skip
+    empty = np.isneginf(lse).all(axis=1)
+    assert np.array_equal(R._dead_query_rows(spec, s), empty)
+
+
 class TestMaxAbsError:
     def test_finite_cells_are_compared(self):
         assert R.max_abs_error(np.array([1.0, 2.5]), np.array([1.0, 2.0])) == 0.5
@@ -651,6 +748,28 @@ class TestNotRunnable:
         with pytest.raises(R.NotRunnable, match=field):
             R._not_runnable(_spec(**over))
 
+    @pytest.mark.parametrize(
+        "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
+    )
+    def test_the_forward_builder_refuses_them(self, over, field):
+        spec = _spec(**over)
+        req = tailor(spec, arch="gfx950")["fwd"].request
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        with pytest.raises(R.NotRunnable, match=field):
+            R.fwd_buffers("unified_route", spec, s, req, logical)
+
+    @pytest.mark.parametrize(
+        "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
+    )
+    def test_the_backward_builder_refuses_them(self, over, field):
+        spec = load_spec(dict(BASE, batch=2, seq_len={"q": 24}, bwd={}, **over))
+        s = R.logical_shapes(spec)
+        logical = {n: np.zeros(s.shape(n), np.float32)
+                   for n in ("q", "k", "v", "out", "do", "lse")}  # fmt: skip
+        with pytest.raises(R.NotRunnable, match=field):
+            R.bwd_buffers(spec, s, SimpleNamespace(), logical)
+
     def test_not_runnable_is_a_not_implemented_error(self):
         assert issubclass(R.NotRunnable, NotImplementedError)
 
@@ -672,7 +791,7 @@ class TestTolerance:
 
     def test_fp8_kv_takes_its_dtype_values(self):
         fp8 = _spec(fp8={"kv": True}, kv_cache={"paged": True})
-        assert R.default_tolerance(fp8, "fwd") == R.default_tolerance(_spec(), "fwd")
+        assert R.default_tolerance(fp8) == R.default_tolerance(_spec())
 
     def test_the_bound_scales_with_the_reference(self):
         tol = (1e-3, 2.5e-2)
@@ -737,13 +856,9 @@ class TestUnifiedRouteLaunch:
         monkeypatch.setattr(au, "auto_launch_path", lambda problem, arch: path)
         monkeypatch.setattr(au, "prepare_unified_attention_torch", prepare)
         monkeypatch.setattr(au, "run_unified_attention_torch", run)
-        spec = _spec(kv_cache={"paged": True, "page_size": 16})
-        request = tailor(spec, arch="gfx950")["fwd"].request
-        arrays = dict.fromkeys(
-            ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
-        )
+        request, shapes, arrays = self._arrays()
         launch, close, launched = R._unified_route_launch(
-            request, R.logical_shapes(spec), arrays, {"softmax_scale": 0.125}
+            request, shapes, arrays, {"softmax_scale": 0.125}
         )
         assert launched == path
         for _ in range(3):
@@ -751,6 +866,33 @@ class TestUnifiedRouteLaunch:
         if close is not None:
             close()
         return calls
+
+    @staticmethod
+    def _arrays():
+        spec = _spec(kv_cache={"paged": True, "page_size": 16})
+        request = tailor(spec, arch="gfx950")["fwd"].request
+        shapes = R.logical_shapes(spec)
+        logical = R._inputs(shapes, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        bufs = R.fwd_buffers("unified_route", spec, shapes, request, logical)
+        return request, shapes, {n: _HostArray(b) for n, b in bufs.items()}
+
+    def test_a_broken_table_is_refused_before_any_launch(self, monkeypatch):
+        """``run``'s own buffers pass the unified binding's gate on the way in
+        (above); a table entry past the pool is refused before prepare / launch."""
+        import kernels.common.attention_unified as au
+
+        def must_not_run(**arguments):
+            raise AssertionError("launched past the gate")
+
+        monkeypatch.setattr(au, "auto_launch_path", lambda problem, arch: "3d")
+        monkeypatch.setattr(au, "prepare_unified_attention_torch", must_not_run)
+        monkeypatch.setattr(au, "run_unified_attention_torch", must_not_run)
+        request, shapes, arrays = self._arrays()
+        table = arrays["block_table"]._buf.host.copy()
+        table[0, 0] = 999
+        arrays["block_table"] = _HostArray(R.Buffer(table, "i32"))
+        with pytest.raises(ValueError, match="outside"):
+            R._unified_route_launch(request, shapes, arrays, {"softmax_scale": 0.1})
 
     def test_split_kv_is_prepared_once_and_closed(self, monkeypatch):
         calls = self._launch(monkeypatch, "3d")

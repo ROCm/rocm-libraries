@@ -112,9 +112,14 @@ def _reference_bwd_run(spec, seed=0):
 class TestRefusals:
     @pytest.mark.parametrize(
         "counts",
-        [{"iters": -1}, {"warmup": -1}, {"batches": 0}, {"iters": 1.5}],
-        ids=["iters", "warmup", "batches", "not_an_int"],
-    )
+        [
+            {"iters": -1}, {"warmup": -1}, {"batches": 0}, {"iters": 1.5},
+            {"iters": True}, {"batches": True}, {"seed": 1.9}, {"seed": -1},
+            {"seed": False},
+        ],
+        ids=["iters", "warmup", "batches", "not_an_int", "bool_iters",
+             "bool_batches", "float_seed", "negative_seed", "bool_seed"],
+    )  # fmt: skip
     def test_bad_counts_are_refused(self, on_device, counts):
         name = next(iter(counts))
         with pytest.raises(ValueError, match=name):
@@ -141,12 +146,30 @@ class TestRefusals:
         calls = []
         monkeypatch.setattr(R, "_run_fwd", lambda *a, **kw: calls.append("fwd"))
 
-        def no_builder(result):
+        def no_builder(result, arch):
             raise R.NotRunnable("run(): no tensor builder")
 
         monkeypatch.setattr(R, "_fwd_abi", no_builder)
         with pytest.raises(R.NotRunnable, match="no tensor builder"):
             R.run(_spec())
+        assert calls == []
+
+    def test_a_varlen_spec_on_a_non_varlen_dense_kernel_is_refused(
+        self, monkeypatch, on_device
+    ):
+        """The dense candidates admit a ragged request but build a non-varlen
+        kernel spec; ``run`` refuses that selection before any launch."""
+        calls = []
+        monkeypatch.setattr(R, "_run_fwd", lambda *a, **kw: calls.append("fwd"))
+        spec = _spec(
+            batch=None, seq_len=None, mask="none",
+            varlen={"seq_lens_q": [128, 256], "seq_lens_kv": [128, 256]},
+            expert={"algorithm": "attention_dense_grid",
+                    "spec_id": "gfx950_dense_grid"},
+            target={"arch": ARCH, "num_cus": 256},
+        )  # fmt: skip
+        with pytest.raises(R.NotRunnable, match="non-varlen dense kernel"):
+            R.run(spec)
         assert calls == []
 
     def test_another_arch_than_the_device_is_refused(self, monkeypatch):
@@ -320,18 +343,12 @@ class TestCheckCatchesWrongOutputs:
         assert checked.max_abs["out"] <= checked.tolerance["out"]
         assert checked.max_abs["lse"] > checked.tolerance["lse"]
 
-    @pytest.mark.parametrize("kv", [131072, 1 << 20])
-    def test_an_all_zero_fp8_decode_output_fails_at_long_kv(self, kv):
-        # Long-context decode is the main FP8 K / V workload; the forward bound
-        # has no KV growth, so a zero output cannot pass however long the KV.
-        spec = _spec(seq_len={"q": 1, "kv": kv}, kv_cache={"paged": True},
-                     fp8={"kv": True})  # fmt: skip
-        want = np.array([0.03, -0.02])
-        tol = R.default_tolerance(spec, "fwd")
-        assert R.max_abs_error(np.zeros(2), want) > R.tolerance_bound(want, tol, kv)
-
-    def test_an_all_zero_fp8_decode_output_fails_the_check(self):
-        spec = _spec(batch=1, heads={"q": 2, "kv": 1}, seq_len={"q": 1, "kv": 131072},
+    @pytest.mark.parametrize("kv", [4096, 131072])
+    def test_an_all_zero_fp8_decode_output_fails_the_check(self, kv):
+        # Long-context decode is the main FP8 K / V workload. The forward bound
+        # has no KV growth, so a zero output fails whenever max|ref| > 2 * atol,
+        # which holds for these references (built at each length).
+        spec = _spec(batch=1, heads={"q": 2, "kv": 1}, seq_len={"q": 1, "kv": kv},
                      kv_cache={"paged": True}, fp8={"kv": True})  # fmt: skip
         _shapes, logical = _inputs(spec)
         _s, scale, run = _reference_run(spec, logical)
@@ -364,7 +381,7 @@ class TestCheckCatchesWrongOutputs:
         spec = _spec(fwd=None, bwd={}, heads={"q": 2}, seq_len={"q": 64})
         shapes, scale, run = _reference_bwd_run(spec)
         dk = run.outputs["dk"]  # [B, S, H, D]
-        atol, rtol = R.default_tolerance(spec, "bwd")
+        atol, rtol = R.default_tolerance(spec)
         row_max = np.abs(dk).max(axis=-1)
         small = (row_max > 2 * atol) & (row_max < atol + rtol * np.abs(dk).max())
         assert small.any()
@@ -545,13 +562,20 @@ class TestCliRun:
 
 
 class _HostArray:
-    """A host stand-in for an uploaded buffer: its view shape and a pointer."""
+    """A host stand-in for an uploaded buffer: its view, a pointer, and the
+    ``info()`` / ``values()`` the launch gates read (on a pretend device 0)."""
 
     def __init__(self, buf, ptr):
         self.buf, self.ptr = buf, ptr
 
     def data_ptr(self):
         return self.ptr
+
+    def info(self):
+        return self.buf.info(data_ptr=self.ptr, device=0)
+
+    def values(self):
+        return self.buf.host
 
 
 class TestLaunchPathsWithoutAGpu:
@@ -566,7 +590,7 @@ class TestLaunchPathsWithoutAGpu:
         from kernels.common import attention_unified
 
         launches, timed = [], []
-        ptrs = iter(range(0x1000, 1 << 40, 0x1000))
+        ptrs = iter(range(1 << 30, 1 << 46, 1 << 30))  # apart: no aliasing
         monkeypatch.setattr(
             R.Buffer, "upload", lambda self: _HostArray(self, next(ptrs))
         )
@@ -591,6 +615,12 @@ class TestLaunchPathsWithoutAGpu:
         monkeypatch.setattr(
             attention_unified, "run_unified_attention_torch", run_unified
         )
+        self.path = None  # None: the route's own auto_launch_path
+        real_path = attention_unified.auto_launch_path
+        monkeypatch.setattr(
+            attention_unified, "auto_launch_path",
+            lambda problem, arch: self.path or real_path(problem, arch),
+        )  # fmt: skip
 
         class _Execution:
             def launch(self):
@@ -629,10 +659,19 @@ class TestLaunchPathsWithoutAGpu:
         assert res.candidate == selected["candidate"]
         assert res.kernels == (selected["kernel"],)
         assert res.path == selected["path"]
+        assert res.fallback is False
         assert res.us == 500.0
         assert timed == [{"warmup": 1, "iters": 2, "stream": 0}] * 2
         assert launches[0][0] == "unified"
         assert res.outputs["out"].shape == R.logical_shapes(spec).shape("out")
+
+    def test_the_scalar_fallback_is_reported(self, host_device):
+        """The route's scalar path is reported as ``path="scalar"`` and
+        ``fallback=True``, not as the tiled path dispatch selected."""
+        self.path = "scalar"
+        res = R.run(_spec(target={"arch": ARCH, "num_cus": 256}))["fwd"]
+        assert res.path == "scalar"
+        assert res.fallback is True
 
     def test_backward_dispatches_checks_and_launches(self, monkeypatch, host_device):
         import dispatch.attention_bwd.registry as registry

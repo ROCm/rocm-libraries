@@ -168,7 +168,7 @@ def _table(direction: str, rows) -> list[str]:
     return lines
 
 
-def _row_definitions(direction: str, rows) -> list[str]:
+def _row_definitions(rows) -> list[str]:
     """One line per row: the fields it sets on the base problem."""
     out = []
     for label, overrides in rows:
@@ -219,11 +219,11 @@ def feature_table() -> str:
         "",
         "### Forward",
         "",
-        *_row_definitions("fwd", FWD_ROWS),
+        *_row_definitions(FWD_ROWS),
         "",
         "### Backward",
         "",
-        *_row_definitions("bwd", BWD_ROWS),
+        *_row_definitions(BWD_ROWS),
         "",
     ]
     return "\n".join(out)

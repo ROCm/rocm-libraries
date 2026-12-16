@@ -70,11 +70,12 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 import numpy as np
+from rocke.numeric.storage import round_to
 
 from .spec import AttentionSpec, SpecError
 from .tailor import Tailored, tailor
 from .tailor_bwd import bwd_band_fields
-from .target import detected_arch, resolve_target
+from .target import detected_arch, is_rdna, resolve_target
 
 __all__ = [
     "Buffer",
@@ -120,6 +121,11 @@ class NotRunnable(NotImplementedError):
 # V, so the kernel's own error is what is measured, and there is no FP8 entry
 # in the hipDNN tables to take instead. ``test_run_layout.py`` pins these
 # values to the hipDNN tables.
+#
+# What still passes: any error under these bounds. They are wide at long KV:
+# on a random bf16 problem at KV 32K, a kernel that drops the last 1% of the
+# keys stays under the O bound and the LSE bound, and an LSE off by 0.1 passes
+# (the LSE there is about 10, so its bound is about 0.11).
 _TOLERANCE = {"fp16": (1e-4, 4e-3), "bf16": (1e-3, 2.5e-2)}
 _MAX_RELATIVE = 0.5
 _ROW_FLOOR = 0.05
@@ -135,11 +141,10 @@ _LSE_TOLERANCE = (1e-2, 1e-2)
 _INPUT_STD = {"q": 1.0, "k": 0.5, "v": 0.5, "do": 1.0, "sinks": 1.0}
 
 
-def default_tolerance(spec: AttentionSpec, direction: str) -> tuple[float, float]:
+def default_tolerance(spec: AttentionSpec) -> tuple[float, float]:
     """``(atol, rtol)`` of the bound ``check`` applies to O and the gradients of
-    ``direction`` of ``spec`` (see :func:`tolerance_bound`); FP8 K / V takes its
-    ``dtype``'s values."""
-    del direction  # both directions take the same values
+    ``spec``, both directions (the direction enters through :func:`tolerance_bound`'s
+    KV growth); FP8 K / V takes its ``dtype``'s values."""
     return _TOLERANCE[spec.dtype]
 
 
@@ -209,11 +214,6 @@ def _decode(stored: np.ndarray, dtype: str) -> np.ndarray:
     from rocke.numeric.storage import decode
 
     return decode(stored, dtype)
-
-
-def _rounded(values: np.ndarray, dtype: str) -> np.ndarray:
-    """``values`` rounded to ``dtype`` and back, as float32: what a kernel reads."""
-    return _decode(_encode(values, dtype), dtype)
 
 
 def _kv_dtype(spec: AttentionSpec, request) -> str:
@@ -396,7 +396,7 @@ def _inputs(
 ) -> dict[str, np.ndarray]:
     """Logical inputs (``dtypes`` maps name -> storage type), rounded to their
     storage type: the caller's, else random from ``seed``."""
-    rng = np.random.default_rng(int(seed))
+    rng = np.random.default_rng(seed)
     out = {}
     for name, dtype in dtypes.items():
         shape = shapes.shape(name)
@@ -408,7 +408,7 @@ def _inputs(
                 )
         else:
             values = rng.standard_normal(shape, dtype=np.float32) * _INPUT_STD[name]
-        out[name] = _rounded(values, dtype)
+        out[name] = round_to(values, dtype)
     return out
 
 
@@ -429,10 +429,11 @@ def block_table(shapes: LogicalShapes, page: int) -> tuple[np.ndarray, int, int]
     identity). Every other slot of its row, including the spare last column,
     names ``zero_page``, an all-zero page: a valid id, so a kernel that reads a
     tile past the sequence's last page reads finite zeros. The pool also holds
-    ``B`` pages no slot names, filled with :data:`SPARE_PAGE_VALUE`: a kernel
-    that ignores the
-    table (reads the cache as contiguous ``[B, P * page]`` rows) or steps rows
-    by ``P`` instead of the table's row stride reads them.
+    ``B`` pages no slot names, filled with :data:`SPARE_PAGE_VALUE`, so a
+    kernel that ignores the table and reads the cache as contiguous
+    ``[B, P * page]`` rows reads them. The spare column makes the table's row
+    stride ``P + 1``, not ``P``, so a kernel that steps table rows by ``P``
+    reads another sequence's pages.
     """
     owned = [-(-n // page) for n in shapes.lens_kv]
     width = max(1, -(-shapes.max_kv // page)) + 1
@@ -559,8 +560,8 @@ def _ints(values, dtype: str = "i32", name: str = "index buffer") -> Buffer:
     return Buffer(wide.astype(np_dtype), dtype)
 
 
-def _fwd_abi(result) -> str:
-    """Which buffer builder the dispatched forward candidate takes.
+def _fwd_abi(result, arch: str) -> str:
+    """Which buffer builder the dispatched forward candidate takes on ``arch``.
 
     The RDNA WMMA kernels raise :class:`NotRunnable`: their packing and launch
     come back together once they have run on RDNA hardware."""
@@ -574,10 +575,7 @@ def _fwd_abi(result) -> str:
         return "unified_tuned"
     if path == "dense":
         return "dense"
-    rdna_prefix = ("attention_rdna", "attention_gfx11", "attention_gfx12")
-    if candidate.name.startswith(rdna_prefix) and (
-        "wmma_prefill" in candidate.name or "wmma_decode" in candidate.name
-    ):
+    if is_rdna(arch):
         raise NotRunnable(
             f"run(): the RDNA tensor packing for {candidate.name!r} has not run on "
             "RDNA hardware yet; explain() reports it"
@@ -595,7 +593,9 @@ def fwd_buffers(
     request,
     logical: Mapping[str, np.ndarray],
 ) -> dict[str, Buffer]:
-    """The forward kernel's arguments for ``abi`` (see :func:`_fwd_abi`), on the host."""
+    """The forward kernel's arguments for ``abi`` (see :func:`_fwd_abi`), on the
+    host; :class:`NotRunnable` for a spec feature ``run`` has no input for."""
+    _not_runnable(spec)
     q_type, kv_type = spec.dtype, _kv_dtype(spec, request)
     lse = bool(request.emit_lse)
     layout = str(request.layout)
@@ -610,7 +610,7 @@ def fwd_buffers(
     else:
         bufs["q"] = _float_buffer(logical["q"], q_type)
         bufs["out"] = _zeros(shapes.shape("out"), q_type)
-    if abi.startswith("unified"):
+    if _is_unified(abi):
         from dispatch.attention.common import attention_problem
 
         page = int(attention_problem(request).block_size)
@@ -628,7 +628,7 @@ def fwd_buffers(
         bufs["k"] = _float_buffer(logical["k"], kv_type)
         bufs["v"] = _float_buffer(logical["v"], kv_type)
     if lse:
-        if _lse_token_rows(abi, shapes):
+        if token_major:
             bufs["lse"] = _zeros((sum(shapes.lens_q), shapes.heads_q, 1), "fp32")
         else:  # dense: validate_dense_lse's [B, Hq, Sq, 1]
             bufs["lse"] = _zeros((*shapes.shape("lse"), 1), "fp32")
@@ -654,17 +654,16 @@ def _dense_varlen(selected) -> bool:
     return bool(getattr(kernel_spec, "varlen", False))
 
 
+def _is_unified(abi: str) -> bool:
+    """Whether ``abi`` is a unified kernel's (the route or a pinned tuned one)."""
+    return abi in ("unified_route", "unified_tuned")
+
+
 def _token_major(abi: str, shapes: LogicalShapes) -> bool:
-    """Whether the kernel reads Q / O as packed ``[total, H, D]`` tokens: the
-    unified kernels always, dense kernels on varlen."""
-    if abi.startswith("unified"):
-        return True
-    return abi == "dense" and bool(shapes.varlen)
-
-
-def _lse_token_rows(abi: str, shapes: LogicalShapes) -> bool:
-    """Whether the kernel writes LSE as ``[total_q, Hq, 1]``."""
-    return abi.startswith("unified") or (abi == "dense" and bool(shapes.varlen))
+    """Whether the kernel reads Q / O as packed ``[total, H, D]`` tokens and
+    writes LSE as ``[total_q, Hq, 1]``: the unified kernels always, dense
+    kernels on varlen."""
+    return _is_unified(abi) or (abi == "dense" and bool(shapes.varlen))
 
 
 def _fwd_outputs(abi, shapes, host: Mapping[str, np.ndarray]):
@@ -674,7 +673,7 @@ def _fwd_outputs(abi, shapes, host: Mapping[str, np.ndarray]):
     lse = host.get("lse")
     if lse is not None:
         lse = lse[..., 0]  # every kernel writes a trailing unit dim
-        if _lse_token_rows(abi, shapes):
+        if token_major:
             lse = shapes.lse_from_tokens(lse)
     return out, lse
 
@@ -701,10 +700,13 @@ def bwd_buffers(
     request's (:func:`.tailor_bwd.bwd_strides` of a bshd / bhsd / varlen spec);
     the LSE is laid out in the strides the request's prep reads
     (``lse_kernarg_strides``); THD adds the token offsets (element offsets of
-    each sequence's first row).
+    each sequence's first row), checked against the request
+    (:func:`check_bwd_offsets`). :class:`NotRunnable` for a spec feature ``run``
+    has no input for.
     """
     from kernels.common.attention_bwd_plan import lse_kernarg_strides
 
+    _not_runnable(spec)
     dtype = spec.dtype
     bufs: dict[str, Buffer] = {}
     for role, name in (
@@ -736,7 +738,24 @@ def bwd_buffers(
         ):
             token_stride = bufs[role].view_strides[0]
             bufs[name] = _ints([c * token_stride for c in cu], off, name=name)
+        check_bwd_offsets(problem, shapes, bufs)
     return bufs
+
+
+def check_bwd_offsets(problem, shapes: LogicalShapes, bufs: Mapping[str, Buffer]):
+    """The backward kernels' own length check (``check_attn_bwd_lengths``) on a
+    THD run's ``offsets_q`` / ``offsets_kv``: non-decreasing whole tokens, each
+    span within the request's maximum and every sequence inside its tensor's
+    token extent. ``RAGGED_RANGE`` errors raise as the launcher's would."""
+    from kernels.common.attention_bwd_run import check_attn_bwd_lengths
+
+    check_attn_bwd_lengths(
+        problem,
+        offsets_q=bufs["offsets_q"].host.tolist(),
+        offsets_kv=bufs["offsets_kv"].host.tolist(),
+        tokens_q=sum(shapes.lens_q),
+        tokens_kv=sum(shapes.lens_kv),
+    )
 
 
 _META_DTYPES = {
@@ -868,7 +887,7 @@ def _fwd_selection(tailored: Tailored, shapes: LogicalShapes):
 
     spec, request = tailored.spec, tailored.request
     result = dispatch_attention(request)
-    abi = _fwd_abi(result)
+    abi = _fwd_abi(result, request.arch)
     if abi == "dense" and shapes.varlen and not _dense_varlen(result.spec):
         # The dense candidates admit a ragged request but build a non-varlen
         # kernel spec, whose runner then refuses cu_seqlens. Follow-up: have
@@ -965,7 +984,9 @@ def _unified_route_launch(request, shapes, arrays, scalars):
     (``auto_launch_path``: ``"3d"``, ``"2d"`` or ``"scalar"``).
 
     ``run`` has already checked that ``request.arch`` is the device's arch, the
-    arch the route resolves its path from. When the path is split-KV, the
+    arch the route resolves its path from. The uploaded buffers first pass the
+    unified binding's own gate (``validate_tuning_attention_tensors``, contents
+    included), as hipDNN's binding checks them. When the path is split-KV, the
     execution is prepared once (``prepare_unified_attention_torch``), as
     ``strided_decode`` and the decode benchmarks do, so timed launches reuse its
     workspace. hipDNN's SDPA binding (``dispatch.sdpa.bind_unified``) still
@@ -973,6 +994,7 @@ def _unified_route_launch(request, shapes, arrays, scalars):
     ``run`` time leaves out a cost the hipDNN path pays. ``close`` releases the
     execution; call it after the last launch.
     """
+    from dispatch.attention.bindings import validate_tuning_attention_tensors
     from kernels.common.attention_unified import (
         auto_launch_path,
         prepare_unified_attention_torch,
@@ -995,6 +1017,9 @@ def _unified_route_launch(request, shapes, arrays, scalars):
         "backend": "auto",
         "stream": 0,
     }
+    # The checks hipDNN's unified binding runs: shapes, dtypes, strides, and
+    # the table / length / offset contents. Once, outside the timed loop.
+    validate_tuning_attention_tensors(problem, arrays, validate_contents=True)
     path = auto_launch_path(problem, request.arch)
     if path == "3d":
         execution = prepare_unified_attention_torch(**arguments)
@@ -1061,7 +1086,7 @@ def _run_bwd(
             raise ValueError(
                 f"tensors[{name!r}]: shape {got.shape}, want {shapes.shape(name)}"
             )
-    logical["out"] = _rounded(np.asarray(have["out"], np.float32), dtype)
+    logical["out"] = round_to(np.asarray(have["out"], np.float32), dtype)
     logical["lse"] = np.asarray(have["lse"], dtype=np.float32)
     bufs = bwd_buffers(spec, shapes, request.problem, logical)
     result = dispatch_attention_bwd(request)
@@ -1301,9 +1326,7 @@ def _check_fwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
     if "lse" in out:
         pairs["lse"] = (shapes.lse_tokens(out["lse"]), lse_ref)
     dead = {"out": _dead_query_rows(spec, shapes)}
-    return _checked(
-        run, pairs, default_tolerance(spec, "fwd"), shapes.max_kv, "fwd", dead
-    )
+    return _checked(run, pairs, default_tolerance(spec), shapes.max_kv, "fwd", dead)
 
 
 def _check_bwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
@@ -1327,9 +1350,7 @@ def _check_bwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
         for name, want in (("dq", ref.dq), ("dk", ref.dk), ("dv", ref.dv))
     }
     dead = {"dq": _dead_query_rows(spec, shapes)}
-    return _checked(
-        run, pairs, default_tolerance(spec, "bwd"), shapes.max_kv, "bwd", dead
-    )
+    return _checked(run, pairs, default_tolerance(spec), shapes.max_kv, "bwd", dead)
 
 
 # --------------------------------------------------------------------------
@@ -1406,20 +1427,21 @@ def run(
     Raises :class:`SpecError` when a direction is declined (the reason
     ``explain`` gives) or the target arch is not the local device's (``run``
     launches there; ``explain`` answers for other arches), ``ValueError`` for a
-    ``tensors`` name the run does not take or a negative count (``iters``,
-    ``warmup``; ``batches`` below 1), and :class:`NotRunnable` for a spec
+    ``tensors`` name the run does not take or a count that is not an int (a
+    bool or a float included) or is negative (``iters``, ``warmup``, ``seed``;
+    ``batches`` below 1), and :class:`NotRunnable` for a spec
     feature ``run`` cannot launch yet.
     """
     from .explain import explain
 
+    if seed is None:
+        seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
     for name, value, least in (("iters", iters, 0), ("warmup", warmup, 0),
-                               ("batches", batches, 1)):  # fmt: skip
-        if not isinstance(value, int) or value < least:
+                               ("batches", batches, 1), ("seed", seed, 0)):  # fmt: skip
+        if type(value) is not int or value < least:  # a bool is not a count
             raise ValueError(f"{name}: {value!r}, want an int >= {least}")
     _not_runnable(spec)
     shapes = logical_shapes(spec)
-    if seed is None:
-        seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
     if isinstance(directions, str):
         raise SpecError(
             "directions", f"{directions!r}: give a list of block names, not a string"
