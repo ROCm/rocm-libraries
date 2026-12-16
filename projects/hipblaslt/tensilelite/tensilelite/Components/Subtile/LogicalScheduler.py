@@ -2084,6 +2084,11 @@ class LogicalScheduler:
             # iterations. Emitting one would leave the second half unwritten and
             # hand the NLL the NGLL's tiles again.
             unroll_factor = max(unroll_factor, 2)
+        # Each unrolled copy picks its RLP step from the delta table by its own
+        # index, so a period longer than the body would walk the first few
+        # deltas forever and never reach the rest of the permutation.
+        from .SubtileRlp import rlpPeriod
+        unroll_factor = max(unroll_factor, rlpPeriod(self._kernel or {}))
         pgr0 = cfg.pgr == 0
         if pgr0:
             unroll_factor = 1

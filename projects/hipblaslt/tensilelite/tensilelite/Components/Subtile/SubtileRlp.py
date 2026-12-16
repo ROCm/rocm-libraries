@@ -127,25 +127,12 @@ def rlpPeriod(kernel: dict) -> int:
   # have to be prefetched slices to reorder.
   if kernel.get("PrefetchGlobalRead", 0) < 2:
     return 0
-  # Each unrolled body copy picks its step from the table at compile time,
-  # using its own index in the body as the step.  So the body has to be at
-  # least as long as the period, or the traversal never reaches the later
-  # steps: at P=4 on a two-copy body the kernel walks the first two deltas
-  # over and over and lands nowhere near the slice it means to.
-  #
-  # The body length is the data tensors' numUnroll, which this geometry fixes
-  # at 2 -- it is not a knob.  Lifting the period past it needs the step index
-  # to become a runtime rotation, the way the epoch path already toggles its
-  # delta.  Until then P=4 is a table and a unit test, not a kernel.
-  if period > _MAX_BODY_STEPS:
-    return 0
+  # Each unrolled body copy picks its step from the table by its own index in
+  # the body, so the body has to be at least as long as the period or the
+  # traversal walks the first few deltas forever.  The scheduler takes this
+  # period as a floor on its unroll factor for exactly that reason.
   _warnIncomplete()
   return period
-
-
-# Shortest unrolled mainloop body RLP is known to run on, and so the longest
-# period it can index at compile time.  See rlpPeriod.
-_MAX_BODY_STEPS = 2
 
 
 _warned = [False]
@@ -358,7 +345,7 @@ def rlpUsoWantsExtraLdsBlk(state: dict) -> bool:
     return state.get("UseSubtileImpl", False)   # DEBUG: the depth on its own
   if os.environ.get(_ENV_USO, "0") == "0":
     return False
-  return (state.get("UseSubtileImpl", False) and rlpPeriod(state) == 2
+  return (state.get("UseSubtileImpl", False) and bool(rlpPeriod(state))
           and int(state["PrefetchGlobalRead"]) >= 3
           and not rlpByEpoch(state))
 
