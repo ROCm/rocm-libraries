@@ -121,6 +121,20 @@ def _run_client_process(args: list[str], env: dict[str, str], log) -> None:
     assert result.returncode == 0, f"Numerical run failed: {log.name}"
 
 
+def _pap_kernel_names(path: Path) -> set[str]:
+    if not path.name.endswith((".dat", ".dat.zlib")):
+        return {s["kernelName"] for s in yaml.safe_load(path.read_bytes())["solutions"]}
+
+    from tensilelite.Utilities.BinaryLibraryIO import iterSolutionRecords
+
+    # The client probes the compressed sibling of the logical .dat path first.
+    if path.suffix == ".dat":
+        compressed = path.with_suffix(".dat.zlib")
+        if compressed.exists():
+            path = compressed
+    return {s["kernelName"] for _, s in iterSolutionRecords(path)}
+
+
 def _require_pap_launches(output, kernels, problem, grid):
     """Match the actual DataParallel summaries to one problem's expected kernels."""
     seen = set()
@@ -165,12 +179,14 @@ def _run_pap_groups(args, problems, grid):
         if key not in pending:
             return original(library, benchmark, selection, cxx, cc, output, **kwargs)
         forks, expected = pending.pop(key)
+        if globalParameters["CpuOnly"]:
+            return original(library, benchmark, selection, cxx, cc, output, **kwargs)
         ini, = map(Path, kwargs["configPaths"])
         text = ini.read_text()
         sizes = [tuple(map(int, s.split(","))) for s in re.findall(r"^problem-size=(.+)$", text, re.M)]
         assert len(sizes) == len(expected) and set(sizes) == expected, (key, sizes)
         library_path = Path(re.search(r"^library-file=(.+)$", text, re.M).group(1))
-        kernels = {s["kernelName"] for s in yaml.safe_load(library_path.read_bytes())["solutions"]}
+        kernels = _pap_kernel_names(library_path)
         assert len(kernels) == forks, (key, kernels)
         env = {**os.environ, "TENSILE_DB": "0x200000", "TENSILE_PERSISTENT_FIXED_GRID": str(grid)}
         timeout = globalParameters["ClientTimeout"]
