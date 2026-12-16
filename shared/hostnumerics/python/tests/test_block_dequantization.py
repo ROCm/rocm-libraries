@@ -108,6 +108,33 @@ class BlockDequantizationTests(unittest.TestCase):
         expected = 3 * np.repeat(scales, block_size, axis=0)[:rows]
         np.testing.assert_array_equal(hv.decode_to_numpy(result), expected)
 
+    def test_decodes_mx_tensor_with_transposed_scales(self):
+        # Both [ceil(3 / 2), 2] and [2, ceil(3 / 2)] are [2, 2], so distinct
+        # off-diagonal scales detect forgetting to transpose MxTensor.scales.
+        mx = hv.MxTensor.allocate(
+            hv.Shape([3, 2]), hv.ScalarType.Float4E2M1, hv.ScalarType.E8M0, 5, 0, 2
+        )
+        codes = np.array(
+            [[1.0, 2.0], [3.0, 4.0], [1.5, 0.5]], dtype=ml_dtypes.float4_e2m1fn
+        )
+        mx_scales = np.array([[1.0, 2.0], [4.0, 8.0]], dtype=ml_dtypes.float8_e8m0fnu)
+        mx.data.copy_logical_elements_from(hv.copy_from_numpy(codes, layout="compact"))
+        mx.scales.copy_logical_elements_from(
+            hv.copy_from_numpy(mx_scales, layout="compact")
+        )
+        decoded = hv.dequantize_blocks(
+            mx.data,
+            mx.scales.permute(hv.Permutation([1, 0])),
+            mx.block_axis,
+            mx.block_size,
+            hv.ScalarType.Float32,
+        )
+        expected = (
+            codes.astype(np.float32)
+            * np.repeat(mx_scales.T.astype(np.float32), mx.block_size, axis=0)[:3]
+        )
+        np.testing.assert_array_equal(hv.decode_to_numpy(decoded), expected)
+
     def test_validates_empty_matrices_and_metadata(self):
         data = hv.copy_from_numpy(
             np.empty((0, 3), dtype=ml_dtypes.int4), layout="compact"
