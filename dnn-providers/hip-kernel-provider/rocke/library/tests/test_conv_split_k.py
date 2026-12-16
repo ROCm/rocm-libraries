@@ -884,7 +884,8 @@ def test_the_wgrad_16bit_atomic_cap_is_lowered_on_gfx950_only(arch):
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_gfx950_wgrad_holds_a_fixed_16bit_atomic_to_its_own_limit(dtype):
-    # The CK-formula fallback on gfx950 too (no cost model asked: an override).
+    # The override path on gfx950 (an explicit degree, not the cost model):
+    # a fixed 16-bit atomic is still held to the arch's own cap.
     r = _wgrad(FALLBACK_WGRAD, "gfx950", dtype, reduction="atomic", override=512)
     assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
 

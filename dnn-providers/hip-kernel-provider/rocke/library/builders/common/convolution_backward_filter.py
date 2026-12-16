@@ -72,7 +72,6 @@ from dataclasses import dataclass, replace
 
 from builders.common._conv_aot_common import (
     INT32_MAX as _INT32_MAX,
-    MAX_GRID_DIM as _MAX_GRID_DIM,
     fits_i32 as _fits_i32,
     fnv1a64,
     grid_reason as _grid_reason,

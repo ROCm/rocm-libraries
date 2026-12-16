@@ -13,7 +13,6 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
 
 # The rocKE builders need numpy, a prerequisite of every lane that runs these
 # tests: imported outright, so a lane without it fails rather than skips.

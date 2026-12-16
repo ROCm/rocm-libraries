@@ -1110,9 +1110,9 @@ def wgrad_uses_packed_16bit_atomic(identity) -> bool:
     (``dispatch.grouped_convolution._admits``) and the AOT adapter
     (``_implicit_plan``); the provider's KDPs state it per kernel as the
     ``atomic_16bit_split_k`` knob, derived from this function. The C++
-    ``usesPacked16BitAtomic`` checks only ``split_k > 1`` and not
-    ``two_stage``: its parseAotInstance admits fp16 and bf16 kernels only, so
-    the dtype term always holds there. A catalog that adds an fp32-dW instance
+    ``usesPacked16BitAtomic`` (``split_k > 1`` and not ``two_stage``) omits
+    only the dtype term: its parseAotInstance admits fp16 and bf16 kernels
+    only, so that term always holds there. A catalog that adds an fp32-dW instance
     must add the dtype term on the C++ side too."""
     return (
         identity.split_k > 1

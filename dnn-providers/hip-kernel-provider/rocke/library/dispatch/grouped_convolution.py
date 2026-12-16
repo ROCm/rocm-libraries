@@ -135,7 +135,6 @@ from kernels.conv.direct_variants import (
     DIRECT_MFMA_DGRAD,
     DIRECT_WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED,
-    DIRECT_WGRAD_REDUCE,
     direct_dgrad_kernarg_direction,
     direct_dgrad_weight_transforms,
     direct_dgrad_workspaces,
@@ -352,10 +351,10 @@ class ConvGroupedRequest(OperatorRequest):
     def normalized(self) -> dict:
         d = asdict(self)
         d["llvm_flavor"] = self.resolved_llvm_flavor()
-        # Stated only on a wgrad request that leaves its default: only wgrad
-        # reads it (it narrows the candidate set there, whichever instance is
-        # picked), so every other request keeps the hash it had before the
-        # field existed, whatever it sets.
+        # Stated only on a wgrad request that sets it to False (off its
+        # default, True): only wgrad reads it (it narrows the candidate set
+        # there, whichever instance is picked), so every other request keeps
+        # the hash it had before the field existed, whatever it sets.
         if d["allow_16bit_atomic_split_k"] or d["direction"].lower() != "wgrad":
             del d["allow_16bit_atomic_split_k"]
         d["dtype"] = d["dtype"].lower()

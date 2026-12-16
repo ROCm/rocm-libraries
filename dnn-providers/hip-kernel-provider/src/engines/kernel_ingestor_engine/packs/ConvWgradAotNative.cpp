@@ -500,11 +500,11 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
                                                 {wgrad::FOLD_KERNARG_NAMES[1], false}});
     static const auto s_reduce = kernelSignature({{"ws_ptr", true},
                                                   {"dw_ptr", true},
-                                                  {"wg_M", false},
-                                                  {"wg_N", false},
-                                                  {"ws_bytes", false},
-                                                  {"dw_bytes", false},
-                                                  {"groups", false}});
+                                                  {wgrad::REDUCE_KERNARG_NAMES[0], false},
+                                                  {wgrad::REDUCE_KERNARG_NAMES[1], false},
+                                                  {wgrad::REDUCE_KERNARG_NAMES[2], false},
+                                                  {wgrad::REDUCE_KERNARG_NAMES[3], false},
+                                                  {wgrad::REDUCE_KERNARG_NAMES[4], false}});
     switch(abi)
     {
     case wgrad::Abi::IMPLICIT:
@@ -599,9 +599,9 @@ public:
 
     /// The plan's caller workspace: the two-stage f32 scratch, or a folded direct family's
     /// partial-slot scratch; none for a single-kernel direct/implicit instance. A kernel the
-    /// graph does not admit needs none: prepare() refuses it -- the same aotKernelPlan path
-    /// both functions call, so they can never disagree (SKILL_ENGINE.md's refusal-parity
-    /// requirement).
+    /// graph does not admit needs none: prepare() refuses it. Both functions take the plan
+    /// from the same aotKernelPlan call on the same context, so the workspace sized here is
+    /// the one prepare() launches with and a kernel one refuses the other refuses too.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
