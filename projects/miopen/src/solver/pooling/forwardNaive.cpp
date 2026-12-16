@@ -25,14 +25,6 @@ namespace pooling {
 
 namespace {
 
-#if !MIOPEN_NDEBUG && !WORKAROUND_ISSUE_MIFIN_80
-template <typename T>
-bool IsPower2(T v)
-{
-    return (v != 0) && ((v & (v - 1)) == 0);
-}
-#endif
-
 #if !WORKAROUND_ISSUE_MIFIN_80
 template <typename T>
 T RoundUpNearestPower2Positive(T v) = delete;
@@ -60,10 +52,11 @@ struct NaiveLaunch
     std::size_t w2;
 };
 
-std::optional<NaiveLaunch> GetNaiveLaunch(const ExecutionContext& context,
-                                          const miopen::pooling::ProblemDescription& problem,
-                                          const PerformanceConfigPoolingForwardNaive& config,
-                                          bool allow_unit_default)
+std::optional<NaiveLaunch>
+GetNaiveLaunch(const ExecutionContext& context,
+               const miopen::pooling::ProblemDescription& problem,
+               [[maybe_unused]] const PerformanceConfigPoolingForwardNaive& config,
+               [[maybe_unused]] bool allow_unit_default)
 {
     const auto& bot  = problem.GetXDesc();
     const auto& top  = problem.GetYDesc();
@@ -123,8 +116,6 @@ std::optional<NaiveLaunch> GetNaiveLaunch(const ExecutionContext& context,
     g1 = groups_y * w1;
     g2 = groups_z * w2;
 #else
-    (void)config;
-    (void)allow_unit_default;
     constexpr std::size_t max_pow2 = std::size_t{1} << 31;
     if(all_n > max_pow2 || all_c > max_pow2 || dim2 > max_pow2)
         return std::nullopt;
@@ -514,6 +505,7 @@ PoolingForwardNaive::Search(const ExecutionContext& context,
 {
     return GenericSearch(*this, context, problem, invoke_context);
 }
+
 } // namespace pooling
 
 } // namespace solver

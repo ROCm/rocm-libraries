@@ -115,7 +115,7 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
                                            const miopen::pooling::ProblemDescription& problem,
                                            const PerformanceConfigPoolingNdForward& config) const
 {
-    const auto launch = GetPoolingNdLaunch(context, problem, config);
+    const auto launch = GetPoolingNdLaunch(problem, config);
     if(!launch)
         return ConvSolution{miopenStatusNotImplemented};
 
@@ -127,10 +127,10 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
     const int top_h_per_work = config.pix_h_per_work;
     const int top_d_per_work = config.pix_d_per_work;
 
-    constexpr int max_activ_workitem = 65536;
-    const auto total_work            = launch->total_work;
-    const auto lcl_work              = launch->lcl_work;
-    const auto grp_num               = launch->grp_num;
+    constexpr auto max_activ_workitem = static_cast<int>(PoolingNdLaunch::max_activ_workitem);
+    const auto total_work             = launch->total_work;
+    const auto lcl_work               = launch->lcl_work;
+    const auto grp_num                = launch->grp_num;
     {
         auto kernel = KernelInfo{};
 
@@ -192,7 +192,6 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
             const auto top_h_ = *(params.yDesc.GetLengths().rbegin() + 1);
             const auto top_w_ = *(params.yDesc.GetLengths().rbegin());
 
-            const auto total_work_ = total_work;
             kernel(params.x,
                    params.y,
                    params.workspace,
@@ -215,7 +214,7 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
                    static_cast<unsigned>(params.yDesc.GetStrides()[1]),
                    static_cast<unsigned>(params.yDesc.GetStrides()[2]),
                    static_cast<unsigned>(params.yDesc.GetStrides()[3]),
-                   static_cast<unsigned>(total_work_));
+                   static_cast<unsigned>(total_work));
         };
     };
 
@@ -284,6 +283,7 @@ PoolingForwardNd::Search(const ExecutionContext& context,
 {
     return GenericSearch(*this, context, problem, invoke_context);
 }
+
 } // namespace pooling
 
 } // namespace solver

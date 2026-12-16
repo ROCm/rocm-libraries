@@ -475,29 +475,31 @@ TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
     EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
 }
 
-TEST_P(GPU_Pooling2dGeometry_FP16, BackwardDefaultFallback)
+TEST_P(GPU_Pooling2dGeometry_FP16, BackwardOffsetLimitAndNdFallback)
 {
     using namespace miopen;
     using namespace miopen::solver::pooling;
 
     const auto& handle = get_handle();
-    if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
-        GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
-    const PoolingBackward2d solver;
-    // N*C = 2^29, W = 5: default {1,1,4,4} gives tiles_x = 2 and global_x = 2^32 (invalid),
-    // while {2,1,4,4} widens tile_w to 8 so tiles_x = 1 and global_x = 2^31 (legal).
+    const PoolingBackward2d bwd2d;
+    const PoolingBackwardNd bwd_nd;
+    // N*C = 2^29, W = 5 (2.68 GiElements > INT_MAX): PoolingBackward2d must reject because
+    // MIOpenPoolingBwd.cpp computes element offsets in signed 32-bit int, while PoolingBackwardNd
+    // (unsigned 32-bit offsets, total_work = 2.68e9 <= UINT32_MAX - 65536) accepts it safely.
     const auto problem = Identity<PoolingBackward2d>(Shape(32768, 16384, 1, 5));
-    ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, {1, 1, 4, 4}));
-    CheckGrid<PoolingBackward2d>(
-        solver.GetSolution(ctx, problem, {2, 1, 4, 4}), {4, 4, 1}, {size_t{1} << 31, 4, 1}, true);
-    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
-    const auto config = solver.GetDefaultPerformanceConfig(ctx, problem);
-    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, config));
-    const auto solution = solver.GetSolution(ctx, problem, config);
-    ASSERT_TRUE(solution.Succeeded());
-    ASSERT_EQ(solution.construction_params.size(), 1);
-    EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
+    EXPECT_FALSE(bwd2d.IsValidPerformanceConfig(ctx, problem, {1, 1, 4, 4}));
+    EXPECT_FALSE(bwd2d.IsValidPerformanceConfig(ctx, problem, {2, 1, 4, 4}));
+    EXPECT_FALSE(bwd2d.GetSolution(ctx, problem, {2, 1, 4, 4}).Succeeded());
+    EXPECT_FALSE(bwd2d.IsApplicable(ctx, problem));
+
+    EXPECT_TRUE(bwd_nd.IsApplicable(ctx, problem));
+    const auto nd_cfg = bwd_nd.GetDefaultPerformanceConfig(ctx, problem);
+    EXPECT_TRUE(bwd_nd.IsValidPerformanceConfig(ctx, problem, nd_cfg));
+    const auto nd_sln = bwd_nd.GetSolution(ctx, problem, nd_cfg);
+    ASSERT_TRUE(nd_sln.Succeeded());
+    ASSERT_EQ(nd_sln.construction_params.size(), 1);
+    EXPECT_EQ(nd_sln.construction_params.front().g_wk, (std::vector<size_t>{65536, 1, 1}));
 }
 
 TEST_P(GPU_Pooling2dGeometry_FP16, TransposedNhwc)
@@ -566,18 +568,42 @@ TEST_P(GPU_Pooling2dGeometry_FP16, UnfoldedAndOverflowLimits)
     EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(huge_nc)));
     EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(huge_nc)));
 
-    // Wide W = 2^32 hits global_x * tiles_x >= 2^32 for backward default {1,1,4,4}, while
-    // {2,1,4,4} halves tiles_x and succeeds on every architecture (tests unfolded fallback).
-    const auto wide_x = Shape(1, 1, 1, size_t{1} << 32);
-    const auto bwd_x  = Identity<PoolingBackward2d>(wide_x);
-    EXPECT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd_x, {1, 1, 4, 4}));
-    EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_x, {2, 1, 4, 4}));
-    EXPECT_TRUE(backward.IsApplicable(ctx, bwd_x));
-    const auto bwd_x_def = backward.GetDefaultPerformanceConfig(ctx, bwd_x);
-    EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_x, bwd_x_def));
+    // Spatial dimensions > INT_MAX must be rejected by both 2D solvers before narrowing to signed
+    // int kernel arguments (even if out_pix_tile > 1 would fit global_x/global_y < 2^32).
+    for(const size_t dim : {size_t{1} << 31, size_t{1} << 32})
+    {
+        SCOPED_TRACE(dim);
+        const auto wide_x = Shape(1, 1, 1, dim);
+        EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(wide_x)));
+        EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(wide_x)));
+        EXPECT_FALSE(backward.IsValidPerformanceConfig(
+            ctx, Identity<PoolingBackward2d>(wide_x), {2, 1, 4, 4}));
 
-    // Forward always uses pix_x = 1, so W = 2^32 overflows global_x for every forward config.
-    EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(wide_x)));
+        const auto tall_y = Shape(1, 1, dim, 1);
+        EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(tall_y)));
+        EXPECT_FALSE(forward.IsValidPerformanceConfig(
+            ctx, Identity<PoolingForward2d>(tall_y), {1, 2, 8, 8}));
+        EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(tall_y)));
+        EXPECT_FALSE(backward.IsValidPerformanceConfig(
+            ctx, Identity<PoolingBackward2d>(tall_y), {1, 2, 4, 4}));
+    }
+
+    // Element space > UINT32_MAX (2^33 elements with all lengths/strides <= INT_MAX) and strides
+    // > INT_MAX must be rejected by both 2D solvers.
+    const auto over_u32_elems = Shape(65536, 32768, 1, 4);
+    EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(over_u32_elems)));
+    EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(over_u32_elems)));
+
+    const TensorDescriptor over_int_stride{
+        miopenHalf, std::vector<size_t>{2, 1, 1, 1}, std::vector<size_t>{size_t{1} << 31, 1, 1, 1}};
+    EXPECT_FALSE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(over_int_stride)));
+    EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(over_int_stride)));
+
+    // Element space in (INT_MAX, UINT32_MAX] is legal for forward (unsigned 32-bit offsets) but
+    // rejected by backward (signed 32-bit offsets).
+    const auto between_int_and_u32 = Shape(32768, 16384, 1, 5);
+    EXPECT_TRUE(forward.IsApplicable(ctx, Identity<PoolingForward2d>(between_int_and_u32)));
+    EXPECT_FALSE(backward.IsApplicable(ctx, Identity<PoolingBackward2d>(between_int_and_u32)));
 
     // tiles_x > INT_MAX rejected explicitly before narrowing to int kernel argument.
     const auto over_int_tiles =
@@ -585,21 +611,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, UnfoldedAndOverflowLimits)
     EXPECT_FALSE(backward.IsValidPerformanceConfig(
         ctx, Identity<PoolingBackward2d>(over_int_tiles), {1, 1, 4, 4}));
 
-    // Unfolded global_y * tiles_y >= 2^32 on non-gfx12 architectures, plus fallback via
-    // out_pix_tile1 > 1.
-    const auto tall_y = Shape(1, 1, size_t{1} << 32, 1);
-    const auto fwd_y  = Identity<PoolingForward2d>(tall_y);
-    const auto bwd_y  = Identity<PoolingBackward2d>(tall_y);
-    EXPECT_FALSE(forward.IsValidPerformanceConfig(ctx, fwd_y, {1, 1, 8, 8}));
-    EXPECT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd_y, {1, 1, 4, 4}));
-    if(threshold == std::numeric_limits<size_t>::max())
-    {
-        EXPECT_TRUE(forward.IsValidPerformanceConfig(ctx, fwd_y, {1, 2, 8, 8}));
-        EXPECT_TRUE(forward.IsApplicable(ctx, fwd_y));
-        EXPECT_TRUE(backward.IsValidPerformanceConfig(ctx, bwd_y, {1, 2, 4, 4}));
-        EXPECT_TRUE(backward.IsApplicable(ctx, bwd_y));
-    }
-    else
+    if(threshold < std::numeric_limits<size_t>::max())
     {
         // Multi-tile folded global_x * tiles_y * nc >= 2^32 (tiles_y = 2, N*C = 2^26).
         const auto multi_tile = Shape(32768, 2048, 9, 1);
@@ -708,29 +720,74 @@ TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bad_2p32));
     EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_2p32, unit_bwd).Succeeded());
 
-    // Zero stride and dx/dy length mismatch rejected by PoolingBackwardNd.
+    // Element space > UINT32_MAX (2^33 elements with pix_w_per_work = 4) wraps unsigned 32-bit
+    // offsets in MIOpenPoolingBwdND.cpp and must be rejected.
+    const auto bwd_u32_wrap = Identity<PoolingBackward2d>(Shape(65536, 32768, 1, 4));
+    const PerformanceConfigPoolingNdBackward wide_bwd{4, 1, 1, 1};
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bwd_u32_wrap));
+    EXPECT_FALSE(bwd_nd.IsValidPerformanceConfig(ctx, bwd_u32_wrap, wide_bwd));
+    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bwd_u32_wrap, wide_bwd).Succeeded());
+
+    // Backward top spatial dims > INT_MAX narrow negative in MIOpenPoolingBwdND.cpp and must be
+    // rejected.
+    const auto small_bot = Shape(1, 1, 1, 1);
+    const auto huge_top  = Shape(1, 1, 1, size_t{1} << 31);
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, small_bot, huge_top, small_bot, huge_top}));
+
+    // Zero stride and dx/dy length or datatype mismatch rejected by PoolingBackwardNd.
     const auto good  = Shape(2);
     const auto other = Shape(4);
+    const TensorDescriptor good_fp32{miopenFloat, std::vector<size_t>{2, 1, 1, 1}};
     const PoolingDescriptor bad_stride{
         miopenPoolingAverage, miopenPaddingDefault, {1, 1}, {0, 1}, {0, 0}};
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {bad_stride, good, good, good, good}));
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, other, good}));
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, good, other}));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, good_fp32, good}));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, good, good_fp32}));
 
     // Symmetric 5D NCDHW bounds and fallback for PoolingForwardNd and PoolingBackwardNd.
     const PoolingDescriptor pool3d{
         miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
-    const TensorDescriptor t5d_fb{miopenHalf, std::vector<size_t>{65536, 32768, 1, 1, 2}};
-    const ProblemDescription p5d_fwd_fb{pool3d, t5d_fb, t5d_fb, false};
     const PerformanceConfigPoolingNdForward unit_fwd{1, 1, 1, 1};
+
+    // MIOpenPoolingND.cpp computes bot_gbl_off in signed 32-bit int, so bot element space > INT_MAX
+    // (2^32 elements) must be rejected even when pix_w_per_work = 2 keeps total_work = 2^31.
+    const TensorDescriptor t5d_bot_over_int{miopenHalf, std::vector<size_t>{65536, 32768, 1, 1, 2}};
+    EXPECT_FALSE(fwd_nd.IsApplicable(ctx, {pool3d, t5d_bot_over_int, t5d_bot_over_int, false}));
+    EXPECT_FALSE(fwd_nd.IsValidPerformanceConfig(
+        ctx, {pool3d, t5d_bot_over_int, t5d_bot_over_int, false}, {2, 1, 1, 1}));
+
+    // Valid PoolingForwardNd fallback: bot has 2^31 elements (max offset == INT_MAX) and padded top
+    // has 2^32 elements (max offset == UINT32_MAX), so unit_fwd overflows total_work while
+    // pix_w_per_work = 2 succeeds and builds a valid solution.
+    const PoolingDescriptor pool3d_pad{
+        miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 1}};
+    const TensorDescriptor t5d_bot_fb{miopenHalf, std::vector<size_t>{65536, 16384, 1, 1, 2}};
+    const TensorDescriptor t5d_top_fb{miopenHalf, std::vector<size_t>{65536, 16384, 1, 1, 4}};
+    const ProblemDescription p5d_fwd_fb{pool3d_pad, t5d_bot_fb, t5d_top_fb, false};
     EXPECT_FALSE(unit_fwd.IsValid(ctx, p5d_fwd_fb));
     EXPECT_FALSE(fwd_nd.IsValidPerformanceConfig(ctx, p5d_fwd_fb, unit_fwd));
     EXPECT_TRUE(fwd_nd.IsApplicable(ctx, p5d_fwd_fb));
-    EXPECT_GT(fwd_nd.GetDefaultPerformanceConfig(ctx, p5d_fwd_fb).pix_w_per_work, 1);
+    const auto fwd_fb_cfg = fwd_nd.GetDefaultPerformanceConfig(ctx, p5d_fwd_fb);
+    EXPECT_GT(fwd_fb_cfg.pix_w_per_work, 1);
+    const auto fwd_fb_sln = fwd_nd.GetSolution(ctx, p5d_fwd_fb, fwd_fb_cfg);
+    ASSERT_TRUE(fwd_fb_sln.Succeeded());
+    EXPECT_EQ(fwd_fb_sln.construction_params.front().g_wk, (std::vector<size_t>{65536, 1, 1}));
+
+    // Forward bot spatial dim > INT_MAX rejected even when top is 1x1x1.
+    const TensorDescriptor t5d_bot_big_d{miopenHalf,
+                                         std::vector<size_t>{1, 1, size_t{1} << 31, 1, 1}};
+    const TensorDescriptor t5d_top_unit{miopenHalf, std::vector<size_t>{1, 1, 1, 1, 1}};
+    EXPECT_FALSE(fwd_nd.IsApplicable(ctx, {pool3d, t5d_bot_big_d, t5d_top_unit, false}));
 
     const TensorDescriptor t5d_bad{miopenHalf, std::vector<size_t>{65536, 65536, 1, 1, 1}};
     EXPECT_FALSE(fwd_nd.IsApplicable(ctx, {pool3d, t5d_bad, t5d_bad, false}));
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {pool3d, t5d_bad, t5d_bad, t5d_bad, t5d_bad}));
+
+    const TensorDescriptor t5d_u32_wrap{miopenHalf, std::vector<size_t>{65536, 32768, 1, 1, 4}};
+    EXPECT_FALSE(
+        bwd_nd.IsApplicable(ctx, {pool3d, t5d_u32_wrap, t5d_u32_wrap, t5d_u32_wrap, t5d_u32_wrap}));
 }
 
 TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
@@ -739,7 +796,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
     using namespace miopen::solver;
     using namespace miopen::solver::pooling;
 
-    Handle handle;
+    const auto& handle = get_handle();
     if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
@@ -773,7 +830,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
 
     if(IsUserDbDisabled())
         GTEST_SKIP() << "User PerfDb is disabled";
-    Handle handle;
+    const auto& handle = get_handle();
     if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};
@@ -782,6 +839,7 @@ TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
     RecoverWideRecord<PoolingForward2d>(ctx, tensor, fwd);
     RecoverWideRecord<PoolingBackward2d>(ctx, tensor, bwd);
 }
+
 INSTANTIATE_TEST_SUITE_P(Quick, GPU_Pooling2dGeometry_FP16, ::testing::Values(0));
 
 using GPU_Pooling2dIdentity_FP16 = ::testing::TestWithParam<int>;
@@ -792,7 +850,7 @@ TEST_P(GPU_Pooling2dIdentity_FP16, Small)
     using namespace miopen::solver;
     using namespace miopen::solver::pooling;
 
-    Handle handle;
+    const auto& handle = get_handle();
     ExecutionContext ctx{&handle};
     ctx.disable_perfdb_access = true;
     const auto tensor         = Shape(257, 256);
@@ -811,7 +869,7 @@ TEST_P(GPU_Pooling2dIdentity_FP16, ExactPerfDbRecovery)
 
     if(IsUserDbDisabled())
         GTEST_SKIP() << "Exact FP16 recovery not run: user PerfDb is disabled";
-    Handle handle;
+    const auto& handle = get_handle();
     if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) >= exact_nc)
         GTEST_SKIP() << "Requires folded grids";
     const ExecutionContext ctx{&handle};

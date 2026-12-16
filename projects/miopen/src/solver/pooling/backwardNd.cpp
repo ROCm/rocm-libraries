@@ -10,7 +10,6 @@
 #include <miopen/kernel_build_params.hpp>
 #include <miopen/mlo_internal.hpp>
 #include <miopen/solver/implicitgemm_util.hpp>
-#include <algorithm>
 
 #define WORKAROUND_ISSUE_MIFIN_80 1 // https://github.com/ROCm/MIFin/issues/80
 
@@ -53,7 +52,7 @@ ConvSolution PoolingBackwardNd::GetSolution(const ExecutionContext& context,
                                             const miopen::pooling::ProblemDescription& problem,
                                             const PerformanceConfigPoolingNdBackward& config) const
 {
-    const auto launch = GetPoolingNdLaunch(context, problem, config);
+    const auto launch = GetPoolingNdLaunch(problem, config);
     if(!launch)
         return ConvSolution{miopenStatusNotImplemented};
     auto result        = ConvSolution{miopenStatusSuccess};
@@ -96,13 +95,13 @@ ConvSolution PoolingBackwardNd::GetSolution(const ExecutionContext& context,
     const auto bot_h = launch->dim_h;
     const auto bot_w = launch->dim_w;
 
-    constexpr int max_activ_workitem = 65536;
-    const auto total_work            = launch->total_work;
-    const auto lcl_work              = launch->lcl_work;
-    const auto grp_num               = launch->grp_num;
-    auto strides                     = problem.GetPooling().strides;
-    auto lens                        = problem.GetPooling().lens;
-    auto pads                        = problem.GetPooling().pads;
+    constexpr auto max_activ_workitem = static_cast<int>(PoolingNdLaunch::max_activ_workitem);
+    const auto total_work             = launch->total_work;
+    const auto lcl_work               = launch->lcl_work;
+    const auto grp_num                = launch->grp_num;
+    auto strides                      = problem.GetPooling().strides;
+    auto lens                         = problem.GetPooling().lens;
+    auto pads                         = problem.GetPooling().pads;
 
     if(is2d)
     {
@@ -297,6 +296,7 @@ PerformanceConfigPoolingNdBackward PoolingBackwardNd::GetDefaultPerformanceConfi
         return *config;
     MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingBackwardNd launch configuration");
 }
+
 PerformanceConfigPoolingNdBackward
 PoolingBackwardNd::Search(const ExecutionContext& context,
                           const miopen::pooling::ProblemDescription& problem,

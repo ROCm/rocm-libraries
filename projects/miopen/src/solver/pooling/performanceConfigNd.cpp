@@ -55,7 +55,7 @@ bool PerformanceConfigPoolingNd<OpType>::IsValid(
     {
     case miopenHalf:
     case miopenFloat:
-    case miopenBFloat16: return GetPoolingNdLaunch(context, problem, *this).has_value();
+    case miopenBFloat16: return GetPoolingNdLaunch(problem, *this).has_value();
     case miopenDouble:
     case miopenFloat8_fnuz:
     case miopenBFloat8_fnuz:
