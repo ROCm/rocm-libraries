@@ -516,16 +516,17 @@ class UnifiedAttention2DTiledSpec:
     # workgroups for one KV head walk q-blocks contiguously, improving L2/XCD
     # locality for long-prefill.
     use_q_major_grid: bool = False
-    # Launch-grid order: visit the q-blocks from the last one
-    # backwards (flattened over the batch), so the heaviest causal tiles start
-    # first and the end of the grid is not a few long workgroups. Only the
-    # grid-row -> q-block map changes; the grid, the arguments and everything
-    # per workgroup stay as they are. Composes with ``use_q_major_grid``
-    # (it reverses whichever grid axis carries the q-block) and applies to
-    # both GQA 4-warp routes. The q-block extent must be the launcher's
-    # ``total_q // block_q + num_seqs``. Default off; the production selector
-    # (``_enable_qblock_reverse``) turns it on for the causal prefill cohorts it
-    # documents.
+    # Launch-grid order: visit the q-blocks from the last one backwards
+    # (flattened over the batch), so the heaviest causal tiles start first and
+    # the end of the grid is not a few long workgroups. Only the grid-row ->
+    # q-block map changes; the grid, the arguments and everything per workgroup
+    # stay as they are. Composes with ``use_q_major_grid`` (it reverses whichever
+    # grid axis carries the q-block) and applies to both GQA 4-warp routes. The
+    # q-block extent must be the launcher's ``total_q // block_q + num_seqs``:
+    # a grid larger than that extent keeps its extra rows at their own index
+    # (they return early), a smaller one is unsupported. Default off; the
+    # production selector (``_enable_qblock_reverse``) turns it on for the
+    # causal prefill cohorts it documents.
     use_qblock_reverse: bool = False
     # Two-phase causal loop: emit an unmasked bulk phase (skip_mask=True) for
     # tiles fully below the diagonal, then a masked boundary phase. Pays off

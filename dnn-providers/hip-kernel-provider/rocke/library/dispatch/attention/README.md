@@ -179,8 +179,8 @@ Unified variant names are `attention_{arch}_u{path}_{variant_id}`, for example
 `attention_` prefix). A codepath also fixes base knobs through
 `_CODEPATH_KNOBS`; `transposed32`, for instance, always sets `use_mfma_32x32`
 and `use_transposed_qk_32x32`. Of the tuning knobs, the gfx942 `gfx942_4warp_gqa`
-builder reads only `use_qblock_reverse` (it also reads `waves_per_eu`, `emit_lse`
-and `use_i64_kv_addr`), so its variant has that one knob axis.
+builder has one knob axis, `use_qblock_reverse`; it also reads the spec fields
+`waves_per_eu`, `emit_lse` and `use_i64_kv_addr`.
 
 Production turns the longest-first q-block order on for some causal prefill
 problems (`_enable_qblock_reverse`). A variant's base spec stays the ascending

@@ -1315,7 +1315,7 @@ def _main_2d_geometry(problem: "UnifiedAttentionProblem", arch: str) -> Tuple[in
     """``(num_warps, block_m_per_warp)`` of the main (non-4-warp) tiled-2D builders.
 
     The single source for the launch grid and block of the gfx942 flash builders
-    (bf16 wide / fp16 ring, whose warp count comes from the flash selector) and of
+    (bf16 wide / fp16 ring, whose wave count comes from the flash selector) and of
     the generic builder, so ``_get_2d_launch_meta`` and ``_enable_qblock_reverse``
     agree on the q-block size they size the grid with.
     """

@@ -741,7 +741,8 @@ def qblock_longest_first(
     would map to negative q-blocks, which the sequence search decodes as
     sequence -1. Such a row keeps its own index instead, exactly the position it
     has in the ascending order, where it lands past the last sequence and the
-    kernel's padding check returns early.
+    kernel's padding check returns early. A grid smaller than that extent
+    (``cu_q[num_seqs] > total_q``) is unsupported.
     """
     total_q = b.global_load_i32(cu_q, num_seqs)
     num_q_blocks = b.add(b.div(total_q, b.const_i32(block_q)), num_seqs)
