@@ -524,6 +524,122 @@ namespace
                 << "M = 0, " << call.name;
     }
 
+    // M and N come from D and K from op(A), so a B, C or op(A) that disagrees with them would
+    // run with the wrong shape and read past a matrix or compute a different problem, with a
+    // success status. Each refused case breaks one rule, and every operand it reads or writes
+    // fits in a kSize x kSize buffer, so a library without the checks runs these without a
+    // fault.
+    TEST_F(AlgoErrors, smoke_MatmulRefusesInconsistentLayouts)
+    {
+        struct Dims
+        {
+            uint64_t rows, cols;
+            int64_t  ld;
+        };
+        struct Case
+        {
+            const char*        name;
+            bool               valid;
+            hipblasOperation_t opA;
+            Dims               a, b, c, d;
+        };
+        // M = N = s and K = h. With opA = T, A is stored K x M.
+        constexpr uint64_t s = kSize, h = kSize / 2, q = kSize / 4;
+        constexpr auto     N = HIPBLAS_OP_N, T = HIPBLAS_OP_T;
+        const Case         cases[] = {
+            {"control NN", true, N, {s, h, s}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"control TN", true, T, {h, s, h}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"rows of B differ from K", false, N, {s, h, s}, {q, s, h}, {s, s, s}, {s, s, s}},
+            {"cols of B differ from N", false, N, {s, h, s}, {h, h, h}, {s, s, s}, {s, s, s}},
+            {"rows of A differ from M", false, N, {h, h, s}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"TN, cols of A differ from M", false, T, {h, h, h}, {h, s, h}, {s, s, s}, {s, s, s}},
+            {"TN, rows of B differ from K", false, T, {s, s, s}, {h, s, s}, {s, s, s}, {s, s, s}},
+            {"rows of C differ from M", false, N, {s, h, s}, {h, s, h}, {h, s, s}, {s, s, s}},
+            {"cols of C differ from N", false, N, {s, h, s}, {h, s, h}, {s, h, s}, {s, s, s}}};
+
+        constexpr size_t kWorkspace = size_t(32) << 20;
+        void*            workspace  = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, kWorkspace), hipSuccess);
+        auto freeBuffer = [](void* p) { static_cast<void>(hipFree(p)); };
+        const std::unique_ptr<void, decltype(freeBuffer)> workspaceOwner(workspace, freeBuffer);
+        ASSERT_EQ(
+            hipblasLtMatmulPreferenceSetAttribute(
+                pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &kWorkspace, sizeof(kWorkspace)),
+            HIPBLAS_STATUS_SUCCESS);
+
+        auto make = [](const Dims& dims) {
+            hipblasLtMatrixLayout_t l = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, kType, dims.rows, dims.cols, dims.ld),
+                      HIPBLAS_STATUS_SUCCESS);
+            return LayoutPtr(l, &hipblasLtMatrixLayoutDestroy);
+        };
+        using DescPtr
+            = std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>;
+
+        for(const Case& call : cases)
+        {
+            SCOPED_TRACE(call.name);
+            hipblasLtMatmulDesc_t opDesc = nullptr;
+            ASSERT_EQ(hipblasLtMatmulDescCreate(&opDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            const DescPtr descOwner(opDesc, &hipblasLtMatmulDescDestroy);
+            const int32_t opA = call.opA;
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          opDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                      HIPBLAS_STATUS_SUCCESS);
+            const LayoutPtr la = make(call.a), lb = make(call.b), lc = make(call.c),
+                            ld = make(call.d);
+            const auto expected
+                = call.valid ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_INVALID_VALUE;
+
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      opDesc,
+                                      &alpha,
+                                      a,
+                                      la.get(),
+                                      b,
+                                      lb.get(),
+                                      &beta,
+                                      c,
+                                      lc.get(),
+                                      d,
+                                      ld.get(),
+                                      nullptr,
+                                      workspace,
+                                      kWorkspace,
+                                      nullptr),
+                      expected)
+                << "hipblasLtMatmul";
+            EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+            hipblasLtMatmulHeuristicResult_t result{};
+            int                              returned = -1;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(handle,
+                                                      opDesc,
+                                                      la.get(),
+                                                      lb.get(),
+                                                      lc.get(),
+                                                      ld.get(),
+                                                      pref,
+                                                      1,
+                                                      &result,
+                                                      &returned),
+                      HIPBLAS_STATUS_SUCCESS);
+            if(call.valid)
+                EXPECT_GT(returned, 0) << "heuristic";
+            else
+                EXPECT_EQ(returned, 0) << "heuristic";
+
+            hipblaslt_ext::Gemm gemm(
+                handle, call.opA, HIPBLAS_OP_N, kType, kType, kType, kType, HIPBLAS_COMPUTE_32F);
+            EXPECT_EQ(
+                gemm.setProblem(
+                    opDesc, &alpha, a, la.get(), b, lb.get(), &beta, c, lc.get(), d, ld.get()),
+                expected)
+                << "Gemm::setProblem from layouts";
+        }
+    }
+
     // Before the fix the search ran on these anyway: minutes on gfx942, SIGFPE on gfx950.
     TEST_F(AlgoErrors, smoke_HeuristicReportsNoAlgosForEmptyOrInvalidProblems)
     {
