@@ -39,6 +39,7 @@ dQ is a d-split at every tile of every geometry, so this class serves all 18 (ti
 
 
 from kernels.attention_bwd_cdna.fmha_f32_common_gfx950 import (  # noqa: E402
+    ACC_PITCH,
     ColMask,
     CHUNK_STRIDE,
     PANEL,
@@ -638,3 +639,81 @@ class DSplitDq(_Exchange):
                 v,
                 row_ok & (c < k_len) & (L.wave == e % self.W),
             )
+
+    def store_ds_vec4(
+        self,
+        ops,
+        L,
+        name,
+        db_base,
+        q0,
+        q_len,
+        stride_seq,
+        k0,
+        k_len,
+        db_on,
+        row_off,
+        row_ok,
+        cols,
+        vals,
+    ):
+        """dB = dS: vectorized f32x4 store via LDS transpose on full 16-col stages, scalar fallback on partial tail."""
+
+        def _do_db():
+            def _do_full():
+                def _do_w0():
+                    if self.bq == 16:
+                        r_w = L.m
+                        for i in range(4):
+                            c_w = L.g + 4 * i
+                            ops.lds_st(self.tile_f + r_w * ACC_PITCH + c_w, vals[i])
+                        ops.wait_lds()
+                        r_r = L.lane // 4
+                        c_r = 4 * (L.lane % 4)
+                        v4 = ops.vec(
+                            [
+                                ops.lds_ld(self.tile_f + r_r * ACC_PITCH + c_r + j, 1)
+                                for j in range(4)
+                            ]
+                        )
+                        ops.stg(
+                            name,
+                            gaddr(ops, db_base, q0 + r_r, stride_seq, k0 + c_r),
+                            v4,
+                            (q0 + r_r) < q_len,
+                        )
+                    else:
+                        r_w = L.lane % 32
+                        for h in range(2):
+                            for i in range(4):
+                                c_w = 2 * h + (L.lane // 32) + 4 * i
+                                ops.lds_st(
+                                    self.tile_f + r_w * ACC_PITCH + c_w, vals[4 * h + i]
+                                )
+                        ops.wait_lds()
+                        for hr in range(2):
+                            r_r = 16 * hr + L.lane // 4
+                            c_r = 4 * (L.lane % 4)
+                            v4 = ops.vec(
+                                [
+                                    ops.lds_ld(
+                                        self.tile_f + r_r * ACC_PITCH + c_r + j, 1
+                                    )
+                                    for j in range(4)
+                                ]
+                            )
+                            ops.stg(
+                                name,
+                                gaddr(ops, db_base, q0 + r_r, stride_seq, k0 + c_r),
+                                v4,
+                                (q0 + r_r) < q_len,
+                            )
+
+                ops.if_then(L.wave == 0, _do_w0)
+
+            def _do_tail():
+                self.store_ds(ops, L, name, row_off, row_ok, cols, vals, k_len)
+
+            ops.if_else((k0 + 16) <= k_len, _do_full, _do_tail)
+
+        ops.if_then(db_on, _do_db)

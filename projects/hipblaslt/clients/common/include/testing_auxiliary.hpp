@@ -4304,7 +4304,7 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                                         HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT, // act0
                                         HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT, // act1
                                         stream, // stream
-                                        roc_handle->Synchronizer,
+                                        roc_handle->Synchronizer.get(),
                                         arg.swizzle_a, // swizzleA
                                         arg.swizzle_b, // swizzleB
                                         batchMode,
@@ -4508,7 +4508,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
         ASSERT_TRUE(rh->check_numerics == hipblaslt_check_numerics_mode_no_check);
-        ASSERT_TRUE(rh->check_numerics_flag == nullptr);
+        ASSERT_TRUE(rh->check_numerics_flag.get() == nullptr);
         uint32_t out = 99;
         EXPECT_HIPBLAS_STATUS(hipblasLtCheckNumericsDrain(h, &out), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(out, 0u);
@@ -4568,7 +4568,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
-        ASSERT_TRUE(rh->check_numerics_flag != nullptr);
+        ASSERT_TRUE(rh->check_numerics_flag.get() != nullptr);
 
         constexpr int64_t M = 4, N = 4;
         float*            d_buf = nullptr;
