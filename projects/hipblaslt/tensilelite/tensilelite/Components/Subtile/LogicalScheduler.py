@@ -4160,7 +4160,10 @@ class LogicalScheduler:
         if self.config.lrLookahead >= 2:
             # A counted wait only covers the reads it names, so a barrier an
             # earlier GR passed says nothing about this GR's collision, and a
-            # GR keeps its own full wait.
+            # GR keeps its own full wait.  An earlier wait lgkmcnt(c1) and its
+            # barrier do cover a later lgkmcnt(c2) when c2 >= c1 plus the LDS reads
+            # issued in between, but the slot placer, not this pass, fixes where the
+            # wait, the barrier and those reads land, so that cannot be shown here.
             return
         for pi, slots in enumerate(self._partitions):
             for si, slot in enumerate(slots):
