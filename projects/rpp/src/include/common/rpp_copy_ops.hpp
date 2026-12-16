@@ -26,6 +26,7 @@ SOFTWARE.
 #define RPP_COPY_OPS_HPP
 
 #include <type_traits>
+#include <utility>
 
 #include "rpp_kernel_math.hpp"
 #include "rpp_pixel_traits.hpp"
@@ -91,9 +92,28 @@ inline CopyDims copy_dims(const RpptDesc* src, const RpptDesc* dst) {
             static_cast<int>(dst->h)};
 }
 
-// One image's window of a map.
+// A rectangle of the output window, w x h from (x, y), set to values already in the destination
+// type, after the copy and its value op: pixel (i, j) of it, channel c, takes
+// p[j * rowStep + i * step + c], or color[c] when p is null.
+template <typename D>
+struct FillRect {
+    int x, y, w, h;
+    const D* p;
+    int step, rowStep;
+    D color[3];
+};
+
+// One image's window of a map. A map that also fills rectangles gives its Image
+// `int fill_count() const` and `FillRect<D> fill(int k) const`; a later fill wins where fills
+// overlap.
 struct CopyImage {
     int width, height;
+};
+
+template <typename Image, typename = void>
+struct HasFills : std::false_type {};
+template <typename Image>
+struct HasFills<Image, std::void_t<decltype(std::declval<Image>().fill_count())>> : std::true_type {
 };
 
 // The ROI of image b, mirrored per image when the flags are given: crop, flip and

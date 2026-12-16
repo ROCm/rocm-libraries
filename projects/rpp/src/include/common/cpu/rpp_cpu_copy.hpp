@@ -28,6 +28,7 @@ SOFTWARE.
 #include <array>
 #include <cstring>
 #include <type_traits>
+#include <vector>
 
 #include "rpp_copy_ops.hpp"
 #include "rpp_cpu_float_rows.hpp"
@@ -203,13 +204,41 @@ void copy_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRo
         run(std::false_type{});
 }
 
+// Writes row j of fill f into the output row dstRow.
+template <typename D>
+void fill_row_host(D* dstRow, PlaneSteps ds, int channels, const FillRect<D>& f, int j) {
+    D* dst = dstRow + f.x * ds.w;
+    const bool interleaved = static_cast<int>(ds.w) == channels && (channels == 1 || ds.c == 1);
+    if (f.p) {
+        const D* p = f.p + j * f.rowStep;
+        if (interleaved && f.step == channels) {
+            std::memcpy(dst, p, sizeof(D) * f.w * channels);
+        } else {
+            for (int c = 0; c < channels; c++)
+                for (int i = 0; i < f.w; i++) dst[i * ds.w + c * ds.c] = p[i * f.step + c];
+        }
+    } else if (interleaved && channels == 3) {
+        // Fixed-size copies of a 16-pixel pattern, which the compiler turns into vector stores.
+        constexpr int kPx = 16;
+        D pattern[3 * kPx];
+        for (int i = 0; i < kPx; i++)
+            for (int c = 0; c < 3; c++) pattern[3 * i + c] = f.color[c];
+        int i = 0;
+        for (; i + kPx <= f.w; i += kPx) std::memcpy(dst + 3 * i, pattern, sizeof pattern);
+        std::memcpy(dst + 3 * i, pattern, sizeof(D) * 3 * (f.w - i));
+    } else {
+        for (int c = 0; c < channels; c++) std::fill_n(dst + c * ds.c, f.w, f.color[c]);
+    }
+}
+
 // Writes the window of makeMap(b) for every image b of the batch at its dst origin, each channel
 // passed through makeValue(b). Spans of a row are copied in order, so a later one overwrites an
-// earlier one where they overlap.
+// earlier one where they overlap; fills are then written over them in order.
 template <typename S, typename D, int N, typename MakeMap, typename MakeValue>
 RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                     Handle& handle, const MakeMap& makeMap, const MakeValue& makeValue) {
     using Value = decltype(makeValue(0));
+    using Image = decltype(makeMap(0));
     const PlaneSteps ss = plane_steps(srcDesc), ds = plane_steps(dstDesc);
     const int channels = static_cast<int>(srcDesc->c), n = static_cast<int>(dstDesc->n);
     const std::ptrdiff_t srcN = srcDesc->strides.nStride, dstN = dstDesc->strides.nStride;
@@ -217,16 +246,33 @@ RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dst
     omp_set_dynamic(0);
 #pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
     for (int b = 0; b < n; b++) {
-        const auto m = makeMap(b);
+        const Image m = makeMap(b);
         const Value value = makeValue(b);
         D* dstImage = dst + b * dstN;
-        for_each_row(m.height, get_intra_image_threads(handle, n, m.height), [&](int y) {
+        const Rpp32u threads = get_intra_image_threads(handle, n, m.height);
+        auto copyRow = [&](int y) {
             const auto row = m.row(y);
             for (const CopySpan& s : row.span)
                 if (s.len > 0)
                     copy_span_host(value, src.p[s.src] + s.image * srcN + s.y * ss.h, ss,
                                    dstImage + y * ds.h, ds, channels, s);
-        });
+        };
+        if constexpr (HasFills<Image>::value) {
+            // The image's fills, made once; then bands of rows, each copied and then filled.
+            std::vector<FillRect<D>> fills(m.fill_count());
+            for (int k = 0; k < m.fill_count(); k++) fills[k] = m.fill(k);
+            // Four bands a thread, so the threads get equal shares.
+            const int bands = std::min<int>(m.height, 4 * threads);
+            for_each_row(bands, threads, [&](int band) {
+                const int y0 = band * m.height / bands, y1 = (band + 1) * m.height / bands;
+                for (int y = y0; y < y1; y++) copyRow(y);
+                for (const FillRect<D>& f : fills)
+                    for (int y = std::max(f.y, y0); y < std::min(f.y + f.h, y1); y++)
+                        fill_row_host(dstImage + y * ds.h, ds, channels, f, y - f.y);
+            });
+        } else {
+            for_each_row(m.height, threads, copyRow);
+        }
     }
     return RPP_SUCCESS;
 }
