@@ -558,8 +558,7 @@ class InstructionEmitter:
 
         def loadsPerAtom(ti):
             return ti.fp6PairedRounds if ti.fp6Paired else max(1, int(1.0 / ti.loadRatioGR))
-        # A scale GR is one buffer_load per thread, or numGRTotal of them when
-        # the scale tile is larger than one load of every thread.
+        # A scale GR is numGRTotal buffer_loads per thread (TileInfo).
         def scaleLoads(t):
             n = getattr(self.tileInfoMap.get(t), "numGRTotal", 1)
             return n if isinstance(n, int) and n > 1 else 1

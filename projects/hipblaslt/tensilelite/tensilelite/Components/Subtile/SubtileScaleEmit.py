@@ -781,7 +781,7 @@ def globalReadDoScaleSubtile(tc, writer, kernel, mt=None):
   else:
     mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
     scaleComment = "%s%s tile=0 K=0" % ("SA" if tc == "MXSA" else "SB", mt_s)
-  # A scale tile may take several loads; load j lands j * NumThreads chunks on.
+  # Load j lands j * NumThreads chunks on (see the GR offsets above).
   for j, voff in enumerate(tileInfo.sharedVgprGROffset[:max(1, tileInfo.numGRTotal)]):
     if j:
       module.add(SAddU32(dst=mgpr(0), src0=sgpr("LocalWriteBaseAddr%s" % tc),

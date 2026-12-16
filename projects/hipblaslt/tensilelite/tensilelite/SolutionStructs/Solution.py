@@ -2533,8 +2533,7 @@ class Solution(collections.abc.Mapping):
       dualPeriodForLoad = dualPeriodMXFP8 and mxDepthUFinerThanScaleSwizzleTile(depthUForLoad)
       scalePeriodKForLoad = MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad
       overTc = mxScaleOverOneLoad(state, scalePeriodKForLoad)
-      # fp6 scales may take several loads per thread, each starting on a 32-row
-      # group; the last may be partial.
+      # fp6 scales may take several loads per thread (see above).
       fp6Scales = all(state["ProblemType"][f"DataType{t}"].is6bitFloat() for t in "AB")
       if overTc and not fp6Scales:
         reject(state, printRejectionReason, "Unable to load %s scales using one load per wave" % overTc)
