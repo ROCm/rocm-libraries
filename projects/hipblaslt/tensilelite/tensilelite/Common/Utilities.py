@@ -347,6 +347,13 @@ TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
 TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
 
 
+def fp6KStepsInSgpr(depthU) -> list:
+    """K steps of a pre-shuffled fp6 DepthU too far for a load's 12-bit immediate;
+    each takes an SGPR soffset (Fp6KStepBytes<tc><step>)."""
+    return [step for step in range(1, depthU // TILE16_K)
+            if step * TILE16_BYTES > SWIZZLE_DTL_OFFSET12_MAX]
+
+
 def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:
     """Whether operand tc is a swizzled (SwizzleTensor) fp6 tensor, layout above, read by the subtile path."""
     try:

@@ -53,8 +53,7 @@ from rocisa.code import Label
 from rocisa.functions import vectorMultiplyBpe
 from ...Common import INDEX_CHARS
 from ...SolutionStructs.Utilities import isSubtileIterateMode as _isSubtileIterateMode
-from ...Common.Utilities import isMxf4SubtilePath
-from ...Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS
+from ...Common.Utilities import isMxf4SubtilePath, SWIZZLE_DTL_OFFSET12_MAX, TILE16_BYTES, TILE16_K, TILE16_ROWS
 from ...Common.DataType import DataType
 
 
@@ -429,9 +428,6 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
   rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
   inc = int(ti.loopDepthUGlobalBytes * rowMultiplier)
-  if ti.isPreShuffledFp6:
-    # Pre-shuffled fp6: DepthU / 128 K steps.
-    inc = int(ti.depthU) // TILE16_K * TILE16_BYTES
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit)
   return module
 
@@ -1904,9 +1900,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
-  preShuffledFp6Soffset = isPreShuffledFp6 and offsetK > 4095
-  if preShuffledFp6Soffset:
-    kWindowSoffset = "Fp6KStepBytes%s%u" % (tc, sId1)
+  fp6StepSoffset = None
+  if isPreShuffledFp6 and offsetK > SWIZZLE_DTL_OFFSET12_MAX:
+    fp6StepSoffset = sgpr("Fp6KStepBytes%s%u" % (tc, sId1))
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
       m0Offset = int(i * subtileOffset
@@ -1918,12 +1914,15 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
-    if isTLU1 or preShuffledFp6Soffset:
+    if isTLU1 or fp6StepSoffset is not None:
       # LDS m0 already carries the window placement; the K-window global step
       # rides on soffset, so no offset12 immediate is needed here.
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
       mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
+      if fp6StepSoffset is not None:
+        soffset = fp6StepSoffset
+      else:
+        soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
     else:
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
       mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
@@ -1936,7 +1935,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       loadComment = "%s%s tile=%u K=%u i=%u" % (tc, mt_s, sId0, sId1, i)
     module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
 
-  if isinstance(kWindowSoffset, int):
+  if kWindowSoffset is not None:
     writer.sgprPool.checkIn(kWindowSoffset)
 
   return module
