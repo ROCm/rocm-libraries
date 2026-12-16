@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""MIDesign drops the swizzled A MI groups whose A global load count does not split over the threads (reject6)."""
+"""MIDesign drops the swizzled A/B MI groups whose global load count for that operand does not split over the threads (reject6)."""
 
 from pathlib import Path
 from typing import Any, Dict, List
@@ -53,7 +53,7 @@ def _groups(design: MIDesign) -> List[Dict[str, Any]]:
 
 
 def _shape(group: Dict[str, Any]) -> Dict[str, int]:
-    """Macro tile, thread count and data DepthU of a group, mirroring TL's A load count inputs."""
+    """Macro tile, thread count and data DepthU of a group, mirroring TL's load count inputs."""
     mi = group["MatrixInstruction"].values
     mfma_m, mfma_n, mfma_k, wave_tile_m, wave_tile_n, wave_m, wave_n = mi[0], mi[1], mi[2], mi[5], mi[6], mi[7], mi[8]
     depthu = group["DepthU"].values[0]
@@ -72,9 +72,10 @@ def _shape(group: Dict[str, Any]) -> Dict[str, int]:
     }
 
 
-def _violates(group: Dict[str, Any]) -> bool:
+def _violates(group: Dict[str, Any], operand: str = "a") -> bool:
     s = _shape(group)
-    return (s["mt0"] * s["data_depthu"] // SWIZZLE_LANE_ELEMENTS) % s["threads"] != 0
+    mt = s["mt0"] if operand == "a" else s["mt1"]
+    return (mt * s["data_depthu"] // SWIZZLE_LANE_ELEMENTS) % s["threads"] != 0
 
 
 @pytest.fixture(scope="module", params=[False, True], ids=["mx1001", "mx1020"])
@@ -89,6 +90,7 @@ def designs(request, tmp_path_factory) -> Dict[str, List[Dict[str, Any]]]:
             "plain": _groups(_design(root / "plain", mx_a_2d)),
             "swizzle_a": _groups(_design(root / "a", mx_a_2d, swizzle_a=True)),
             "swizzle_b": _groups(_design(root / "b", mx_a_2d, swizzle_b=True)),
+            "swizzle_ab": _groups(_design(root / "ab", mx_a_2d, swizzle_a=True, swizzle_b=True)),
         }
 
 
@@ -135,11 +137,45 @@ def test_swizzled_a_keeps_every_group_that_satisfies_the_rule(designs) -> None:
     assert _keys(designs["swizzle_a"]) == {k for g in designs["plain"] if not _violates(g) for k in _keys([g])}
 
 
-def test_unswizzled_and_swizzle_b_designs_keep_the_violating_group(designs) -> None:
-    violating = [g for g in designs["plain"] if _violates(g)]
-    assert violating
-    assert _keys(designs["swizzle_b"]) == _keys(designs["plain"])
-    assert all(_keys([g]) <= _keys(designs["swizzle_b"]) for g in violating)
+def test_unswizzled_design_keeps_the_groups_violating_a_or_b(designs) -> None:
+    plain = designs["plain"]
+    assert any(_violates(g, "a") for g in plain)
+    assert any(_violates(g, "b") for g in plain)
+
+
+def test_swizzled_b_drops_exactly_the_groups_violating_b(designs) -> None:
+    plain, swizzled = designs["plain"], designs["swizzle_b"]
+    assert swizzled
+    assert not [g for g in swizzled if _violates(g, "b")]
+    assert _keys(swizzled) == {k for g in plain if not _violates(g, "b") for k in _keys([g])}
+    dropped = [g for g in plain if not _keys([g]) <= _keys(swizzled)]
+    assert dropped
+    assert all(_violates(g, "b") for g in dropped)
+
+
+def test_swizzled_a_keeps_the_groups_violating_only_b(designs) -> None:
+    only_b = [g for g in designs["plain"] if _violates(g, "b") and not _violates(g, "a")]
+    assert only_b
+    assert all(_keys([g]) <= _keys(designs["swizzle_a"]) for g in only_b)
+
+
+def test_swizzled_b_drops_the_hand_computed_16x16x128_4x1_group(designs) -> None:
+    # Wave tile N 1 on a 4x1 wave group gives MT1 = 16 and 256 threads; at DepthU 128 (any wave tile M) the
+    # 16 * 128 / 16 = 128 B vectors are not a multiple of 256 threads.
+    def anchor(groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [g for g in groups
+                if g["MatrixInstruction"].values[:5] == [16, 16, 128, 1, 1]
+                and g["MatrixInstruction"].values[6] == 1
+                and g["MatrixInstruction"].values[7:] == [4, 1] and g["DepthU"].values[0] == 128]
+
+    assert anchor(designs["plain"])
+    assert not anchor(designs["swizzle_b"])
+
+
+def test_swizzled_a_and_b_keeps_the_groups_violating_neither(designs) -> None:
+    expected = {k for g in designs["plain"] if not _violates(g, "a") and not _violates(g, "b") for k in _keys([g])}
+    assert expected
+    assert _keys(designs["swizzle_ab"]) == expected
 
 
 def _mi_depthu(group: Dict[str, Any]) -> tuple:
