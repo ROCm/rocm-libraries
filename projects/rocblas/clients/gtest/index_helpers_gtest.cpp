@@ -20,6 +20,7 @@
  * ************************************************************************ */
 
 #include "index_helpers.hpp"
+#include "rocblas_test.hpp"
 
 #include <gtest/gtest.h>
 
@@ -389,5 +390,5 @@ namespace
         check_signed_unsigned_agree<int64_t, uint64_t>();
     }
 
-    INSTANTIATE_TEST_SUITE_P(quick, quick_index_helpers, testing::Values(0));
+    INSTANTIATE_STANDALONE_TEST_SUITE(quick_index_helpers);
 }
