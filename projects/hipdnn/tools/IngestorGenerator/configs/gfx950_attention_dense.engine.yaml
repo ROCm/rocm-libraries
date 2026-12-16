@@ -188,7 +188,7 @@ enumerate:
   # saved plan of either order launches its own grid. rocKE's `attention_dense_grid` has
   # no spec at this order, so the section pins the qb_minor candidate and sets the order.
   # Causal only: bt_hkv_minor balances causal work longest-first, which a non-causal
-  # graph does not need (AICK-2957). 26 bias-off kernels plus 4 bias kernels.
+  # graph does not need. 26 bias-off kernels plus 4 bias kernels.
   also:
     - pin: {algorithm: attention_dense_grid, spec_id: gfx950_dense_qbminor}
       fixed: {arch: gfx950, batch: 1, seqlen_q: 512, seqlen_k: 512}

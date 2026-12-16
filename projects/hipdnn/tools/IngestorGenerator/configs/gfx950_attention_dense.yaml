@@ -354,7 +354,7 @@ packs:
     shapes:
     - {head_size: 64, knobs: bias_tile}
     - {head_size: 128, knobs: bias_tile}
-  # The causal L2-locality twins (AICK-2957): the kernels above at the bt_hkv_minor block
+  # The causal L2-locality twins: the kernels above at the bt_hkv_minor block
   # order, named apart by `_btmin` so no qb_minor kernel changes name or id. Causal only,
   # same tiles: D64 7 x 2 dtypes = 14, D128 6 x 2 = 12, bias 128/64 x 2 head sizes x
   # 2 dtypes = 4; total 30 (catalog 90).

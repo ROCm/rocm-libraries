@@ -250,7 +250,7 @@ constexpr int64_t BLOCK_M_KEY_WEIGHT = 512;
 constexpr double KEY_SPAN = 262144.0; // 2^18
 /// Below every legal candidate: only a tile kernelMatches already declined gets it.
 constexpr double UNSUPPORTED_TILE_SCORE = 0.0;
-/// bt_hkv_minor measured ~30-40% faster than qb_minor on causal graphs (AICK-2957), so it
+/// bt_hkv_minor measured ~30-40% faster than qb_minor on causal graphs, so it
 /// outranks every qb_minor tile. Exceeds the largest tile score (2 + 1 + 1 < 4); a power of two,
 /// so the sum is exact. Only a causal candidate has a twin at this order.
 constexpr double DECODE_BONUS = 4.0;

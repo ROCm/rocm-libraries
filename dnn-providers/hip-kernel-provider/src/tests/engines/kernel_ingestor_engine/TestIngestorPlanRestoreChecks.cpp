@@ -631,7 +631,7 @@ TEST_F(TestIngestorPlanRestoreChecks, Gfx942AttentionDenseRefusesAStatsUidItNeve
 }
 
 // ---------------------------------------------------------------------------
-// The strided contracts (gfx950 v4, gfx942 v3) against the legacy ones
+// The strided contracts (gfx950 v6, gfx942 v3) against the legacy ones
 //
 // Each strided contract restores only a code object that takes the twelve strides last, and
 // each legacy contract only one that does not, so a plan never launches a kernel with the
