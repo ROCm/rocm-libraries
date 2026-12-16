@@ -93,13 +93,20 @@ namespace
         ASSERT_EQ(nnz_C, want.nnzb());
         if(m > 0)
         {
+            // The compute call places the entries of C with these row pointers.
+            const bool failed_before = ::testing::Test::HasFailure();
             expect_idx_equal<rocsparse_int>(ptrC.host(), want.ptr, base_C, "C row_ptr");
+            if(::testing::Test::HasFailure() && !failed_before)
+                return;
         }
 
+        // `tail` more sentinel entries past the end of C show a write beyond its last row
+        // (a fill kernel for the other wavefront size, see full_chunk_geam).
+        constexpr size_t      tail     = 32;
+        const size_t          size_C   = static_cast<size_t>(std::max<int64_t>(nnz_C, 1));
         const T               sentinel = from_c<T>(cplx(-77.0, 0.0));
-        DevBuf<rocsparse_int> indC(
-            std::vector<rocsparse_int>(static_cast<size_t>(std::max<int64_t>(nnz_C, 1)), -5));
-        DevBuf<T> valC(std::vector<T>(static_cast<size_t>(std::max<int64_t>(nnz_C, 1)), sentinel));
+        DevBuf<rocsparse_int> indC(std::vector<rocsparse_int>(size_C + tail, -5));
+        DevBuf<T>             valC(std::vector<T>(size_C + tail, sentinel));
         ASSERT_TRUE(indC.ptr && valC.ptr);
 
         const auto geam = [&](T* val_C, rocsparse_int* col_ind_C) {
@@ -125,10 +132,17 @@ namespace
         };
         ASSERT_EQ(geam(valC.ptr, indC.ptr), rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        std::vector<rocsparse_int> hc = indC.host();
+        std::vector<T>             hv = valC.host();
+        ASSERT_EQ(hc.size(), size_C + tail);
+        ASSERT_EQ(hv.size(), size_C + tail);
+        int overrun = 0;
+        for(size_t p = size_C; p < size_C + tail; ++p)
+            if(hc[p] != -5 || to_c<T>(hv[p]) != cplx(-77.0, 0.0))
+                ++overrun;
+        EXPECT_EQ(overrun, 0) << "entries written past the end of C";
         if(nnz_C > 0)
         {
-            std::vector<rocsparse_int> hc = indC.host();
-            std::vector<T>             hv = valC.host();
             sort_rows(ptrC.host(), base_C, hc, hv);
             expect_idx_equal<rocsparse_int>(hc, want.col, base_C, "C col_ind");
             expect_vec_equal<T>(hv, want.val, "C val");
@@ -136,8 +150,8 @@ namespace
         else
         {
             // Nothing to write: the output arrays are left alone.
-            EXPECT_EQ(indC.host()[0], -5);
-            EXPECT_EQ(to_c<T>(valC.host()[0]), cplx(-77.0, 0.0));
+            EXPECT_EQ(hc[0], -5);
+            EXPECT_EQ(to_c<T>(hv[0]), cplx(-77.0, 0.0));
         }
 
         // The output arrays are required as soon as C has entries.

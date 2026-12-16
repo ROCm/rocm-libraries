@@ -514,7 +514,8 @@ TEST_F(ExtraSddmm, scalars_and_empty_pattern)
 }
 
 // One-based C: the kernels have to remove the index base from the sampled
-// column (CSR), row (CSC) or both (COO, ELL) before reading the dense operands.
+// column (CSR, ELL), row (CSC) or both (COO, COO AoS) before reading the dense
+// operands.
 // The inner dimension selects the kernel variant, so a few of them are run.
 TEST_F(ExtraSddmm, index_base_one)
 {

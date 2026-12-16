@@ -864,11 +864,14 @@ TEST_F(PrecondTridiagonal, interleaved_batch_algorithms)
 
 // Zero-diagonal systems (make_pivoting_system): the LU algorithm has to swap rows k and
 // k + 1 whenever |d_k| < |dl_k+1| (0 < L_j on every even row; the row-swap branch divides
-// by dl_k+1 instead of the zero d_k), and the QR algorithm has to rotate them. The Thomas
-// algorithm (also the default) has no pivoting and is not applicable to these systems.
+// by dl_k+1 instead of the zero d_k), and the QR algorithm (also the default) has to
+// rotate them. The Thomas algorithm has no pivoting and is not applicable to these
+// systems.
 TEST_F(PrecondTridiagonal, interleaved_batch_zero_diagonal_pivoting)
 {
-    for(const auto alg : {rocsparse_gtsv_interleaved_alg_lu, rocsparse_gtsv_interleaved_alg_qr})
+    for(const auto alg : {rocsparse_gtsv_interleaved_alg_default,
+                          rocsparse_gtsv_interleaved_alg_lu,
+                          rocsparse_gtsv_interleaved_alg_qr})
     {
         for_all_types([&](auto tag) {
             using T = decltype(tag);

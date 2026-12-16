@@ -38,6 +38,7 @@
 #include "rocsparse_spmat_descr.hpp"
 
 #include <algorithm>
+#include <string>
 
 using namespace level2;
 
@@ -81,9 +82,19 @@ namespace
                                                    : rocsparse_operation_none;
     }
 
+    template <typename T>
+    std::string describe(const host_csr<T>& A, const csr_case& c)
+    {
+        return (::testing::Message()
+                << "csrmv alg=" << c.alg << " trans=" << c.trans << " device=" << c.device
+                << " base=" << A.base << " m=" << A.m << " n=" << A.n << " nnz=" << A.nnz()
+                << " beta=" << c.beta << " nan_y=" << c.nan_y << " csc=" << c.csc)
+            .GetString();
+    }
+
     // Runs the product of `c` on A and leaves the host reference in `want` and the
     // device result in `got`; a failed setup is a fatal failure and leaves `got`
-    // empty. The comparison is done by the caller (run_csr).
+    // empty. The comparison is done by the caller (run_csr), which also sets the trace.
     template <typename T>
     void compute_csr(rocsparse_handle   handle,
                      const host_csr<T>& A,
@@ -91,11 +102,6 @@ namespace
                      std::vector<T>&    want,
                      std::vector<T>&    got)
     {
-        SCOPED_TRACE(::testing::Message()
-                     << "csrmv alg=" << c.alg << " trans=" << c.trans << " device=" << c.device
-                     << " base=" << A.base << " m=" << A.m << " n=" << A.n << " nnz=" << A.nnz()
-                     << " beta=" << c.beta << " nan_y=" << c.nan_y << " csc=" << c.csc);
-
         // Sizes of x and y as seen by the library: the CSC matrix is n x m.
         const int32_t rows = c.csc ? A.n : A.m;
         const int32_t cols = c.csc ? A.m : A.n;
@@ -190,6 +196,7 @@ namespace
     template <typename T>
     void run_csr(rocsparse_handle handle, const host_csr<T>& A, const csr_case& c)
     {
+        SCOPED_TRACE(describe(A, c));
         std::vector<T> want, got;
         compute_csr(handle, A, c, want, got);
         if(::testing::Test::HasFatalFailure())
@@ -386,11 +393,11 @@ namespace
             c.beta   = 0.0f;
             c.nan_y  = true;
             c.device = device;
+            SCOPED_TRACE(describe(A, c));
             std::vector<float> want, got;
             compute_csr(handle, A, c, want, got);
             if(HasFatalFailure())
                 return;
-            SCOPED_TRACE(device ? "device scalars" : "host scalars");
             if(has_nan(got[long_row]))
             {
                 long_row_nan  = true;

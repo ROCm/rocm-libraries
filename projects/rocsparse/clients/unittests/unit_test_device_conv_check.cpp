@@ -369,7 +369,8 @@ namespace
             for(I r = 0; r < m; ++r)
                 for(I j = 0; j < width; ++j)
                     ind[m * j + r] = cols[r][j] < 0 ? I(-1) : cols[r][j] + base;
-            const std::vector<float> val(m * width, 1.0f);
+            std::vector<float> val(m * width, 1.0f);
+            val[m * 2 + 1] = 0.0f; // the padded slot of row 1 holds zero
             EXPECT_EQ(check_ell(handle, m, n, width, val, ind, base, sorted), ds_ok);
             EXPECT_EQ(check_ell(handle, m, n, width, val, ind, base, unsorted), ds_ok);
 

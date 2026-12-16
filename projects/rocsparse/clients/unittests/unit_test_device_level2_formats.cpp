@@ -335,10 +335,15 @@ namespace
         const auto    mixed
             = make_csr_by_length<float>(rows_mixed, 2003, 0, [](int32_t i) { return 1 + (i % 5); });
         ASSERT_GT(static_cast<int64_t>(mixed.nnz()), 2 * cap);
-        mv_case c;
-        c.format = fmt::coo;
-        c.alg    = rocsparse_spmv_alg_coo;
-        run_generic<float>(handle, mixed, c);
+        for(const auto f : {fmt::coo, fmt::coo_aos})
+        {
+            mv_case c;
+            c.format = f;
+            c.alg    = rocsparse_spmv_alg_coo;
+            run_generic<float>(handle, mixed, c);
+            if(HasFailure())
+                return;
+        }
     }
 
     TEST_F(L2DeviceFormats, coo_double_and_complex)

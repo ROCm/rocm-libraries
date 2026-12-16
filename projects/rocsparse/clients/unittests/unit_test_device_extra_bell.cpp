@@ -685,8 +685,9 @@ namespace
         const rocsparse_datatype dt = rocsparse_ut::dt_of<T>();
         const int64_t            bd = 2, mb = 3, kb = 3, ellw = 2, n = 5;
         const int64_t            m = mb * bd, k = kb * bd, ell_cols = ellw * bd;
-        // Block columns of every block row, -1 marks an unused (padded) slot.
-        const int64_t blocks[3][2] = {{0, 2}, {1, -1}, {2, 0}};
+        // Block columns of every block row, sorted (the default storage mode), -1 marks
+        // an unused (padded) slot.
+        const int64_t blocks[3][2] = {{0, 2}, {1, -1}, {0, 2}};
 
         Rng                  rng(29);
         Dense                A(m, k);

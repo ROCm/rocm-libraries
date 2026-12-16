@@ -166,7 +166,16 @@ namespace
         const int64_t ldb = min_ld(B_stored, c.order_B) + c.ld_pad;
         const int64_t ldc = min_ld(C0, c.order_C) + c.ld_pad;
 
-        DevBuf<T> dB = up_raw<T>(store_dense<T>(B_stored, c.order_B, ldb));
+        // One-based indices: B is followed by `ldb` NaN entries, so a kernel that keeps
+        // the base in an index and reads past the last line of B (row-major B, or a
+        // transposed column-major B) turns C into NaN instead of reading past the
+        // allocation. With column-major B and opB = none that read lands in the
+        // leading-dimension padding instead.
+        std::vector<T> hB     = store_dense<T>(B_stored, c.order_B, ldb);
+        const size_t   size_B = hB.size();
+        if(c.base == rocsparse_index_base_one)
+            hB.resize(size_B + static_cast<size_t>(ldb), rocsparse_ut::nan_of<T>());
+        DevBuf<T> dB = up_raw<T>(hB);
         DevBuf<T> dC = up_raw<T>(store_dense<T>(C0, c.order_C, ldc));
         ASSERT_TRUE(dB.ptr && dC.ptr);
 
@@ -250,7 +259,14 @@ namespace
                                  c.nan_C ? Dense(M, c.n) : C0);
         expect_dense_equal<T>(dC.host(), want, c.order_C, ldc, "C");
         // B is an input only.
-        expect_dense_equal<T>(dB.host(), B_stored, c.order_B, ldb, "B");
+        const std::vector<T> B_back = dB.host();
+        expect_dense_equal<T>(B_back, B_stored, c.order_B, ldb, "B");
+        ASSERT_EQ(B_back.size(), hB.size());
+        int tail_changed = 0;
+        for(size_t p = size_B; p < B_back.size(); ++p)
+            if(!rocsparse_ut::has_nan(B_back[p]))
+                ++tail_changed;
+        EXPECT_EQ(tail_changed, 0) << "NaN entries after B overwritten";
     }
 
     const rocsparse_operation all_ops[]    = {rocsparse_operation_none,
@@ -713,32 +729,38 @@ TEST_F(ExtraSpmm, alpha_zero_beta_one_is_a_no_op)
 // ---------------------------------------------------------------------------
 // beta == 0 must overwrite C, not scale it: a C that starts as NaN comes out
 // finite. Row-split CSR for both the n <= 32 (shared) and the n > 32 (8 and 1
-// column) NN kernels, host and device scalars.
+// column) NN kernels (column-major B), and the NT kernels (row-major B) for the
+// 64-column loop (n = 64), the 8, 4 and 1 column kernels (n = 33) and the
+// remainder kernel (n = 5), host and device scalars.
 // ---------------------------------------------------------------------------
 TEST_F(ExtraSpmm, csr_row_split_beta_zero_overwrites_nan_C)
 {
-    for(int64_t n : {5, 32, 33, 40, 64, 72})
-        for(rocsparse_order oC : all_orders)
-            for(bool device : {false, true})
-            {
-                SpmmCase c;
-                c.alg       = rocsparse_spmm_alg_csr_row_split;
-                c.n         = n;
-                c.m         = 11;
-                c.k         = 9;
-                c.max_nnz   = 5;
-                c.long_rows = true;
-                c.order_C   = oC;
-                c.device    = device;
-                c.beta      = cplx(0.0, 0.0);
-                c.nan_C     = true;
-                run_spmm<float, int32_t, int32_t>(handle, c);
-                if(HasFatalFailure())
-                    return;
-                run_spmm<rocsparse_double_complex, int32_t, int32_t>(handle, c);
-                if(HasFatalFailure())
-                    return;
-            }
+    for(rocsparse_order oB : all_orders)
+        for(int64_t n : {5, 32, 33, 40, 64, 72})
+            for(rocsparse_order oC : all_orders)
+                for(bool device : {false, true})
+                {
+                    if(oB == rocsparse_order_row && n != 5 && n != 33 && n != 64)
+                        continue;
+                    SpmmCase c;
+                    c.alg       = rocsparse_spmm_alg_csr_row_split;
+                    c.n         = n;
+                    c.m         = 11;
+                    c.k         = 9;
+                    c.max_nnz   = 5;
+                    c.long_rows = true;
+                    c.order_B   = oB;
+                    c.order_C   = oC;
+                    c.device    = device;
+                    c.beta      = cplx(0.0, 0.0);
+                    c.nan_C     = true;
+                    run_spmm<float, int32_t, int32_t>(handle, c);
+                    if(HasFatalFailure())
+                        return;
+                    run_spmm<rocsparse_double_complex, int32_t, int32_t>(handle, c);
+                    if(HasFatalFailure())
+                        return;
+                }
 }
 
 // ---------------------------------------------------------------------------

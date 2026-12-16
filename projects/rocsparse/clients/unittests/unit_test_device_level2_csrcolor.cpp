@@ -256,7 +256,7 @@ namespace
         // is computed in the precision of the fraction.
         const rocsparse_int max_uncolored = static_cast<rocsparse_int>(m - m * frac);
         const bool          one_round     = ntri <= max_uncolored;
-        EXPECT_EQ(ncolors, one_round ? 2 + ntri : 3);
+        ASSERT_EQ(ncolors, one_round ? 2 + ntri : 3);
 
         // Every triangle is properly colored with two colors of the first round (0 and 1)
         // and one later color; after one round the later colors are distinct new colors,
@@ -288,13 +288,13 @@ namespace
         }
     }
 
-    // The fraction decides how many rounds run: 0.25 and 0.5 leave the third vertex of
-    // every triangle uncolored (then individually colored), 1.0 colors it in a second
+    // The fraction decides how many rounds run: 0.5 leaves the third vertex of every
+    // triangle uncolored (then individually colored), 0.75 and 1.0 color it in a second
     // round. A library that ignores the fraction reports 3 colors for all of them.
     TEST_F(L2DeviceCsrcolor, fraction_on_disjoint_triangles)
     {
         for(int base : {0, 1})
-            for(const double fraction : {0.25, 0.5, 1.0})
+            for(const double fraction : {0.5, 0.75, 1.0})
             {
                 run_triangles<float>(handle, 100, base, fraction);
                 if(HasFailure())

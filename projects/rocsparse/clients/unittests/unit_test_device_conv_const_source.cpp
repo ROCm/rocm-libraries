@@ -853,20 +853,21 @@ namespace
                                                                        ib,
                                                                        dt);
             EXPECT_EQ(created, st_ok);
-            EXPECT_EQ(aos ? rocsparse_create_coo_aos_descr(
-                          &target, rows, cols, nnz, dst_aos.get(), dst_val.get(), jt, ib, dt)
-                          : rocsparse_create_coo_descr(&target,
-                                                       rows,
-                                                       cols,
-                                                       nnz,
-                                                       dst_row.get(),
-                                                       dst_col.get(),
-                                                       dst_val.get(),
-                                                       jt,
-                                                       ib,
-                                                       dt),
-                      st_ok);
-            if(created != st_ok || target.get() == nullptr)
+            const auto target_created
+                = aos ? rocsparse_create_coo_aos_descr(
+                      &target, rows, cols, nnz, dst_aos.get(), dst_val.get(), jt, ib, dt)
+                      : rocsparse_create_coo_descr(&target,
+                                                   rows,
+                                                   cols,
+                                                   nnz,
+                                                   dst_row.get(),
+                                                   dst_col.get(),
+                                                   dst_val.get(),
+                                                   jt,
+                                                   ib,
+                                                   dt);
+            EXPECT_EQ(target_created, st_ok);
+            if(created != st_ok || target_created != st_ok)
                 return Run{};
             rocsparse_const_spmat_descr source
                 = as_const ? const_source.get() : mutable_source.get();

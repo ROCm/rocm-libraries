@@ -847,25 +847,35 @@ namespace
         // the beta == 0 guard the other kernels have, so the NaN in y survives in every
         // entry. Found by reading the kernels, not observed on wave64 hardware. Those
         // two cases accept that result and the test is skipped after all the others
-        // have run; any other result fails. The double 5x5 and 8x8 cases below take
-        // the guarded generic kernels and are checked as usual.
+        // have run; any other result fails. A kernel that returns without writing y
+        // also leaves it all NaN, so those two cases are also run with a finite y,
+        // which beta == 0 must overwrite as well. The double 5x5 and 8x8 cases below
+        // take the guarded generic kernels and are checked as usual.
         const bool wave64    = (rocsparse_ut::device_warp_size() == 64);
         bool       known_nan = false;
         for(const int32_t bd : {2, 3, 4, 5, 8, 9, 16, 17})
             for(const bool device : {false, true})
             {
+                const auto dir  = (bd & 1) ? rocsparse_direction_row : rocsparse_direction_column;
+                const int  base = (bd / 3) & 1;
+                const bool known_defect = bd == 5 || bd == 8;
                 check_bsrmv_scalars<float>(handle,
                                            bd,
-                                           (bd & 1) ? rocsparse_direction_row
-                                                    : rocsparse_direction_column,
-                                           (bd / 3) & 1,
+                                           dir,
+                                           base,
                                            1.5f,
                                            0.0f,
                                            true,
                                            device,
-                                           wave64 && (bd == 5 || bd == 8) ? &known_nan : nullptr);
+                                           wave64 && known_defect ? &known_nan : nullptr);
                 if(::testing::Test::HasFailure())
                     return;
+                if(known_defect)
+                {
+                    check_bsrmv_scalars<float>(handle, bd, dir, base, 1.5f, 0.0f, false, device);
+                    if(::testing::Test::HasFailure())
+                        return;
+                }
             }
         for(const int32_t bd : {5, 6, 8})
         {

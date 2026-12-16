@@ -496,8 +496,8 @@ TYPED_TEST(PrecondLegacyCsr, tolerance_and_singular_pivot)
                              << "tolerance " << pivot_tol << " device_position " << device_position
                              << " base " << static_cast<int>(base));
                 csr_out<double> out;
-                run_csr<K, double>(
-                    handle, grid, base, pivot_tol, boost_request{}, device_position, out);
+                ASSERT_NO_FATAL_FAILURE((run_csr<K, double>(
+                    handle, grid, base, pivot_tol, boost_request{}, device_position, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 if(pivot_tol >= 0.0)
                 {
@@ -553,7 +553,8 @@ TEST_F(PrecondLegacy, csric0_exact_cholesky_factor)
         for(const auto base : {rocsparse_index_base_zero, rocsparse_index_base_one})
         {
             csr_out<T> out;
-            run_csr<Kind::ic, T>(handle, r.a, base, -1.0, boost_request{}, false, out);
+            ASSERT_NO_FATAL_FAILURE(
+                (run_csr<Kind::ic, T>(handle, r.a, base, -1.0, boost_request{}, false, out)));
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             EXPECT_EQ(out.singular_pivot, -1);
             expect_close(keep_lower_only(r.a, out.values), r.factor);
@@ -655,10 +656,11 @@ TEST_F(PrecondLegacy, csric0_hermitian_same_phase_columns)
                 const auto a    = hermitian_from_factor<T>(same_phase_factor());
                 const auto want = factor_values<T>(same_phase_factor());
                 csr_out<T> out;
-                run_csr<Kind::ic, T>(handle, a, base, -1.0, boost_request{}, false, out);
+                ASSERT_NO_FATAL_FAILURE(
+                    (run_csr<Kind::ic, T>(handle, a, base, -1.0, boost_request{}, false, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 EXPECT_EQ(out.singular_pivot, -1);
-                expect_close(out.values, want, tolerance<T>());
+                ASSERT_NO_FATAL_FAILURE(expect_close(out.values, want, tolerance<T>()));
                 expect_close(out.values, host_ic0(a), tolerance<T>());
                 expect_small_residual(ic_pattern_residual(a, out.values), a);
             }
@@ -680,11 +682,11 @@ TEST_F(PrecondLegacy, csric0_hermitian_general_phase)
             const auto a    = hermitian_from_factor<T>(general_phase_factor());
             const auto want = factor_values<T>(general_phase_factor());
             csr_out<T> out;
-            run_csr<Kind::ic, T>(
-                handle, a, rocsparse_index_base_zero, -1.0, boost_request{}, false, out);
+            ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ic, T>(
+                handle, a, rocsparse_index_base_zero, -1.0, boost_request{}, false, out)));
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             EXPECT_EQ(out.singular_pivot, -1);
-            expect_close(out.values, want, tolerance<T>());
+            ASSERT_NO_FATAL_FAILURE(expect_close(out.values, want, tolerance<T>()));
             expect_small_residual(ic_pattern_residual(a, out.values), a);
         }
     });
@@ -722,7 +724,8 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_types_and_pointer_modes)
             SCOPED_TRACE(::testing::Message() << "enable " << req.enable << " tol " << req.tol
                                               << " device " << req.device);
             csr_out<T> out;
-            run_csr<Kind::ilu, T>(handle, grid, rocsparse_index_base_zero, -1.0, req, false, out);
+            ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
+                handle, grid, rocsparse_index_base_zero, -1.0, req, false, out)));
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             expect_close(out.values,
                          host_ilu0(grid, req.enable ? req.tol : -1.0, req.val),
@@ -735,8 +738,8 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_types_and_pointer_modes)
             {
                 csr_out<T>          out;
                 const boost_request req{true, 2.0 * largest, 7.0, device, boost_api::mixed};
-                run_csr<Kind::ilu, T>(
-                    handle, grid, rocsparse_index_base_zero, -1.0, req, false, out);
+                ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
+                    handle, grid, rocsparse_index_base_zero, -1.0, req, false, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 expect_close(out.values,
                              host_ilu0(grid, req.tol, req.val),
@@ -797,7 +800,8 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_pivot_equal_to_tolerance)
                 SCOPED_TRACE(::testing::Message() << "device " << device);
                 const boost_request req{true, 0.5, 4.0, device, boost_api::standard};
                 csr_out<T>          out;
-                run_csr<Kind::ilu, T>(handle, a, rocsparse_index_base_zero, -1.0, req, false, out);
+                ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
+                    handle, a, rocsparse_index_base_zero, -1.0, req, false, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 const double sign = (c.values[0] < 0.0 && c.boosted == 0) ? -1.0 : 1.0;
                 EXPECT_EQ(to_cd(out.values[c.boosted]), std::complex<double>(4.0 * sign, 0.0));
@@ -808,7 +812,8 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_pivot_equal_to_tolerance)
             {
                 const boost_request req{true, 0.5, 4.0, false, boost_api::mixed};
                 csr_out<T>          out;
-                run_csr<Kind::ilu, T>(handle, a, rocsparse_index_base_zero, -1.0, req, false, out);
+                ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
+                    handle, a, rocsparse_index_base_zero, -1.0, req, false, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 expect_close(out.values, host_ilu0(a, req.tol, req.val), tolerance<T>());
             }
@@ -858,7 +863,7 @@ TEST_F(PrecondLegacy, bsrilu0_numeric_boost_first_pivot)
                     bsr.val.push_back(make_value<T>(x));
                 const boost_request req{boost, tol, 2.0};
                 bsr_out<T>          out;
-                run_bsrilu0<T>(handle, bsr, base, req, out);
+                ASSERT_NO_FATAL_FAILURE(run_bsrilu0<T>(handle, bsr, base, req, out));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 if(!boost && pivot0 == 0.0)
                 {
