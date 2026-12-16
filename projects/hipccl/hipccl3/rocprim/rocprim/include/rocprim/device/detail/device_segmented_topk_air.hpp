@@ -469,7 +469,8 @@ choose_pivot_bin(
     {
         static_assert(rocprim::is_integral<RangeType>::value, "RangeType must be integral");
         using common_t           = std::common_type_t<decltype(items_per_block), RangeType>;
-        const auto thread_offset = block_thread_id<0>() * items_per_thread;
+        const common_t thread_offset
+            = static_cast<common_t>(block_thread_id<0>()) * items_per_thread;
 
         if(static_cast<common_t>(items_per_block) >= static_cast<common_t>(range))
         { // Block is larger than the range
@@ -627,8 +628,7 @@ choose_pivot_bin(
         block_for_in_range(num_valid, reduce_op);
     }
 
-    ROCPRIM_KERNEL ROCPRIM_FORCE_INLINE
-    ROCPRIM_LAUNCH_BOUNDS(ROCPRIM_DEFAULT_MAX_BLOCK_SIZE) static void
+    ROCPRIM_KERNEL ROCPRIM_FORCE_INLINE ROCPRIM_LAUNCH_BOUNDS(BlockSize) static void
         large_segments_kernel(SizeIn*                          in_idx_buf,
                               SizeIn*                          out_idx_buf,
                               KeysInputIterator                keys_input,
