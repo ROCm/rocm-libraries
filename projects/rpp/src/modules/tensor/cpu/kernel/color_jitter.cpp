@@ -25,6 +25,7 @@ SOFTWARE.
 #include "color_jitter_matrix.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_pixelwise.hpp"
+#include "rpp_cpu_pointwise.hpp"
 
 namespace {
 

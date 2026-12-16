@@ -25,7 +25,9 @@ SOFTWARE.
 #ifndef RPP_CPU_PIXELWISE_HPP
 #define RPP_CPU_PIXELWISE_HPP
 
-#include "rpp_cpu_pointwise.hpp"
+#include "rpp_cpu_iteration.hpp"
+#include "rpp_cpu_pixel_io.hpp"
+#include "rpp_cpu_vector_math.hpp"
 
 namespace rpp {
 

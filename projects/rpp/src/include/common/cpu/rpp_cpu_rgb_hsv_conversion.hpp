@@ -23,7 +23,7 @@ SOFTWARE.
 */
 
 #include "rpp_cpu_common.hpp"
-#include "rpp_cpu_pointwise.hpp"
+#include "rpp_cpu_vector_math.hpp"
 
 #if __AVX2__
 

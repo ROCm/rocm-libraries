@@ -30,23 +30,14 @@ SOFTWARE.
 #include <vector>
 
 #include "rpp_border.hpp"
-#include "rpp_cpu_pointwise.hpp"
+#include "rpp_cpu_iteration.hpp"
+#include "rpp_cpu_pixel_io.hpp"
+#include "rpp_cpu_vector_math.hpp"
 
 // Moving image rows between an element type and layout and per-channel float planes in the
 // working range, for HOST drivers that compute on float rows.
 
 namespace rpp {
-
-template <>
-struct Lanes<vfloat8> {
-    static vfloat8 x(int x) {
-        return {_mm256_add_ps(_mm256_set1_ps(static_cast<float>(x)),
-                              _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7))};
-    }
-    static vfloat8 load(const float* p) {
-        return {_mm256_loadu_ps(p)};
-    }
-};
 
 inline bool is_pkd3(PlaneSteps s, int channels) {
     return channels == 3 && s.w == 3 && s.c == 1;

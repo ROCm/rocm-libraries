@@ -30,7 +30,9 @@ SOFTWARE.
 #include <type_traits>
 #include <vector>
 
-#include "rpp_cpu_pointwise.hpp"
+#include "rpp_cpu_iteration.hpp"
+#include "rpp_cpu_pixel_io.hpp"
+#include "rpp_cpu_vector_math.hpp"
 #include "rpp_reduce_ops.hpp"
 
 namespace rpp {

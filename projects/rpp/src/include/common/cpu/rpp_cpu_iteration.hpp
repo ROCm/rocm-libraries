@@ -1,0 +1,84 @@
+/*
+MIT License
+
+Copyright (c) 2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+/**
+ * @file rpp_cpu_iteration.hpp
+ * @brief Batch and row iteration for HOST image kernels.
+ *
+ * Resolves each image's ROI, derives element strides from the layout and
+ * distributes work across images and independent rows using OpenMP.
+ */
+
+#ifndef RPP_CPU_ITERATION_HPP
+#define RPP_CPU_ITERATION_HPP
+
+#include <omp.h>
+
+#include <cstddef>
+
+#include "rpp_cpu_common.hpp"
+
+namespace rpp {
+
+// Element offsets of a step along y, x and channel for a descriptor's layout.
+struct PlaneSteps {
+    std::ptrdiff_t h, w, c;
+};
+
+inline PlaneSteps plane_steps(RpptDescPtr d) {
+    const bool pkd = d->layout == RpptLayout::NHWC;
+    return {d->strides.hStride, pkd ? d->c : 1, pkd ? 1 : d->strides.cStride};
+}
+
+// Calls fn(y) for every row y of an image, across intraThreads threads when that is above 1.
+// Rows must be independent: per-row state comes from y, never from the previous row.
+template <typename Fn>
+void for_each_row(int height, Rpp32u intraThreads, const Fn& fn) {
+#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
+    for (int y = 0; y < height; y++) fn(y);
+}
+
+// Calls fn(b, roi, intraThreads) for every image b of the batch, in parallel across images. roi is
+// image b's ROI in XYWH (the full src image when roiTensor is null), resolved without touching the
+// caller's buffer. Pass intraThreads to for_each_row.
+template <typename Fn>
+RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDesc,
+                         RpptROIPtr roiTensor, RpptRoiType roiType, const Fn& fn) {
+    RpptROI roiDefault =
+        rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDesc->w), static_cast<Rpp32s>(srcDesc->h));
+    const int n = static_cast<int>(dstDesc->n);
+
+    omp_set_dynamic(0);
+#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
+    for (int b = 0; b < n; b++) {
+        RpptROI roi = roiDefault;
+        if (roiTensor) compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
+        fn(b, roi, get_intra_image_threads(handle, n, roi.xywhROI.roiHeight));
+    }
+    return RPP_SUCCESS;
+}
+
+}  // namespace rpp
+
+#endif  // RPP_CPU_ITERATION_HPP
