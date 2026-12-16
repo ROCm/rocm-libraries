@@ -15,6 +15,8 @@ namespace instance {
 
 using namespace ck::tensor_layout::convolution;
 
+using BF16 = ck::bhalf_t;
+using F16  = ck::half_t;
 using F32  = float;
 
 using Empty_Tuple = ck::Tuple<>;
