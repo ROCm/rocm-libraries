@@ -2088,6 +2088,42 @@ TEST(preconditioners_host, aichebyshev_does_not_double_the_inverse_before_weight
     check(std::numeric_limits<double>::min());
 }
 
+TEST(preconditioners_host, aichebyshev_preserves_the_second_superdiagonal)
+{
+    // Only the quadratic term contributes to (0,2) for an upper bidiagonal A.
+    auto entry = [](double a, double b, double off) {
+        const double mid = (a + b) / 2;
+        auto         A   = make_local_matrix(Backend::Host,
+                                   from_dense<double>(3, 3, {a, off, 0, 0, mid, off, 0, 0, b}));
+        rocalution::AIChebyshev<Matrix<double>, Vector<double>, double> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        return apply(p, *A, {0, 0, 1})[0];
+    };
+    // With Y = -qZ, the entry is 4c Y(0,1)^2. Here 4Y(0,1)^2 overflows,
+    // but c = 1/15 brings the result back into range.
+    expect_near(std::ldexp(entry(1, 225, 0x1p518), -1024), 1.0 / 15);
+    // Conversely Y(0,1)^2 = 2^-1076 underflows before c = 2^480/3 is applied.
+    expect_near(std::ldexp(entry(0x1p-480, 9 * 0x1p-480, 0x1p-1015), 594), 1.0 / 3);
+}
+
+TEST(preconditioners_host, aichebyshev_keeps_small_products_for_the_next_degree)
+{
+    using T   = float;
+    const T h = 0x1p-72f;
+    auto    A = make_local_matrix(
+        Backend::Host,
+        from_dense<T>(4, 4, {1, 0x1p100f, 0, 0, 0, 5, h, 0, 0, 0, 5, h, 0, 0, 0, 9}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(2, 1, 9);
+    p.SetOperator(*A);
+    p.Build();
+    // The quadratic term at (1,3) is 2^-149. The cubic term multiplies
+    // it by -2^98, so dropping that product changes the result by 128/3.
+    expect_near(apply(p, *A, {0, 0, 0, 0x1p57f})[0], -128.0f / 3);
+}
+
 TEST(preconditioners_host, aichebyshev_handles_extreme_real_bounds_in_either_order)
 {
     using T   = float;

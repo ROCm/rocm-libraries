@@ -105,6 +105,7 @@ namespace rocalution
         const ValueType a        = this->lambda_min_;
         const ValueType b        = this->lambda_max_;
         const ValueType half     = static_cast<ValueType>(0.5);
+        const ValueType one      = static_cast<ValueType>(1);
         const ValueType two      = static_cast<ValueType>(2);
         const ValueType midpoint = half * b + half * a;
 
@@ -117,38 +118,43 @@ namespace rocalution
         const ValueType c    = (sign / u) / v;
 
         // Z = 2(A - midpoint I)/(b - a) can overflow even when q rounds to zero.
-        // Cancel b - a analytically in Y = -qZ using (v - u)(v + u) = sign (b - a).
-        OperatorType Y;
-        Y.CloneFrom(*this->op_);
-        Y.AddScalarDiagonal(-midpoint);
-        Y.Scale((-two * sign / sum) / sum);
+        // Cancel b - a in D = -2qZ using (v - u)(v + u) = sign (b - a).
+        // Include the factor two before multiplication so small products survive.
+        OperatorType D;
+        D.CloneFrom(*this->op_);
+        D.AddScalarDiagonal(-midpoint);
+        D.Scale((-two * two * sign / sum) / sum);
 
-        // S_k = (-q)^k T_k(Z), so S_0 = I, S_1 = Y and
-        // S_k = 2 Y S_{k-1} - q^2 S_{k-2}.
+        // Accumulate w I + sum S_k, where S_k = 2w (-q)^k T_k(Z).
+        // For small c, halve the series to leave room for large terms. Otherwise
+        // keep the full terms so we neither lose tiny products nor need to form 2c.
+        const ValueType w  = std::abs(c) < 1 ? half : one;
         const ValueType q2 = q * q;
         OperatorType    Skm2;
-        Skm2.CloneFrom(Y);
+        Skm2.CloneFrom(D);
+        if(w != one)
+        {
+            Skm2.Scale(w);
+        }
 
+        // S_k = D S_{k-1} - q^2 S_{k-2}, starting with S_0 = 2w I and S_1 = w D.
         OperatorType Skm1;
         Skm1.CloneBackend(*this->op_);
-        Skm1.MatrixMult(Y, Y);
-        Skm1.Scale(two);
-        Skm1.AddScalarDiagonal(-q2);
+        Skm1.MatrixMult(D, Skm2);
+        Skm1.AddScalarDiagonal(-two * w * q2);
 
-        // Accumulate I + 2(S_1 + ... + S_{p+1}) before scaling by c:
-        // 2c can overflow even when the entire series is representable.
-        this->AIChebyshev_.CloneFrom(Y);
-        this->AIChebyshev_.AddScalarDiagonal(half);
-        this->AIChebyshev_.MatrixAdd(Skm1, two, two, true);
+        this->AIChebyshev_.CloneFrom(Skm2);
+        this->AIChebyshev_.AddScalarDiagonal(w);
+        this->AIChebyshev_.MatrixAdd(Skm1, one, one, true);
 
         OperatorType Sk;
         Sk.CloneBackend(*this->op_);
 
         for(int i = 2; i <= this->p_; ++i)
         {
-            Sk.MatrixMult(Y, Skm1);
-            Sk.MatrixAdd(Skm2, two, -q2, true);
-            this->AIChebyshev_.MatrixAdd(Sk, static_cast<ValueType>(1), two, true);
+            Sk.MatrixMult(D, Skm1);
+            Sk.MatrixAdd(Skm2, one, -q2, true);
+            this->AIChebyshev_.MatrixAdd(Sk, one, one, true);
 
             if(i + 1 <= this->p_)
             {
@@ -156,7 +162,7 @@ namespace rocalution
                 Skm1.CloneFrom(Sk);
             }
         }
-        this->AIChebyshev_.Scale(c);
+        this->AIChebyshev_.Scale(c / w);
 
         log_debug(this, "AIChebyshev::Build()", this->build_, " #*# end");
     }

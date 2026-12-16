@@ -41,14 +41,15 @@ def runCI =
     {
         platform, project->
 
-        // The CLI exit-status checks use the benchmark from the build tree.
-        if (label == 'Host')
+        // Direct GoogleTest runs miss the benchmark CLI and skip multi-rank tests.
+        if (label in ['Host', 'MPI'])
         {
+            def pattern = label == 'Host' ? '^rocalution-bench-invalid-' : '^rocalution-test-mpi-np2$'
             platform.runCommand(this, """#!/usr/bin/env bash
                 set -ex
                 cd "${project.paths.project_build_prefix}/build/release"
                 export LD_LIBRARY_PATH="\$PWD/src\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
-                ctest -R '^rocalution-bench-invalid-' --no-tests=error --output-on-failure
+                ctest -R '${pattern}' --no-tests=error --output-on-failure
             """)
         }
 
