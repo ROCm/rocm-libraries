@@ -23,6 +23,9 @@
 
 #include "stinkytofu/transforms/asm/VRegPlacementPass.hpp"
 
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +36,72 @@
 #include "stinkytofu/ir/asm/VRegTable.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
 #include "stinkytofu/transforms/asm/VRegAnalysis.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacement.hpp"
+
+namespace stinkytofu {
+
+namespace {
+
+VRegPlacementRefusal refusedFor(std::string text) {
+    return VRegPlacementRefusal{std::nullopt, VRegPlacementError{false, std::move(text)}};
+}
+
+}  // namespace
+
+std::string describeVRegPlacementRefusal(const VRegPlacementRefusal& refusal) {
+    if (refusal.failure)
+        return "VRegPlacementPass: " + describeVRegAllocationFailure(*refusal.failure);
+    return "VRegPlacementPass: " + (refusal.error ? refusal.error->text : std::string());
+}
+
+const VRegTable* unplacedVRegTable(const Function& function) {
+    if (function.hasStructMetaData(kVRegPlacementKey)) return nullptr;
+    return function.getStructMetaData<VRegTable>(kVRegTableKey);
+}
+
+std::optional<VRegPlacementRefusal> unplacedVirtualOperand(const Function& function) {
+    if (unplacedVRegTable(function) != nullptr) return std::nullopt;
+    for (const BasicBlock& bb : function) {
+        for (const IRBase& node : bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr) continue;
+            for (const std::vector<StinkyRegister>* regs :
+                 {&inst->getDestRegs(), &inst->getSrcRegs()}) {
+                for (const StinkyRegister& reg : *regs) {
+                    if (!reg.isVirtualReg()) continue;
+                    const std::string operand =
+                        "virtual operand " +
+                        std::to_string(reg.reg.idx & ~StinkyRegister::kVirtualBit) + " (" +
+                        std::to_string(reg.reg.num) + " registers)";
+                    if (function.hasStructMetaData(kVRegPlacementKey))
+                        return refusedFor(operand + " in a function whose VRegTable is placed");
+                    return refusedFor(operand + " in a function without a VRegTable");
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<VRegPlacementRefusal> placeFunctionVRegs(const Function& function,
+                                                       const VRegTable& table, VRegPlacement& out) {
+    out = VRegPlacement{};
+    if (!table.blocks.empty()) {
+        if (auto mismatch = firstVRegControlFlowMismatch(function, table))
+            return refusedFor(std::move(*mismatch));
+        if (auto mismatch = firstVRegOperandMismatch(function, table))
+            return refusedFor(std::move(*mismatch));
+    }
+    if (auto error = placeVRegs(table, out)) return VRegPlacementRefusal{std::nullopt, *error};
+    if (out.failure) {
+        VRegPlacementRefusal refusal{out.failure, std::nullopt};
+        out = VRegPlacement{};
+        return refusal;
+    }
+    return std::nullopt;
+}
+
+}  // namespace stinkytofu
 
 namespace {
 using namespace stinkytofu;
@@ -51,60 +120,47 @@ class VRegPlacementPassImpl : public Pass {
 
     PreservedAnalyses run(Function& func, PassContext& /*passCtx*/,
                           AnalysisManager& /*AM*/) override {
-        const auto* table = func.getStructMetaData<VRegTable>(kVRegTableKey);
-        if (table == nullptr) return preserveCFGAnalyses();
-        for (const VRegEntry& entry : table->entries) {
-            if (!entry.constraint.fixedStart)
-                report_fatal_error("VRegPlacementPass: virtual register '" + entry.name +
-                                   "' has no fixed start, and this pass places none");
-            const uint32_t budget = entry.type == RegType::V ? table->vgprBudget : table->sgprBudget;
-            if (budget != 0 && *entry.constraint.fixedStart + entry.size > budget)
-                report_fatal_error("VRegPlacementPass: the fixed start of '" + entry.name +
-                                   "' places it outside the budget of " + std::to_string(budget));
+        const VRegTable* table = unplacedVRegTable(func);
+        if (table == nullptr) {
+            if (const auto refusal = unplacedVirtualOperand(func))
+                report_fatal_error(describeVRegPlacementRefusal(*refusal));
+            return preserveCFGAnalyses();
         }
-        // The function is still as the producer built it here, so its branches can be checked
-        // against the blocks the table states.
-        if (!table->blocks.empty())
-            if (const auto mismatch = firstVRegControlFlowMismatch(func, *table))
-                report_fatal_error("VRegPlacementPass: " + *mismatch);
-        size_t expected = 0;
-        for (const VRegPoint& point : table->points) expected += point.instructions;
-        size_t found = 0;
+        VRegPlacement placement;
+        if (const auto refusal = placeFunctionVRegs(func, *table, placement))
+            report_fatal_error(describeVRegPlacementRefusal(*refusal));
         for (BasicBlock& bb : func) {
             for (IRBase& node : bb) {
                 auto* inst = dyn_cast<StinkyInstruction>(&node);
                 if (inst == nullptr) continue;
-                if (!isLabel(*inst)) ++found;
                 std::vector<StinkyRegister> dests = inst->getDestRegs();
                 std::vector<StinkyRegister> srcs = inst->getSrcRegs();
                 // Both lists are written back only when one changed.
-                const bool placedDests = place(dests, *table);
-                const bool placedSrcs = place(srcs, *table);
+                const bool placedDests = place(dests, *table, placement.starts);
+                const bool placedSrcs = place(srcs, *table, placement.starts);
                 if (placedDests) inst->setDestRegs(dests);
                 if (placedSrcs) inst->setSrcRegs(srcs);
             }
         }
-        // The points count instructions in build order, so they only describe the function
-        // while no instruction was added or removed since the producer built it.
-        if (!table->points.empty() && found != expected)
-            report_fatal_error("VRegPlacementPass: the VRegTable's points cover " +
-                               std::to_string(expected) + " instructions, the function has " +
-                               std::to_string(found));
+        func.setStructMetaData<VRegPlacementRecord>(
+            kVRegPlacementKey, std::make_shared<const VRegPlacementRecord>(VRegPlacementRecord{
+                                   std::move(placement.starts), placement.result}));
         return preserveCFGAnalyses();
     }
 
    private:
-    static bool place(std::vector<StinkyRegister>& regs, const VRegTable& table) {
+    /// Replaces each virtual operand of `regs` by its registers at `starts`, the start of each
+    /// entry of `table`. placeFunctionVRegs found every virtual operand in the table: placeVRegs
+    /// places no table without blocks, and for one with blocks firstVRegOperandMismatch ran.
+    static bool place(std::vector<StinkyRegister>& regs, const VRegTable& table,
+                      const std::vector<uint32_t>& starts) {
         bool changed = false;
         for (StinkyRegister& reg : regs) {
             if (!reg.isVirtualReg()) continue;
             const uint32_t unit = reg.reg.idx & ~StinkyRegister::kVirtualBit;
             const VRegEntry* entry = table.find(reg.reg.type, unit, reg.reg.num);
-            if (entry == nullptr)
-                report_fatal_error("VRegPlacementPass: virtual operand " + std::to_string(unit) +
-                                   " (" + std::to_string(reg.reg.num) +
-                                   " registers) is not a range of one declared virtual register");
-            reg.reg.idx = *entry->constraint.fixedStart + (unit - entry->base);
+            reg.reg.idx =
+                starts[static_cast<size_t>(entry - table.entries.data())] + (unit - entry->base);
             changed = true;
         }
         return changed;

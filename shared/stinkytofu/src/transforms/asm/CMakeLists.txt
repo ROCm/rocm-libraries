@@ -50,6 +50,8 @@ target_sources(stinkytofu_objs PRIVATE
     RemoveDelayAluPass.cpp
     VRegPlacementPass.cpp
     VRegAnalysis.cpp
+    VRegPlacement.cpp
+    VRegVerifier.cpp
     RemoveInstructionPass.cpp
     InsertDelayAluPass.cpp
     LoopRegionRemarkPass.cpp

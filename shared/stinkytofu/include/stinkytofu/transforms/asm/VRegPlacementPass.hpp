@@ -22,22 +22,78 @@
  * ************************************************************************ */
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "stinkytofu/Export.hpp"
+#include "stinkytofu/ir/asm/VRegTable.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacement.hpp"
 
 namespace stinkytofu {
+class Function;
 class Pass;
 
-/// Replaces the virtual register operands of a function that carries a VRegTable (VRegTable.hpp)
-/// by physical registers. A function without the table is left unchanged.
-///
-/// Every entry must have a fixed start: this pass places nothing yet, and reads none of the
-/// table's requirements, in-flight spans or effects. An entry without a fixed start or with one
-/// outside the table's budget, a virtual operand outside every entry, points that do not
-/// cover the function's instructions, or (when the table lists blocks) a branch that disagrees
-/// with them (firstVRegControlFlowMismatch) are fatal errors. After the pass no operand of the
-/// function is virtual.
+/// The placement VRegPlacementPass gave the entries of a function's VRegTable. The pass records it
+/// as the function's structured metadata kVRegPlacementKey, for the caller of the pipeline.
+struct VRegPlacementRecord {
+    /// The start of every entry, in entry order.
+    std::vector<uint32_t> starts;
+    VRegPlacementResult result;
+};
+
+inline constexpr const char* kVRegPlacementKey = "VRegPlacement";
+
+/// Why the virtual operands of a function get no physical registers. Exactly one of the two is
+/// set.
+struct VRegPlacementRefusal {
+    /// No placement exists, or the strategy found none: placeVRegs' VRegPlacement::failure.
+    std::optional<VRegAllocationFailure> failure;
+    /// The table or its settings are wrong, the function does not agree with the table, or
+    /// (VRegPlacementError::internal) the strategy broke its contract.
+    std::optional<VRegPlacementError> error;
+};
+
+/// "VRegPlacementPass: " followed by describeVRegAllocationFailure's text or the error's.
+STINKYTOFU_EXPORT std::string describeVRegPlacementRefusal(const VRegPlacementRefusal& refusal);
+
+/// The VRegTable (kVRegTableKey) of `function` when VRegPlacementPass still has to place it;
+/// nullptr for a function without one or with a VRegPlacementRecord (kVRegPlacementKey).
+STINKYTOFU_EXPORT const VRegTable* unplacedVRegTable(const Function& function);
+
+/// For a function that unplacedVRegTable gives no table: the refusal (an error that is not
+/// internal) when an operand of the function is virtual all the same, as no pass gives it a
+/// register; nullopt otherwise, and for a function whose table is still to be placed.
+STINKYTOFU_EXPORT std::optional<VRegPlacementRefusal> unplacedVirtualOperand(
+    const Function& function);
+
+/// Places the entries of `table`, the VRegTable of `function`, as VRegPlacementPass does before it
+/// changes anything; the function is not changed. For a caller that wants a refusal before the
+/// pipeline runs: the pass can only stop the process. In this order, the first step that fails
+/// decides:
+///  1. when the table lists blocks, the function's instructions agree with them
+///     (firstVRegControlFlowMismatch), which they do only while the function is as the producer
+///     built it;
+///  2. when the table lists blocks, the function's virtual registers agree with the table's
+///     points (firstVRegOperandMismatch): each is a range of one entry, and each virtual operand
+///     starts in an operand span of its instruction's point;
+///  3. placeVRegs, which refuses a table without blocks.
+/// Returns the refusal, steps 1 and 2 as errors that are not internal, and leaves `out` empty.
+/// Otherwise sets `out` as placeVRegs does: `out.starts`, `out.result` and `out.order`.
+STINKYTOFU_EXPORT std::optional<VRegPlacementRefusal> placeFunctionVRegs(const Function& function,
+                                                                         const VRegTable& table,
+                                                                         VRegPlacement& out);
+
+/// The register allocation of a producer that leaves register placement to StinkyTofu: replaces
+/// the virtual register operands of a function that carries a VRegTable (VRegTable.hpp) by the
+/// physical registers placeFunctionVRegs places its entries at, and records that placement as a
+/// VRegPlacementRecord. A function without the table, or that carries a record already, is left
+/// unchanged; it is refused when an operand is virtual all the same (unplacedVirtualOperand). A
+/// refusal stops the process (report_fatal_error, with describeVRegPlacementRefusal's text) and
+/// leaves the function unchanged; a caller that has to continue calls unplacedVirtualOperand or
+/// placeFunctionVRegs first. After the pass no operand of the function is virtual.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createVRegPlacementPass();
 
 }  // namespace stinkytofu

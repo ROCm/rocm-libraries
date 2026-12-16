@@ -138,6 +138,10 @@ set(UNIT_ASM_TEST_FILES
     unit/asm/SchedulingKnobHeuristicsTest.cpp
     unit/asm/VRegConstraintsTest.cpp
     unit/asm/VRegConflictsTest.cpp
+    unit/asm/VRegPlacementTest.cpp
+    unit/asm/VRegStrategyTest.cpp
+    unit/asm/VRegVerifierTest.cpp
+    unit/asm/VRegPlacementPassTest.cpp
 )
 
 # High-Level IR Tests

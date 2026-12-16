@@ -80,6 +80,20 @@ STINKYTOFU_EXPORT std::optional<std::string> buildVRegControlFlow(const VRegTabl
 STINKYTOFU_EXPORT std::optional<std::string> firstVRegControlFlowMismatch(
     const Function& function, const VRegTable& table);
 
+/// Checks the virtual registers of `function`, whose instructions must still be the ones the
+/// producer built, in its order, against the table's points. The points cover the instructions;
+/// every virtual register is a range of one entry (VRegTable::find); and the operands of an
+/// instruction (its destinations, and its sources up to ExplicitSrcCountData's count) are not
+/// virtual when its point is not analyzed, and otherwise each virtual one starts in one of the
+/// point's operand spans. Returns the first disagreement, or nullopt. Not checked against the
+/// points: the registers of an operand after its first, which may reach past that span within
+/// the entry (the form a producer prints can name more registers than the instruction accesses,
+/// as a packed raw-word form that reads one SGPR printed with the pair that starts there), and
+/// the sources appended for dependency tracking only (after ExplicitSrcCountData's count, such as
+/// the loads a wait waits for).
+STINKYTOFU_EXPORT std::optional<std::string> firstVRegOperandMismatch(const Function& function,
+                                                                      const VRegTable& table);
+
 /// Registers [lo, hi) of the entry with index `vreg` of VRegTable::entries.
 struct VRegInterval {
     uint32_t vreg = 0;
@@ -185,15 +199,23 @@ struct VRegLiveness {
     std::vector<VRegCoexistence> coexistence;
 };
 
+/// Why analyzeVRegLiveness found no liveness.
+struct VRegLivenessError {
+    std::string text;
+    /// The ordinal of the instruction that reads registers not definitely defined before it;
+    /// nullopt when a span is not inside its entry.
+    std::optional<uint32_t> ordinal;
+};
+
 /// Analyzes the liveness of the registers of `table`; `flow` must be buildVRegControlFlow's
 /// result for it. Returns what is wrong instead, and leaves `out` empty, when a span of a point
 /// (a use or an operand span) or of an in-flight entry is not inside its entry, or when an
 /// analyzed instruction of a reachable block reads a register that is not definitely defined
 /// before it (the first such instruction in ordinal order is reported, with the registers it
 /// misses). Ordinals of an in-flight range beyond the last instruction name no instruction.
-STINKYTOFU_EXPORT std::optional<std::string> analyzeVRegLiveness(const VRegTable& table,
-                                                                 const VRegControlFlow& flow,
-                                                                 VRegLiveness& out);
+STINKYTOFU_EXPORT std::optional<VRegLivenessError> analyzeVRegLiveness(const VRegTable& table,
+                                                                       const VRegControlFlow& flow,
+                                                                       VRegLiveness& out);
 
 // Placement constraints. A VRegConstraint is a condition on the start of a whole entry; its
 // congruence is start % alignment == residue.
@@ -361,6 +383,8 @@ STINKYTOFU_EXPORT std::optional<std::string> analyzeVRegConflicts(const VRegTabl
 struct VRegBudget {
     uint32_t vgpr = 1024;
     uint32_t sgpr = 106;
+
+    bool operator==(const VRegBudget&) const = default;
 };
 
 /// The budget `table` configures (VRegTable::vgprBudget and sgprBudget), resolved as daedalus
@@ -370,11 +394,29 @@ struct VRegBudget {
 STINKYTOFU_EXPORT std::optional<std::string> resolveVRegBudget(const VRegTable& table,
                                                                VRegBudget& out);
 
-/// Why no placement exists, as found before trying one.
+/// Why no placement exists, as found before trying one, or why a placement strategy found none;
+/// daedalus' AllocationFailureCategory.
 enum class VRegAllocationFailureCategory : uint8_t {
     /// A group holds more registers of one type than the budget allows.
     PressureLowerBoundExceedsBudget,
+    /// Two entries with fixed starts share a register where they may not.
+    PinnedConflict,
+    /// No start satisfies an entry's congruence and, for VGPRs, its segment rule; or the
+    /// constraints on a start cannot be combined.
+    AlignmentOrFrameFragmentation,
+    /// An entry does not fit below its end: endExclusive, the budget or the register file.
+    EndExclusiveUnsatisfied,
+    /// A placement strategy found no start for an entry among those it tries. This is not a
+    /// proof that no placement exists.
+    AllocatorStrategyFailed,
+    /// The table's register effects are not usable: an entry no operand names, a span outside its
+    /// entry, or a read of a register that is not definitely defined.
+    UnsupportedDefUse,
 };
+
+/// daedalus' name of `category`, such as "pinned_conflict".
+STINKYTOFU_EXPORT const char* vregAllocationFailureCategoryName(
+    VRegAllocationFailureCategory category);
 
 /// A register type whose pressure peak exceeds the budget.
 struct VRegPressureFailure {

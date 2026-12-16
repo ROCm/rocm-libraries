@@ -85,7 +85,7 @@ bool analyze(const VRegTable& table, Analysis& out) {
         return false;
     }
     if (const auto error = analyzeVRegLiveness(table, out.flow, out.liveness)) {
-        ADD_FAILURE() << *error;
+        ADD_FAILURE() << error->text;
         return false;
     }
     if (const auto error = analyzeVRegConflicts(table, out.flow, out.liveness, out.conflicts)) {

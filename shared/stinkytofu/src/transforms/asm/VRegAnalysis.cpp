@@ -188,26 +188,63 @@ std::optional<std::string> buildVRegControlFlow(const VRegTable& table, VRegCont
     return std::nullopt;
 }
 
+namespace {
+
+/// The VRegTable's points that cover the instructions of a function (labels are not counted), in
+/// the order of the instructions.
+class PointCursor {
+   public:
+    explicit PointCursor(const VRegTable& table)
+        : points_(table.points), left_(points_.empty() ? 0 : points_[0].instructions) {}
+
+    /// Moves to the point that covers the next instruction; false when the points cover no more.
+    bool next() {
+        skipCovered();
+        if (point_ >= points_.size()) return false;
+        --left_;
+        return true;
+    }
+
+    /// The points cover no instruction after those next() moved over.
+    bool atEnd() {
+        skipCovered();
+        return point_ >= points_.size();
+    }
+
+    /// Index of the point next() moved to.
+    size_t point() const {
+        return point_;
+    }
+
+   private:
+    void skipCovered() {
+        while (point_ < points_.size() && left_ == 0) {
+            ++point_;
+            if (point_ < points_.size()) left_ = points_[point_].instructions;
+        }
+    }
+
+    const std::vector<VRegPoint>& points_;
+    size_t point_ = 0;
+    uint32_t left_;
+};
+
+}  // namespace
+
 std::optional<std::string> firstVRegControlFlowMismatch(const Function& function,
-                                                       const VRegTable& table) {
+                                                        const VRegTable& table) {
     std::unordered_map<std::string, uint32_t> blockOfLabel;
     for (size_t b = 0; b < table.blocks.size(); ++b)
         if (!blockOfLabel.emplace(table.blocks[b].label, static_cast<uint32_t>(b)).second)
             return "two blocks have the label '" + table.blocks[b].label + "'";
-    size_t point = 0;
-    uint32_t left = table.points.empty() ? 0 : table.points[0].instructions;
+    PointCursor cursor(table);
     for (const BasicBlock& bb : function) {
         for (const IRBase& node : bb) {
             const auto* inst = dyn_cast<StinkyInstruction>(&node);
             if (inst == nullptr || isLabel(*inst)) continue;
-            while (point < table.points.size() && left == 0) {
-                ++point;
-                if (point < table.points.size()) left = table.points[point].instructions;
-            }
-            if (point >= table.points.size())
+            if (!cursor.next())
                 return "the function has more instructions than the VRegTable's points cover";
-            --left;
-            const uint32_t block = table.points[point].block;
+            const uint32_t block = table.points[cursor.point()].block;
             if (block >= table.blocks.size())
                 return "an instruction is in block " + std::to_string(block) +
                        ", which is not a block";
@@ -226,11 +263,62 @@ std::optional<std::string> firstVRegControlFlowMismatch(const Function& function
             }
         }
     }
-    while (point < table.points.size() && left == 0) {
-        ++point;
-        if (point < table.points.size()) left = table.points[point].instructions;
+    if (!cursor.atEnd())
+        return "the VRegTable's points cover more instructions than the function has";
+    return std::nullopt;
+}
+
+std::optional<std::string> firstVRegOperandMismatch(const Function& function,
+                                                    const VRegTable& table) {
+    PointCursor cursor(table);
+    size_t instruction = 0;
+    for (const BasicBlock& bb : function) {
+        for (const IRBase& node : bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isLabel(*inst)) continue;
+            if (!cursor.next())
+                return "the function has more instructions than the VRegTable's points cover";
+            const size_t point = cursor.point();
+            const VRegPoint& covering = table.points[point];
+            const std::vector<StinkyRegister>& dests = inst->getDestRegs();
+            const std::vector<StinkyRegister>& srcs = inst->getSrcRegs();
+            // The sources after ExplicitSrcCountData's count are not operands: the producer
+            // appended them for dependency tracking only.
+            const auto* explicitSrcs = inst->getModifier<ExplicitSrcCountData>();
+            const size_t operandCount =
+                dests.size() +
+                (explicitSrcs ? std::min(explicitSrcs->count, srcs.size()) : srcs.size());
+            for (size_t i = 0; i < dests.size() + srcs.size(); ++i) {
+                const StinkyRegister& reg = i < dests.size() ? dests[i] : srcs[i - dests.size()];
+                if (!reg.isVirtualReg()) continue;
+                const uint32_t unit = reg.reg.idx & ~StinkyRegister::kVirtualBit;
+                const std::string operand =
+                    "virtual operand " + std::to_string(unit) + " (" + std::to_string(reg.reg.num) +
+                    " registers) of instruction " + std::to_string(instruction);
+                const VRegEntry* entry = table.find(reg.reg.type, unit, reg.reg.num);
+                if (entry == nullptr)
+                    return operand + " is not a range of one declared virtual register";
+                if (i >= operandCount) continue;
+                if (!covering.analyzed)
+                    return operand + " is in point " + std::to_string(point) +
+                           ", which is not analyzed";
+                const auto vreg = static_cast<uint32_t>(entry - table.entries.data());
+                const uint32_t first = unit - entry->base;
+                const bool named =
+                    std::any_of(covering.operandSpans.begin(), covering.operandSpans.end(),
+                                [&](const VRegUse& use) {
+                                    return use.span.vreg == vreg && first >= use.span.offset &&
+                                           first - use.span.offset < use.span.count;
+                                });
+                if (!named)
+                    return operand + " starts at register " + std::to_string(first) + " of '" +
+                           entry->name + "', which no operand span of point " +
+                           std::to_string(point) + " contains";
+            }
+            ++instruction;
+        }
     }
-    if (point < table.points.size())
+    if (!cursor.atEnd())
         return "the VRegTable's points cover more instructions than the function has";
     return std::nullopt;
 }
@@ -301,10 +389,12 @@ void appendCoexistence(const std::vector<VRegUse>& operands, const VRegInstructi
 
 }  // namespace
 
-std::optional<std::string> analyzeVRegLiveness(const VRegTable& table, const VRegControlFlow& flow,
-                                               VRegLiveness& out) {
+std::optional<VRegLivenessError> analyzeVRegLiveness(const VRegTable& table,
+                                                     const VRegControlFlow& flow,
+                                                     VRegLiveness& out) {
     out = VRegLiveness{};
-    if (auto error = firstSpanOutsideItsEntry(table)) return error;
+    if (auto error = firstSpanOutsideItsEntry(table))
+        return VRegLivenessError{std::move(*error), std::nullopt};
     const size_t blockCount = flow.blocks.size();
     const size_t instructionCount = flow.instructions.size();
 
@@ -407,11 +497,13 @@ std::optional<std::string> analyzeVRegLiveness(const VRegTable& table, const VRe
             const VRegInstruction& instruction = flow.instructions[k];
             const VRegRangeSet missing = reads[k].subtract(defined);
             if (!missing.empty())
-                return "instruction " + std::to_string(instruction.index) + " of block " +
-                       std::to_string(b) + " '" + table.blocks[b].label + "' (ordinal " +
-                       std::to_string(k) +
-                       ") reads registers that are not defined on every path from block 0: " +
-                       describeRegisters(table, missing);
+                return VRegLivenessError{
+                    "instruction " + std::to_string(instruction.index) + " of block " +
+                        std::to_string(b) + " '" + table.blocks[b].label + "' (ordinal " +
+                        std::to_string(k) +
+                        ") reads registers that are not defined on every path from block 0: " +
+                        describeRegisters(table, missing),
+                    k};
             VRegInstructionLiveness row;
             row.ordinal = k;
             row.definedBefore = defined;
@@ -823,6 +915,24 @@ std::optional<std::string> resolveVRegBudget(const VRegTable& table, VRegBudget&
                std::to_string(limits.sgpr);
     out = VRegBudget{table.vgprBudget, table.sgprBudget};
     return std::nullopt;
+}
+
+const char* vregAllocationFailureCategoryName(VRegAllocationFailureCategory category) {
+    switch (category) {
+        case VRegAllocationFailureCategory::PressureLowerBoundExceedsBudget:
+            return "pressure_lower_bound_exceeds_budget";
+        case VRegAllocationFailureCategory::PinnedConflict:
+            return "pinned_conflict";
+        case VRegAllocationFailureCategory::AlignmentOrFrameFragmentation:
+            return "alignment_or_frame_fragmentation";
+        case VRegAllocationFailureCategory::EndExclusiveUnsatisfied:
+            return "end_exclusive_unsatisfied";
+        case VRegAllocationFailureCategory::AllocatorStrategyFailed:
+            return "allocator_strategy_failed";
+        case VRegAllocationFailureCategory::UnsupportedDefUse:
+            return "unsupported_def_use";
+    }
+    return "";
 }
 
 std::optional<VRegPressureFailure> checkVRegPressure(const VRegTable& table,
