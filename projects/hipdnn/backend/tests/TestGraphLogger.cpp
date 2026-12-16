@@ -4,6 +4,7 @@
 #include "ScopedBackendWarningCapture.hpp"
 #include "descriptors/GraphDescriptor.hpp"
 #include "descriptors/GraphTestUtils.hpp"
+#include "descriptors/PointwiseOperationDescriptor.hpp"
 #include "logging/GraphLogger.hpp"
 #include "logging/Logging.hpp"
 
@@ -16,6 +17,7 @@
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <system_error>
 #include <thread>
@@ -95,12 +97,10 @@ protected:
         }
     }
 
-    static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
+    static GraphDescriptor createAndFinalizeGraph(HipdnnBackendDescriptor* operation)
     {
-        auto bundle = test_utilities::createDefaultConvOp(computeType);
-
         GraphDescriptor descriptor;
-        const std::array<HipdnnBackendDescriptor*, 1> ops = {bundle.convOp.get()};
+        const std::array<HipdnnBackendDescriptor*, 1> ops = {operation};
         descriptor.setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
                                 HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                 1,
@@ -113,6 +113,12 @@ protected:
                                 static_cast<const void*>(&handle));
         descriptor.finalize();
         return descriptor;
+    }
+
+    static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
+    {
+        const auto bundle = test_utilities::createDefaultConvOp(computeType);
+        return createAndFinalizeGraph(bundle.convOp.get());
     }
 
     static std::vector<std::filesystem::path> getJsonFilesInDir(const std::filesystem::path& dir)
@@ -138,9 +144,9 @@ TEST_F(TestGraphLogger, GraphNotLoggedWhenDisabled)
     hipdnn_data_sdk::utilities::unsetEnv("HIPDNN_LOG_GRAPH_DIR");
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
 
-    auto jsonFiles = getJsonFilesInDir(_tempDir);
+    const auto jsonFiles = getJsonFilesInDir(_tempDir);
     EXPECT_TRUE(jsonFiles.empty());
 }
 
@@ -149,7 +155,7 @@ TEST_F(TestGraphLogger, GraphLoggedWhenEnabled)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
 
     auto jsonFiles = getJsonFilesInDir(_tempDir);
     ASSERT_EQ(jsonFiles.size(), 1u);
@@ -174,10 +180,10 @@ TEST_F(TestGraphLogger, EquivalentGraphsAreLoggedSeparately)
     hipdnn_backend::logging::loggerShutdown();
 
     // Two independently built graphs are two graph objects with two IDs, so each is dumped.
-    auto descriptor1 = createAndFinalizeGraph();
-    auto descriptor2 = createAndFinalizeGraph();
+    const auto descriptor1 = createAndFinalizeGraph();
+    const auto descriptor2 = createAndFinalizeGraph();
 
-    auto jsonFiles = getJsonFilesInDir(_tempDir);
+    const auto jsonFiles = getJsonFilesInDir(_tempDir);
     EXPECT_EQ(jsonFiles.size(), 2u);
 }
 
@@ -186,7 +192,7 @@ TEST_F(TestGraphLogger, ReLoggingSameFinalizedGraphIsDeduplicated)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
     const auto serialized = descriptor.getSerializedGraph();
     logging::GraphLogger::logGraph(static_cast<const uint8_t*>(serialized.ptr), serialized.size);
 
@@ -200,7 +206,7 @@ TEST_F(TestGraphLogger, GraphWithoutIdIsNotLogged)
 
     // The guard is the missing id, not the route that produced it: a legacy graph carrying no id
     // reaches the logger the same way a graph serialized before finalizing does.
-    auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
     ASSERT_EQ(hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer())->id(),
               nullptr);
     logging::GraphLogger::logGraph(builder.GetBufferPointer(), builder.GetSize());
@@ -227,7 +233,7 @@ TEST_F(TestGraphLogger, NonUtf8GraphNameStillBuilds)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto bundle = test_utilities::createDefaultConvOp(HIPDNN_DATA_FLOAT);
+    const auto bundle = test_utilities::createDefaultConvOp(HIPDNN_DATA_FLOAT);
 
     GraphDescriptor descriptor;
     const std::array<HipdnnBackendDescriptor*, 1> ops = {bundle.convOp.get()};
@@ -263,6 +269,47 @@ TEST_F(TestGraphLogger, NonUtf8GraphNameStillBuilds)
         << "Expected U+FFFD in the dumped name";
 }
 
+TEST_F(TestGraphLogger, FinalizeSucceedsWithoutLoggingNonFinitePointwiseValue)
+{
+    hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
+    hipdnn_backend::logging::loggerShutdown();
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const test_utilities::ScopedBackendWarningCapture capture;
+
+    const auto input = test_utilities::createFinalizedTensor(1);
+    const auto output = test_utilities::createFinalizedTensor(2);
+    auto* const inputPtr = input.get();
+    auto* const outputPtr = output.get();
+    const auto pointwise = test_utilities::createDescriptor<PointwiseOperationDescriptor>();
+    const auto op = pointwise->asDescriptor<PointwiseOperationDescriptor>();
+    const auto mode = HIPDNN_POINTWISE_RELU_FWD;
+    const auto computeType = HIPDNN_DATA_FLOAT;
+    const auto upperClip = std::numeric_limits<float>::infinity();
+    op->setAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT,
+                     HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                     1,
+                     static_cast<const void*>(&inputPtr));
+    op->setAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_OUT_0_EXT,
+                     HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                     1,
+                     static_cast<const void*>(&outputPtr));
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &mode);
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP, HIPDNN_TYPE_FLOAT, 1, &upperClip);
+    op->finalize();
+
+    const auto descriptor = createAndFinalizeGraph(pointwise.get());
+
+    EXPECT_TRUE(descriptor.isFinalized());
+    EXPECT_TRUE(getJsonFilesInDir(_tempDir).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "non-finite JSON number at $.nodes[0]"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "relu_upper_clip"))
+        << recorder.getRecordedLogsAsString();
+}
+
 // A graph dump that throws is reported as a warning and does not fail finalize. A relative
 // HIPDNN_LOG_GRAPH_DIR is resolved against the working directory, and
 // std::filesystem::current_path() throws once that directory has been removed.
@@ -277,7 +324,7 @@ TEST_F(TestGraphLogger, FinalizeSucceedsWhenGraphLoggingThrows)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", "graphs");
     hipdnn_backend::logging::loggerShutdown();
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const test_utilities::ScopedBackendWarningCapture capture;
 
@@ -299,38 +346,38 @@ TEST_F(TestGraphLogger, DifferentGraphsLoggedSeparately)
     hipdnn_backend::logging::loggerShutdown();
 
     // Create first graph with FLOAT compute type
-    auto descriptor1 = createAndFinalizeGraph(HIPDNN_DATA_FLOAT);
+    const auto descriptor1 = createAndFinalizeGraph(HIPDNN_DATA_FLOAT);
 
     // Create a second graph with HALF compute type (produces different serialized content)
-    auto descriptor2 = createAndFinalizeGraph(HIPDNN_DATA_HALF);
+    const auto descriptor2 = createAndFinalizeGraph(HIPDNN_DATA_HALF);
 
-    auto jsonFiles = getJsonFilesInDir(_tempDir);
+    const auto jsonFiles = getJsonFilesInDir(_tempDir);
     EXPECT_EQ(jsonFiles.size(), 2u);
 }
 
 TEST_F(TestGraphLogger, OutputDirectoryUsesEnvVar)
 {
     // Create a subdirectory and point HIPDNN_LOG_GRAPH_DIR there
-    auto subDir = _tempDir / "graphs";
+    const auto subDir = _tempDir / "graphs";
     const std::string subDirStr = subDir.string();
     std::filesystem::create_directories(subDir);
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", subDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
 
     // JSON should be in the specified directory
-    auto jsonFiles = getJsonFilesInDir(subDir);
+    const auto jsonFiles = getJsonFilesInDir(subDir);
     EXPECT_EQ(jsonFiles.size(), 1u);
 
     // And NOT in the temp dir root
-    auto rootJsonFiles = getJsonFilesInDir(_tempDir);
+    const auto rootJsonFiles = getJsonFilesInDir(_tempDir);
     EXPECT_TRUE(rootJsonFiles.empty());
 }
 
 TEST_F(TestGraphLogger, OutputDirectoryCreatedIfMissing)
 {
-    auto newDir = _tempDir / "new_subdir" / "graphs";
+    const auto newDir = _tempDir / "new_subdir" / "graphs";
     const std::string newDirStr = newDir.string();
 
     ASSERT_FALSE(std::filesystem::exists(newDir));
@@ -338,35 +385,35 @@ TEST_F(TestGraphLogger, OutputDirectoryCreatedIfMissing)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", newDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
 
     EXPECT_TRUE(std::filesystem::exists(newDir));
-    auto jsonFiles = getJsonFilesInDir(newDir);
+    const auto jsonFiles = getJsonFilesInDir(newDir);
     EXPECT_EQ(jsonFiles.size(), 1u);
 }
 
 TEST_F(TestGraphLogger, RelativePathResolvedFromCurrentDirectory)
 {
     // Use a relative path under the temp dir to avoid polluting the working directory
-    auto relativeSubdir
+    const auto relativeSubdir
         = std::string("hipdnn_rel_test_")
           + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 
     // Change the working directory to _tempDir so the relative path resolves inside it
-    auto originalCwd = std::filesystem::current_path();
+    const auto originalCwd = std::filesystem::current_path();
     std::filesystem::current_path(_tempDir);
 
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", relativeSubdir.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto descriptor = createAndFinalizeGraph();
+    const auto descriptor = createAndFinalizeGraph();
 
     // Restore the original working directory before assertions
     std::filesystem::current_path(originalCwd);
 
-    auto expectedDir = _tempDir / relativeSubdir;
+    const auto expectedDir = _tempDir / relativeSubdir;
     EXPECT_TRUE(std::filesystem::exists(expectedDir));
-    auto jsonFiles = getJsonFilesInDir(expectedDir);
+    const auto jsonFiles = getJsonFilesInDir(expectedDir);
     EXPECT_EQ(jsonFiles.size(), 1u);
 }
 

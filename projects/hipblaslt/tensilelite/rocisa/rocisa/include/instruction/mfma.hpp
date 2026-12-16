@@ -272,7 +272,8 @@ namespace rocisa
                                      + "x" + std::to_string(variant[2]);
             if(capOrDefault(getAsmCaps(), "HasMFMA_explictB") && !mfma1k)
             {
-                std::string strB = variant[3] > 1 ? std::to_string(variant[3]) + "b_" : "";
+                int const   blocks = variant.size() > 3 ? variant[3] : 1;
+                std::string strB   = blocks > 1 ? std::to_string(blocks) + "b_" : "";
                 return "v_mfma_" + typeConvert(accType) + "_" + variantStr + "_" + strB
                        + typeConvert(instType);
             }
@@ -540,7 +541,7 @@ namespace rocisa
         {
             auto dataType = instTypeToDataType(instType);
             auto [issueLatency, miLatency]
-                = getMFMAIssueLatency<false>(dataType, variant[0], variant[3]);
+                = getMFMAIssueLatency<false>(dataType, variant[0], variant.size() > 3 ? variant[3] : 1);
             return issueLatency;
         }
     };
@@ -948,6 +949,11 @@ namespace rocisa
                 reuseStr += " matrix_a_reuse";
             if(reuseB)
                 reuseStr += " matrix_b_reuse";
+            // The scale operands are part of the MX instruction's syntax on every target;
+            // without them the text is not valid assembly.
+            if(!mxsa || !mxsb)
+                throw std::runtime_error(
+                    "MXMFMAInstruction needs both scale registers (mxsa and mxsb) to be printed");
             // MX scale-select (gfx1250): pick the partner scale slot from a single wave-split
             // ds_load. 0 is the default and emitted implicitly (no modifier).
             std::string scaleSelStr = "";
@@ -957,8 +963,8 @@ namespace rocisa
                 scaleSelStr += " matrix_b_scale:" + std::to_string(mxScaleBSel);
             if(capOrDefault(getAsmCaps(), "HasMFMA"))
             {
-                std::string mxsaStr = mxsa ? mxsa->toString() : "";
-                std::string mxsbStr = mxsb ? mxsb->toString() : "";
+                std::string mxsaStr = mxsa->toString();
+                std::string mxsbStr = mxsb->toString();
                 // op_sel/op_sel_hi must appear before cbsz/blgp for the assembler
                 std::string result  = acc->toString() + ", " + a->toString() + ", " + b->toString() + ", "
                                     + (acc2==nullptr ? std::to_string(acc2_imm) : acc2->toString()) + ", "
@@ -1136,7 +1142,7 @@ namespace rocisa
         {
             auto dataType = instTypeToDataType(instType);
             auto [issueLatency, miLatency]
-                = getMFMAIssueLatency<true>(dataType, variant[0], variant[3]);
+                = getMFMAIssueLatency<true>(dataType, variant[0], variant.size() > 3 ? variant[3] : 1);
             return issueLatency;
         }
     };

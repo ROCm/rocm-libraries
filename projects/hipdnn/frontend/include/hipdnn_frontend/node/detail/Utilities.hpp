@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hipdnn_frontend::detail
@@ -240,7 +241,7 @@ inline Error validateTensorShapesMatch(const std::shared_ptr<graph::TensorAttrib
 
     if(it1 != dims1.end())
     {
-        auto index = static_cast<size_t>(std::distance(dims1.begin(), it1));
+        const auto index = static_cast<size_t>(std::distance(dims1.begin(), it1));
         return {ErrorCode::INVALID_VALUE,
                 getTensorNameForError(tensor1, fallbackName1) + " and "
                     + getTensorNameForError(tensor2, fallbackName2)
@@ -612,7 +613,7 @@ inline Error validateLayernormAffineIfSet(const std::shared_ptr<graph::TensorAtt
             dimsText += dimsText.empty() ? "[" : ",";
             dimsText += std::to_string(dim);
         }
-        dimsText += "]";
+        dimsText += ']';
         return {ErrorCode::INVALID_VALUE,
                 "normalized_dim_count " + std::to_string(count) + " does not match "
                     + getTensorNameForError(tensor, fallbackName) + " dims " + dimsText
@@ -695,6 +696,62 @@ inline Error validateSdpaDiagonalBand(const std::optional<int64_t>& leftBound,
     return {};
 }
 
+// The data type a tensor will have once fill_from_context runs: its own, or the graph's
+// io_data_type when unset.
+inline DataType effectiveTensorDataType(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                        DataType ioDataType)
+{
+    const auto dataType = tensor->get_data_type();
+    return dataType == DataType::NOT_SET ? ioDataType : dataType;
+}
+
+// Validates an SDPA attention-sink tensor (forward sink_token, backward sink_token and
+// dsink_token) when present: dims exactly [1, H_q, 1, 1], and a data type of FLOAT (cuDNN) or,
+// as a hipDNN extension, BFLOAT16 or HALF equal to Q's effective data type (Q's own type, or the
+// graph I/O type when Q's is unset) and set on the tensor itself. Any other type, including an
+// FP8 Q's own type, is rejected. A type the tensor does not set itself (unset, or supplied by
+// fill_from_context) counts only when it is FLOAT, so a FLOAT buffer left untyped is never read
+// in the graph's 16-bit I/O type.
+inline Error validateSdpaSinkTensor(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                    const std::string& nodeName,
+                                    const std::string& role,
+                                    int64_t numHeadsQ,
+                                    DataType qEffectiveDataType,
+                                    DataType ioDataType)
+{
+    if(!tensor)
+    {
+        return {};
+    }
+    const auto& dims = tensor->get_dim();
+    if(dims.size() != 4 || dims[0] != 1 || dims[1] != numHeadsQ || dims[2] != 1 || dims[3] != 1)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have dims [1, H_q, 1, 1] with H_q=";
+        message += std::to_string(numHeadsQ);
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
+    const auto effective = effectiveTensorDataType(tensor, ioDataType);
+    const bool typedOnTensor = tensor->get_data_type() != DataType::NOT_SET
+                               && !TensorAttributesAccess::isDataTypeFromContext(*tensor);
+    // A type set on the tensor is never NOT_SET, so an unset Q type never matches it.
+    const bool sixteenBitMatchesQ
+        = typedOnTensor && effective == qEffectiveDataType
+          && (effective == DataType::BFLOAT16 || effective == DataType::HALF);
+    if(effective != DataType::FLOAT && !sixteenBitMatchesQ)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have FLOAT data type, or BFLOAT16/HALF equal to Q's data type set on the "
+                   "tensor";
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
+    return {};
+}
+
 // Rejects an SDPA node whose deprecated causal_mask and causal_mask_bottom_right members are both
 // set (forward and backward share the rule). Each names a different diagonal alignment, so the
 // pair has no single meaning (SdpaSemanticsRegister SEM-002). The error code is the one
@@ -734,7 +791,7 @@ inline Error validateScalarParameter(const std::shared_ptr<graph::TensorAttribut
     // Scalar parameters should be single-element tensors
     // Typically [1] or [1, 1, 1, 1] depending on how they're created
     int64_t totalElements = 1;
-    for(auto dim : dims)
+    for(const auto dim : dims)
     {
         totalElements *= dim;
     }
@@ -787,11 +844,13 @@ inline Error validateIndexTensor(const std::shared_ptr<graph::TensorAttributes>&
                         RANK,
                         ErrorCode::INVALID_VALUE,
                         prefix + " must be rank-4, got rank=" + std::to_string(dims.size()));
-    HIPDNN_RETURN_IF_NE(dims[0],
-                        firstDim,
-                        ErrorCode::INVALID_VALUE,
-                        prefix + " dim[0] must equal " + firstDimLabel + " ("
-                            + std::to_string(firstDim) + "), got " + std::to_string(dims[0]));
+    if(dims[0] != firstDim)
+    {
+        std::string message = prefix;
+        message.append(" dim[0] must equal ").append(firstDimLabel).append(" (");
+        message.append(std::to_string(firstDim)).append("), got ").append(std::to_string(dims[0]));
+        return {ErrorCode::INVALID_VALUE, message};
+    }
     for(size_t i = 1; i < RANK; ++i)
     {
         HIPDNN_RETURN_IF_NE(dims[i],

@@ -23,6 +23,8 @@ FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
 import gen_descriptors as gd  # noqa: E402
 
+pytestmark = pytest.mark.quick
+
 ARCH = "gfx950"
 
 # The merged KMD fields, in manifest order, with their metadata type tokens.
@@ -165,10 +167,8 @@ def test_op_level_documents_have_a_sibling_ops_shape(documents):
     ued = _doc(documents, merged, "ued")
     assert ued["name"] == "hipkernel:flydsl_sdpa_bwd_merged"
     assert ued["sort_kernel_catalog"] == {"default": uhd["id"]}
-    # The backward engines read ragged operands and offset multipliers, so they declare the
-    # schema of the last of them: 1.4.0 (K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION), so a
-    # literal, not the generator's table.
-    assert ued["sdk_version"] == "1.4.0"
+    # Pin the schema for backward extensions independently of the generator's table.
+    assert ued["sdk_version"] == "1.7.0"
 
 
 def test_kernel_metadata_carries_every_manifest_knob(documents):

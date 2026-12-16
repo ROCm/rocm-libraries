@@ -148,7 +148,7 @@ struct block_histogram_benchmark : public primbench::benchmark_interface
         const auto     bin_size = BinSize * ((N + items_per_block - 1) / items_per_block);
 
         // Allocate and fill memory
-        std::vector<T> input = generate_histogram_input<T>(items, m_entropy_reduction, 0, bin_size);
+        std::vector<T> input = generate_histogram_input<T>(items, m_entropy_reduction, 0, BinSize);
         common::device_ptr<T> d_input(input);
         common::device_ptr<T> d_output(bin_size);
 

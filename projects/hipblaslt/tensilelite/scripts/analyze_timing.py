@@ -67,7 +67,7 @@ TIMING_HIERARCHY = {
             "python_kernel_write_assemble": {},
             "python_kernel_write_helpers": {},
             "python_kernel_build_co": {},
-            # The helper-kernel compile (python_kernel_build_src_co, in OVERLAPPING_TOTALS) runs
+            # The helper-kernel compile (python_kernel_build_src_co, in the overlapping totals) runs
             # in a background thread during codegen; this is the time the build then waits for it.
             "python_kernel_build_src_co_wait": {},
             "python_kernel_bench_postprocess": {
@@ -221,11 +221,14 @@ TIMING_HIERARCHY = {
             # 1..N-1 with SyncsPerBenchmark: 0) at the end of the iteration.
             "warmup_first_sync": {},
             "run_iteration_sync": {},
-            # Per run iteration that launched: read the Synchronizer buffer back and scan it for
-            # residue. Checks inside other phases have distinct timer families below. Only solutions
-            # that may use the Synchronizer (StreamK, MBSK, GSU partial reduction, amaxD) do the
-            # readback and scan; the rest are "inactive".
+            # Per run iteration that launched: check the Synchronizer buffer for residue. Checks
+            # inside other phases have distinct timer families below. Only solutions that may use
+            # the Synchronizer (StreamK, MBSK, GSU partial reduction, amaxD) are checked; the rest
+            # are "inactive". The check OR-reduces the buffer on the GPU (reduce: kernel + 4-byte
+            # readback); readback + scan run only when it is dirty, or for every check on the host
+            # path (FFM emulator, no code object for the device; older logs: always).
             "synchronizer_check": {
+                "synchronizer_reduce": {},
                 "synchronizer_readback": {},
                 "synchronizer_scan": {},
                 "synchronizer_inactive": {},
@@ -247,6 +250,7 @@ TIMING_HIERARCHY = {
                     "validate_enqueues_listener.ProgressListener": {},
                     "validate_enqueues_listener.SynchronizerValidator": {
                         "synchronizer_check_after_enqueues": {
+                            "synchronizer_reduce_after_enqueues": {},
                             "synchronizer_readback_after_enqueues": {},
                             "synchronizer_scan_after_enqueues": {},
                             "synchronizer_inactive_after_enqueues": {},
@@ -264,12 +268,14 @@ TIMING_HIERARCHY = {
             },
             "post_solution": {
                 "synchronizer_check_post_solution": {
+                    "synchronizer_reduce_post_solution": {},
                     "synchronizer_readback_post_solution": {},
                     "synchronizer_scan_post_solution": {},
                     "synchronizer_inactive_post_solution": {},
                     "synchronizer_no_buffer_post_solution": {},
                 },
                 "synchronizer_flag_check_post_solution": {
+                    "synchronizer_flag_reduce_post_solution": {},
                     "synchronizer_flag_readback_post_solution": {},
                     "synchronizer_flag_scan_post_solution": {},
                 },
@@ -549,12 +555,22 @@ OVERLAPPING_TOTALS_ORDER = [
     "python_kernel_build_src_co.setup",
     "python_kernel_build_src_co.cache_check",
     "python_kernel_build_src_co.cache_hit",
+    # Looking up (and on a miss, building) the HIP-header PCH the compile uses.
+    "python_kernel_build_src_co.pch",
     "python_kernel_build_src_co.compile",
     "python_kernel_build_src_co.unbundle",
     "python_kernel_build_src_co.move",
     "python_kernel_build_src_co.cache_populate",
 ]
 OVERLAPPING_TOTALS = set(OVERLAPPING_TOTALS_ORDER)
+
+
+def _overlapping_categories(timings):
+    """List recorded totals that overlap other timers, including per-step build intervals."""
+    return [c for c in OVERLAPPING_TOTALS_ORDER if c in timings] + sorted(
+        c for c in timings if c.startswith("benchmark_step.")
+    )
+
 
 # Named constants for commonly-referenced hierarchy points (used in tests)
 SOLUTION_GENERATION_PARENT = "python_solution_generation"
@@ -1075,9 +1091,9 @@ def timings_to_tree(timings: Dict[str, List[float]]) -> dict:
     def flat(name: str) -> dict:
         return {"count": len(timings[name]), "total_ms": sum(timings[name])}
 
-    overlapping = {c: flat(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings}
+    overlapping = {c: flat(c) for c in _overlapping_categories(timings)}
     unknown = {c: flat(c) for c in sorted(timings)
-               if c not in ALL_KNOWN_CATEGORIES and c not in OVERLAPPING_TOTALS}
+               if c not in ALL_KNOWN_CATEGORIES and c not in overlapping}
     return {"phases": phases, "overlapping_totals": overlapping, "unknown_categories": unknown}
 
 
@@ -1236,9 +1252,9 @@ def print_summary(timings: Dict[str, List[float]], problem_timings: List[Problem
         return (cat, count, total_ms, mean_ms, as_percentage(total_ms, wall_clock_ms))
 
     # Rows shown below the trees: categories the hierarchy does not know, and the overlapping totals.
-    unknown_rows = [extra_row(c) for c in sorted(
-        set(timings.keys()) - ALL_KNOWN_CATEGORIES - OVERLAPPING_TOTALS)]
-    overlapping_rows = [extra_row(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings]
+    overlapping = _overlapping_categories(timings)
+    unknown_rows = [extra_row(c) for c in sorted(set(timings) - ALL_KNOWN_CATEGORIES - set(overlapping))]
+    overlapping_rows = [extra_row(c) for c in overlapping]
 
     # One layout for every table so their columns line up.
     layout = _table_layout([n for _, tree, _ in tables for n in tree],

@@ -153,7 +153,7 @@ private:
 
 std::unique_ptr<MiopenResampleFwdPlan> buildPlan(const ResampleFwdGraphSpec& spec)
 {
-    auto fbb = createResampleFwdGraph(spec);
+    const auto fbb = createResampleFwdGraph(spec);
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
     return std::make_unique<MiopenResampleFwdPlan>(resample_fwd_applicability::resolve(graph));
 }

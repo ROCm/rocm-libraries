@@ -24,11 +24,12 @@ import re
 
 import pytest
 from kernels.common import attention_bwd_aux as X
+from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as lower
 from ._attention_bwd_test_utils import kernel_signature
 
 ARCHS = ("gfx942", "gfx950", "gfx1151", "gfx1201")
-FLAVORS = ("llvm20", "llvm22", "llvm23")
+FLAVORS = LLVM_FLAVORS
 
 # The ABI lists, written out independently of the module.
 PREP = (
@@ -292,12 +293,18 @@ def test_stage_vec_access_width(dtype, elem, seq_mode):
                 assert all(t == elem and al == 2 for _k, t, al in acc)
 
 
-@pytest.mark.parametrize("stage", X.AUX_STAGES)
-@pytest.mark.parametrize("layout", ["head_major", "token_major"])
+@pytest.mark.parametrize(
+    "stage,layout",
+    [
+        (stage, layout)
+        for layout in ("head_major", "token_major")
+        for stage in X.AUX_STAGES
+        # the page workspace is head-major only
+        if not (stage.startswith("page") and layout == "token_major")
+    ],
+)
 def test_workspace_base_is_an_i64_rebase(stage, layout):
     """Every workspace access goes through a byte GEP with an i64 offset."""
-    if stage.startswith("page") and layout == "token_major":
-        pytest.skip("the page workspace is head-major")
     spec = _spec_for(stage, head_size=64, seq_mode="thd", ws_layout=layout)
     ir = lower(
         BUILDERS[stage](spec, arch="gfx950"), arch="gfx950", llvm_flavor="llvm22"
@@ -378,17 +385,16 @@ def test_shipped_aux_instances_have_zero_scratch_and_spills(arch):
     """The resource gate (zero scratch, zero spills, register and LDS budgets)
     on every shipped prep / convert instance: dtype x d x seq_mode x
     stage_vec (8 and the narrow 1) x workspace layout, compiled for ``arch``
-    (cross-compiled on any host with comgr; valid on llvm22 only)."""
+    (cross-compiled on the loaded compiler)."""
     pytest.importorskip("rocke.runtime.comgr")
     from kernels.common.attention_bwd import attn_bwd_arch_facts
 
     from ._attention_bwd_resources import (
         compile_or_skip,
         evaluate_resource_gate,
-        pin_production_comgr,
+        gate_findings,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
     facts = attn_bwd_arch_facts(arch)
     failures = []
     for stage, D, dt, sm, sv, lay in itertools.product(
@@ -407,13 +413,9 @@ def test_shipped_aux_instances_have_zero_scratch_and_spills(arch):
         res = evaluate_resource_gate(
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes
         )
-        if not res.valid:
-            pytest.skip(
-                f"resource gate is valid on llvm22 with the production comgr only "
-                f"(flavor {res.flavor}, comgr {res.comgr})"
-            )
-        if res.failures:
-            failures.append((spec.kernel_name(stage), res.failures))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((spec.kernel_name(stage), bad))
     assert not failures, failures
 
 
@@ -512,6 +514,7 @@ def test_default_convert_vec_is_the_shipped_convert():
             assert len(_ws_loads(irs[0])) == 2
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("arch", ARCHS)
 def test_aux_tuning_instances_have_zero_scratch_and_spills(arch):
     """The resource gate on the aux tuning values: convert at every
@@ -523,10 +526,9 @@ def test_aux_tuning_instances_have_zero_scratch_and_spills(arch):
     from ._attention_bwd_resources import (
         compile_or_skip,
         evaluate_resource_gate,
-        pin_production_comgr,
+        gate_findings,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
     facts = attn_bwd_arch_facts(arch)
     failures = []
     cases = [("convert", v, x) for v in X.CONVERT_VECS for x in (1, 2, 4)]
@@ -551,13 +553,9 @@ def test_aux_tuning_instances_have_zero_scratch_and_spills(arch):
         res = evaluate_resource_gate(
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes
         )
-        if not res.valid:
-            pytest.skip(
-                f"resource gate is valid on llvm22 with the production comgr only "
-                f"(flavor {res.flavor}, comgr {res.comgr})"
-            )
-        if res.failures:
-            failures.append((spec.kernel_name(stage), res.failures))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((spec.kernel_name(stage), bad))
     assert not failures, failures
 
 
@@ -683,10 +681,9 @@ def test_worklist_prep_instances_have_zero_scratch_and_spills(arch, D):
     from ._attention_bwd_resources import (
         compile_or_skip,
         evaluate_resource_gate,
-        pin_production_comgr,
+        gate_findings,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
     facts = attn_bwd_arch_facts(arch)
     failures = []
     for dt, sv, lay, x in itertools.product(
@@ -705,11 +702,7 @@ def test_worklist_prep_instances_have_zero_scratch_and_spills(arch, D):
         res = evaluate_resource_gate(
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes
         )
-        if not res.valid:
-            pytest.skip(
-                f"resource gate is valid on llvm22 with the production comgr only "
-                f"(flavor {res.flavor}, comgr {res.comgr})"
-            )
-        if res.failures:
-            failures.append((spec.kernel_name("prep"), res.failures))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((spec.kernel_name("prep"), bad))
     assert not failures, failures

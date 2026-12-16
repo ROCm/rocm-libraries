@@ -181,7 +181,15 @@ globalParameters["CSVMergeSameProblemID"] = False
 # See ClientWriter.py, the DataInitName(Enum) for a list of initialization patterns
 #       - Problem-Independent: 0=0, 1=1, 2=2, 3=rand, 4=Nan, 5=Infinity, 6=BadInput(Nan), 7=BadOutput(Inf), 16=RandomNarrow,
 #                              21=RandomNegPosLimited(-128~128 or -1~1), 23~26=Ind Cos/Sin Abs or Not
-#       - Problem-dependent: 8=SerialID, 9=SerialDim0, 10=SerialDim1, 11=Identity, 12~15= Cos/Sin, Abs or Not
+#       - Problem-dependent: 8=SerialID, 9=SerialDim0, 10=SerialDim1, 11=Identity, 12~15= Cos/Sin, Abs or Not,
+#                            28=Maf1_0 (MAF1.0: no RNG; A = sin(idx), other tensors cos(idx), idx = logical
+#                               index i + j*rows + b*rows*cols; ScaleA/ScaleB = 0.5 when their
+#                               DataInitTypeScaleA/B is 28, which is what the default -1 picks when
+#                               A/B is 28; MX sides from mxDataGenerator with every block scale 0.5),
+#                            29=Maf2_0 (MAF2.0: N(0,1) for Double/Float/Half/BFloat16/FP8, MX sides from
+#                               mxDataGenerator; fixed-seed, A/B/C get different seeds),
+#                            30=Maf2_0UnitScale (MAF2.0 X=1: MX FP8 and FP4 sides get unit block scales
+#                               and N(0,1) data; otherwise as 29)
 #       For A, B, C, D: All the InitMode (0~16) can be used
 #       For Alpha/Beta: Only problem-independent init (0~7, 16, 23~26) can be used,
 #                       problem-dependent init (8~15) would cause a exception (Invalid InitMode) in New Client
@@ -195,13 +203,16 @@ globalParameters["DataInitTypeAlpha"] = 2
 globalParameters["DataInitTypeBeta"] = 2
 globalParameters["DataInitTypeBias"] = 3
 globalParameters["DataInitTypeGate"] = 3
-globalParameters["DataInitTypeScaleA"] = 2
-globalParameters["DataInitTypeScaleB"] = 2
+# -1: follow A (B): 28 (Maf1_0, scale 0.5) when DataInitTypeA (B) is 28, otherwise 2.
+globalParameters["DataInitTypeScaleA"] = -1
+globalParameters["DataInitTypeScaleB"] = -1
 globalParameters["DataInitTypeScaleC"] = 2
 globalParameters["DataInitTypeScaleD"] = 2
 globalParameters["DataInitTypeScaleAlphaVec"] = 3
-globalParameters["DataInitTypeMXSA"] = 1
-globalParameters["DataInitTypeMXSB"] = 1
+# -1: follow A (B) when DataInitTypeA (B) is a MAF mode (28, 29, 30; MAF data prescribes its own block
+# scales), otherwise 1.
+globalParameters["DataInitTypeMXSA"] = -1
+globalParameters["DataInitTypeMXSB"] = -1
 # Where A/B data come from. None keeps the default: mxDataGenerator for MX inputs only.
 # True:  A/B come from mxDataGenerator whether MX or not (non-MX A/B must be FP8/BF8), so F8 and
 #        MXF8 runs of the same problem get the same A/B bytes.
@@ -232,10 +243,11 @@ globalParameters["UniformSummationOrder"] = -1
 # This is intentionally independent of ProblemType.StridedBatched so universal
 # strided kernels can exercise their ArgType==3 general-batched path.
 globalParameters["BatchMode"] = 0
-# Read the shared Synchronizer buffer back after each run iteration's launches
-# and fail the run if a kernel left it nonzero; residue is otherwise silent,
-# corrupting a later launch rather than the one that left it. Only StreamK,
-# GSU MultipleBufferSingleKernel, and output-amax solutions are scanned.
+# Check the shared Synchronizer buffer (OR-reduced on the GPU) after each run
+# iteration's launches and fail the run if a kernel left it nonzero; residue
+# is otherwise silent, corrupting a later launch rather than the one that left
+# it. Only StreamK, GSU MultipleBufferSingleKernel, and output-amax solutions
+# are checked.
 globalParameters["CheckSynchronizer"] = True
 # Validate final output and (when enabled) synchronizer state after each enqueue
 # group. Keeps consecutive launches uninterrupted; adds readback between groups.
@@ -257,6 +269,11 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
+globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
+globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
+globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
+globalParameters["GIRScheduleLoadPath"] = ""  # Directory containing edited GIR schedules.
 
 # debug for assembly
 #globalParameters["SplitGSU"] = False  # Split GSU kernel into GSU1 and GSUM
@@ -296,6 +313,9 @@ globalParameters["DumpTensors"] = (
 # shouldn't need to change
 globalParameters["ClientExecutionLockPath"] = (
     None  # Path for a file lock to ensure only one client is executed at once.  filelock module is required if this is enabled.
+)
+globalParameters["ClientTimeout"] = (
+    0  # Seconds a single-GPU client run may take before it is killed and its run counted as failed. 0 = no limit.
 )
 globalParameters["LibraryUpdateFile"] = (
     ""  # File name for writing indices and speeds suitable for updating an existing library logic file
@@ -395,6 +415,8 @@ globalParameters["IcacheRotateSize"] = 64
 
 # Fused GEMM+A2A: benchmark only the problems whose world is listed; [] runs all.
 globalParameters["WorldFilter"] = []
+# A2AGemm: every problem keeps the whole gathered B in its staging buffer, which is validated.
+globalParameters["A2AStagingKeep"] = False
 
 globalParameters["BuildIdKind"] = "sha1"
 globalParameters["AsmDebug"] = (
@@ -530,11 +552,27 @@ defaultInternalSupportParams = {
     # and ignores bit 29 -- do not claim it; newly generated StreamK 3 / SK5
     # set it True in Solution.py.
     "SupportStreamKPerTileExtraIters": False,
+    # Pure CAPABILITY: the dynamic StreamK path fixes split tiles up by last
+    # arrival, so the host may split few-tile problems. Derived in Solution.py;
+    # False keeps tiles whole.
+    "SupportStreamKArrivalFixup": False,
+    # Pure CAPABILITY: the dynamic StreamK path decodes parts of unequal length
+    # (StreamK.dynamicPartRange). Derived in Solution.py; False keeps equal parts.
+    "SupportStreamKDynamicUnevenParts": False,
+    # Pure CAPABILITY: the StreamK Hybrid kernel's dynamic sub-mode reduces
+    # split tiles in parallel (PostGSU) when the host sets bit 29 of SKTiles.
+    # Derived in Solution.py; False keeps older/custom kernels from the bit.
+    "SupportStreamKDynamicParallel": False,
     # Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args and, when
     # ProbeAddr is non-null, stores ProbeEpoch into the slot of the CU each WG
     # runs on; WGs launched past ProbeGrid then end.
     # Derived in Solution.py from EmitOccupancyProbe.
     "SupportOccupancyProbe": False,
+    # Kernel reads bit 29 of the first common kernarg dword (the gemm count) as "this
+    # call is a pure gemm" (beta 0, null bias/scaleAlphaVec, activation none) and then
+    # takes the pure-gemm store pass without loading the epilogue kernargs. The host
+    # sets the bit for single calls only. Derived in Solution.py.
+    "SupportPureGemmArgBit": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,
@@ -578,6 +616,14 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
     {"ClusterLocalRead": [1]},
+    {"PrefetchLocalReadA": [-1]},
+    {"PrefetchLocalReadB": [-1]},
+    {"ClusterLocalReadA": [-1]},
+    {"ClusterLocalReadB": [-1]},
+    {"VgprGroupA": [-1]},
+    {"VgprGroupB": [-1]},
+    {"VgprAllocA": [-1]},
+    {"VgprAllocB": [-1]},
     {"SuppressNoLoadLoop": [False]},
     {"ExpandPointerSwap": [True]},
     {"ScheduleGlobalRead": [1]},
@@ -600,6 +646,7 @@ defaultBenchmarkCommonParameters = [
     {"UseSubtileImpl": [False]},
     {"StoreCachelineAlign": [True]},
     {"A2ASubRounds": [1]},
+    {"A2APeerGroups": [0]},
     {"UseSgprForGRO": [-1]},
     {"UseInstOffsetForGRO": [0]},
     {"AssertSummationElementMultiple": [1]},
@@ -629,10 +676,10 @@ defaultBenchmarkCommonParameters = [
     {"1LDSBuffer": [0]},
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
-    {"WaveTileContiguousA": [False]},
+    {"MXScaleVgprInterleaveExtraVgpr": [False]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
-    {"NonTemporalGate": [0]},
+    {"NonTemporalGate": [-1]},
     {"NonTemporalD": [0]},
     {"NonTemporalC": [0]},
     {"NonTemporalA": [0]},
@@ -697,6 +744,12 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchAcrossPersistent": [0]},
     {"ReuseAcrossPersistent": [0]},
     {"UseCustomMainLoopSchedule": [-1]},
+    {"UseLoopModel": [False]},
+    {"WmmaInnerOrder": [-1]},
+    {"WmmaOuterOrder": [-1]},
+    {"WmmaFactorM": [-1]},
+    {"WmmaFactorN": [-1]},
+    {"WmmaFactorK": [-1]},
     {"SpaceFillingAlgo": [[]]},
     {"SFCWGM": [[[1,1],[1,1]]]},
     {"AdaptiveGemm": [0]},
@@ -714,6 +767,8 @@ defaultBenchmarkCommonParameters = [
     {"UsePLRPack": [0]},
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
+    {"TDMSplitA": [0]},
+    {"TDMSplitB": [0]},
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
@@ -967,7 +1022,6 @@ _GLOBAL_PARAMETER_IGNORE_KEYS = [
     "LogicFilter",        # logic-file glob, read by create_library/run.py
     "OutputPath",         # positional output dir arg in run.py / retune_library.py
     "Experimental",       # --experimental toggle in logic/parse_arguments.py
-    "EnableGemmA2AFusion", # toggle in create_library/parse_arguments.py
     "GenSolTable",        # --gen-sol-table toggle in create_library/parse_arguments.py
     # Keys with a sanctioned opt-out from the strict gate:
     #   - Live but read via DebugConfig (makeDebugConfig in
@@ -1056,6 +1110,28 @@ def assignGlobalParameters(config, isaInfoMap: Dict[IsaVersion, IsaInfo]):
 
     if "KeepBuildTmp" in config:
         globalParameters["KeepBuildTmp"] = config["KeepBuildTmp"]
+
+    if "OutputLoopIR" in config:
+        globalParameters["OutputLoopIR"] = config["OutputLoopIR"]
+
+    if "LoopModelIRVerify" in config:
+        globalParameters["LoopModelIRVerify"] = config["LoopModelIRVerify"]
+
+    if "LoopModelIRVerifyOnly" in config:
+        globalParameters["LoopModelIRVerifyOnly"] = config["LoopModelIRVerifyOnly"]
+
+    if globalParameters["LoopModelIRVerifyOnly"]:
+        globalParameters["LoopModelIRVerify"] = True
+
+    dumpSchedule = config.get("GIRScheduleDumpPath", "")
+    loadSchedule = config.get("GIRScheduleLoadPath", "")
+    if dumpSchedule and loadSchedule:
+        raise RuntimeError(
+            "GIRScheduleDumpPath and GIRScheduleLoadPath are mutually exclusive")
+    globalParameters["GIRScheduleDumpPath"] = (
+        os.path.abspath(os.path.expanduser(str(dumpSchedule))) if dumpSchedule else "")
+    globalParameters["GIRScheduleLoadPath"] = (
+        os.path.abspath(os.path.expanduser(str(loadSchedule))) if loadSchedule else "")
 
     if "CodeObjectVersion" in config:
         globalParameters["CodeObjectVersion"] = config["CodeObjectVersion"]
