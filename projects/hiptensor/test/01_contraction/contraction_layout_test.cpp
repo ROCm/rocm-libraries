@@ -34,9 +34,11 @@
 // shares the library's mode normalization and stride handling, so a fault there goes
 // unnoticed. The expected values here come from a plain loop over every index.
 //
+// C may also be in D's buffer, as long as both store every element at the same offset.
+//
 // Inputs are small integers and alpha/beta are integers, so every product and partial
 // sum is exact in f32 and the comparison is bit-exact. Output positions that no index
-// maps to (the gaps of a padded layout) must keep their sentinel.
+// maps to (the gaps of a padded layout) must keep their value, a sentinel unless C is there.
 
 #include <algorithm>
 #include <cstdint>
@@ -296,7 +298,7 @@ namespace
             return static_cast<std::size_t>(off);
         };
 
-        std::vector<float>   expected(out.data.size(), sentinel);
+        std::vector<float>   expected = out.data; // the gaps keep their values
         std::vector<int64_t> idx(all.size(), 0);
         do
         {
@@ -524,24 +526,35 @@ namespace
         return cases;
     }
 
-    void runAndCheck(LayoutCase const& tc)
+    enum class BufferC
     {
-        auto const modes = patternModes(tc.pattern, tc.rank);
-        auto const modesC
-            = tc.reverseModesC ? std::vector<int32_t>(modes.d.crbegin(), modes.d.crend()) : modes.d;
+        Own,
+        SharedWithD
+    };
 
-        auto a = makeTensor(modes.a, tc.layoutA);
-        auto b = makeTensor(modes.b, tc.layoutB);
-        auto c = makeTensor(modesC, tc.layoutC);
-        auto d = makeTensor(modes.d, tc.layoutD);
-        fillRandomIntegers(a, -3, 3, 1u);
-        fillRandomIntegers(b, -3, 3, 2u);
-        fillRandomIntegers(c, -4, 4, 3u);
+    // Contracts A and B, and C unless it is null, into D and compares D with the reference. A
+    // call that must be refused has to leave D as it was. With BufferC::SharedWithD the call gets
+    // D's pointer as C, so d.data has to hold C's elements.
+    void contractAndCheck(HostTensor const&  a,
+                          HostTensor const&  b,
+                          HostTensor const*  c,
+                          HostTensor const&  d,
+                          std::string const& name,
+                          BufferC            bufferC        = BufferC::Own,
+                          hiptensorStatus_t  expectedStatus = HIPTENSOR_STATUS_SUCCESS)
+    {
+        auto const expected
+            = expectedStatus == HIPTENSOR_STATUS_SUCCESS ? reference({&a, &b}, c, d) : d.data;
 
-        // A scale contraction gets no C: null descriptor, modes, beta and data.
-        auto const expected = reference({&a, &b}, tc.scale ? nullptr : &c, d);
+        ApiObjects                  api;
+        auto const                  descD = descriptor(api, d);
+        hiptensorTensorDescriptor_t descC = nullptr;
+        if(c != nullptr)
+        {
+            descC = c == &d ? descD : descriptor(api, *c);
+        }
 
-        ApiObjects                     api;
+        // A scale contraction gets no C: null descriptor, modes and beta.
         hiptensorOperationDescriptor_t op     = nullptr;
         auto                           status = hiptensorCreateContraction(api.handle,
                                                  &op,
@@ -551,10 +564,10 @@ namespace
                                                  descriptor(api, b),
                                                  b.modes.data(),
                                                  HIPTENSOR_OP_IDENTITY,
-                                                 tc.scale ? nullptr : descriptor(api, c),
-                                                 tc.scale ? nullptr : c.modes.data(),
+                                                 descC,
+                                                 c != nullptr ? c->modes.data() : nullptr,
                                                  HIPTENSOR_OP_IDENTITY,
-                                                 descriptor(api, d),
+                                                 descD,
                                                  d.modes.data(),
                                                  HIPTENSOR_COMPUTE_DESC_32F);
         api.keep(op);
@@ -570,27 +583,79 @@ namespace
         ASSERT_NO_FATAL_FAILURE(planAndWorkspace(api, op, plan, workspaceSize, workspace));
 
         DeviceBuffer<float>                  devA(a.data), devB(b.data), devD(d.data);
-        std::unique_ptr<DeviceBuffer<float>> devC;
-        if(!tc.scale)
+        std::unique_ptr<DeviceBuffer<float>> ownC;
+        float const*                         ptrC = nullptr;
+        if(bufferC == BufferC::SharedWithD)
         {
-            devC = std::make_unique<DeviceBuffer<float>>(c.data);
+            ptrC = devD.ptr;
+        }
+        else if(c != nullptr)
+        {
+            ownC = std::make_unique<DeviceBuffer<float>>(c->data);
+            ptrC = ownC->ptr;
         }
         ASSERT_EQ(hiptensorContract(api.handle,
                                     plan,
                                     &alphaValue,
                                     devA.ptr,
                                     devB.ptr,
-                                    devC ? &betaValue : nullptr,
-                                    devC ? devC->ptr : nullptr,
+                                    c != nullptr ? &betaValue : nullptr,
+                                    ptrC,
                                     devD.ptr,
                                     workspace ? workspace->ptr : nullptr,
                                     workspaceSize,
                                     nullptr),
-                  HIPTENSOR_STATUS_SUCCESS);
+                  expectedStatus);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
-        expectMatches(devD.read(), expected, caseName(tc));
+        expectMatches(devD.read(), expected, name);
     }
+
+    void runAndCheck(LayoutCase const& tc)
+    {
+        auto const modes = patternModes(tc.pattern, tc.rank);
+        auto const modesC
+            = tc.reverseModesC ? std::vector<int32_t>(modes.d.crbegin(), modes.d.crend()) : modes.d;
+
+        auto a = makeTensor(modes.a, tc.layoutA);
+        auto b = makeTensor(modes.b, tc.layoutB);
+        auto c = makeTensor(modesC, tc.layoutC);
+        auto d = makeTensor(modes.d, tc.layoutD);
+        fillRandomIntegers(a, -3, 3, 1u);
+        fillRandomIntegers(b, -3, 3, 2u);
+        fillRandomIntegers(c, -4, 4, 3u);
+
+        contractAndCheck(a, b, tc.scale ? nullptr : &c, d, caseName(tc));
+    }
+
+    // ---- C in D's buffer ------------------------------------------------------------------
+
+    // The check is in the Composable Kernel backend, so these tests pin that backend.
+    class SharedBufferContractionTest : public ::testing::Test
+    {
+    protected:
+        void SetUp() override
+        {
+            fillRandomIntegers(mA, -3, 3, 1u);
+            fillRandomIntegers(mB, -3, 3, 2u);
+        }
+
+        // D = alpha * A * B + beta * C with C in D's buffer.
+        void contractInPlace(HostTensor        c,
+                             HostTensor        d,
+                             hiptensorStatus_t expectedStatus = HIPTENSOR_STATUS_SUCCESS)
+        {
+            fillRandomIntegers(c, -4, 4, 3u);
+            d.data = c.data;
+            contractAndCheck(
+                mA, mB, &c, d, "C in D's buffer", BufferC::SharedWithD, expectedStatus);
+        }
+
+        hiptensor_test::ScopedBackend mBackend{"ck"};
+
+        HostTensor mA = makeTensor({'a', 'b', 'x', 'y'}, Layout::Col);
+        HostTensor mB = makeTensor({'p', 'q', 'x', 'y'}, Layout::Col);
+    };
 
     // ---- Trinary contraction --------------------------------------------------------------
 
@@ -737,6 +802,51 @@ INSTANTIATE_TEST_SUITE_P(ScaleContractionLayout,
                          [](::testing::TestParamInfo<LayoutCase> const& info) {
                              return caseName(info.param);
                          });
+
+// The kernel would read elements of C that it has already overwritten with D.
+TEST_F(SharedBufferContractionTest, DifferentStridesAreRefused)
+{
+    contractInPlace(makeTensor({'a', 'b', 'p', 'q'}, Layout::Row),
+                    makeTensor({'a', 'b', 'p', 'q'}, Layout::Col),
+                    HIPTENSOR_STATUS_NOT_SUPPORTED);
+}
+
+// C and D are one tensor, with one descriptor.
+TEST_F(SharedBufferContractionTest, SameDescriptor)
+{
+    auto d = makeTensor({'a', 'b', 'p', 'q'}, Layout::Col);
+    fillRandomIntegers(d, -4, 4, 3u);
+    contractAndCheck(mA, mB, &d, d, "D as C", BufferC::SharedWithD);
+}
+
+TEST_F(SharedBufferContractionTest, SamePaddedStrides)
+{
+    contractInPlace(makeTensor({'a', 'b', 'p', 'q'}, Layout::Pad),
+                    makeTensor({'a', 'b', 'p', 'q'}, Layout::Pad));
+}
+
+// Row-major over the reversed modes gives each mode the stride it has in D.
+TEST_F(SharedBufferContractionTest, SameStridesInAnotherModeOrder)
+{
+    contractInPlace(makeTensor({'q', 'p', 'b', 'a'}, Layout::Row),
+                    makeTensor({'a', 'b', 'p', 'q'}, Layout::Col));
+}
+
+// The stride of a mode of extent 1 moves no element: u has stride 1 in C and 120 in D.
+TEST_F(SharedBufferContractionTest, StrideOfUnitModeMayDiffer)
+{
+    mA = makeTensor({'a', 'u', 'x', 'y'}, Layout::Col);
+    fillRandomIntegers(mA, -3, 3, 1u);
+    contractInPlace(makeTensor({'u', 'a', 'p', 'q'}, Layout::Col),
+                    makeTensor({'a', 'p', 'q', 'u'}, Layout::Col));
+}
+
+// A plan without C ignores the pointer, so it has no strides of C to compare.
+TEST_F(SharedBufferContractionTest, PlanWithoutCIgnoresPointer)
+{
+    auto const d = makeTensor({'a', 'b', 'p', 'q'}, Layout::Col);
+    contractAndCheck(mA, mB, nullptr, d, "No C", BufferC::SharedWithD);
+}
 
 TEST_P(TrinaryContractionLayoutTest, MatchesIndependentReference)
 {

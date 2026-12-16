@@ -71,6 +71,34 @@ static bool hasMode(std::vector<int32_t> const& modes, int32_t mode)
     return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
 }
 
+// True if the additive input stores every element of the output at the output's offset.
+// An additive input without modes carries the output's modes in the output's order.
+static bool hasSameLayout(std::vector<int32_t> const&       modeIn,
+                          const hiptensorTensorDescriptor_t descIn,
+                          std::vector<int32_t> const&       modeOut,
+                          const hiptensorTensorDescriptor_t descOut)
+{
+    auto const& modes = modeIn.empty() ? modeOut : modeIn;
+    if(descIn->mStrides.size() != modes.size() || descOut->mStrides.size() != modeOut.size())
+    {
+        return false;
+    }
+    for(std::size_t i = 0; i < modeOut.size(); i++)
+    {
+        auto it = std::find(modes.cbegin(), modes.cend(), modeOut[i]);
+        if(it == modes.cend())
+        {
+            return false;
+        }
+        if(descOut->mLengths[i] != 1
+           && descIn->mStrides[std::distance(modes.cbegin(), it)] != descOut->mStrides[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Checks the modes of one contraction step Z = X * Y, whichever backend runs it:
 //  - a mode repeated within one tensor (a diagonal) is not supported;
 //  - every mode must be carried by exactly two of the three tensors. A mode carried by one
@@ -711,6 +739,23 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;
+    }
+
+    // The kernel reads C while it writes D. In one buffer, each element
+    // must be read and written at the same position, or C is read after
+    // it has been overwritten.
+    if(C == D && plan->mOpDesc->mDescC != nullptr
+       && !hasSameLayout(plan->mOpDesc->mModeC,
+                         plan->mOpDesc->mDescC,
+                         plan->mOpDesc->mModeD,
+                         plan->mOpDesc->mDescD))
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Tensors C and D share a buffer but have different strides (%s)",
+                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+        logger->logError("hiptensorContraction", msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 
     // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
@@ -1366,34 +1411,6 @@ static hiptensorStatus_t checkCkContractionStep(char const*                 apiF
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
     return HIPTENSOR_STATUS_SUCCESS;
-}
-
-// True if the additive input stores every element of the output at the output's offset.
-// An additive input without modes carries the output's modes in the output's order.
-static bool hasSameLayout(std::vector<int32_t> const&       modeIn,
-                          const hiptensorTensorDescriptor_t descIn,
-                          std::vector<int32_t> const&       modeOut,
-                          const hiptensorTensorDescriptor_t descOut)
-{
-    auto const& modes = modeIn.empty() ? modeOut : modeIn;
-    if(descIn->mStrides.size() != modes.size() || descOut->mStrides.size() != modeOut.size())
-    {
-        return false;
-    }
-    for(std::size_t i = 0; i < modeOut.size(); i++)
-    {
-        auto it = std::find(modes.cbegin(), modes.cend(), modeOut[i]);
-        if(it == modes.cend())
-        {
-            return false;
-        }
-        if(descOut->mLengths[i] != 1
-           && descIn->mStrides[std::distance(modes.cbegin(), it)] != descOut->mStrides[i])
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 // Checks, when a contraction plan is created (or its workspace estimated) on the CK backend,
