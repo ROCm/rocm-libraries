@@ -707,6 +707,33 @@ namespace
             EXPECT_EQ(position, -1);
         }
 
+        // Copies val into the device values of the matrix.
+        void set_values(const std::vector<test_T>& val)
+        {
+            ASSERT_EQ(val.size(), a32.val.size());
+            ASSERT_EQ(
+                hipMemcpy(
+                    d_val->ptr, val.data(), sizeof(test_T) * val.size(), hipMemcpyHostToDevice),
+                hipSuccess);
+        }
+
+        // The values of the matrix with a zero first scalar diagonal in block
+        // row `row`, which a non-unit lower solve reports as a numerical zero.
+        std::vector<test_T> singular_values(int32_t row) const
+        {
+            constexpr size_t    blk = static_cast<size_t>(kBlockDim) * kBlockDim;
+            const int32_t       b   = static_cast<int32_t>(a32.base);
+            std::vector<test_T> val = a32.val;
+            for(int32_t j = a32.row_ptr[row] - b; j < a32.row_ptr[row + 1] - b; ++j)
+            {
+                if(a32.col_ind[j] - b == row)
+                {
+                    val[blk * static_cast<size_t>(j)] = static_cast<test_T>(0);
+                }
+            }
+            return val;
+        }
+
         // What runs with a unit diagonal on the upper analysis between the
         // non-unit lower analysis and the non-unit lower solve.
         enum class upper_step_t
@@ -1249,6 +1276,41 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_of_bsrsm_analysis_drops_numer
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     expect_public_zero_pivot(structural_row);
     ASSERT_EQ(donor_clear(donor_t::bsrsm), rocsparse_status_success);
+}
+
+// A solve on values with a zero on the first scalar diagonal of block row 2
+// reports that numerical zero in the bsrsv pivot. Once the values are fixed,
+// the next solve on the same analysis reports no zero pivot, with or without a
+// reuse of the analysis in between.
+TEST_F(internal_level2_bsrsv_analysis_reuse, corrected_numerical_zero_is_dropped)
+{
+    constexpr int32_t numerical_row = 2;
+    ASSERT_NO_FATAL_FAILURE(build());
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    expect_public_no_zero_pivot();
+
+    for(const bool reuse : {false, true})
+    {
+        SCOPED_TRACE(::testing::Message() << "reuse " << reuse);
+        ASSERT_NO_FATAL_FAILURE(set_values(singular_values(numerical_row)));
+        ASSERT_EQ(solve_public(), rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        expect_public_zero_pivot(numerical_row);
+
+        ASSERT_NO_FATAL_FAILURE(set_values(a32.val));
+        if(reuse)
+        {
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_reuse)),
+                      rocsparse_status_success);
+            expect_public_no_zero_pivot();
+        }
+        ASSERT_EQ(solve_public(), rocsparse_status_success);
+        ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
+        expect_public_no_zero_pivot();
+    }
 }
 
 // The rebuilt pivot is in the index base of the matrix: with base one, the
