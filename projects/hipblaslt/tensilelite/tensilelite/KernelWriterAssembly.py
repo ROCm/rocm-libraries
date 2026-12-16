@@ -3985,7 +3985,9 @@ class KernelWriterAssembly(KernelWriter):
     module.addComment0("reduce multicast mask to real WGs in cluster")
     # validX / validY are accumulated in maskRowSgpr / maskColSgpr themselves; the scratch
     # pair is free once each ceil-divide is done, so it also holds clusterBase and GSU.
-    with self.allocTmpSgpr(2, tag="reduceMulticastMaskScratch") as rmScratch:
+    # Non-power-of-2 ceil-divide uses the scratch as a 64-bit pair, which needs even alignment.
+    pow2Tiles = all(mt & (mt - 1) == 0 for mt in (kernel["MacroTile0"], kernel["MacroTile1"]))
+    with self.allocTmpSgpr(2, alignment=1 if pow2Tiles else 2, tag="reduceMulticastMaskScratch") as rmScratch:
       tmp = rmScratch.idx
       regStateRes = ContinuousRegister(idx=rmScratch.idx, size=2)
       # validX = clamp(tilesM - (WorkGroup0 - wg_x), 0..cx)

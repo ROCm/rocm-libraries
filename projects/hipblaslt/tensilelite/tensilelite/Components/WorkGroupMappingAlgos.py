@@ -793,10 +793,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     return module
 
 def clusterRemapMulticastMasks(writer, kernel):
-    """Recompute the multicast masks for the remapped cluster position.
-
-    computeMulticastMaskReduction uses NumWorkGroups0/1 as scratch, so they are saved and
-    restored around it."""
+    """Recompute the multicast masks for the remapped cluster position."""
     from .ClusterLoad import ClusterLoadTDM
     module = Module("ClusterRemapMulticastMasks")
     clusterComp = ClusterLoadTDM.find(writer)
@@ -805,17 +802,13 @@ def clusterRemapMulticastMasks(writer, kernel):
     cs, ck = kernel["ClusterDim"]
     module.addComment1("multicast masks of the remapped cluster position")
     # computeMasks: sTmp+0 / sTmp+4 are scratch, sTmp+1..3 = wg_x, wg_y, nwg_x
-    with writer.allocTmpSgpr(7, tag="ClusterRemapMulticastMasks") as tmp:
+    with writer.allocTmpSgpr(5, alignment=1, tag="ClusterRemapMulticastMasks") as tmp:
         sTmp = tmp.idx
-        module.add(SMovB32(dst=sgpr(sTmp + 5), src=sgpr("NumWorkGroups0"), comment="save tilesM"))
-        module.add(SMovB32(dst=sgpr(sTmp + 6), src=sgpr("NumWorkGroups1"), comment="save tilesN"))
         module.add(SAndB32(dst=sgpr(sTmp + 1), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="wg_x"))
         module.add(SAndB32(dst=sgpr(sTmp + 2), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="wg_y"))
         module.add(SMovB32(dst=sgpr(sTmp + 3), src=cs, comment="nwg_x"))
         module.add(clusterComp.computeMasks(writer, kernel, sgprWgX=sTmp + 1, sgprWgY=sTmp + 2,
                                             sgprNWgX=sTmp + 3, sTmp=sTmp))
-        module.add(SMovB32(dst=sgpr("NumWorkGroups0"), src=sgpr(sTmp + 5), comment="restore tilesM"))
-        module.add(SMovB32(dst=sgpr("NumWorkGroups1"), src=sgpr(sTmp + 6), comment="restore tilesN"))
     return module
 
 def chiplet_transform_chunked(writer, kernel, sgprNumXCC, sgprIndex, sgprNumWG, sgprChunkSize):
