@@ -117,13 +117,46 @@ namespace
         ASSERT_EQ(uid(algo), kUid);
 
         rocblaslt_matmul_algo copy = algo;
-        setSolution(copy, 20);
+        setSolution(copy, 20, 0);
         EXPECT_EQ(buildIndex(copy), 20);
         EXPECT_EQ(uid(copy), 0u);
 
         setSolution(copy, 30, kOtherUid);
         EXPECT_EQ(buildIndex(copy), 30);
         EXPECT_EQ(uid(copy), kOtherUid);
+    }
+
+    TEST(HostUnitAlgoFields, smoke_JitLocalAndRocRollerAlgosStoreNoUid)
+    {
+        using TensileLite::JitKernelIndexBase;
+        using TensileLite::LocalKernelIndexBase;
+
+        // The shipped library's range keeps its UID up to the last index.
+        EXPECT_EQ(storableUid(0, kUid), kUid);
+        EXPECT_EQ(storableUid(JitKernelIndexBase - 1, kUid), kUid);
+
+        // JIT, local and negative indices store none, whatever the solution holds.
+        for(int32_t index : {JitKernelIndexBase,
+                             LocalKernelIndexBase - 1,
+                             LocalKernelIndexBase,
+                             LocalKernelIndexBase + 7,
+                             -1})
+        {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(storableUid(index, kUid), 0u);
+
+            rocblaslt_matmul_algo algo = garbageAlgo();
+            setSolution(algo, index, storableUid(index, kUid));
+            EXPECT_EQ(buildIndex(algo), index);
+            EXPECT_EQ(algo.data[c_flagsByte] & c_uidPresent, 0);
+            EXPECT_EQ(uid(algo), 0u);
+        }
+
+        // rocRoller writes its algos with setSolution(algo, index, 0), without a UID.
+        rocblaslt_matmul_algo rocRoller = garbageAlgo();
+        setSolution(rocRoller, 3, 0);
+        EXPECT_EQ(rocRoller.data[c_flagsByte] & c_uidPresent, 0);
+        EXPECT_EQ(uid(rocRoller), 0u);
     }
 
     TEST(HostUnitAlgoFields, smoke_SetSolutionKeepsOtherBytes)

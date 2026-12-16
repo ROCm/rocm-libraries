@@ -125,9 +125,10 @@ class TestFmhaCodegen(unittest.TestCase):
                 text = self._generate_forward_kernel(config)
                 # run returns a timing and launch discards it, so both need an exception.
                 before_launch = text[: text.index("ck_tile::launch_kernel(")]
+                self.assertIn("create_kargs_and_grids<k_>(a, s);", before_launch)
                 self.assertRegex(
                     before_launch,
-                    r"if\s*\(!k_::IsSupportedArgument\(kargs\)\)\s*\{\s*"
+                    r"if\s*\(!k_::IsSupportedArgument\(kargs,\s*grids\)\)\s*\{\s*"
                     r"throw std::runtime_error\(",
                 )
 

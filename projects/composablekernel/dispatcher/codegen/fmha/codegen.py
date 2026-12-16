@@ -291,8 +291,8 @@ template <>
 inline float fmha_fwd_<{ns}::trait, {arch_tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
 {{
     using k_ = {ns}::fmha_kernel;
-    auto [kargs, grids] = {"fmha_fwd_v3_create_kargs_and_grids" if pipeline_name in ("v3", "qr_async_trload_v3") else "fmha_fwd_create_kargs_and_grids"}<k_>(a);
-    if(!k_::IsSupportedArgument(kargs))
+    auto [kargs, grids] = {"fmha_fwd_v3_create_kargs_and_grids" if pipeline_name in ("v3", "qr_async_trload_v3") else "fmha_fwd_create_kargs_and_grids"}<k_>(a, s);
+    if(!k_::IsSupportedArgument(kargs, grids))
     {{
         throw std::runtime_error("Arguments not supported for fmha_fwd kernel");
     }}
