@@ -3544,12 +3544,21 @@ rocblaslt_status
                                         rocblaslt_matmul_heuristic_result heuristicResultsArray[],
                                         int*                              returnAlgoCount)
 {
-    // Check if handle is valid
-    if(handle == nullptr || matmul_desc == nullptr || pref == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr)
+    // Only a NULL handle means the library is not initialized; any other NULL is an invalid
+    // value. Neither failure writes the caller's count. The search zeroes
+    // heuristicResultsArray before writing it, so it may be NULL only when nothing is
+    // requested.
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid handle pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    if(matmul_desc == nullptr || pref == nullptr || matA == nullptr || matB == nullptr
+       || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr
+       || (heuristicResultsArray == nullptr && requestedAlgoCount >= 1))
     {
         log_error(__func__, "invalid pointer");
-        return rocblaslt_status_invalid_handle;
+        return rocblaslt_status_invalid_pointer;
     }
     *returnAlgoCount = 0;
 

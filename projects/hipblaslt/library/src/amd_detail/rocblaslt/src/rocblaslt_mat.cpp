@@ -973,12 +973,18 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
                                   hipStream_t                  stream)
 
 {
-    // Check if handle is valid
-    if(handle == nullptr || matmul_descr == nullptr || matA == nullptr || matB == nullptr
-       || matC == nullptr || matD == nullptr)
+    // Only a NULL handle means the library is not initialized; a NULL descriptor is an
+    // invalid value.
+    if(handle == nullptr)
     {
         log_error(__func__, "invalid handle pointer");
         return rocblaslt_status_invalid_handle;
+    }
+    if(matmul_descr == nullptr || matA == nullptr || matB == nullptr || matC == nullptr
+       || matD == nullptr)
+    {
+        log_error(__func__, "invalid descriptor pointer");
+        return rocblaslt_status_invalid_pointer;
     }
 
     if(matA->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED

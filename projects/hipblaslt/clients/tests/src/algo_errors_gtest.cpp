@@ -292,6 +292,55 @@ namespace
         EXPECT_EQ(returned, 0);
     }
 
+    // The search zeroes the results array before writing it, so a NULL one must be refused.
+    // As for the other NULL arguments, the call fails before it writes the count.
+    TEST_F(AlgoErrors, smoke_HeuristicRejectsNullResultsArray)
+    {
+        constexpr int kStale   = 3;
+        int           returned = kStale;
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 4, nullptr, &returned),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(returned, kStale);
+    }
+
+    // Only a NULL handle means the library was not initialized; any other NULL argument is an
+    // invalid value. Either way the call fails before it writes the count.
+    TEST_F(AlgoErrors, smoke_HeuristicRejectsNullArgumentsAsInvalidValue)
+    {
+        // Case i passes NULL for argument i.
+        const char* const names[]
+            = {"handle", "matmulDesc", "Adesc", "Bdesc", "Cdesc", "Ddesc", "pref"};
+        for(int i = 0; i < int(std::size(names)); ++i)
+        {
+            auto arg = [i](auto value, int position) {
+                return i == position ? decltype(value){} : value;
+            };
+            constexpr int                    kStale = 3;
+            hipblasLtMatmulHeuristicResult_t result{};
+            int                              returned = kStale;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(arg(handle, 0),
+                                                      arg(desc, 1),
+                                                      arg(layout, 2),
+                                                      arg(layout, 3),
+                                                      arg(layout, 4),
+                                                      arg(layout, 5),
+                                                      arg(pref, 6),
+                                                      1,
+                                                      &result,
+                                                      &returned),
+                      i == 0 ? HIPBLAS_STATUS_NOT_INITIALIZED : HIPBLAS_STATUS_INVALID_VALUE)
+                << names[i] << " = NULL";
+            EXPECT_EQ(returned, kStale) << names[i] << " = NULL";
+        }
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE)
+            << "returnAlgoCount = NULL";
+    }
+
     // Kernels take batch strides as 32-bit values, so a strided batch whose stride does not fit
     // must get no algorithms, while the largest stride that fits still gets some.
     TEST_F(AlgoErrors, smoke_HeuristicRefusesBatchStridesPast32Bits)
@@ -556,6 +605,46 @@ namespace
     TEST_F(AlgoErrors, smoke_MatmulRejectsUnknownIndex)
     {
         EXPECT_NE(matmulWithUnknownIndex(), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    // As for the heuristic, only a NULL handle maps to HIPBLAS_STATUS_NOT_INITIALIZED. The algo
+    // is valid, so the descriptor alone decides the status.
+    TEST_F(AlgoErrors, smoke_MatmulRejectsNullArgumentsAsInvalidValue)
+    {
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              returned = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, &returned),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_GT(returned, 0);
+
+        // Case i passes NULL for argument i. The header documents a NULL Cdesc as meaning Ddesc,
+        // so it is not tested here.
+        const char* const names[] = {"handle", "matmulDesc", "Adesc", "Bdesc", "Ddesc"};
+        for(int i = 0; i < int(std::size(names)); ++i)
+        {
+            auto arg = [i](auto value, int position) {
+                return i == position ? decltype(value){} : value;
+            };
+            EXPECT_EQ(hipblasLtMatmul(arg(handle, 0),
+                                      arg(desc, 1),
+                                      &alpha,
+                                      a,
+                                      arg(layout, 2),
+                                      b,
+                                      arg(layout, 3),
+                                      &beta,
+                                      c,
+                                      layout,
+                                      d,
+                                      arg(layout, 4),
+                                      &result.algo,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      i == 0 ? HIPBLAS_STATUS_NOT_INITIALIZED : HIPBLAS_STATUS_INVALID_VALUE)
+                << names[i] << " = NULL";
+        }
     }
 
     TEST_F(AlgoErrors, smoke_TracePrintsWideMatrixLayouts)
