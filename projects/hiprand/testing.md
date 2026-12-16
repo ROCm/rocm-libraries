@@ -55,7 +55,7 @@ The sequence a developer follows from writing code to getting it merged:
 ### Coverage expectation
 * Long-term goal across ROCm components is **> 95%** line coverage; not mandated initially and pursued in phases.
 * Because hipRAND is a thin wrapper, the generation logic that dominates execution lives in the backend and is measured under rocRAND's coverage rather than hipRAND's.
-* **Current state:** host-side line-coverage instrumentation (`BUILD_CODE_COVERAGE`, clang) captures only the wrapper's host code; device generation is not measured. Device-code coverage is the single largest measurement gap. See [Coverage](#coverage).
+* **Current state:** host-side line-coverage instrumentation (`HIPRAND_ENABLE_COVERAGE`, clang) captures only the wrapper's host code; device generation is not measured. Device-code coverage is the single largest measurement gap. See [Coverage](#coverage).
 
 ## Integration Testing Strategy
 **Purpose:** validate behavior that requires a real GPU, the HIP runtime, correct backend dispatch, and cross-language bindings — essentially all generation behavior, since hipRAND dispatches to its backend on the device.
@@ -126,7 +126,7 @@ hipRAND does **not** ship a populated benchmark suite. The `BUILD_BENCHMARK` fla
 
 
 ## Coverage
-* **Tooling:** `BUILD_CODE_COVERAGE=ON` (clang) compiles with `-fprofile-instr-generate -fcoverage-mapping`; `llvm-profdata` + `llvm-cov` (from `${ROCM_PATH}/llvm/bin`) produce HTML/LCOV reports via the `coverage_analysis` and `coverage` build targets (which honor `GTEST_FILTER`). Codecov config lives at the `rocm-libraries` monorepo level.
+* **Tooling:** `HIPRAND_ENABLE_COVERAGE=ON` (clang) compiles with `-fprofile-instr-generate -fcoverage-mapping`; `llvm-profdata` + `llvm-cov` (from `${ROCM_PATH}/llvm/bin`) produce HTML/LCOV reports via the `coverage_analysis` and `coverage` build targets (which honor `GTEST_FILTER`). Codecov config lives at the `rocm-libraries` monorepo level.
 * **Target:** long-term > 95% (phased, aspirational). Because hipRAND is a wrapper, meaningful generation coverage is measured under rocRAND.
 * **Scope / limitations:** instrumentation is host-side and clang-only; device generation is not measured. Windows coverage is not tracked separately, and the Fortran/Python bindings are outside the C++ coverage measurement.
 

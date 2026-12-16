@@ -135,6 +135,7 @@ struct DenseSpec
         field("emit_lse", spec.emit_lse);
         field("right_bound", spec.right_bound);
         field("kv_segments", spec.kv_segments);
+        field("use_additive_bias", spec.use_additive_bias);
         field("lds_num_buffers", spec.lds_num_buffers);
         field("lds_k_row_pad", spec.lds_k_row_pad);
         field("lazy_rescale_threshold", spec.lazy_rescale_threshold);
@@ -151,6 +152,8 @@ struct DenseSpec
         field("iglp_mode", spec.iglp_mode, &spec.has_iglp_mode);
         field("causal_diag_split", spec.causal_diag_split);
         field("o_store_width", spec.o_store_width);
+        field("scalar_dma_offset", spec.scalar_dma_offset);
+        field("scalar_mask_key", spec.scalar_mask_key);
         if(recognized != d.size())
             throw py::type_error(std::string("unexpected field in ") + DENSE_SPEC_OWNER);
     }

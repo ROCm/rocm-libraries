@@ -51,11 +51,15 @@ defined in exactly one place (the build/run modules) rather than duplicated
 here.
 """
 
+import atexit
 import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import warnings
+from pathlib import Path
 
 import py
 import pytest
@@ -63,6 +67,36 @@ import pytest
 from artifact_helpers import artifact_name_for_config
 
 _COMMON_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Process groups of helpers still running, so a worker stopped by SIGTERM (a
+# cancelled CI job, for example) or a normal interpreter exit kills their
+# clients too. POSIX only: on Windows start_new_session is ignored and only the
+# helper itself can be killed. Nothing runs on SIGKILL or os._exit (which
+# pytest-timeout's thread method uses); there the job's own cleanup has to reap
+# the clients, as the rocjitsu launcher does as a child subreaper.
+_live_helper_groups: set[int] = set()
+
+
+def _kill_live_helper_groups() -> None:
+    for group in list(_live_helper_groups):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
+    _live_helper_groups.clear()
+
+
+def _kill_helpers_then_terminate(signum, frame) -> None:
+    _kill_live_helper_groups()
+    signal.signal(signum, _previous_sigterm_handler)
+    os.kill(os.getpid(), signum)
+
+
+_previous_sigterm_handler = signal.SIG_DFL
+if os.name == "posix":
+    atexit.register(_kill_live_helper_groups)
+    # Only the main thread may install signal handlers; xdist workers import
+    # this module there.
+    with contextlib.suppress(ValueError):
+        _previous_sigterm_handler = signal.signal(signal.SIGTERM, _kill_helpers_then_terminate)
 
 
 def _call_helper_in_subprocess(
@@ -85,11 +119,68 @@ def _call_helper_in_subprocess(
         f"{func}(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:])"
     )
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
-    subprocess.run(
+    # Own process group (POSIX) so a timeout interrupt can reap the helper's
+    # whole child tree, not orphan it.
+    proc = subprocess.Popen(
         [sys.executable, "-c", script, config, output_dir, artifact_dir, *tensile_args],
-        check=True,
         env=env,
+        start_new_session=True,
     )
+    if os.name == "posix":
+        _live_helper_groups.add(proc.pid)
+    returncode = None
+    try:
+        returncode = proc.wait()
+    finally:
+        # The helper may exit before its client. Own the whole group until
+        # the phase finishes, including normal exit and interruption races.
+        if os.name == "posix":
+            leftovers = _leftover_group_members(proc.pid) if returncode == 0 else []
+            if leftovers:
+                # A process that outlives a successful helper is a helper bug;
+                # say what it is before killing it rather than hiding the leak.
+                described = "; ".join(f"pid {pid} ({state}) {command}" for pid, state, command in leftovers)
+                warnings.warn(f"{config}: a process outlived its helper and was killed: {described}")
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            _live_helper_groups.discard(proc.pid)
+        elif proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    if returncode != 0:
+        raise subprocess.CalledProcessError(returncode, proc.args)
+
+
+# joblib's worker pool (TensileLite's Common/Parallel.py) starts its workers as
+# "python -m joblib.externals.loky.backend.popen_loky_posix" and its resource
+# tracker as "python -c 'from joblib.externals.loky.backend.resource_tracker
+# import main; ...'". They notice the helper has exited and leave on their own a
+# moment later, so finding one in the group is expected, not a leak.
+_EXPECTED_LEFTOVER_MARKER = "joblib.externals.loky"
+
+
+def _leftover_group_members(group: int) -> list[tuple[int, str, str]]:
+    """Return (pid, state, command) of live processes in process group `group`.
+
+    Skips zombies (exited, waiting for their new parent to reap them) and
+    joblib pool workers, which `os.killpg(group, 0)` would still count.
+    Linux only: reads /proc.
+    """
+    leftovers = []
+    for stat_path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # Fields after the ") " that closes the command name: state, parent
+            # pid, process group (proc(5)).
+            state, _parent, process_group = stat_path.read_text().rsplit(") ", 1)[1].split()[:3]
+            if int(process_group) != group or state == "Z":
+                continue
+            command = (stat_path.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        # The process can exit between the glob and the reads.
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if _EXPECTED_LEFTOVER_MARKER not in command:
+            leftovers.append((int(stat_path.parent.name), state, command))
+    return leftovers
 
 
 def test_config(tensile_args: list[str], config: str, tmpdir: py.path.local, pytestconfig: pytest.Config) -> None:

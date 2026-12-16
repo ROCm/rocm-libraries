@@ -29,6 +29,7 @@
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "hipblaslt_init.hpp"
 #include "hipblaslt_scaling_format.hpp"
 #include "hipblaslt_test.hpp"
 #include "scoped_env.hpp"
@@ -56,6 +57,23 @@
 
 namespace
 {
+    TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
+    {
+        HipDeviceBuffer input(HIP_R_8I, 1);
+        for(bool is_nan : {false, true})
+            EXPECT_THROW(hipblaslt_init_device(ABC_dims::A,
+                                               hipblaslt_initialization::inf_neg_inf,
+                                               is_nan,
+                                               input.buf(),
+                                               1,
+                                               1,
+                                               1,
+                                               HIP_R_8I,
+                                               1,
+                                               1),
+                         std::invalid_argument)
+                << "is_nan = " << is_nan;
+    }
 
     void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
     {

@@ -251,11 +251,18 @@ std::shared_future<std::unique_ptr<RTCKernel>>
                       if(has_spirv)
                       {
                           hipLink_wrapper_t linker;
-                          if(loadOps && loadOps->has_spirv())
+                          // load and store may share one module; linking it twice
+                          // would define each of its symbols twice
+                          const bool link_load  = loadOps && loadOps->has_spirv();
+                          const bool link_store = storeOps && storeOps->has_spirv()
+                                                  && !(link_load
+                                                       && storeOps->spirv_cb.bitcode_data
+                                                              == loadOps->spirv_cb.bitcode_data);
+                          if(link_load)
                               linker.link(loadOps->spirv_cb.bitcode_data.data(),
                                           loadOps->spirv_cb.bitcode_data.size(),
                                           "loadcb.spv");
-                          if(storeOps && storeOps->has_spirv())
+                          if(link_store)
                               linker.link(storeOps->spirv_cb.bitcode_data.data(),
                                           storeOps->spirv_cb.bitcode_data.size(),
                                           "storecb.spv");
