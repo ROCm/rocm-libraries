@@ -39,11 +39,13 @@
 #include <rocprim/device/detail/device_config_helper.hpp>
 #include <rocprim/device/device_binary_search.hpp>
 #include <rocprim/functional.hpp>
+#include <rocprim/iterator/transform_output_iterator.hpp>
 #include <rocprim/types.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <stdint.h>
 #include <type_traits>
 #include <vector>
@@ -479,4 +481,145 @@ TYPED_TEST(RocprimDeviceBinarySearch, BinarySearch)
     {
         HIP_CHECK(hipStreamDestroy(stream));
     }
+}
+
+// Output iterators such as transform_output_iterator are write-only and have a void value_type.
+// The binary search algorithms must still compile and write the correct results through them.
+struct plus_one_op
+{
+    ROCPRIM_HOST_DEVICE
+    size_t operator()(size_t x) const
+    {
+        return x + 1;
+    }
+};
+
+enum class binary_search_kind
+{
+    lower_bound,
+    upper_bound,
+    binary_search
+};
+
+template<binary_search_kind Kind>
+void test_void_value_type_output_iterator()
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        seed_type seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            const size_t haystack_size = size;
+            const size_t needles_size  = (size_t)std::sqrt(size);
+            const size_t d             = haystack_size / 100;
+
+            std::vector<T> haystack = test_utils::get_random_data_wrapped<T>(haystack_size,
+                                                                             0,
+                                                                             haystack_size + 2 * d,
+                                                                             seed_value);
+            std::sort(haystack.begin(), haystack.end());
+            std::vector<T> needles = test_utils::get_random_data_wrapped<T>(needles_size,
+                                                                            d,
+                                                                            haystack_size + d,
+                                                                            seed_value);
+
+            common::device_ptr<T>      d_haystack(haystack);
+            common::device_ptr<T>      d_needles(needles);
+            common::device_ptr<size_t> d_output(needles_size);
+
+            std::vector<size_t> expected(needles_size);
+            for(size_t i = 0; i < needles_size; i++)
+            {
+                size_t result;
+                switch(Kind)
+                {
+                    case binary_search_kind::lower_bound:
+                        result = std::lower_bound(haystack.begin(), haystack.end(), needles[i])
+                                 - haystack.begin();
+                        break;
+                    case binary_search_kind::upper_bound:
+                        result = std::upper_bound(haystack.begin(), haystack.end(), needles[i])
+                                 - haystack.begin();
+                        break;
+                    case binary_search_kind::binary_search:
+                        result = std::binary_search(haystack.begin(), haystack.end(), needles[i]);
+                        break;
+                }
+                expected[i] = plus_one_op{}(result);
+            }
+
+            auto output = rocprim::make_transform_output_iterator(d_output.get(), plus_one_op{});
+            static_assert(
+                std::is_void<std::iterator_traits<decltype(output)>::value_type>::value,
+                "test requires an output iterator with a void value_type");
+
+            auto search = [&](void* temporary_storage, size_t& temporary_storage_bytes)
+            {
+                switch(Kind)
+                {
+                    case binary_search_kind::lower_bound:
+                        return rocprim::lower_bound(temporary_storage,
+                                                    temporary_storage_bytes,
+                                                    d_haystack.get(),
+                                                    d_needles.get(),
+                                                    output,
+                                                    haystack_size,
+                                                    needles_size);
+                    case binary_search_kind::upper_bound:
+                        return rocprim::upper_bound(temporary_storage,
+                                                    temporary_storage_bytes,
+                                                    d_haystack.get(),
+                                                    d_needles.get(),
+                                                    output,
+                                                    haystack_size,
+                                                    needles_size);
+                    case binary_search_kind::binary_search:
+                    default:
+                        return rocprim::binary_search(temporary_storage,
+                                                      temporary_storage_bytes,
+                                                      d_haystack.get(),
+                                                      d_needles.get(),
+                                                      output,
+                                                      haystack_size,
+                                                      needles_size);
+                }
+            };
+
+            size_t temporary_storage_bytes;
+            HIP_CHECK(search(nullptr, temporary_storage_bytes));
+            ASSERT_GT(temporary_storage_bytes, 0);
+
+            common::device_ptr<void> d_temporary_storage(temporary_storage_bytes);
+            HIP_CHECK(search(d_temporary_storage.get(), temporary_storage_bytes));
+
+            const auto result = d_output.load();
+            ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(result, expected));
+        }
+    }
+}
+
+TEST(RocprimDeviceBinarySearchVoidOutput, LowerBound)
+{
+    test_void_value_type_output_iterator<binary_search_kind::lower_bound>();
+}
+
+TEST(RocprimDeviceBinarySearchVoidOutput, UpperBound)
+{
+    test_void_value_type_output_iterator<binary_search_kind::upper_bound>();
+}
+
+TEST(RocprimDeviceBinarySearchVoidOutput, BinarySearch)
+{
+    test_void_value_type_output_iterator<binary_search_kind::binary_search>();
 }
