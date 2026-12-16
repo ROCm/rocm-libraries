@@ -21,12 +21,14 @@ namespace hipblaslt_py
         Handle();
         ~Handle()
         {
-            close();
+            release();
         }
         Handle(const Handle&)            = delete;
         Handle& operator=(const Handle&) = delete;
 
-        void close() noexcept;
+        // Raises HipblasLtError if hipblasLtDestroy fails; the handle is released either way,
+        // since the call consumes it.
+        void close();
         bool closed() const
         {
             return h_ == nullptr;
@@ -37,6 +39,7 @@ namespace hipblaslt_py
         static int live();
 
     private:
+        hipblasStatus_t   release() noexcept;
         hipblasLtHandle_t h_ = nullptr;
     };
 

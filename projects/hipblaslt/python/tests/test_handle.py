@@ -154,6 +154,17 @@ def test_handle_as_a_context_manager():
 
 
 @pytest.mark.gpu
+def test_a_closed_handle_cant_be_entered():
+    h = c.Handle()
+    h.close()
+    ran = False
+    with pytest.raises(hipblaslt.HipblasLtError, match="closed"):
+        with h:
+            ran = True
+    assert not ran
+
+
+@pytest.mark.gpu
 def test_dropping_a_handle_releases_it():
     import gc
 

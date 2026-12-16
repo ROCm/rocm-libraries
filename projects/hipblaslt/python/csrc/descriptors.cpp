@@ -74,20 +74,25 @@ namespace hipblaslt_py
             }
             catch(...)
             {
-                close();
+                release();
                 throw;
             }
         }
     }
 
-    void Handle::close() noexcept
+    hipblasStatus_t Handle::release() noexcept
     {
-        if(h_)
-        {
-            hipblasLtDestroy(h_);
-            h_ = nullptr;
-            --live_handles;
-        }
+        if(!h_)
+            return HIPBLAS_STATUS_SUCCESS;
+        hipblasStatus_t status = hipblasLtDestroy(h_);
+        h_                     = nullptr;
+        --live_handles;
+        return status;
+    }
+
+    void Handle::close()
+    {
+        check_status(release(), "hipblasLtDestroy");
     }
 
     hipblasLtHandle_t Handle::raw() const
@@ -530,14 +535,22 @@ void init_descriptors(nb::module_& m)
 {
     nb::class_<Handle>(m, "Handle", "A hipBLASLt handle. Needs a visible HIP device.")
         .def(nb::init<>())
-        .def("close", &Handle::close, "Release the handle. Safe to call more than once.")
+        .def("close",
+             &Handle::close,
+             "Release the handle. Safe to call more than once. Raises HipblasLtError if "
+             "hipblasLtDestroy fails (the handle is released anyway).")
         .def_prop_ro("closed", &Handle::closed)
         .def_prop_ro(
             "ptr",
             [](const Handle& h) { return reinterpret_cast<uintptr_t>(h.raw()); },
             "The raw hipblasLtHandle_t, as an integer. Raises once the handle is closed.")
         .def(
-            "__enter__", [](Handle& self) -> Handle& { return self; }, nb::rv_policy::reference)
+            "__enter__",
+            [](Handle& self) -> Handle& {
+                self.raw(); // a closed handle raises here, before the block runs
+                return self;
+            },
+            nb::rv_policy::reference)
         .def("__exit__", [](Handle& self, nb::args) { self.close(); });
     m.def("_live_handles",
           &Handle::live,
