@@ -110,8 +110,7 @@ void testing_check_matrix_coo(const Arguments& arg)
                                                                     storage,
                                                                     &buffer_size));
 
-    void* dbuffer;
-    CHECK_HIP_ERROR(rocsparse_hipMalloc(&dbuffer, buffer_size));
+    device_vector<char> dbuffer(buffer_size > 0 ? buffer_size : 1);
 
     rocsparse_data_status data_status;
     CHECK_ROCSPARSE_ERROR(rocsparse_check_matrix_coo<T>(handle,
@@ -383,8 +382,6 @@ void testing_check_matrix_coo(const Arguments& arg)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIP_ERROR(rocsparse_hipFree(dbuffer));
 }
 
 #define INSTANTIATE(TYPE)                                                       \
