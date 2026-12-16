@@ -46,7 +46,7 @@ nine-tap runs with the pairing picked by the parity of ``c``.
 from __future__ import annotations
 
 import math
-from rocke.core.ir import BF16, F16, I32, I64, IRBuilder, KernelDef, PtrType, Value
+from rocke.core.ir import BF16, F16, F32, I32, I64, IRBuilder, KernelDef, PtrType, Value
 from rocke.core.ir import VectorType
 from rocke.helpers.spec import ceil_div
 
@@ -200,7 +200,9 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
 
     dY = b.param("dY", PtrType(io, "global"), noalias=True, readonly=True, align=16)
     X = b.param("X", PtrType(io, "global"), noalias=True, readonly=True, align=16)
-    dW = b.param("dW", PtrType(io, "global"), noalias=True, align=4)
+    # two_stage: dW is the fp32 KCYX workspace (Stage 1 of a two-stage launch).
+    TS = spec.two_stage
+    dW = b.param("dW", PtrType(F32 if TS else io, "global"), noalias=True, align=4)
     dY_bytes = b.param("dY_bytes", I32)
     X_bytes = b.param("X_bytes", I32)
     split = b.param("split", I32)
@@ -598,6 +600,17 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
                         return vals[t] if 0 <= t < T else zero16
 
                     with b.scf_if(b.land(c_ok, b.cmp_lt(k, K))):
+                        if TS:
+                            # One f32 atomic per tap (no pairing).
+                            for t in range(T):
+                                b.global_atomic_add(
+                                    dW,
+                                    b.add(flat0, ci(t)) if t else flat0,
+                                    b.vec_extract(
+                                        accs[acc_index(t // KW, t % KW, mi, ni)], slot
+                                    ),
+                                )
+                            continue
                         for qd in range(5):
                             s_even, s_odd = 2 * qd, 2 * qd - 1
                             lo = b.select(odd, _v(s_odd), _v(s_even))
