@@ -839,6 +839,73 @@ def test_the_wgrad_type_gate_is_not_served_from_the_cache(field, int_first):
     assert any("int" in e for e in verdicts[id(bad)]), verdicts[id(bad)]
 
 
+_I32 = (1 << 31) - 1
+_ABI_BASE = dict(
+    N=1, Hi=8, Wi=8, C=8, K=8, Y=3, X=3, sH=1, sW=1, pH=1, pW=1, dH=1, dW=1, groups=1
+)
+#: One row per wgrad_abi_errors branch: (message fragment, at the limit,
+#: past it). The at-limit shape must not raise that branch's message (it may
+#: fail a later one: an i32-wide extent overflows the byte counts), the
+#: past-limit one must.
+_ABI_BRANCHES = (
+    ("N must be", dict(N=1), dict(N=0)),
+    ("Hi must be", dict(Hi=_I32, pH=0), dict(Hi=_I32 + 1)),
+    ("sH must be", dict(sH=_I32), dict(sH=0)),
+    ("sW must be", dict(sW=_I32), dict(sW=_I32 + 1)),
+    ("dH must be", dict(dH=1), dict(dH=0)),
+    ("dW must be", dict(dW=_I32, X=1), dict(dW=_I32 + 1, X=1)),
+    ("pH must be", dict(pH=0), dict(pH=-1)),
+    ("pW must be", dict(pW=_I32), dict(pW=_I32 + 1)),
+    ("groups must be", dict(groups=65535, C=65535, K=65535), dict(groups=65536)),
+    ("C=12 is not divisible", dict(C=16, groups=8), dict(C=12, groups=8)),
+    ("K=12 is not divisible", dict(K=16, groups=8), dict(K=12, groups=8)),
+    ("padded height", dict(Hi=_I32 - 2, pH=1), dict(Hi=_I32 - 1, pH=1)),
+    ("padded width", dict(Wi=_I32 - 2, pW=1), dict(Wi=_I32 - 1, pW=1)),
+    ("effective filter height", dict(Y=2, dH=_I32 - 1), dict(Y=2, dH=_I32)),
+    ("effective filter width", dict(X=3, dW=_I32 // 2), dict(X=3, dW=_I32 // 2 + 1)),
+    ("nonpositive output", dict(Hi=3, Y=3, pH=0), dict(Hi=2, Y=3, pH=0)),
+    (
+        "dY byte count",
+        dict(N=1 << 21, Hi=1, Wi=1, Y=1, X=1, pH=0, pW=0, K=511),
+        dict(N=1 << 21, Hi=1, Wi=1, Y=1, X=1, pH=0, pW=0, K=512),
+    ),
+    (
+        "X byte count",
+        dict(N=1 << 21, Hi=1, Wi=1, Y=1, X=1, pH=0, pW=0, C=511),
+        dict(N=1 << 21, Hi=1, Wi=1, Y=1, X=1, pH=0, pW=0, C=512),
+    ),
+    (
+        "dW byte count",
+        dict(K=1 << 14, C=(1 << 15) - 1, Y=1, X=1, pH=0, pW=0),
+        dict(K=1 << 14, C=1 << 15, Y=1, X=1, pH=0, pW=0),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "at_limit", "past_limit"),
+    _ABI_BRANCHES,
+    ids=[b[0] for b in _ABI_BRANCHES],
+)
+def test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it(
+    fragment, at_limit, past_limit
+):
+    """wgrad_abi_errors, the one copy of the bounds both wgrad gates apply,
+    per branch: the limit itself does not raise the branch's refusal and one
+    step past it does (padding past i32 or negative, stride and dilation 0 or
+    past i32, padded and effective-filter extents past i32, a nonpositive
+    output, channels off a multiple of groups, the grid-z groups cap and the
+    dY / X / dW byte counts)."""
+    from kernels.common.conv_wgrad_abi import wgrad_abi_errors
+
+    def errors(changes):
+        return " | ".join(wgrad_abi_errors(**{**_ABI_BASE, **changes}))
+
+    assert wgrad_abi_errors(**_ABI_BASE) == []
+    assert fragment not in errors(at_limit), errors(at_limit)
+    assert fragment in errors(past_limit), errors(past_limit)
+
+
 def _admitted(problem, direct):
     req = _request_for(problem, True)
     for entry in gc.registered_conv_grouped_instances("gfx950", direction="wgrad"):

@@ -698,6 +698,59 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitGridPastTheHardwareCapIsRefused)
     EXPECT_FALSE(admits(fits + vec)) << "wg_N one vector past " << fits;
 }
 
+// The y axis of the same grid: gy = ceil(kpg * Gm / tile_m) within 65535. Its z axis,
+// groups / Gm, cannot pass 65535 once deriveGeometry has held groups to it.
+TEST(TestGfx950ConvWgradGeometry, ImplicitGridYPastTheHardwareCapIsRefused)
+{
+    const auto& entry = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
+               && e.integer("group_merge") == 1;
+    });
+    const auto& instance = *entry.instance->implicit;
+    const auto vec = std::max<int64_t>(
+        {int64_t{1}, instance.vectorSizeA, instance.vectorSizeB, instance.vectorSizeC, int64_t{2}});
+    const auto admits = [&](int64_t k) {
+        const wgrad::Problem problem{1, 1, 1, vec, k, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+        const auto geometry = wgrad::deriveGeometry(problem);
+        return geometry && wgrad::implicitAdmits(problem, *geometry, instance);
+    };
+    const auto fits = wgrad::MAX_GRID_DIM * instance.tileM;
+    EXPECT_TRUE(admits(fits - fits % vec)) << "kpg " << fits;
+    EXPECT_FALSE(admits(fits + vec)) << "kpg one vector past " << fits;
+    // groups past grid z never reaches admission.
+    EXPECT_TRUE(wgrad::deriveGeometry({1, 1, 1, 65535, 65535, 1, 1, 1, 1, 0, 0, 1, 1, 65535}));
+    EXPECT_FALSE(wgrad::deriveGeometry({1, 1, 1, 65536, 65536, 1, 1, 1, 1, 0, 0, 1, 1, 65536}));
+}
+
+// selectSplitKDegree's z cap: the split-K degree multiplies the grid's z extent (batch =
+// groups / Gm), so a batch past 65535 has no degree at all (zCap < 1), and a batch of 65535
+// can only run unsplit.
+TEST(TestGfx950ConvWgradGeometry, SplitKDegreeIsCappedByTheGridZ)
+{
+    const wgrad::SplitKReduction atomic{};
+    const auto degree = [&](int64_t batch) {
+        return wgrad::selectSplitKDegree(64, 64, 1 << 20, batch, 2, 2, 64, 64, 32, 4, atomic, true);
+    };
+    ASSERT_TRUE(degree(1));
+    EXPECT_GT(*degree(1), 1);
+    ASSERT_TRUE(degree(wgrad::MAX_GRID_DIM));
+    EXPECT_EQ(*degree(wgrad::MAX_GRID_DIM), 1);
+    EXPECT_FALSE(degree(wgrad::MAX_GRID_DIM + 1));
+}
+
+// reduceStep's grid: (ceil(wg_N / 64), ceil(wg_M / 4), groups), y within 65535, so a wg_M
+// (kpg) past 4 * 65535 = 262140 has no Stage 2 step.
+TEST(TestGfx950ConvWgradGeometry, ReduceStepGridPastTheHardwareCapIsRefused)
+{
+    const wgrad::Problem problem{1, 1, 1, 8, 8, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+    const auto geometry = wgrad::deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const auto fits = wgrad::MAX_GRID_DIM * wgrad::REDUCE_TILE_M;
+    EXPECT_TRUE(wgrad::reduceStep(problem, *geometry, fits, 64, 1024));
+    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, fits + 1, 64, 1024));
+    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, 4, 64, int64_t{1} << 31));
+}
+
 // deriveGeometry holds dY, X and dW (at fp32, the widest a family bakes) each to the i32
 // kernel ABI as a whole tensor.
 TEST(TestGfx950ConvWgradGeometry, TensorsPastTheI32AbiAreRefused)
