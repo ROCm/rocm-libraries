@@ -177,6 +177,11 @@ def rlpEpochSlices(kernel: dict) -> int:
   """
   if not kernel.get("_DualPeriodMXFP8"):
     return 1
+  if kernel.get("_ScaleFetchPerSlice"):
+    # Each slice issues its own scale load, so the load moves with it and the
+    # permutation is back to single slices -- which is the whole point of
+    # paying for the re-fetch (section 4.2q).
+    return 1
   return max(1, int(kernel.get("_ScaleReuseA", 1)))
 
 

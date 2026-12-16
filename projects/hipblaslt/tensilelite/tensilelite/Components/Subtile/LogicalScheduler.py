@@ -375,6 +375,11 @@ class SchedulerConfig:
     # tensors advance / reload once per epoch (every scaleReuse data iterations)
     # rather than every data iteration.  1 = legacy single-period behavior.
     scaleReuse: int = 1
+    # Re-fetch the scale tile for every data iteration instead of once per
+    # epoch.  The tile still spans scaleReuse iterations and the halves are
+    # still chosen by loop parity; only the fetch rate changes, which is what
+    # lets a scale load travel with the one slice that issued it.
+    scalePerSlice: bool = False
     blockSched: bool = False  # Tile is scoped for block scheduling (see plsinBlockSchedTile)
     # Kernel is on the MXF4 subtile path (see isMxf4SubtilePath). Optimizations
     # that change the schedule for every subtile kernel, not just this PR's
@@ -484,6 +489,8 @@ class SchedulerConfig:
         # derived from the DATA tensors only; a scale gr.k > 1 must NOT expand
         # the data K axis.  Scales carry their own epoch cadence (scaleReuse).
         self.dualPeriodScale = self.hasScale and self.scaleReuse > 1
+        assert not (self.scalePerSlice and not self.dualPeriodScale), \
+            "scalePerSlice only means something where there is an epoch to break up"
 
         grans = {'A': self.grA, 'B': self.grB}
         if self.hasScale:

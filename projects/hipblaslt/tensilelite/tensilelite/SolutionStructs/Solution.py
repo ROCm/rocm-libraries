@@ -29,6 +29,7 @@ import copy
 import contextlib
 import io
 import math
+import os
 import sys
 
 from enum import Enum
@@ -5208,6 +5209,17 @@ class Solution(collections.abc.Mapping):
       scaleReuse = scalePeriod // depthU if depthU > 0 else 1
       state["_ScaleReuseA"] = scaleReuse
       state["_ScaleReuseB"] = scaleReuse
+      # DEBUG: the reference reaches four RLP phases at this tile by re-fetching
+      # the swizzle tile every slice rather than reusing it across the two the
+      # tile spans (its structure.scale_period 1).  Reuse is the one thing a
+      # per-slice permutation cannot move, because one load serves two slices.
+      # The cadence is separate from the geometry: the tile still spans two
+      # iterations and the op_sel still picks its half by loop parity, so
+      # _ScaleReuse and the LDS layout stay as they are and only the fetch
+      # rate changes (section 4.2q).
+      state["_ScaleFetchPerSlice"] = (
+          scaleReuse > 1
+          and os.environ.get("TENSILE_SUBTILE_SCALE_PERIOD1", "0") != "0")
 
       if state["MXScaleFormat"] == "HostPreSwizzle":
         mxBlock = state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]

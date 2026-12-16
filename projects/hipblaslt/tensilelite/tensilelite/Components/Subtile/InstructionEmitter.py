@@ -427,7 +427,8 @@ class InstructionEmitter:
             # iterations.  Prefetch the next epoch's scales (SRD advance + DTL
             # load) exactly once per epoch (unroll_iter 0); later data
             # iterations must NOT re-advance the scale SRD or re-issue the load.
-            if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
+            if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0 \
+                    and not getattr(self.config, 'scalePerSlice', False):
                 return []
             tc = 'MXSA' if tensor == 'SA' else 'MXSB'
             request = globalReadDoScaleSubtile(
@@ -553,7 +554,7 @@ class InstructionEmitter:
         # data iteration would net to zero over the epoch and leave the LR
         # reading the stale half.
         if tensor in ('SA', 'SB') and getattr(self.config, 'dualPeriodScale', False) \
-                and unroll_iter > 0:
+                and unroll_iter > 0 and not getattr(self.config, 'scalePerSlice', False):
             return []
         module.add(localReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
@@ -569,8 +570,16 @@ class InstructionEmitter:
             # double-buffer once per 256-K epoch (unroll_iter 0).  Advancing on
             # every data iteration would over-stride the scale pointer by
             # scaleReuse and desynchronize scales from data.
-            if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
-                return []
+            if getattr(self.config, 'dualPeriodScale', False):
+                perSlice = getattr(self.config, 'scalePerSlice', False)
+                # The tile a slice wants is slice >> 1, so the pointer still
+                # steps once per epoch however often the tile is fetched.  It
+                # steps on the epoch's last iteration rather than its first:
+                # both of the epoch's fetches must land on the same tile, and
+                # only after the second may the pointer leave it.
+                last = self.config.scaleReuse - 1
+                if unroll_iter != (last if perSlice else 0):
+                    return []
             module.add(globalReadScalePtrUpdates(
                 tc, self.writer, self.kernel, hold,
                 rlpStep=unroll_iter if getattr(source, 'rlpSteady', False) else None))

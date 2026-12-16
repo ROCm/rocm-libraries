@@ -1617,6 +1617,7 @@ def mainLoop(writer, kernel):
           pgl=kernel.get("PrefetchGL2", 0),
           scaleReuse=(kernel.get("_ScaleReuseA", 1)
                       if kernel.get("_DualPeriodMXFP8") else 1),
+          scalePerSlice=bool(kernel.get("_ScaleFetchPerSlice")),
           blockSched=blockSched,
           isMxf4Subtile=isMxf4SubtilePath(kernel),
           tailOwnTiles=tailOwnTiles,
