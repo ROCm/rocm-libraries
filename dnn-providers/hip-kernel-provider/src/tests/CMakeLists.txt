@@ -63,6 +63,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     add_kernels_for_embedding(
         TARGET hip_kernel_provider_tests
         FILES "${_hip_mlops_dir}/resample_fwd/kernels/ResampleFwd.cpp"
+              "${_hip_mlops_dir}/prelu/kernels/Prelu.cpp"
               "${_hip_mlops_dir}/resample_bwd/kernels/ResampleBwd.cpp"
               "${_hip_mlops_dir}/layernorm_fwd/kernels/LayernormFwd.cpp"
               "${_hip_mlops_dir}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -82,6 +83,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
+             kernels/Prelu.cpp
              kernels/ResampleBwd.cpp
              kernels/LayernormFwd.cpp
              kernels/LayernormBwd.cpp
@@ -235,9 +237,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         HIPKERNELPROVIDER_MULTI_LAUNCH_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_MULTI_LAUNCH}")
 
     # The production descriptor tree, as the same binary-relative offset the integration
-    # binary uses. Only TestGfx950ConvDgradMatchers reads it, to run the shipped dgrad
-    # catalog's metadata through the real state manager; it skips when this configuration
-    # packs no production tree, so no dependency on hkp_packaging_product is added here.
+    # binary uses. Tests of shipped kernels read it separately from the unit discovery root.
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
 
@@ -442,6 +442,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     hkp_product_offers_engine(_standalone_pointwise_available "hipkernel:StandalonePointwise")
     if(_standalone_pointwise_available)
+        if(TARGET hkp_packaging_product)
+            add_dependencies(hip_kernel_provider_tests hkp_packaging_product)
+        endif()
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
@@ -504,6 +507,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 ShipsTheF32Objects
                 RanksTheNarrowerBucketFirst
+                RanksDefaultTilesAboveShortQueryCompanionsAtLongSeq
                 ShipsTheWideAndPairBuckets
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
@@ -576,6 +580,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
@@ -597,6 +602,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(

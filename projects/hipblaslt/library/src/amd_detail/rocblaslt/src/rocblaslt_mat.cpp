@@ -1944,5 +1944,9 @@ std::string rocblaslt_get_solution_name_from_algo(rocblaslt_handle             h
 uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handle,
                                               const rocblaslt_matmul_algo& algo)
 {
+    // An algo from an older build, or one built by writing only bytes 0-3,
+    // records no UID, so its index is looked up.
+    if(const uint64_t stored = rocblaslt::algo::uid(algo))
+        return stored;
     return getSolutionUidFromAlgoIndex(handle, algo);
 }
