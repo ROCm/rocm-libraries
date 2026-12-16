@@ -11,6 +11,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 
+#include "../VectorAccess.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 
 namespace hip_kernel_provider::layernorm
@@ -49,88 +50,8 @@ inline bool isLocalSizeSupported(int64_t localSize)
     return localSize >= 1 && localSize <= 1024 && (localSize & (localSize - 1)) == 0;
 }
 
-/// The workgroup for a kernel that reduces one normalized row per workgroup: the row length
-/// rounded up to a power of two, divided by 4 (each thread then covers a few elements), clamped
-/// to [64, 1024]. A fixed 1024-thread workgroup leaves most threads idle on short rows. The
-/// tree reductions in the kernels need a power of two.
-constexpr int64_t rowLocalSize(int64_t innerSize)
-{
-    constexpr int64_t ELEMENTS_PER_THREAD = 4;
-    constexpr int64_t MIN_SIZE = 64;
-    constexpr int64_t MAX_SIZE = 1024;
-    int64_t size = 1;
-    while(size < innerSize)
-    {
-        size *= 2;
-    }
-    size /= ELEMENTS_PER_THREAD;
-    return std::clamp(size, MIN_SIZE, MAX_SIZE);
-}
-
-/// The block of the layernorm forward kernel: x threads walk along a row, y rows share the
-/// block.
-///
-/// With a stride (channels-last), neighbouring rows are neighbours in memory. When a workgroup
-/// of @p localSize threads can hold every row of one outer index (stride <= localSize) and a
-/// row is short (about 4 elements per thread), the block is 2D: y is the stride position and
-/// one block handles one outer index. Threads that differ in y then read adjacent addresses,
-/// so the loads coalesce, and the block is no longer mostly idle. Otherwise one block handles
-/// one row: x = @p localSize and y = 1. In a 2D block each thread covers about 4 elements of its
-/// row, as in rowLocalSize(): x is the row length rounded up to a power of two, over 4. A wider x
-/// would leave most of a short row's threads idle.
-struct RowBlockShape
-{
-    int64_t x;
-    int64_t y;
-};
-
-constexpr RowBlockShape rowBlockShape(int64_t innerSize, int64_t stride, int64_t localSize)
-{
-    constexpr int64_t ELEMENTS_PER_THREAD = 4;
-    if(stride > 1 && stride <= localSize)
-    {
-        int64_t rowThreads = 1;
-        while(rowThreads * 2 * stride <= localSize)
-        {
-            rowThreads *= 2;
-        }
-        if(innerSize <= rowThreads * ELEMENTS_PER_THREAD)
-        {
-            int64_t size = 1;
-            while(size < innerSize)
-            {
-                size *= 2;
-            }
-            return {std::max<int64_t>(size / ELEMENTS_PER_THREAD, 1), stride};
-        }
-    }
-    return {localSize, 1};
-}
-
-/// The default workgroup of the layernorm forward: the full 1024-thread budget when that lets
-/// the strided rows of one outer index share a 2D block (rowBlockShape()), else the workgroup
-/// sized to the row (rowLocalSize()). A budget sized to the row alone would keep a short strided
-/// row 1D whenever the stride exceeds it.
-constexpr int64_t defaultFwdLocalSize(int64_t innerSize, int64_t stride)
-{
-    constexpr int64_t MAX_SIZE = 1024;
-    return rowBlockShape(innerSize, stride, MAX_SIZE).y > 1 ? MAX_SIZE : rowLocalSize(innerSize);
-}
-
-/// Elements per vectorized access: only contiguous rows whose length divides evenly, so every
-/// row starts aligned and has no tail.
-constexpr int64_t rowVectorSize(int64_t innerSize, int64_t stride)
-{
-    if(stride != 1)
-    {
-        return 1;
-    }
-    if(innerSize % 4 == 0)
-    {
-        return 4;
-    }
-    return innerSize % 2 == 0 ? 2 : 1;
-}
+/// rowLocalSize(), RowBlockShape, rowBlockShape() and defaultFwdLocalSize() moved to
+/// VectorAccess.hpp: rmsnorm's forward launch sizing shares them (defaultRMSnormFwdConfig()).
 
 /// The performance choice of the layernorm forward launch: the thread budget of the workgroup
 /// that normalizes each row, or each outer index's rows when they share a 2D block
@@ -203,10 +124,16 @@ public:
     {
         return _stride;
     }
+    /// Size in bytes of one element of the input tensor.
+    int64_t elementBytes() const
+    {
+        return _elementBytes;
+    }
 
 private:
     Direction _direction;
     size_t _normalizedDim;
+    int64_t _elementBytes;
     int64_t _outerSize{1};
     int64_t _innerSize{1};
     int64_t _stride{1};

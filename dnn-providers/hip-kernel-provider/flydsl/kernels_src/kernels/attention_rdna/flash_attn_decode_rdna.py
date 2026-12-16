@@ -643,7 +643,9 @@ def build_flash_attn_decode_module(
             for dc in range_constexpr(O_CHUNKS):
                 o_acc[dc] = o_acc[dc] * corr_v
 
-            gpu.barrier()
+            gpu.barrier(
+                address_spaces=ir.Attribute.parse("[#gpu.address_space<workgroup>]")
+            )
 
             p_packs = []
             for pks in range_constexpr(2):
@@ -681,7 +683,9 @@ def build_flash_attn_decode_module(
                         o_tmp[dc] = wmma(v_pack(pks, dc), p_packs[pks], o_tmp[dc])
                 o_acc = o_tmp
 
-            gpu.barrier()
+            gpu.barrier(
+                address_spaces=ir.Attribute.parse("[#gpu.address_space<workgroup>]")
+            )
             res = yield [m_new, l_new] + o_acc
 
         m_w = res[0]
@@ -698,7 +702,9 @@ def build_flash_attn_decode_module(
             fx.ptr_store(
                 Vec(o_w[dc]), lds_f32 + fx.Int32(rec + 64 + (dc * 32 + lane) * 8)
             )
-        gpu.barrier()
+        gpu.barrier(
+            address_spaces=ir.Attribute.parse("[#gpu.address_space<workgroup>]")
+        )
 
         if wave == fx.Int64(0):
             ms = []

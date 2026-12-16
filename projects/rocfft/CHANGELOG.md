@@ -39,6 +39,8 @@ Documentation for rocFFT is available at
   execution info.
 * Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
   batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
+* Fixed `rocfft_plan_create` failures when the same SPIR-V module was given as both the load and the
+  store JIT callback, for transforms that run the load and store callbacks in the same kernel.
 
 ### Known issues
 
@@ -77,6 +79,8 @@ Documentation for rocFFT is available at
   MPI ranks when a rank owns no brick or several bricks of an input or output field.
 * Fixed failures of single-process transforms without RCCL support when an input or output
   field has several bricks on the same device.
+* Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
+  and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
 
 ### Known issues
 

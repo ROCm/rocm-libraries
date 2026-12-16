@@ -766,7 +766,7 @@ fmha_batch_prefill_select_kv_load_mode(ck_tile::index_t page_block_size,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& s = {})
 {
     assert(args.nhead_q % args.nhead_k == 0);
     auto kargs = [&] {
@@ -832,7 +832,11 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.batch,
+                                             args.max_seqlen_q,
+                                             args.seqlen_k,
+                                             s.stream_id_);
         }
         else
         { // create batch mode kernel arguments
@@ -896,7 +900,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             s.stream_id_);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -911,8 +916,7 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        dim3 grids = FmhaKernel::GridSize(
-            args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k_ptr != nullptr);
+        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
         return ck_tile::make_tuple(kargs, grids);
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
@@ -957,7 +961,7 @@ inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args& a,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& = {})
 {
     if(args.max_logits_ptr != nullptr)
     {
@@ -1873,6 +1877,18 @@ inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_q,
                                               ck_tile::index_t hdim_v);
+
+// qr_pagedkv_tdm_sched loads each kN0 tile from a single page's view, so a tile
+// must not straddle two pages: the rows past the page would be zero-filled instead
+// of read from the next page. It takes no kv_l2p_offset either, so gappy group mode
+// (is_gappy; pass false in batch mode, where the flag has no meaning) is declined.
+// Anything declined falls back to the generic paged pipeline.
+inline bool fmha_fwd_pagedkv_tdm_sched_applicable(ck_tile::index_t page_block_size,
+                                                  bool is_gappy,
+                                                  ck_tile::index_t kN0)
+{
+    return 0 < page_block_size && (page_block_size % kN0) == 0 && !is_gappy;
+}
 
 struct fmha_fwd_pagedkv_traits
 {
