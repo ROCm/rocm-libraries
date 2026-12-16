@@ -12,6 +12,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * Temporary storage size now includes padding so its pointers are aligned.
 
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
+
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.

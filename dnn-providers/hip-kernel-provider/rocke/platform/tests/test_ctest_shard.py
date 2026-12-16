@@ -413,13 +413,72 @@ def test_a_shard_key_is_the_module_and_the_parameter_id(request, dtype):
 )
 def test_a_shard_key_drops_the_class_and_the_function(nodeid, param_id, key):
     item = types.SimpleNamespace(
-        nodeid=nodeid, callspec=types.SimpleNamespace(id=param_id)
+        nodeid=nodeid,
+        callspec=types.SimpleNamespace(id=param_id),
+        get_closest_marker=lambda name: None,
     )
     assert ctest_shard.shard_key(item) == key
 
 
 def test_a_shard_key_without_parameters_is_the_node_id(request):
     assert ctest_shard.shard_key(request.node) == request.node.nodeid
+
+
+@pytest.mark.rocke_shard_group("dtype", "d")
+@pytest.mark.parametrize("dtype, d, layout", [("fp16", 64, "row")])
+def test_a_grouped_shard_key_is_the_module_and_the_named_parameters(
+    request, dtype, d, layout
+):
+    """The function and the parameters the mark does not name drop out, in the
+    mark's order."""
+    module = request.node.nodeid.split("::", 1)[0]
+    assert ctest_shard.shard_key(request.node) == f"{module}[dtype='fp16',d=64]"
+
+
+def test_a_shard_group_that_names_no_parameter_is_a_usage_error():
+    """A stand-in item: a real test with this mark would stop its whole run at
+    selection, as the error is meant to."""
+    empty_mark = types.SimpleNamespace(args=(), kwargs={})
+    item = types.SimpleNamespace(
+        nodeid="tests/x.py::test_b[64]",
+        callspec=types.SimpleNamespace(id="64", params={"d": 64}),
+        get_closest_marker=lambda name: (
+            empty_mark if name == ctest_shard.SHARD_GROUP_MARKER else None
+        ),
+    )
+    with pytest.raises(pytest.UsageError, match="takes the names of the parameters"):
+        ctest_shard.shard_key(item)
+
+
+_GROUPED = textwrap.dedent(
+    f"""
+    import pytest
+
+    pytestmark = pytest.mark.{ctest_shard.SHARD_GROUP_MARKER}("kernel")
+
+    @pytest.mark.parametrize("case", range(6), ids=lambda case: f"case{{case}}")
+    @pytest.mark.parametrize("kernel", range(5), ids=lambda kernel: f"kernel{{kernel}}")
+    def test_a(kernel, case):
+        pass
+
+    @pytest.mark.parametrize("kernel", range(5), ids=lambda kernel: f"kernel{{kernel}}")
+    def test_b(kernel):
+        pass
+    """
+)
+
+
+def test_tests_that_share_the_grouped_parameters_share_a_shard(tmp_path):
+    """Every test of a ``kernel`` value, in either function, runs in the one
+    shard that value falls in, and the shards still partition the tests."""
+    project = _project(tmp_path, _GROUPED)
+    results = _pytest_side_by_side(
+        project, [_Run(("-v",), {"ROCKE_TEST_SHARD": f"{k}/3"}) for k in range(3)]
+    )
+    shards = [_passed(run.stdout) for run in results]
+    assert sum(len(ids) for ids in shards) == 35
+    kernels = [{re.search(r"kernel\d", i).group() for i in ids} for ids in shards]
+    assert sum(map(len, kernels)) == 5, kernels
 
 
 # -------------------------------------------------------------------------- end to end
@@ -864,7 +923,7 @@ def test_a_conftest_selection_places_costed_tests_like_the_plugin(tmp_path):
         "\n"
         "\n"
         "def pytest_configure(config):\n"
-        "    ctest_shard.register_shard_cost_marker(config)\n"
+        "    ctest_shard.register_shard_markers(config)\n"
         "\n"
         "\n"
         "def pytest_collection_modifyitems(config, items):\n"

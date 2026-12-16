@@ -21,7 +21,7 @@ alone:
     python tools/sdpa_bwd_tables_from_sweep.py --tree-pins <tree-pins.csv>
 
 ``<tree-pins.csv>`` has one row per new pin: ``hash``, ``spec``, ``sha256`` (the tree-built object), the resource columns of the
-object's main kernel, ``rmir_scan`` (``clean``: the fresh build's own R-MIR scan) and, for a row whose pin object the content never
+object's main kernel, ``rmir_scan`` (``clean`` on R-MIR arches, empty elsewhere) and, for a row whose pin object the content never
 holds (a combined object, ``sdpa_bwd_pins.holds_no_shipped_object``), its ``function_sha256``. The tool adds the rows to the arch's
 installed pins (the reference CSV is the base), then writes the table block, the reference CSV and the arch's rows of
 ``sdpa_bwd_pin_functions.csv`` together, so the three agree. It refuses a hash that is already a pin, a row that is not ``clean`` and a
@@ -100,7 +100,10 @@ class ArchOutputs:
     cdna_columns: dict[str, tuple[str, ...]] | None = None
 
     def columns_of(self, spec: Spec) -> tuple[str, ...]:
-        if self.cdna_columns is not None and family(spec.arch, spec.dtype) == "cdna":
+        if (
+            self.cdna_columns is not None
+            and family(spec.arch, spec.dtype, spec.kernel) == "cdna"
+        ):
             return self.cdna_columns[spec.kernel]
         return self.columns[spec.kernel]
 
@@ -127,7 +130,7 @@ ARCH_OUTPUTS = {
     **{
         arch: ArchOutputs(
             f"SDPA_BWD_{arch.upper()}_TABLES",
-            GENERIC_KERNELS,
+            (*GENERIC_KERNELS, "merged"),
             KNOBS_CDNA9,
             f"sdpa_bwd_{arch}_reference.csv",
             cdna_columns=KNOBS,
@@ -342,15 +345,17 @@ def install(
     return len(pins)
 
 
-def read_tree_pins(path: Path, installed: dict[str, dict]) -> tuple[str, list[dict]]:
-    """(arch, rows) of the tree-built pins in @p path, checked against the @p installed pins (the rows of the arch's reference CSV)."""
+def read_tree_pins(
+    path: Path, installed: dict[str, dict], arch: str
+) -> tuple[str, list[dict]]:
+    """(arch, rows) of the tree-built pins in @p path, checked against the @p installed pins (the rows of @p arch's reference CSV)."""
     with path.open(newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
-    columns = (*pin_columns(GFX950), "function_sha256")
+    columns = (*pin_columns(arch), "function_sha256")
     if not rows or list(rows[0]) != list(columns):
         raise SystemExit(f"{path}: the columns must be {', '.join(columns)}")
-    arches = set()
     seen = set()
+    arches = set()
     for row in rows:
         spec = Spec.parse(row["spec"])
         if spec.key() != row["spec"] or spec.hash() != row["hash"]:
@@ -361,7 +366,7 @@ def read_tree_pins(path: Path, installed: dict[str, dict]) -> tuple[str, list[di
         arches.add(spec.arch)
         if (problem := rne_pin_problem(spec)) is not None:
             raise SystemExit(f"{row['hash']}: {problem}")
-        if row[RMIR_COLUMN] != RMIR_CLEAN:
+        if arch in RMIR_ARCHES and row[RMIR_COLUMN] != RMIR_CLEAN:
             raise SystemExit(
                 f"{row['hash']}: a tree-built pin records {RMIR_COLUMN} {RMIR_CLEAN!r}, not {row[RMIR_COLUMN]!r}"
             )
@@ -372,11 +377,11 @@ def read_tree_pins(path: Path, installed: dict[str, dict]) -> tuple[str, list[di
                 f"{row['hash']}: a function digest is recorded exactly for a pin the content never holds "
                 f"(function_sha256 {row['function_sha256']!r})"
             )
-    if arches != {GFX950}:
+    if len(arches) != 1 or next(iter(arches)) not in ARCH_OUTPUTS:
         raise SystemExit(
-            f"tree-built pins are gfx950 pins; the file names {sorted(arches)}"
+            f"tree-built pins must name one arch in {sorted(ARCH_OUTPUTS)}; got {sorted(arches)}"
         )
-    return GFX950, rows
+    return next(iter(arches)), rows
 
 
 def install_tree_pins(
@@ -384,11 +389,18 @@ def install_tree_pins(
     instances: Path = FLYDSL / "generators" / "_instances.py",
     data_dir: Path = FLYDSL / "tests" / "data",
 ) -> int:
-    """Add the pins of @p tree_pins to the installed gfx950 pins, dropping the installed floor twins they supersede, and rewrite the table block, the reference CSV and the pin functions; the rows added."""
-    out = ARCH_OUTPUTS[GFX950]
+    """Add the pins of @p tree_pins to the installed pins of its arch, dropping the installed floor twins they supersede, and rewrite the table block, the reference CSV and the pin functions; the rows added."""
+    with tree_pins.open(newline="", encoding="utf-8") as fh:
+        first_arch = {Spec.parse(r["spec"]).arch for r in csv.DictReader(fh)}
+    if len(first_arch) != 1 or next(iter(first_arch)) not in ARCH_OUTPUTS:
+        raise SystemExit(
+            f"tree-built pins must name one arch in {sorted(ARCH_OUTPUTS)}; got {sorted(first_arch)}"
+        )
+    arch = next(iter(first_arch))
+    out = ARCH_OUTPUTS[arch]
     with (data_dir / out.reference_csv).open(newline="", encoding="utf-8") as fh:
         installed = {row["hash"]: row for row in csv.DictReader(fh)}
-    _, rows = read_tree_pins(tree_pins, installed)
+    arch, rows = read_tree_pins(tree_pins, installed, arch)
     pins = {**installed, **{row["hash"]: row for row in rows}}
     pins, dropped = prune_floor_twins(pins)
     added = {row["hash"] for row in rows}
@@ -405,16 +417,16 @@ def install_tree_pins(
                 f"{row['hash']}: a tree-built pin only supersedes an installed floor twin whose served range "
                 f"is strictly narrower than its own; {keeper['hash']} serves {keeper_range}, it serves {row_range}"
             )
-    begin, end = markers(GFX950)
+    begin, end = markers(arch)
     text = instances.read_text(encoding="utf-8")
     head, found, rest = text.partition(begin)
     _, found_end, tail = rest.partition(end)
     if not (found and found_end):
         raise SystemExit(f"{instances}: no {begin!r} / {end!r} markers")
-    instances.write_text(head + render_tables(GFX950, pins) + tail, encoding="utf-8")
+    instances.write_text(head + render_tables(arch, pins) + tail, encoding="utf-8")
     write_csv(
         data_dir / out.reference_csv,
-        pin_columns(GFX950),
+        pin_columns(arch),
         sorted(pins.values(), key=lambda r: r["spec"]),
     )
     functions = pins_data.read_pin_functions(
@@ -432,7 +444,7 @@ def install_tree_pins(
         pins_data.PIN_FUNCTION_COLUMNS,
         sorted(functions.values(), key=lambda r: r["spec"]),
     )
-    print(f"{len(rows)} tree-built {GFX950} pins added; {len(pins)} pins installed")
+    print(f"{len(rows)} tree-built {arch} pins added; {len(pins)} pins installed")
     print_dropped(dropped)
     return len(rows)
 
@@ -448,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--tree-pins",
         type=Path,
-        help="add the tree-built pins of this CSV to the installed gfx950 pins (instead of an S1 directory)",
+        help="add the tree-built pins of this CSV to the installed pins of its arch (instead of an S1 directory)",
     )
     parser.add_argument(
         "--instances", type=Path, default=FLYDSL / "generators" / "_instances.py"
