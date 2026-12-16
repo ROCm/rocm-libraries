@@ -193,8 +193,8 @@ void testing_spmm_bsr_bad_arg(const Arguments& argus)
 
     auto check_batched = [&](int batchA, int batchB, int batchC) {
 #ifdef GOOGLE_TEST
-        SCOPED_TRACE(::testing::Message() << "batch_count(A,B,C)=(" << batchA << "," << batchB
-                                          << "," << batchC << ")");
+        SCOPED_TRACE(::testing::Message()
+                     << "batch_count(A,B,C)=(" << batchA << "," << batchB << "," << batchC << ")");
 #endif
         CHECK_HIPSPARSE_ERROR(hipsparseSpMatSetStridedBatch(matA, batchA));
         CHECK_HIPSPARSE_ERROR(
