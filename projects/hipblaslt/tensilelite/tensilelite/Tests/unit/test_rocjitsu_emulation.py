@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -437,6 +438,18 @@ def test_main_requires_a_command():
         launcher.main([], {})
 
 
+def stale_duration_keys(durations):
+    """Recorded configs that no longer exist (keys are relative to projects/hipblaslt/tensilelite).
+
+    A pull request that deletes or renames a config does not run these tests unless it
+    touches this file, so its stale entry must not fail everyone else's: the launcher only
+    looks up the tests it collects, so a stale entry is unused. The tests below report one
+    for removal instead, as logic/run.py reports a stale known-bugs entry.
+    """
+    root = EMULATION.parents[2]
+    return {key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()}
+
+
 def test_durations_cover_rocjitsu_full_configs():
     durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
     common = EMULATION.parent / "common"
@@ -444,10 +457,15 @@ def test_durations_cover_rocjitsu_full_configs():
     assert slow  # the assertions below tie the marked set to the recorded durations
     for path in slow:
         key = f"test_config[tensilelite/Tests/common/{path.relative_to(common).as_posix()}]"
+        if key not in durations:
+            # A marked config renamed elsewhere keeps its marker but loses its entry.
+            warnings.warn(f"{key} is marked rocjitsu_full but has no recorded duration; re-record it")
+            continue
         assert durations[key] > launcher.SLOW_CONFIG_THRESHOLD, key
-    # And every recorded config over 45 min is marked.
+    # And every recorded config over 45 min that still exists is marked.
     marked = {f"test_config[tensilelite/Tests/common/{p.relative_to(common).as_posix()}]" for p in slow}
-    assert {key for key, seconds in durations.items() if seconds > launcher.SLOW_CONFIG_THRESHOLD} <= marked
+    recorded_slow = {key for key, seconds in durations.items() if seconds > launcher.SLOW_CONFIG_THRESHOLD}
+    assert recorded_slow - stale_duration_keys(durations) <= marked
 
 
 def test_rocjitsu_full_differs_from_rocjitsu_standard_only_by_the_slow_marker():
@@ -461,12 +479,17 @@ def test_rocjitsu_full_differs_from_rocjitsu_standard_only_by_the_slow_marker():
     assert standard == full
 
 
-def test_durations_name_existing_configs():
-    """A renamed or deleted config would otherwise turn silently into "unrecorded"."""
-    durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
-    root = EMULATION.parents[2]  # keys are relative to projects/hipblaslt/tensilelite
-    missing = [key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()]
-    assert not missing
+def test_durations_report_deleted_configs():
+    """Report recorded configs that no longer exist, without failing (see stale_duration_keys)."""
+    stale = stale_duration_keys(json.loads(plugin.DEFAULT_DURATIONS.read_text()))
+    if stale:
+        warnings.warn(f"{plugin.DEFAULT_DURATIONS.name} names deleted configs; remove them: {sorted(stale)}")
+
+
+def test_stale_duration_keys_finds_deleted_configs():
+    real = next(iter(json.loads(plugin.DEFAULT_DURATIONS.read_text())))
+    deleted = "test_config[tensilelite/Tests/common/gemm/no_such_config.yaml]"
+    assert stale_duration_keys({real: 1, deleted: 2}) == {deleted}
 
 
 @linux_only
