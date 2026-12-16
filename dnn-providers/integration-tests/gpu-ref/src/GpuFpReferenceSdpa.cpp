@@ -7,6 +7,7 @@
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <hip/hip_runtime.h>
 #include <stdexcept>
@@ -384,6 +385,38 @@ void GpuFpReferenceSdpa::launchSdpaScaleOut(const float* in,
         detail::throwOnHipError(hipMemset(amax, 0, sizeof(float)), "hipMemset");
     }
     detail::launchKernelForElements(kernel.function(), elements, &args, sizeof(args));
+}
+
+// --- Philox dropout keep mask launcher ---
+
+void GpuFpReferenceSdpa::launchSdpaPhiloxMask(float* mask,
+                                              uint64_t seed,
+                                              uint64_t offset,
+                                              int32_t threshold,
+                                              int64_t rows,
+                                              int64_t seqKv,
+                                              int64_t maxThreads)
+{
+    auto& kernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefSdpaPhiloxMask.cpp", {}, "sdpaPhiloxMaskRef");
+
+    SdpaPhiloxMaskArgs args{};
+    args.mask = mask;
+    args.seed = static_cast<unsigned long long>(seed);
+    args.offset = static_cast<unsigned long long>(offset);
+    args.rows = static_cast<long long>(rows);
+    args.seqKv = static_cast<long long>(seqKv);
+    args.threshold = threshold;
+
+    // One thread draws one counter (up to four elements) and loops with the grid's stride, so a
+    // launch never exceeds the threads one launch may use.
+    const auto counters = rows * ((seqKv + 3) / 4);
+    const int64_t defaultMaxThreads
+        = (UINT32_MAX / detail::DEFAULT_BLOCK_SIZE) * detail::DEFAULT_BLOCK_SIZE;
+    const auto cap = maxThreads > 0 ? maxThreads : defaultMaxThreads;
+    const auto threads = std::min(counters, cap);
+    const auto blockSize = std::min(threads, detail::DEFAULT_BLOCK_SIZE);
+    detail::launchKernelForElements(kernel.function(), threads, &args, sizeof(args), blockSize);
 }
 
 } // namespace hipdnn_gpu_ref

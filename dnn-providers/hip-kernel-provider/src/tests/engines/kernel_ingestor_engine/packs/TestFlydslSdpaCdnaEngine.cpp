@@ -4687,10 +4687,11 @@ void expectCandidatesMatchReference(const MatchContext& context,
     // and Skv - Sq bottom-right (per batch under padding).
     const auto alignOf
         = [&](int64_t bi) { return alignBottomRight ? lengthKv(bi) - lengthQ(bi) : 0; };
-    // Dropout (TEST-LOCAL ORACLE, FlydslSdpaPhiloxOracle.hpp, until hipDNN's reference serves
-    // it): a key's probability is kept with its Philox bit and scaled by 1 / (1 - p) in O; the
-    // softmax's normaliser and the LSE stay undropped. The mask's coordinates are the graph's
-    // (padded) extents, so a padded batch draws the dense one's mask.
+    // Dropout (TEST-LOCAL ORACLE, FlydslSdpaPhiloxOracle.hpp, an independent pin of the mask's
+    // bits: hipDNN's references draw the same mask): a key's probability is kept with its Philox
+    // bit and scaled by 1 / (1 - p) in O; the softmax's normaliser and the LSE stay undropped.
+    // The mask's coordinates are the graph's (padded) extents, so a padded batch draws the dense
+    // one's mask.
     const float dropoutP = spec.dropoutProbability.value_or(0.0F);
     const bool drops = dropoutP > 0.0F;
     const auto dropThreshold = flydsl_sdpa::dropoutThreshold(dropoutP);

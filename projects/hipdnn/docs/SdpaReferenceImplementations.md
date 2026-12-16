@@ -54,7 +54,7 @@ call:
 | fp8 output scaling | core writes FP32 `O_f`; `amax_o = max \|O_f\|`, `O = O_f * scale_o` in O's dtype | CPU `forward`, GPU `sdpaScaleOutRef` |
 | Paged K/V | CPU: gather pages into dense K/V (`gatherPagedKv`). GPU: the kernel reads pages in place through the table | plans / kernel |
 | Ragged (RFC 0014) | native forward for bf16 and fp8 over any layout the container accepts, with optional `seq_len_q/kv` or `cu_seq_len_q/kv` lengths; other ragged graphs (including `Max` / `Sum_exp`) are rewritten to their dense padded form, run dense, and packed back (`RaggedSdpaDensify.hpp`) when the rewrite accepts them (what it declines: RFC 0014 §4.10) | both executors |
-| Philox dropout | the engine's `rng_dump` keep mask is applied as an explicit dropout mask with scale `1 / (1 - p)` | plans (`RngDumpHandoff.hpp` in the harness) |
+| Philox dropout | the plan draws the mask from seed and offset, applies it with scale `1 / (1 - p)` and, with an `rng_dump`, writes it into the dump; the harness compares the engine's dump with it over the live positions | plans (`RngDumpHandoff.hpp` in the harness) |
 
 ### 1.3 What the references share
 
@@ -93,7 +93,7 @@ listed as an accepted hint (the last row).
 | ALiBi (`alibi_mask`) | cuDNN slopes, `+ (skv - sq) * slope(h)`; top-left causal only (as cuDNN). The frontend accepts other alignments; the references decline them | SEM-021 |
 | Block-sparse mask (`block_mask`) | UINT8, one bit per 128 x 128 tile | SEM-025 |
 | Dropout, explicit mask (`dropout_mask`, `dropout_scale`) | FLOAT `[B or 1, H or 1, Sq, Skv]` | SEM-015 |
-| Dropout, Philox (`dropout_probability`, seed, offset) | only with an `rng_dump` output (the engine's keep mask is applied) | SEM-015 |
+| Dropout, Philox (`dropout_probability`, seed, offset) | CPU and GPU: hipDNN's Philox mask is drawn from seed and offset and, with an `rng_dump`, written into the dump | SEM-015 |
 | fp8 Q/K/V descales | scalar or `[B, H_kv, 1, 1]` FLOAT (a paged side needs a scalar on the GPU) | |
 | fp8 softmax / output scaling (`scale_s`, `descale_s`, `scale_o`, `amax_s`, `amax_o`) | one-element FLOAT; `scale_s` with `descale_s`; fp8 inputs only; not with dropout, except probability 0 without an rng_dump (no dropout, SEM-015) | SEM-024 |
 | Outputs: `stats` (LSE), `Max`, `Sum_exp` | FLOAT `[B, H, Sq, 1]` (ragged: any container-valid layout, e.g. `[H,T]` or `[T,H]`; `Max` and `Sum_exp` served by the dense rewrite, bound by `seq_len_q`) | SEM-011, 023 |
@@ -111,7 +111,7 @@ listed as an accepted hint (the last row).
 | Dropout, explicit mask (`dropout_mask`, `dropout_scale`, `dropout_scale_inv`) | cuDNN's composition (SEM-015) |
 | Dropout, probability 0 (`dropout_probability = 0`, no mask or scale; seed and offset given or absent) | no dropout: bit-identical to the graph without dropout fields (SEM-015) |
 | Ragged | through the dense rewrite; origins and `seq_len` lengths for every role |
-| Philox dropout | With an `rng_dump` output: the engine's backward keep mask is applied as an explicit mask with `dropout_scale = 1 / (1 - p)` and `dropout_scale_inv = 1 - p` (SEM-015). Without `rng_dump` the plan declines |
+| Philox dropout | The CPU and GPU plans draw hipDNN's Philox mask from seed and offset and apply it with `dropout_scale = 1 / (1 - p)` and `dropout_scale_inv = 1 - p` (SEM-015); with an `rng_dump` output they also write the mask into the dump |
 | Attention sink and `dsink` | `sink_token` and `dsink_token`, FLOAT, or BFLOAT16 or HALF equal to Q's data type (the graph I/O data type when Q's is unset), `[1, H_q, 1, 1]`, dSink dtype equal to the sink's; dSink = `-Σ exp(sink - LSE) * D` over live rows, fp32 accumulation, one rounding (SEM-022). `dsink` requires `sink_token`; the LSE passed in must include the sink |
 | `is_deterministic_algorithm`, `max_total_seq_len_q/kv` | accepted; the references are deterministic and do not read `max_total_seq_len_q/kv` (SEM-029) |
 
@@ -217,7 +217,7 @@ What the generators cover, and the gaps:
 | block mask, ALiBi | yes | as an additive bias (cuDNN's expansion / slopes) |
 | Max / Sum_exp | no bundle; properties + CPU/GPU parity only | (simple; could be added to the forward generator) |
 | softcap | no; not in the graph API | closed forms, gradcheck, parity |
-| Philox dropout (forward and backward) | no oracle by design | the engine's RNG stream is engine-defined; the reference applies the engine's `rng_dump` |
+| Philox dropout (forward and backward) | no oracle by design | PyTorch's stream is not hipDNN's; the CPU and GPU references draw hipDNN's Philox mask (SEM-015) and write it to the `rng_dump` if there is one |
 | backward ALiBi | no bundle | gradcheck + parity; the backward generator rejects it |
 | backward ragged | yes (the backward generator writes ragged bundles) | pack/unpack around dense, as forward |
 

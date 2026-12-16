@@ -21,8 +21,9 @@
  * rows no key reaches so the LSE is the sink itself.
  *
  * The cross-family parity cases: each graph a FlyDSL engine serves on every GPU family, built
- * through the frontend and checked against the CPU reference on the same graph (dropout through
- * the engine's RNG dump, the reference's explicit mask), head dims off 8 among them.
+ * through the frontend and checked against the CPU reference on the same graph (dropout: the
+ * reference draws its own mask and its dump is compared with the engine's), head dims off 8
+ * among them.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {

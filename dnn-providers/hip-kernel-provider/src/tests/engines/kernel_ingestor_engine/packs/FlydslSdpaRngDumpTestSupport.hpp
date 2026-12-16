@@ -27,7 +27,8 @@
  * @file FlydslSdpaRngDumpTestSupport.hpp
  * @brief The checks every family's device harness runs on an RNG dump (FlydslSdpaRngDump.hpp):
  *        the dump is the Philox oracle's mask bit for bit, it passes hipDNN's keep-rate check, and
- *        O is hipDNN's CPU reference run with the dump as its explicit mask.
+ *        O is hipDNN's CPU reference run with the dump as its explicit mask (the form the
+ *        references draw for themselves from the seed and the offset).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -178,9 +179,9 @@ struct RngDumpReferenceProblem
 
 /**
  * @brief O against hipDNN's CPU reference (CpuFpReferenceSdpa::forward) run with the dump as
- *        its explicit mask and 1 / (1 - p) as its scale -- how hipDNN's references verify a
- *        Philox engine (their isSdpaPhiloxDropoutWithDump) -- and, when @p biasAt is given,
- *        the graph's additive bias, within @p tolerance.
+ *        its explicit mask and 1 / (1 - p) as its scale -- the explicit-mask form of the
+ *        graph; the references' plans draw that mask for themselves from the seed and the
+ *        offset -- and, when @p biasAt is given, the graph's additive bias, within @p tolerance.
  *
  * @p qAt, @p kAt, @p vAt and @p oAt read element (b, h, s, e) of the engine's tensors as the
  * harness holds them, @p biasAt the bias at (b, h, s, j) broadcast to [B, Hq, Sq, Skv].

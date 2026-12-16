@@ -1169,8 +1169,9 @@ hipDNN states dropout cuDNN's way: `dropout_probability` with a seed and an offs
   the device, a seed or offset without a probability, a
   probability outside [0, 1), and the mask-and-scale form decline.
 - **The RNG dump** (`rng_dump`, `FlydslSdpaRngDump.hpp`): the keep mask the launch applied,
-  FLOAT `[B, Hq, Sq, Skv]`, 1 kept and 0 dropped, which hipDNN's references apply as the
-  explicit mask (scaled by `1/(1 − p)`) and keep-rate check. It is written by its own small
+  FLOAT `[B, Hq, Sq, Skv]`, 1 kept and 0 dropped, which hipDNN's harness keep-rate checks and
+  compares with the dump the references write for the mask they draw themselves (scaled by
+  `1/(1 − p)`). It is written by its own small
   kernel, the `sdpa_dropout_mask` op: one object per target (gfx11-generic, gfx12-generic,
   gfx90a, gfx942, gfx950), drawing the same counters through the same `philox.py`, one thread
   per counter. The dropping engines' natives launch it on the attention launch's stream, after
@@ -1223,8 +1224,9 @@ hipDNN states dropout cuDNN's way: `dropout_probability` with a seed and an offs
   modification 29, CDNA vendored-kernel modification 34, aiw's own varlen). Only the matchers'
   decline went. The dump of a packed graph is the dense graph's: FLOAT `[B, Hq, Sq, Skv]`,
   dense, with the raw bit past each sequence's lengths. A ragged dump declines. hipDNN's
-  references run the packed graph as the dense padded one (`RaggedSdpaDensify.hpp`) with the
-  dump as its mask. A bias over packed sequences still declines, as without dropout. Matches
+  references run the packed graph as the dense padded one (`RaggedSdpaDensify.hpp`), draw the
+  padded twin's mask and write it to their own dump, which the harness compares with the
+  engine's. A bias over packed sequences still declines, as without dropout. Matches
   PyTorch 2.16's bundled AOTriton 0.14.1 for the same seed, offset and maxima. Tested: every
   dropout, packing and dump gate over packed operands
   (`{PackedDropout,PackedAndDropping,PackedRngDump}/TestFlydslSdpa{Rdna,Cdna}FieldDeclines`,
@@ -2212,7 +2214,8 @@ gfx950's 64 runs on the 128-row tile (tuned against AOTriton's own dropout cost 
   Philox4x32-10 per 4 scores, is the same as AOTriton's. At `head_dim` 256 on gfx942 the dropout
   objects cost 1.05–1.6× our plain ones (AOTriton 1.15–1.41×), but our plain 256 objects are about
   2× slower than AOTriton's there (a plain-tier gap, not a dropout one).
-- **Tested** against the test-local oracle until hipDNN's reference serves dropout
+- **Tested** against the test-local oracle, an independent pin of the mask's bits that
+  hipDNN's references now draw as well
   (`TestGpuFlydslSdpaCdnaDispatch.Drops*`, `ComputesTheUndroppedResultAtProbabilityZero`): the mask
   read off O bit for bit (Q zero, V the identity) on the aiw cases' graphs, the full output and the
   undropped LSE with GQA, BHSD, both dtypes, a key length no multiple of 4 or of the KV tile, a seed

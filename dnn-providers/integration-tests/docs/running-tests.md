@@ -712,16 +712,18 @@ comparison of a ragged output, or of an output with `live_rows`, runs on the
 host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.
 
-**SDPA Philox dropout.** No reference can reproduce an engine's random stream, so a
-forward or backward graph with `dropout_probability` is verified through its `rng_dump` output
-([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). An engine that
-claims Philox dropout must write its keep mask (FLOAT, 1 = keep, 0 = drop) to
-`rng_dump`. The harness checks that every value is 0 or 1 and that the keep rate is
-within a 6-sigma binomial bound of `1 − p`. It then copies the mask into the reference
-run, which applies it as an explicit dropout mask (scale `1 / (1 − p)`; the backward also
-scale_inv `1 − p`), and compares every output except
-`rng_dump`. Without `rng_dump` the references decline the graph. Golden data cannot
-verify Philox dropout.
+**SDPA Philox dropout.** A forward or backward graph with `dropout_probability`, a seed and an
+offset needs no `rng_dump`: the CPU and GPU references draw the keep mask from the seed, the
+offset and the probability, and the harness compares every output of the engine against theirs
+([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). A graph that has an `rng_dump`
+output is checked through it: an engine that writes its keep mask (FLOAT, 1 = keep, 0 = drop) to
+`rng_dump` is judged so. The harness checks that every value is 0 or 1 and that the keep rate is
+within a 6-sigma binomial bound of `1 − p`. The reference draws its own keep mask from the seed, the
+offset and the probability, applies it (scale `1 / (1 − p)`; the backward also scale_inv `1 − p`)
+and writes it to its own `rng_dump`. The harness compares the two dumps bit for bit over the live
+positions only (the rows below `seq_len_q` and the keys below `seq_len_kv` of each batch, padded or
+packed), names the first differing element, and compares every other output as usual; `rng_dump`
+stays out of the tolerance comparison. Golden data cannot verify Philox dropout.
 
 The `enforcement_level` metadata of a bundle can stop verification early on
 purpose. `applicability` passes after the engine accepts the graph. `buildable`

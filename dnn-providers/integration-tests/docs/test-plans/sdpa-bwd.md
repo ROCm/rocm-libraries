@@ -194,7 +194,7 @@ hipDNN's contract is cuDNN's semantics. In order of authority: `Attention.md:360
 | SEM-010 dead rows | O = 0, Stats = −inf, no contribution | aligned |
 | SEM-011 Stats | natural log, FP32, [B,Hq,Sq,1] | rank 3 or 4 |
 | SEM-014 dBias | sum of unscaled dS over broadcast dims | aligned |
-| SEM-015 dropout | explicit mask form; Philox needs `rng_dump` | explicit mask modelled; Philox served only with a backward `rng_dump` |
+| SEM-015 dropout | explicit mask form; Philox needs `rng_dump` | explicit mask modelled; Philox with a seed and offset drawn by the references, with or without a backward `rng_dump` |
 | SEM-022 sinks | dSink = −Σ exp(sink − LSE) · D over live rows; sink and dSink FLOAT, or BFLOAT16/HALF equal to Q's data type | modelled in both dtypes |
 | SEM-029 determinism, `max_total_seq_len` | `is_deterministic_algorithm` reaches engines; the totals are the packed token spans and need a ragged tensor | accepted; totals not read |
 | SEM-021 ALiBi | cuDNN form, TOP_LEFT causal only | aligned |
@@ -228,7 +228,7 @@ rejection probe.
 | T11 | dBias | dims and dtype = Bias; sum of the unscaled dS over the broadcast dims (SEM-014); explicit dims; packed and padded row pitch | ready | PR |
 | T12 | Scale tensor | one FLOAT element, compile-time constant or runtime pass-by-value (RFC 0016; the backend applies the plugin API 1.2.0 floor itself, so bundles keep `min_required_engine_api_version` 1.0.0), value 0.5 (neither 1.0 nor 1/√Dqk); a device-memory scale is illegal (R12); exclusive with `attn_scale_value` (R11) | ready | Q |
 | T13 | seq_len_q, seq_len_kv | INT32 [B,1,1,1], per-batch values (G13); both required with `padding_mask` (R10) | HG4 | PR (rejection probe); gated → PR |
-| T14 | Seed, Offset | one INT32 or INT64 element, every dim 1, host or device (Philox dropout) | none: no engine writes a backward `rng_dump`; the references apply one when given | — |
+| T14 | Seed, Offset | one INT32 or INT64 element, every dim 1, host or device (Philox dropout) | the references draw the mask from an INT32 or INT64 seed and offset (INT32 sign-extended to 64 bits); no engine writes a backward `rng_dump`, so an engine's mask is checked only through its gradients | — |
 | T15, T16 | Dropout mask, scale, scale_inv | mask [{B,1},{Hq,1},Sq,Skv] (R9) with values {0,1} (the references need FLOAT); s = 1/(1−p) with scale_inv = 1−p; scale_inv absent; scale_inv without a mask is U | HG4 | PR (rejection probe); gated → PR |
 | T17 | Ragged offsets | INT32 (B+1,1,1,1) on each ragged tensor; multiplier ≥ 1; THD packing (G14) | HG20 | gated → N |
 | T18 | Layout family (innermost stride 1) | packed BHSD; packed BSHD (every corpus graph); sequence stride D + 8; interleaved QKV (BS3HD); each tensor on its own (B,H,S) permutation; random 0–8 element gaps per axis; B = H = 1 (BHSD equals BSHD) | ready | Q |
@@ -250,7 +250,7 @@ rejection probe.
 | A6, A7, AW7 | `causal_mask`, `causal_mask_bottom_right` | each alone; `causal_mask` with W, with R 5, with BR (composition per SEM-002); both together is U (IVP6) | ready | Q |
 | A8 | `alibi_mask` | TL causal only; any other band is U (IVP10) | ready | PR |
 | A9, AW6 | `padding_mask` | true with both seq_len tensors; false with both is padding (SEM-008 extension, cuDNN rejects); true without seq_len is illegal (R10) | HG4 | gated → PR |
-| A10 | `dropout_probability` | unset; 0 (probe; no dropout, SEM-015); 0 < p < 1 with seed and offset (Philox); p without RNG state, p ≥ 1, p < 0, NaN, or p with a mask is U (IVP7) | 0: ready (both references model it as no dropout, SEM-015); Philox: none | Q (gated) |
+| A10 | `dropout_probability` | unset; 0 (probe; no dropout, SEM-015); 0 < p < 1 with seed and offset (Philox); p without RNG state, p ≥ 1, p < 0, NaN, or p with a mask is U (IVP7) | 0: ready (both references model it as no dropout, SEM-015); Philox: the references draw the mask (no in-tree backward bundle has a seed) | Q (gated) |
 | A11 | Node `compute_data_type` | FLOAT; HALF, BFLOAT16, DOUBLE (listed: each needs its own tolerance class); unset on node and graph is illegal | ready (FLOAT) | Q (FLOAT) |
 | A12, A13 | Node name; `score_mod` setters (recorded unsupported) | no semantic effect, not swept; rejected by R0 | — | unit tests |
 
@@ -698,7 +698,7 @@ blobs attach unchanged), Scale 16, Seed 17, Offset 18, ragged offsets 19–22 (p
 | `DBiasOnly`, `DropoutScaleInv`, `SeqLenQOnly` | Default + dBias; + DropoutScaleInv; + SeqLenQ | new; rejection probes only | 2, 1, 1 / 0 |
 | `ScaleTensor` | Default + Scale (constant 0.5 in the template) | new; `attn_scale_value` null | 24 / 0 |
 | `Sink` | Default + Sink + dSink | new; PR probes (T25, T26) | 4 / 0 |
-| `DropoutMask`, `Philox` | Default + DropoutMask + DropoutScale + DropoutScaleInv; Default + Seed + Offset | new; Philox has no oracle | 0 / 2, 0 / 1 |
+| `DropoutMask`, `Philox` | Default + DropoutMask + DropoutScale + DropoutScaleInv; Default + Seed + Offset | new; the references draw the Philox mask | 0 / 2, 0 / 1 |
 | `Padding`, `Ragged` | Default + SeqLenQ + SeqLenKv (`padding_mask`); Default + ragged offsets of Q, K, V, O | new | 0 / 8, 0 / 1 |
 | `FwdBwdChained` | SdpaFwd + SdpaBackward (O and Stats virtual) | new; nightly probe (DV-3) | 1 / 0 |
 
@@ -1066,7 +1066,7 @@ to 1708× its seed tolerance; GL-10 pins SEM-001. GQA is G-C: the CPU reference 
 | MQA, Hk ≠ Hv, model GQA ratios | GL-12; the live CPU reference | a grouping defect escapes |
 | ALiBi | PRB-M04 (PR), X10 (full) and four HF cases run live; no golden case | a backward ALiBi defect escapes the live references |
 | Ragged (THD) | nothing live yet: PRB-P06 waits for HG20 | the generator writes ragged backward and PRB-P06's gate opens |
-| Philox dropout | nothing live: the references apply a backward `rng_dump` when given one, but no engine writes it | an engine emits a backward `rng_dump` |
+| Philox dump compare | nothing live: the references write the mask they draw into a backward `rng_dump` when the graph has one, but no engine writes it; seeded cases run without one | an engine emits a backward `rng_dump` |
 | #14358's `padneq_window_br`, `padneq_dbias_batch`; a row dead by a −inf bias | GL-16a, GL-14; REG-14 and #14358 unit tests | a padding defect with a window or dBias escapes; never for −inf in a bias |
 
 **Dead rows.** RFC 0022 §12.2 treats −inf in an SDPA stats tensor, on exactly the rows the case
@@ -1114,7 +1114,7 @@ allowed), when HG7 lands, and when torch, the generator major version or the str
 | Item | Rule |
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference (`TestConfig.hpp:39-58`). Since #14358 the GPU reference models SdpaBackward and comes first. The engine runs first; a decline is a SKIP and needs no oracle. A case no oracle can verify fails (ALMIOPEN-2837), so gated cases are not written. |
-| O and Stats | The fill overwrites them with the forward of the filled Q, K, V (`SdpaBackwardInputs.cpp`, ALMIOPEN-3157): an SDPA forward graph built from the node (scale, band, bias, ALiBi, padding, explicit dropout mask, ragged offsets; rank-3 Stats as [B,Hq,Sq,1]) run by the reference executors, the GPU one when the fill runs on the device. A node whose forward cannot be derived (Philox dropout, a computed forward operand, a forward graph the references decline or reject) is "unverifiable", never left with its filled O and Stats. The generator never writes `inputs` for uid 1 or 8 (random O and Stats were #14008). Golden cases load them from their forward half. |
+| O and Stats | The fill overwrites them with the forward of the filled Q, K, V (`SdpaBackwardInputs.cpp`, ALMIOPEN-3157): an SDPA forward graph built from the node (scale, band, bias, ALiBi, padding, explicit dropout mask or seeded dropout with its seed and offset, ragged offsets; rank-3 Stats as [B,Hq,Sq,1]) run by the reference executors, the GPU one when the fill runs on the device. A node whose forward cannot be derived (a seed or offset without a probability, a probability without a seed, a computed forward operand, a forward graph the references decline or reject) is "unverifiable", never left with its filled O and Stats. The generator never writes `inputs` for uid 1 or 8 (random O and Stats were #14008). Golden cases load them from their forward half. |
 | Tolerance | elementwise \|out − ref\| ≤ atol + rtol·\|ref\|, one pair per case from its class (§6.1); NaN fails. |
 | Claims | enforced from `support.json` by `--enforce-support-claims` (default on): a claimed case that declines fails with CLAIM_BROKEN. Only `claim` and `regression` cases are harvested. `--fail-on-unsupported` is not used: it would fail every declined probe. A probe's decline reason is not surfaced yet (HG8). |
 | #14346 flags | `expected_rejection` on every rejection probe (#14346, ALMIOPEN-3023); `no_cpu_reference` and `no_gpu_reference` are not used (ALMIOPEN-3022). |
