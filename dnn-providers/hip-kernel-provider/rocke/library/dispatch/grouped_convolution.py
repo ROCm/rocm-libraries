@@ -852,19 +852,9 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
             ),
         )
     if not identity.is_direct and identity.direction == "wgrad" and identity.two_stage:
-        from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
-        from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+        from kernels.conv.direct_aot_jobs import wgrad_launched_reduce_identity
 
-        return (
-            wgrad_reduce_identity(
-                identity.arch,
-                identity.wave_size,
-                identity.ws_replicas or _DEFAULT_WS_REPLICAS,
-                identity.dtype_d,
-                dtype_d=identity.dtype_d,
-                llvm_flavor=identity.llvm_flavor,
-            ),
-        )
+        return (wgrad_launched_reduce_identity(identity),)
     if identity.algorithm in DIRECT_WGRAD_FOLDED:
         from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
 

@@ -192,6 +192,46 @@ def test_the_packaged_fold_states_its_native_out():
         )
 
 
+def test_every_reduce_helper_is_keyed_by_the_one_shared_rule():
+    """Which reduce helper an instance launches (replica count, dW dtype,
+    flavor) is stated once, by ``wgrad_launched_reduce_identity``: the
+    enumerator pulls in exactly that identity, the dispatcher launches the
+    same one after a two-stage instance, the adapter's reduce_fields name the
+    same replica count and dtype, and shard_name packs the helper with its
+    caller (the C++ HelperRegistry looks it up in the caller's pack)."""
+    from benchmarks.common.kernel_cache import KernelIdentity
+    from dispatch import grouped_convolution as gc
+    from kernels.conv.direct_aot_jobs import wgrad_launched_reduce_identity
+
+    adapter = tool._adapter()
+    checked = collections.Counter()
+    for raw in enumerate_tool.read_rocke_catalog("wgrad"):
+        identity = KernelIdentity.from_dict(raw)
+        two_stage = not identity.is_direct and identity.two_stage
+        cast = identity.algorithm == "direct_wgrad_tiled" and not json.loads(
+            identity.knobs
+        ).get("dw16")
+        if not (two_stage or cast):
+            continue
+        expected = wgrad_launched_reduce_identity(
+            identity, None if two_stage else adapter.TILED_CAST_WS_REPLICAS
+        )
+        assert enumerate_tool.helper_identities(raw) == [expected.to_dict()]
+        if two_stage:
+            assert gc._instance_helpers(identity) == (expected,)
+        caller, why = tool.instance_spec(raw)
+        assert caller is not None, why
+        helper, why = tool.instance_spec(expected.to_dict())
+        assert helper is not None, why
+        fields = adapter.gfx950_conv_wgrad_aot_reduce_fields(caller)
+        replicas = json.loads(expected.knobs)["ws_replicas"]
+        assert fields["reduce_ws_replicas"] == replicas == helper.reduce_ws_replicas
+        assert fields["dtype"] == expected.dtype_d == helper.dtype
+        assert tool.shard_name(helper) == tool.shard_name(caller)
+        checked["two_stage" if two_stage else "cast"] += 1
+    assert checked["two_stage"] and checked["cast"], checked
+
+
 def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     """make_conv_wgrad_aot_config -> generate.py -> --stabilize-ids writes the
     committed KDPs byte for byte."""

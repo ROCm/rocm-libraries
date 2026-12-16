@@ -6504,6 +6504,32 @@ def wgrad_reduce_identity(
     return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
+def wgrad_launched_reduce_identity(
+    identity, ws_replicas: int | None = None
+) -> KernelIdentity:
+    """The reduce helper a wgrad ``identity`` launches after itself, keyed by
+    what its binary depends on: the replica count, ``identity``'s dW dtype
+    (also the dtype it folds into) and ``identity``'s LLVM flavor.
+
+    ``ws_replicas`` ``None`` is a two-stage implicit-GEMM instance's Stage 2,
+    at the instance's own ``ws_replicas`` (rocKE's default replica count when
+    unset); a caller that casts a workspace of another replica count (the
+    gfx950 adapter's fp32-dW tiled cast) passes it. The one statement of that
+    key the dispatcher and the provider's instance enumerator share."""
+    if ws_replicas is None:
+        from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+
+        ws_replicas = identity.ws_replicas or _DEFAULT_WS_REPLICAS
+    return wgrad_reduce_identity(
+        identity.arch,
+        identity.wave_size,
+        ws_replicas,
+        identity.dtype_d,
+        dtype_d=identity.dtype_d,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
 # WIP: slice counts of the slab fold (few slabs: 2; many: 8)
 WGRAD_SLAB_FOLD_SLICES = (2, 8)
 
