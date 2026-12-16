@@ -338,8 +338,8 @@ size_t countDuplicateKeyFailures(const SharedLogRecorder& recorder,
     }));
 }
 
-/// @p members, then @p key once more with @p later: the prefix read keeps the first value, while
-/// a full parse keeps the last, as a DOM does.
+/// @p members, then @p key once more with @p later: the prefix read keeps the first value, a
+/// full parse refuses the repeated key, and a KDP's single-pass scan keeps the last value.
 std::string
     repeatedKeyText(const Members& members, const std::string& key, const nlohmann::json& later)
 {

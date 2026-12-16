@@ -896,9 +896,10 @@ struct CompletedEngine
  * completed engine, held as `shared_ptr<const ...>`, or a decline entry, logged once at ERROR
  * with its cause. Completion is exactly the eager loader's per-engine work, so an engine
  * completes iff loadValidatedDescriptorSets over the same tree keeps it, and to the same set.
- * The one exception is a file that repeats a leading key after the prefix the index read, with
- * another value: completion treats it as a file that fails to parse, where the eager
- * load takes the last value.
+ * The one exception is a KDP that repeats a leading key after the prefix the index read, with
+ * another value: completion treats it as a file that fails to parse, where the eager load's
+ * single-pass KDP scan takes the last value. A repeated key in any other descriptor type fails
+ * the file in both.
  *
  * Thread-safe: complete() and completionState() may be called concurrently. Holds no static
  * state of its own; the names it registers go to the process-wide registry the eager loader
