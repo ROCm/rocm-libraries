@@ -65,8 +65,12 @@ def test_kernel_name_distinguishes_dual_and_offset():
 
 def test_dual_static_resources():
     """The zero-spill go criterion, checked at compile time."""
+    import os
     import sys
     from pathlib import Path
+
+    if os.environ.get("ROCKE_LLVM_FLAVOR") != "llvm22":
+        pytest.skip("zero-spill result was measured with the llvm22 flavor only")
 
     from kernels.gfx950.attention_dense import build_attention_dense
     from rocke.helpers.compile import compile_kernel

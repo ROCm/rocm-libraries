@@ -1713,6 +1713,10 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
             replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
         )
         for opt in DEFAULT_OFF_DENSE_OPTIONS:
+            # The dual wave-group prototype knobs are not tunable; their cache-key and
+            # name split is covered by spikes/aick-2733/test_dual_wave_groups_spike.py.
+            if opt.startswith("dual_wave_group"):
+                continue
             with self.subTest(enabled=opt):
                 on_tuning = tuning_spec_with_knobs(
                     req, "gfx950_dense_grid", {opt: True}
