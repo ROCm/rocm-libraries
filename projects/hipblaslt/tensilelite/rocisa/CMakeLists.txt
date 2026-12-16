@@ -352,8 +352,6 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
             THEROCK_INSTALL_RPATH_ORIGIN "${_stinkytofu_test_dir}")
         install(TARGETS unit_tests stinkytofu-opt stinkytofu-check
             RUNTIME DESTINATION "${_stinkytofu_test_dir}" COMPONENT tests)
-        set_property(TARGET stinkytofu_python PROPERTY
-            THEROCK_INSTALL_RPATH_ORIGIN "${_stinkytofu_test_dir}/stinkytofu")
         install(TARGETS stinkytofu_python
             LIBRARY DESTINATION "${_stinkytofu_test_dir}/stinkytofu" COMPONENT tests)
         install(FILES "${_stinkytofu_src_dir}/python_module/stinkytofu/__init__.py"
