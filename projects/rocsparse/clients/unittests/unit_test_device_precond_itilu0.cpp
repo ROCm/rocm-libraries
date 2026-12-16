@@ -1685,9 +1685,8 @@ TEST_F(PrecondItilu0, sync_split_rejected_update_does_not_stop_on_the_correction
 }
 
 // A non-finite residual entry can't be skipped into a successful stop: in float, with
-// M = FLT_MAX and A = ilu0 = [[1, 2], [M, M]], L(1,0) U(0,1) = 2 M overflows, the pivot
-// D(1) is carried forward and the correction is zero. The infinite residual keeps the
-// iteration going instead of being reported as a zero pivot.
+// M = FLT_MAX and A = ilu0 = [[1, 2], [M, M]], L(1,0) U(0,1) = 2 M overflows and the pivot
+// D(1) is rejected on every sweep, so the run reports a zero pivot at the sweep limit.
 TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
 {
     const float       big = std::numeric_limits<float>::max();
@@ -1700,8 +1699,35 @@ TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
     ASSERT_NO_FATAL_FAILURE(r.prepare(
         handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 20));
     const auto out = r.compute(handle, 1.0e-6f);
-    EXPECT_FALSE(out.compute_status == rocsparse_status_success && out.nmaxiter < 20)
-        << "stopped successfully after " << out.nmaxiter << " iterations";
+    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+    EXPECT_EQ(out.nmaxiter, 20);
+}
+
+// An overflowing residual entry alone keeps the iteration going: in float, with
+// A = [[1e20, 0], [1, 2]] from [[1e20, 0], [1e20, 2]], only the first residual overflows
+// (L(1,0) D(0) = 1e40) and is stored as +inf, and nothing is rejected.
+TEST_F(PrecondItilu0, sync_split_overflowing_first_residual_keeps_iterating)
+{
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0e20f, 0.0f, 1.0f, 2.0f};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_residual | history_opt, 20));
+    upload(r.dilu, std::vector<float>{1.0e20f, 0.0f, 1.0e20f, 2.0f});
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 1.0e-6f);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_EQ(out.nmaxiter, 2);
+    rocsparse_int      niter = -1;
+    std::vector<float> log(40, -1.0f);
+    ASSERT_EQ(history<float>(handle, r.alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(niter, out.nmaxiter);
+    EXPECT_EQ(log[niter], std::numeric_limits<float>::infinity());
 }
 
 // An exact zero pivot rejects L(1,0) = 1 / 0 on every sweep: with A = [[0, 1], [1, 0]] from
