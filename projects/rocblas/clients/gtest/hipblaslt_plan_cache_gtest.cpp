@@ -27,6 +27,10 @@
 #include "rocblas_test.hpp"
 #include "rocblas_vector.hpp"
 #include "type_dispatch.hpp"
+#include <rocblas/internal/rocblas-beta.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -259,6 +263,75 @@ namespace
         run<float>(handle, base, seed++, "first handle after the second was destroyed");
     }
 
+    // Bytes malloc has in use, or -1 where this build cannot tell (mallinfo2 needs glibc 2.33).
+    long long heap_in_use()
+    {
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+        return static_cast<long long>(mallinfo2().uordblks);
+#else
+        return -1;
+#endif
+    }
+
+    // A solution query builds the hipBLASLt objects for the solution and must destroy them
+    // again. Repeating the query many times on one handle makes any object that is not destroyed
+    // show as heap growth; a few kilobytes each would be tens of megabytes over the loop.
+    void testing_hipblaslt_solution_query(const Arguments& arg)
+    {
+        if(heap_in_use() < 0)
+            GTEST_SKIP() << "heap usage is not available in this build";
+
+        rocblas_local_handle handle{arg};
+        const rocblas_int    m = 24, n = 16, k = 20;
+        const rocblas_int    lda = m, ldb = k, ldc = m, ldd = m;
+        const auto           type = rocblas_datatype_f32_r;
+        const auto           op   = rocblas_operation_none;
+
+        // The query does not read or write the data, but the pointers must be valid.
+        device_vector<float> dA(lda * k), dB(ldb * n), dC(ldc * n);
+        CHECK_DEVICE_ALLOCATION(dA.memcheck());
+        CHECK_DEVICE_ALLOCATION(dB.memcheck());
+        CHECK_DEVICE_ALLOCATION(dC.memcheck());
+        CHECK_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, rocblas_pointer_mode_host));
+        float alpha = 1, beta = 0;
+
+        // clang-format off
+#define SOLUTION_ARGS handle, op, op, m, n, k, &alpha, nullptr, type, lda, nullptr, type, ldb, &beta, nullptr, type, ldc, nullptr, type, ldd, type, rocblas_gemm_algo_solution_index
+        rocblas_int count = 0;
+        CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions(SOLUTION_ARGS, rocblas_gemm_flags_none, nullptr, &count));
+        if(count == 0)
+            GTEST_SKIP() << "no solutions for this problem on this backend";
+        std::vector<rocblas_int> solutions(count);
+        CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions(SOLUTION_ARGS, rocblas_gemm_flags_none, solutions.data(), &count));
+#undef SOLUTION_ARGS
+        // clang-format on
+
+        const rocblas_int sol   = solutions[0];
+        auto              query = [&]() {
+            // clang-format off
+            CHECK_ROCBLAS_ERROR(rocblas_gemm_ex(handle, op, op, m, n, k, &alpha,
+                                                dA, type, lda, dB, type, ldb, &beta,
+                                                dC, type, ldc, dC, type, ldd,
+                                                type, rocblas_gemm_algo_solution_index, sol,
+                                                rocblas_gemm_flags_check_solution_index));
+            // clang-format on
+        };
+
+        // Warm up: the first queries allocate what the library keeps for later calls.
+        for(int i = 0; i < 100; i++)
+            query();
+        const long long before = heap_in_use();
+        const int       loops  = 4000;
+        for(int i = 0; i < loops; i++)
+            query();
+        const long long growth = heap_in_use() - before;
+
+        // The leak this guards against was several kilobytes per query, so 4000 queries grow the
+        // heap by tens of megabytes. Anything under 1 MB is allocator noise.
+        EXPECT_LT(growth, 1ll << 20)
+            << "heap grew by " << growth << " bytes over " << loops << " solution queries";
+    }
+
     // By default, this test does not apply to any types.
     // The unnamed second parameter is used for enable_if_t below.
     template <typename, typename = void>
@@ -274,7 +347,10 @@ namespace
     {
         void operator()(const Arguments& arg)
         {
-            testing_hipblaslt_plan_cache_all(arg);
+            if(!strcmp(arg.function, "hipblaslt_solution_query"))
+                testing_hipblaslt_solution_query(arg);
+            else
+                testing_hipblaslt_plan_cache_all(arg);
         }
     };
 
@@ -289,7 +365,8 @@ namespace
         // Filter for which functions apply to this suite
         static bool function_filter(const Arguments& arg)
         {
-            return !strcmp(arg.function, "hipblaslt_plan_cache");
+            return !strcmp(arg.function, "hipblaslt_plan_cache")
+                   || !strcmp(arg.function, "hipblaslt_solution_query");
         }
 
         // Google Test name suffix based on parameters

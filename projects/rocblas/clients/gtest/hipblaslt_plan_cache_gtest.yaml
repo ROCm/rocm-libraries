@@ -16,5 +16,10 @@ Tests:
   function: hipblaslt_plan_cache
   precision: *single_precision
   use_hipblaslt: 1
+- name: hipblaslt_solution_query
+  category: quick
+  function: hipblaslt_solution_query
+  precision: *single_precision
+  use_hipblaslt: 1
 
 ...
