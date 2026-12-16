@@ -51,7 +51,7 @@ def test_a_pgr3_tile_that_overflows_the_budget_is_not_repartitioned(gp_gfx950, g
     assert sol["Valid"]
     original = LogicalScheduler.getNumVgpr
     monkeypatch.setattr(LogicalScheduler, "getNumVgpr",
-                        lambda self, *args, **kwargs: original(self, *args, **kwargs) + 100)
+                        lambda self, *args, **kwargs: original(self, *args, **kwargs) + 1000)
     res, kwa = _generate(assembler, sol)
     # Only the full tile is tried; it is kept although it does not fit, and the overflow is reported later.
     assert res.err in (0, -2)

@@ -10,16 +10,14 @@ nowhere else, so the buffer count has a single owner.
 Two buffers are a toggle: XOR the base with a mask that holds the difference between the two buffer
 addresses (``base ^ (base + ldsTotalSize)``).
 
-Three buffers (PrefetchGlobalRead 3) are a rotation: each operand and direction keeps a phase SGPR
-holding the byte offset of its current buffer from its first one (0, S, 2S for a buffer stride S), and the
-write side moves its base by the change of the phase.  The read side keeps no scalar state: it keeps a copy of
-every read offset at the first buffer and a scratch register next to it (the swap registers of the toggle,
-twice as many) and advances an offset by S, or back by 2S from the last buffer, in vector registers.
+Three buffers (PrefetchGlobalRead 3) are a rotation: each operand keeps a write phase and a read phase SGPR,
+each holding the byte offset of the current buffer from the first one (0, S, 2S for a buffer stride S).  The
+write side moves its base by the change of its phase.  The read side keeps a copy of every read offset at
+the first buffer (the swap registers of the toggle) and sets each offset to that copy plus the read phase.
 """
 
 from rocisa.code import Module
-from rocisa.instruction import (SAddU32, SCmpEQU32, SCSelectB32, SMovB32, SSubU32, SXorB32, VAddU32, VLShiftLeftB32, VMinI32,
-                              VMovB32, VSubU32, VXorB32)
+from rocisa.instruction import SAddU32, SCmpEQU32, SCSelectB32, SMovB32, SSubU32, SXorB32, VAddU32, VMovB32, VXorB32
 from rocisa.container import sgpr, vgpr
 
 TOGGLED_LDS_BUFFERS = 2
@@ -57,14 +55,13 @@ def swapMaskName(tc):
   return "Swap%s" % tc
 
 
-def lrSwapCount(kernel, numOffsets):
-  """VGPRs an operand with numOffsets read offsets keeps beside them: a swap mask each, or a first-buffer copy and a scratch each."""
-  return numOffsets * (2 if rotatesLdsBuffers(kernel) else 1)
+def readPhaseName(tc):
+  return "LdsReadPhase%s" % tc
 
 
 def rotationSgprNames(tcs):
-  """The SGPRs a rotating kernel keeps for operands tcs: a write phase each, where the toggle keeps a swap mask."""
-  return [writePhaseName(tc) for tc in tcs]
+  """The SGPRs a rotating kernel keeps for operands tcs: a write phase and a read phase each, where the toggle keeps a swap mask."""
+  return [name for tc in tcs for name in (writePhaseName(tc), readPhaseName(tc))]
 
 
 def _rotatePhase(phase, bufferStride):
@@ -108,26 +105,19 @@ def advanceWriteBuffer(kernel, tc, bufferStride, comment=""):
 def advanceReadBuffer(kernel, tc, offsets, spareRegs, bufferStride):
   """Point every VGPR LDS read offset of operand tc at its next buffer.
 
-  spareRegs are the VGPRs kept beside the offsets (lrSwapCount of them).  The toggle uses one swap mask
-  per offset.  The rotation uses a first-buffer copy per offset, then a scratch register per offset, and
-  bufferStride, the distance between two buffers.
+  spareRegs are the VGPRs kept beside the offsets, one per offset.  The toggle uses one swap mask
+  per offset.  The rotation uses a first-buffer copy per offset and the operand's read phase SGPR, which it
+  moves on by bufferStride, the distance between two buffers.
   """
   module = Module()
   if not rotatesLdsBuffers(kernel):
     for offset, swapMask in zip(offsets, spareRegs):
       module.add(advanceReadOffset(kernel, offset, swapMask))
     return module
-  count = len(offsets)
-  for offset, firstBuffer, scratch in zip(offsets, spareRegs[:count], spareRegs[count:]):
-    # With rel the distance from the first buffer, the next one is min(rel + S, 4 * (2S - rel)) in signed
-    # arithmetic: the second term is 0 on the last buffer and above the first term elsewhere.  Only
-    # constants of a VOP2 instruction are used, as gfx9 has no literal operands in VOP3.
-    module.add(VSubU32(dst=vgpr(scratch), src0=vgpr(firstBuffer), src1=vgpr(offset), comment="minus the distance from the first buffer"))
-    module.add(VSubU32(dst=vgpr(offset), src0=bufferStride, src1=vgpr(scratch), comment="next buffer"))
-    module.add(VAddU32(dst=vgpr(scratch), src0=2 * bufferStride, src1=vgpr(scratch), comment="distance to the last buffer"))
-    module.add(VLShiftLeftB32(dst=vgpr(scratch), shiftHex=2, src=vgpr(scratch), comment="wrap candidate"))
-    module.add(VMinI32(dst=vgpr(offset), src0=vgpr(offset), src1=vgpr(scratch), comment="wrap after the last buffer"))
-    module.add(VAddU32(dst=vgpr(offset), src0=vgpr(offset), src1=vgpr(firstBuffer), comment="back to an address"))
+  phase = readPhaseName(tc)
+  module.add(_rotatePhase(phase, bufferStride))
+  for offset, firstBuffer in zip(offsets, spareRegs):
+    module.add(VAddU32(dst=vgpr(offset), src0=sgpr(phase), src1=vgpr(firstBuffer), comment="first buffer plus the read phase"))
   return module
 
 
@@ -163,7 +153,7 @@ def initWriteBuffer(kernel, module, tc, base, ldsTotalSize, addComment="", xorCo
 def initReadBuffer(kernel, module, tc, offsets, spareRegs, ldsTotalSize, comment="", seedComment=None):
   """Set up operand tc's read offsets to advance through its buffers, starting at the first one.
 
-  spareRegs are laid out as in advanceReadBuffer; the rotation only fills the first-buffer copies.
+  The rotation fills the first-buffer copies (spareRegs) and clears the operand's read phase.
   A seedComment loads the buffer stride (a constant) into each swap mask first and uses that
   register as the stride operand, for a caller with no spare scalar register to hold it.
   """
@@ -171,6 +161,7 @@ def initReadBuffer(kernel, module, tc, offsets, spareRegs, ldsTotalSize, comment
     checkLdsBufferCount(kernel)
     for offset, firstBuffer in zip(offsets, spareRegs):
       module.add(VMovB32(dst=vgpr(firstBuffer), src=vgpr(offset), comment="%s: read offset in buffer 0" % tc))
+    module.add(SMovB32(dst=sgpr(readPhaseName(tc)), src=0, comment="%s: read buffer 0" % tc))
     return
   for offset, swapMask in zip(offsets, spareRegs):
     stride = ldsTotalSize

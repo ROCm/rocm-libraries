@@ -32,7 +32,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
-from .SubtileLdsBuffers import advanceReadBuffer, initReadBuffer, lrSwapCount, rotatesLdsBuffers
+from .SubtileLdsBuffers import advanceReadBuffer, initReadBuffer, rotatesLdsBuffers
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -124,8 +124,7 @@ def _allocLROffsetRegs_tlu(tag, tile, ti, writer, kernel):
   strip from a single per-lane address through its immediate offset.
   """
   tile.sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffset")]
-  tile.sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffsetSwap")
-                                 for _ in range(lrSwapCount(kernel, 1))]
+  tile.sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffsetSwap")]
 
 
 @_allocLROffsetRegisters.register(LRTag_1x1)
@@ -148,8 +147,6 @@ def _allocLROffsetRegs_1x2(tag, tile, ti, writer, kernel):
   for i in range(ti.numLRPerSubtile):
     tile.sharedVgprLROffset.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffset"))
     tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetSwap"))
-  for i in range(lrSwapCount(kernel, ti.numLRPerSubtile) - ti.numLRPerSubtile):
-    tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetScratch"))
 
 
 @_deallocLROffsetRegisters.register(LRTag_1x1)

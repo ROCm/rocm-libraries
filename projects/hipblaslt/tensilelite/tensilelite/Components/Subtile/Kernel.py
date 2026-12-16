@@ -16,7 +16,6 @@ from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection,
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
 from ...Common.MxScaleLayout import (
   MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, mxHostScaleRowsPerGroup, splatFirst)
-from .SubtileLdsBuffers import lrSwapCount
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -886,7 +885,7 @@ class TileInfo:
           self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
       self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
       self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap")
-                                      for _ in range(lrSwapCount(kernel, numLR))]
+                                      for _ in range(numLR)]
 
   def allocVgprTileRegisters_legacy(self, writer, kernel):
     """Allocate data tile registers for A/B/D MMA operands.
