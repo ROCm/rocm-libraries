@@ -27,11 +27,11 @@ pytestmark = pytest.mark.unit
 _ARCH = "gfx1151"
 
 
-def _emit(gwvw, interleaved):
+def _emit(gwvw, interleaved, **options):
     init_rocisa(_ARCH, 32)
     struct = SimpleNamespace(vgprBf16Temp=40, vgprBf16Mask=41, vgprFp32Nan=42, vgprBf16Inc=43,
                              vgprBf16TempExtra=44 if interleaved else -1, sgprBf16Mask2=31 if interleaved else -1)
-    module = PackData_BF16()(gwvw=gwvw, destIdx=8, elementSumIdx=8, bf16CVTVgprStruct=struct, tmpS01=30, laneSGPRC=1)
+    module = PackData_BF16()(gwvw=gwvw, destIdx=8, elementSumIdx=8, bf16CVTVgprStruct=struct, tmpS01=30, laneSGPRC=1, **options)
     return [ln.split("//")[0].strip() for ln in str(module).splitlines() if ln.strip() and not ln.strip().startswith("//")]
 
 
@@ -80,18 +80,18 @@ def _lines(module):
     return [ln.split("//")[0].strip() for ln in str(module).splitlines() if ln.strip() and not ln.strip().startswith("//")]
 
 
-def _emit_stores(gwvw, sums):
+def _emit_stores(gwvw, sums, **options):
     init_rocisa(_ARCH, 32)
-    return _lines(PackData_BF16().interleaved(gwvw, list(sums), list(sums), _struct(), 30, 1))
+    return _lines(PackData_BF16().interleaved(gwvw, list(sums), list(sums), _struct(), 30, 1, **options))
 
 
-def _emit_one_by_one(gwvw, sums):
+def _emit_one_by_one(gwvw, sums, **options):
     init_rocisa(_ARCH, 32)
     seq = SimpleNamespace(vgprBf16Temp=40, vgprBf16Mask=41, vgprFp32Nan=42, vgprBf16Inc=43,
                           vgprBf16TempExtra=-1, sgprBf16Mask2=-1)
     out = []
     for s in sums:
-        out += _lines(PackData_BF16()(gwvw=gwvw, destIdx=s, elementSumIdx=s, bf16CVTVgprStruct=seq, tmpS01=30, laneSGPRC=1))
+        out += _lines(PackData_BF16()(gwvw=gwvw, destIdx=s, elementSumIdx=s, bf16CVTVgprStruct=seq, tmpS01=30, laneSGPRC=1, **options))
     return out
 
 
@@ -132,6 +132,10 @@ def _run(lines, values):
             v[reg(ops[0])] = v[reg(ops[2])] >> int(ops[1], 0)
         elif mnemonic == "v_and_or_b32":
             v[reg(ops[0])] = (v[reg(ops[1])] & v[reg(ops[2])]) | v[reg(ops[3])]
+        elif mnemonic == "v_perm_b32":
+            # byte k of the result is byte selector[k] of the 8 bytes {src0, src1} (src1 the low four)
+            both, selector = (v[reg(ops[1])] << 32) | v[reg(ops[2])], int(ops[3], 0)
+            v[reg(ops[0])] = sum(((both >> (8 * ((selector >> (8 * k)) & 0xff))) & 0xff) << (8 * k) for k in range(4))
         else:
             raise AssertionError("unexpected instruction: " + ln)
     return v
@@ -167,3 +171,50 @@ def test_stores_together_convert_operation_by_operation():
     assert [ln.split()[0] for ln in lines] == (["v_bfe_u32"] * 4 + ["v_add3_u32"] * 4
                                                + ["v_cmp_u_f32"] * 2 + ["v_cndmask_b32"] * 2
                                                + ["v_cmp_u_f32"] * 2 + ["v_cndmask_b32"] * 2 + ["v_lshrrev_b32"] * 4)
+
+
+# ---- RDNA options: pack with v_perm_b32, keep a single element in the high half ----
+
+@pytest.mark.parametrize("gwvw", [2, 4, 6, 8])
+@pytest.mark.parametrize("interleaved", [True, False])
+@pytest.mark.parametrize("shift", range(len(_INPUTS)))
+def test_perm_pack_computes_what_the_shift_and_mask_pack_computes(gwvw, interleaved, shift):
+    values = _inputs(range(8, 8 + gwvw), shift)
+    perm, plain = _run(_emit(gwvw, interleaved, permPack=True), values), _run(_emit(gwvw, interleaved), values)
+    for pair in range(gwvw // 2):
+        want = (_bf16(values[8 + 2 * pair + 1]) << 16) | _bf16(values[8 + 2 * pair])
+        assert perm[8 + pair] == want == plain[8 + pair]
+
+
+@pytest.mark.parametrize("gwvw,interleaved", [(2, True), (4, True), (8, True), (2, False), (4, False)])
+def test_perm_pack_is_one_instruction_per_pair_and_does_not_read_the_mask_constant(gwvw, interleaved):
+    perm, plain = _emit(gwvw, interleaved, permPack=True), _emit(gwvw, interleaved)
+    ops = lambda lines: [ln.split()[0] for ln in lines]
+    assert ops(perm).count("v_perm_b32") == gwvw // 2 and len(perm) == len(plain) - gwvw // 2
+    assert not {"v_lshrrev_b32", "v_and_or_b32"} & set(ops(perm))
+    assert not any(re.search(r"\bv41\b", ln) for ln in perm)           # v41: the 0xffff0000 mask
+
+
+@pytest.mark.parametrize("sums", [(8, 9, 10, 11), (8, 12, 20), (8,)])
+@pytest.mark.parametrize("shift", range(len(_INPUTS)))
+def test_an_element_kept_high_holds_its_bf16_in_the_high_half(sums, shift):
+    values = _inputs(sums, shift)
+    together = _run(_emit_stores(1, sums, keepHigh=True), values)
+    one_by_one = _run(_emit_one_by_one(1, sums, keepHigh=True), values)
+    for s in sums:
+        assert together[s] >> 16 == _bf16(values[s]) == one_by_one[s] >> 16
+
+
+def test_an_element_kept_high_is_not_shifted():
+    for lines, plain in ((_emit_stores(1, (8, 9, 10, 11), keepHigh=True), _emit_stores(1, (8, 9, 10, 11))),
+                         (_emit_one_by_one(1, (8,), keepHigh=True), _emit_one_by_one(1, (8,)))):
+        assert [ln for ln in plain if not ln.startswith("v_lshrrev_b32")] == lines
+        assert len(plain) - len(lines) == sum(ln.startswith("v_lshrrev_b32") for ln in plain) > 0
+
+
+def test_keeping_high_needs_the_element_converted_in_place():
+    init_rocisa(_ARCH, 32)
+    with pytest.raises(AssertionError):
+        PackData_BF16().interleaved(1, [9], [8], _struct(), 30, 1, keepHigh=True)
+    with pytest.raises(AssertionError):
+        PackData_BF16()(gwvw=2, destIdx=8, elementSumIdx=8, bf16CVTVgprStruct=_struct(), tmpS01=30, laneSGPRC=1, keepHigh=True)

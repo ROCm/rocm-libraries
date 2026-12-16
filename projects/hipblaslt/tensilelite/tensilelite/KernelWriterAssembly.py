@@ -24815,7 +24815,7 @@ class KernelWriterAssembly(KernelWriter):
 
   def addStore(self, kernel, ss, tc: str, addrCalc, sumIdx, tmpS01, edge, elementIdx=None, batchIdx=None,
                wsOffset=0, overrideAfterPrimerRows=0, comment="addStore", forceSlc: bool = False,
-               peerD: bool = False, recv=None):
+               peerD: bool = False, recv=None, hi16: bool = False):
     """
     Add stores for the element with addrCalc and sumIdx.
     tmpS01 is a single :temp sGPR
@@ -24829,8 +24829,11 @@ class KernelWriterAssembly(KernelWriter):
     with a system-scope store so that another device sees the data.
     recv (fused-A2A direct stores, tc == 'D' only): (address VGPR, immediate offset) of the
     same data into states.fusedA2ADirect.srdRecv, scope:SCOPE_SYS th:TH_STORE_RT.
+    hi16 (tc == 'D', one 16-bit element with a high-precision accumulator, buffer store): the
+    element is in the high half of its register and is stored from there.
     """
     assert recv is None or tc == 'D'
+    assert not hi16 or (tc == 'D' and recv is None and kernel["BufferStore"] and ss.cfg.gwvw == 1)
     module = Module("addStore sumIdx %s"%(str(sumIdx)))
     if self.do["GlobalWrite"]:
       # perform vector stores here, so no VI indexing.
@@ -24966,7 +24969,7 @@ class KernelWriterAssembly(KernelWriter):
           # (H,H,H,H,S,S), internal S
           module.add(self.chooseGlobalWrite(useBuffer, bps, sumIdx, rpv, \
               addr0, addr1, globalOffset, soffset=wsOffset, \
-              glc=isGlc, slc=isSlc, nt=isNT, dlc=isDlc, hi16=0, comment=comment, scope=scope, th=th, nv=nv))
+              glc=isGlc, slc=isSlc, nt=isNT, dlc=isDlc, hi16=1 if hi16 else 0, comment=comment, scope=scope, th=th, nv=nv))
       elif dataType.isInt32() or dataType.isSingle():
         module.add(self.chooseGlobalWrite(useBuffer, bps, sumIdx, rpv, \
             addr0, addr1, globalOffset, soffset=wsOffset, \
@@ -24987,7 +24990,7 @@ class KernelWriterAssembly(KernelWriter):
               glc=isGlc, slc=isSlc, nt=isNT, dlc=isDlc, comment=comment, scope=scope, th=th, nv=nv))
     if tc == 'D' and not peerD and recv is None and kernel["ProblemType"]["OutputPeerD"]:
       module.add(self.addStore(kernel, ss, tc, addrCalc, sumIdx, tmpS01, edge, elementIdx, batchIdx,
-                               wsOffset, overrideAfterPrimerRows, comment + " (peer D)", forceSlc, peerD=True))
+                               wsOffset, overrideAfterPrimerRows, comment + " (peer D)", forceSlc, peerD=True, hi16=hi16))
     return module
 
   ##############################################################################
