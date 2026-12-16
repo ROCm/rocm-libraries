@@ -1043,7 +1043,10 @@ namespace
 #ifdef _WIN32
                     ret = _aligned_malloc(byte_size, alignment);
 #else
-                    ret = std::aligned_alloc(alignment, byte_size);
+                    // aligned_alloc requires the size to be a multiple of the alignment
+                    if(byte_size <= std::numeric_limits<size_t>::max() - (alignment - 1))
+                        ret = std::aligned_alloc(
+                            alignment, (byte_size + alignment - 1) / alignment * alignment);
 #endif
                     if(!ret)
                         throw hipfftw_bad_alloc("allocation for pageable host memory failed.",

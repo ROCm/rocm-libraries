@@ -820,8 +820,6 @@ TEST(hipfftTest, OutplaceOnly)
     ASSERT_EQ(hipMemcpy(d_in, in, N_in * sizeof(hipfftReal), hipMemcpyHostToDevice), hipSuccess);
 
     hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
-    ASSERT_EQ(hipfftCreate(&plan), HIPFFT_SUCCESS);
-
     ASSERT_EQ(hipfftPlanMany(&plan, 1, &N_in, &N_in, 1, N_in, &N_out, 1, N_out, HIPFFT_R2C, 1),
               HIPFFT_SUCCESS);
 
