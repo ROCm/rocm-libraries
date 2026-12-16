@@ -312,10 +312,11 @@ namespace
 
             hiptensorPlan_t plan       = nullptr;
             auto const      planStatus = api.plan(op, plan);
-            if(planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH
-               || planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED)
+            // Only a device without kernels for the operation skips; any other status,
+            // NOT_SUPPORTED included, fails the test.
+            if(planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
             {
-                GTEST_SKIP() << "The device does not support this operation";
+                GTEST_SKIP() << "The device has no kernel for this operation";
             }
             ASSERT_EQ(planStatus, HIPTENSOR_STATUS_SUCCESS);
 
