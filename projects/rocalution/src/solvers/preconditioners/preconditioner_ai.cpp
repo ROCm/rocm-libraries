@@ -32,9 +32,8 @@
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
 
+#include <cmath>
 #include <complex>
-#include <math.h>
-#include <type_traits>
 
 namespace rocalution
 {
@@ -103,32 +102,28 @@ namespace rocalution
         assert(this->p_ > 0);
         this->build_ = true;
 
-        // Use the principal root of alpha / beta for both coefficients. Taking the
-        // roots before dividing avoids underflow or overflow of the ratio.
-        ValueType s;
-        if constexpr(std::is_floating_point_v<ValueType>)
-        {
-            s = std::sqrt(std::abs(this->lambda_min_)) / std::sqrt(std::abs(this->lambda_max_));
-        }
-        else
-        {
-            s = std::sqrt(this->lambda_min_) / std::sqrt(this->lambda_max_);
-            if(std::real(s) < 0)
-            {
-                s = -s;
-            }
-        }
-        const ValueType q = (static_cast<ValueType>(1) - s) / (static_cast<ValueType>(1) + s);
-        ValueType       c = static_cast<ValueType>(1) / (this->lambda_max_ * s);
+        const ValueType a          = this->lambda_min_;
+        const ValueType b          = this->lambda_max_;
+        const ValueType half       = static_cast<ValueType>(0.5);
+        const ValueType midpoint   = half * b + half * a;
+        const ValueType half_width = half * b - half * a;
 
-        // Shifting
+        // Use one continuous square-root branch along the whole segment.
+        const ValueType sign = static_cast<ValueType>(rocalution_segment_root_sign(a, b));
+        const ValueType u    = std::sqrt(sign * a);
+        const ValueType v    = std::sqrt(sign * b);
+        const ValueType sum  = u + v;
+
+        // Rationalize (v - u) / (v + u) so adjacent bounds retain their difference.
+        // Divide in stages: neither a / b nor a * b needs to be representable.
+        const ValueType q = ((sign * half_width / sum) * static_cast<ValueType>(2)) / sum;
+        ValueType       c = (sign / u) / v;
+
         // Z = 2/(beta-alpha) [A-(beta+alpha)/2]
         OperatorType Z;
         Z.CloneFrom(*this->op_);
-
-        Z.AddScalarDiagonal(static_cast<ValueType>(-1) * (this->lambda_max_ + this->lambda_min_)
-                            / (static_cast<ValueType>(2)));
-        Z.Scale(static_cast<ValueType>(2) / (this->lambda_max_ - this->lambda_min_));
+        Z.AddScalarDiagonal(-midpoint);
+        Z.Scale(static_cast<ValueType>(1) / half_width);
 
         // Chebyshev formula/series of 1/x on [alpha, beta]
         // ai = I c_0 / 2 + sum_{k = 1}^{p + 1} c_k T_k, with c_k = 2 c (-q)^k

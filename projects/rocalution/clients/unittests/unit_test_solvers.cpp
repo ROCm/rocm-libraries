@@ -3921,6 +3921,20 @@ TYPED_TEST(solvers_stencil, default_idr_solves_a_one_point_laplace_stencil)
 
     L.ApplyAdd(*b, T(-0.5), x.get());
     expect_near(values_of(*x), Vec<T>{-14});
+
+    // Rebuild without Clear(): release the previous basis before resizing it.
+    for(int grid : {2, 1})
+    {
+        const int rows = grid * grid;
+        L.SetGrid(grid);
+        solver.Build();
+        const std::string name = "IDR(" + std::to_string(rows) + ")";
+        EXPECT_NE(logged([&] { solver.Print(); }).find(name), std::string::npos);
+        b = make_local_vector(L, Vec<T>(rows, grid == 2 ? 2 : 4));
+        x = make_local_vector(L, Vec<T>(rows, 0));
+        solver.Solve(*b, x.get());
+        expect_near(values_of(*x), Vec<T>(rows, 1));
+    }
 }
 
 TYPED_TEST(solvers_stencil, krylov_solvers_and_chebyshev_solve_the_laplace_stencil)

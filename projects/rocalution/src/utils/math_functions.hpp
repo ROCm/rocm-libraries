@@ -95,48 +95,68 @@ namespace rocalution
         return std::isfinite(val.real()) && std::isfinite(val.imag());
     }
 
+    /** \brief Return 0 if the segment contains zero, -1 if it crosses the negative
+      * real axis, and 1 otherwise. Multiplying both bounds by the nonzero sign keeps
+      * the segment off the branch cut of the principal square root.
+      */
+    template <typename ValueType>
+    static inline int rocalution_segment_root_sign(ValueType lower, ValueType upper)
+    {
+        const double x1   = std::real(lower);
+        const double y1   = std::imag(lower);
+        const double x2   = std::real(upper);
+        const double y2   = std::imag(upper);
+        auto         sign = [](double x) { return (x > 0) - (x < 0); };
+
+        if(y1 == 0 && y2 == 0)
+        {
+            return sign(x1) == sign(x2) ? sign(x1) : 0;
+        }
+        if(y1 == 0 || y2 == 0)
+        {
+            return sign(y1 == 0 ? x1 : x2);
+        }
+        if(sign(y1) == sign(y2))
+        {
+            return 1;
+        }
+
+        // The real-axis intercept has the sign of x1 |y2| + x2 |y1|.
+        if(x1 == 0 || x2 == 0 || sign(x1) == sign(x2))
+        {
+            return sign(x1 == 0 ? x2 : x1);
+        }
+
+        // Opposite signs: compare product magnitudes without overflow or underflow.
+        // Significand products are in [1/4, 1), so only adjacent exponents can overlap.
+        int          ea, eb, ec, ed;
+        const double a     = std::frexp(std::abs(x1), &ea);
+        const double b     = std::frexp(std::abs(y1), &eb);
+        const double c     = std::frexp(std::abs(x2), &ec);
+        const double d     = std::frexp(std::abs(y2), &ed);
+        const int    shift = (ea + ed) - (eb + ec);
+        if(std::abs(shift) > 1)
+        {
+            return sign(shift > 0 ? x1 : x2);
+        }
+
+        const double scaled_a = std::ldexp(a, shift);
+        double       p        = scaled_a * d;
+        double       q        = b * c;
+        if(p == q)
+        {
+            // Break a rounding tie with the exact residuals at the common exponent.
+            p = std::fma(scaled_a, d, -p);
+            q = std::fma(b, c, -q);
+        }
+        return p == q ? 0 : sign(p > q ? x1 : x2);
+    }
+
     /** \brief Return whether the closed segment between two finite bounds contains zero. */
     template <typename ValueType>
     static inline bool rocalution_segment_contains_zero(ValueType lower, ValueType upper)
     {
-        if(lower == ValueType(0) || upper == ValueType(0))
-        {
-            return true;
-        }
-
-        // Nonzero endpoints must lie on opposite rays, possibly along an axis.
-        auto opposite = [](double a, double b) {
-            return (a == 0 && b == 0) || (a < 0 && b > 0) || (a > 0 && b < 0);
-        };
-        if(!opposite(std::real(lower), std::real(upper))
-           || !opposite(std::imag(lower), std::imag(upper)))
-        {
-            return false;
-        }
-        if(std::real(lower) == 0 || std::imag(lower) == 0)
-        {
-            return true;
-        }
-
-        // Compare the cross products exactly. Split each component separately so even
-        // components with very different magnitudes survive. The significand products
-        // have magnitude in [1/4, 1), so equality requires exponents at most one apart.
-        int          ea, eb, ec, ed;
-        const double a     = std::frexp(std::real(lower), &ea);
-        const double b     = std::frexp(std::imag(lower), &eb);
-        const double c     = std::frexp(std::real(upper), &ec);
-        const double d     = std::frexp(std::imag(upper), &ed);
-        const int    shift = (ea + ed) - (eb + ec);
-        if(std::abs(shift) > 1)
-        {
-            return false;
-        }
-
-        // FMA recovers the rounding error of each product at the common exponent.
-        const double scaled_a = std::ldexp(a, shift);
-        const double p        = scaled_a * d;
-        const double q        = b * c;
-        return p == q && std::fma(scaled_a, d, -p) == std::fma(b, c, -q);
+        return rocalution_segment_root_sign(lower, upper) == 0;
     }
 
     /** \brief Return smallest positive floating point number */

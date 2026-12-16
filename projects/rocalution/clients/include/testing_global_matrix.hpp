@@ -793,16 +793,22 @@ void testing_global_matrix_idr(bool use_acc)
         b.Allocate("b", 2);
         x.Allocate("x", 2);
         b.SetValues(rhs);
-        x.Zeros();
 
-        IDR<GlobalMatrix<T>, GlobalVector<T>, T> solver;
-        solver.SetOperator(A);
-        solver.SetRandomSeed(12345ULL);
-        solver.Build();
-        solver.Solve(b, &x);
-        T result;
-        x.GetInterior().CopyToHostData(&result);
-        EXPECT_NEAR(result, rhs / 3, 1e-12);
+        // Also cover different user seeds that collide with an additive rank offset.
+        const auto rank_seed = pm.GetRank() == 0 ? 0x9e3779baULL : 1ULL;
+        for(auto seed : {12345ULL, rank_seed})
+        {
+            SCOPED_TRACE(seed);
+            x.Zeros();
+            IDR<GlobalMatrix<T>, GlobalVector<T>, T> solver;
+            solver.SetOperator(A);
+            solver.SetRandomSeed(seed);
+            solver.Build();
+            solver.Solve(b, &x);
+            T result;
+            x.GetInterior().CopyToHostData(&result);
+            EXPECT_NEAR(result, rhs / 3, 1e-12);
+        }
     }
     stop_rocalution();
 }

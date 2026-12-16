@@ -66,8 +66,8 @@ namespace rocalution
         ROCALUTION_EXPORT
         void SetShadowSpace(int s);
         /** \brief Set the positive random seed for the shadow space basis.
-          * \details For distributed operators, each MPI rank uses a different offset
-          * from the supplied seed.
+          * \details For distributed operators, each MPI rank draws from a disjoint set of
+          * seeds. Callers can supply the same seed on all ranks or a separate seed per rank.
           */
         ROCALUTION_EXPORT
         void SetRandomSeed(unsigned long long seed);

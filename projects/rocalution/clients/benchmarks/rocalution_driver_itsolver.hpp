@@ -25,6 +25,8 @@
 
 #include "rocalution_driver_itsolver_template.hpp"
 
+#include <cmath>
+
 //
 // @brief This structure is responsible of providing a base implementation
 // of \ref rocalution_driver_itsolver_template.
@@ -244,17 +246,22 @@ struct rocalution_driver_itsolver_default : rocalution_driver_itsolver_base<ITSO
         }
         case rocalution_enum_preconditioner::chebyshev:
         {
-            // Chebyshev preconditioner
-
-            // Determine min and max eigenvalues
-            T lambda_min;
-            T lambda_max;
-
+            T lambda_min = 0;
+            T lambda_max = 0;
             A.Gershgorin(lambda_min, lambda_max);
+
+            // Check the actual interval passed to Set(), including underflow of its lower bound.
+            const T lower = lambda_max / 7;
+            if(!std::isfinite(lambda_max) || !(lower > 0 && lower < lambda_max))
+            {
+                rocalution_bench_errmsg << "Invalid Chebyshev bounds: " << lower << ", "
+                                        << lambda_max << std::endl;
+                return false;
+            }
 
             auto* p = new rocalution::
                 AIChebyshev<rocalution::LocalMatrix<T>, rocalution::LocalVector<T>, T>;
-            p->Set(3, lambda_max / 7.0, lambda_max);
+            p->Set(3, lower, lambda_max);
             this->m_preconditioner = p;
             break;
         }

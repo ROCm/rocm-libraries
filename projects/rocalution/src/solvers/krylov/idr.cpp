@@ -155,12 +155,12 @@ namespace rocalution
         this->U_ = new VectorType*[this->s_];
         this->P_ = new VectorType*[this->s_];
 
-        // Identical local random streams can make the global shadow vectors dependent.
-        // Use an odd stride so the rank also distinguishes seeds truncated to 32 bits on host.
-        unsigned long long rank_offset = 0;
+        unsigned int rank      = 0;
+        unsigned int num_procs = 1;
         if constexpr(std::is_same_v<OperatorType, GlobalMatrix<ValueType>>)
         {
-            rank_offset = 0x9e3779b9ULL * this->op_->pm_->GetRank();
+            rank      = this->op_->pm_->GetRank();
+            num_procs = this->op_->pm_->GetNumProcs();
         }
 
         for(int i = 0; i < this->s_; ++i)
@@ -177,7 +177,16 @@ namespace rocalution
             this->U_[i]->Allocate("u", this->op_->GetM());
             this->P_[i]->Allocate("P", this->op_->GetM());
 
-            this->P_[i]->SetRandomNormal((i + 1) * this->seed_ + rank_offset, 0.0, 1.0);
+            auto seed = (i + 1) * this->seed_;
+            if(num_procs > 1)
+            {
+                // Give each rank a disjoint set of nonzero seeds even when callers supply
+                // different seeds. Stay within the unsigned int accepted by host srand().
+                const auto count  = std::numeric_limits<unsigned int>::max() / num_procs;
+                const auto stream = (this->seed_ % count + i) % count;
+                seed              = 1 + rank + stream * num_procs;
+            }
+            this->P_[i]->SetRandomNormal(seed, 0.0, 1.0);
         }
 
         if(this->precond_ != NULL)

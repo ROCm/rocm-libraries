@@ -2055,6 +2055,36 @@ TEST(preconditioners_DeathTest, aichebyshev_needs_distinct_finite_bounds_on_one_
     EXPECT_ASSERT_DEATH(p.Set(3, std::numeric_limits<T>::quiet_NaN(), 2), "finite");
 }
 
+TEST(preconditioners_host, aichebyshev_keeps_the_linear_term_for_adjacent_bounds)
+{
+    using T   = double;
+    const T b = std::nextafter(1.0, 2.0);
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {1, 1, 0, b}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(1, 1, b);
+    p.SetOperator(*A);
+    p.Build();
+    // sqrt(b) rounds to 1, but the off-diagonal of Z amplifies q by 2^53.
+    expect_near(apply(p, *A, {0, 1}), std::vector<T>{-1 / b, 1 / b}, 1e-14);
+}
+
+TEST(preconditioners_host, aichebyshev_handles_extreme_real_bounds_in_either_order)
+{
+    using T   = float;
+    const T a = std::numeric_limits<T>::denorm_min();
+    const T b = 0x1p126f;
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {1}));
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, reverse ? b : a, reverse ? a : b);
+        p.SetOperator(*A);
+        p.Build();
+        // q and Z round to opposite signs of 1; the degree-two series is c (1 + 2 + 2).
+        expect_near(apply(p, *A, {1}), std::vector<T>{5 / std::sqrt(a * b)}, 1e-6);
+    }
+}
+
 #ifdef SUPPORT_COMPLEX
 TEST(preconditioners_DeathTest, aichebyshev_checks_the_segment_between_complex_bounds)
 {
@@ -2093,14 +2123,37 @@ TEST(preconditioners_complex, aichebyshev_uses_the_inverse_on_the_left_half_plan
 
 TEST(preconditioners_complex, aichebyshev_does_not_need_the_ratio_of_bounds_to_be_representable)
 {
-    using T = std::complex<double>;
-    auto A  = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(0, 1)}));
-    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
-    p.Set(1, T(0, 0x1p-600), T(0, 0x1p600));
-    p.SetOperator(*A);
-    p.Build();
-    // At double precision q = 1 and Z = -1, so the degree-two series gives -i (1 + 2 + 2).
-    expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(0, -5)}, 1e-12);
+    using T   = std::complex<double>;
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(0, 1)}));
+    const T a(0, 0x1p-600), b(0, 0x1p600);
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, reverse ? b : a, reverse ? a : b);
+        p.SetOperator(*A);
+        p.Build();
+        // In either order the degree-two series gives -i (1 + 2 + 2).
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(0, -5)}, 1e-12);
+    }
+}
+
+TEST(preconditioners_complex, aichebyshev_selects_the_branch_on_either_side_of_zero)
+{
+    using T        = std::complex<double>;
+    const double d = 0x1p-54;
+    for(double side : {-1.0, 1.0})
+    {
+        // The segment crosses the real axis at side * d / 3.
+        const T a(-d, 1), b((2 + side) * d, -2);
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {(a + b) / 2.0}));
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        // At the midpoint Z = 0, so the series is c (1 - 2 q^2) with c near ±1/sqrt(2).
+        const T expected(side * 23 / (9 * std::sqrt(2.0)), 8.0 / 9);
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{expected}, 1e-13);
+    }
 }
 #endif
 
