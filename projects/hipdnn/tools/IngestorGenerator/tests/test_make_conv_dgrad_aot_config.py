@@ -297,6 +297,10 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             f"{slug(arch)}_table_upload.kdp.json",
             "ConvDgradTableUpload.cpp",
             "ConvDgradTableUploadContract.hpp",
+            # The NCHW transposes: their source, launch contract and pack.
+            f"{slug(arch)}_nchw_transpose.kdp.json",
+            "ConvNchwTranspose.cpp",
+            "ConvNchwTransposeContract.hpp",
             "kernel_dtype_matches_graph.umd.json",
             "artifacts.dvc",
             ".gitignore",

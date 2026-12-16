@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 9> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 10> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv3",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv4",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_direct",
@@ -80,9 +80,10 @@ constexpr std::array<const char*, 9> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_fp16_compv4",
     "hipkernel:gfx950_conv_dgrad_aot_fp16_direct",
     "hipkernel:gfx950_conv_dgrad_aot_fp16_mem",
+    "hipkernel:gfx950_conv_dgrad_aot_nchw_transpose",
     "hipkernel:gfx950_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 415> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 427> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_4c_bf16_7b952bd3f3c05d32946bda92d956e5699f8b7688",
     "gfx950_conv_dgrad_aot_4c_bf16_a124d947a78624688ea5e5fc7ebc47eb3d7bb2c6",
     "gfx950_conv_dgrad_aot_4c_fp16_810d1d343b0290955907328c656a24681ae126f3",
@@ -489,6 +490,18 @@ constexpr std::array<const char*, 415> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_mfma_fp16_ee957649c8eb46364d2e7e05bfd9a5b41ea82959",
     "gfx950_conv_dgrad_aot_mfma_rtc_bf16_b76f0e4a814d8153131cdb149cb6182fb2bbf0e8",
     "gfx950_conv_dgrad_aot_mfma_rtc_fp16_635104d6b7c6ecc790ea6b0ee93ca3525128fde4",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_cols_v1",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_cols_v2",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_cols_v4",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_cols_v8",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_rows_v1",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_rows_v2",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_rows_v4",
+    "gfx950_conv_dgrad_aot_nchw_transpose_narrow_rows_v8",
+    "gfx950_conv_dgrad_aot_nchw_transpose_v1",
+    "gfx950_conv_dgrad_aot_nchw_transpose_v2",
+    "gfx950_conv_dgrad_aot_nchw_transpose_v4",
+    "gfx950_conv_dgrad_aot_nchw_transpose_v8",
     "gfx950_conv_dgrad_aot_reorganize_bf16_6aa40cc61a21714c5bb069afe307efacaef1b445",
     "gfx950_conv_dgrad_aot_reorganize_fp16_36efb5911d7e6d856095bb354ccce3c1b7487474",
     "gfx950_conv_dgrad_aot_reorganize_rtc_bf16_fa216da1ad2cca814b511377b34b05698a09c4e9",

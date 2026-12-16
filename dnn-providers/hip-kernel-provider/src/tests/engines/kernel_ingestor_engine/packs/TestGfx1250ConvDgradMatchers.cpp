@@ -204,6 +204,82 @@ TEST(TestGfx1250ConvDgradKernelMatcher, ServesExactlyWhatTheAdapterServesOverThe
     }
 }
 
+/// An operand the graph holds NCHW (W as KCYX) runs through an NHWC copy in the caller's
+/// workspace, after the plan's own regions, each copy aligned to 256 bytes; a kernel serves
+/// such a graph only where the gfx1250 engine ships wave-32 transposes in the kernel's
+/// archive (TestGfx942ConvDgradMatchers.cpp's case on the wave-32 target).
+TEST(TestGfx1250ConvDgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by engine and archive: this test's own.
+    const std::string archive = "test_gfx1250_conv_dgrad_nchw.kpack";
+    const auto& implicit
+        = hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test::variantEntry(
+            dgrad::GFX1250, "none", [](const catalog::Entry& e) {
+                return e.integer("dy_halo") == 0 && e.integer("patch") == 0
+                       && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
+            });
+    auto kernels = std::vector<KernelDefinition>{
+        hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test::kernelOf(
+            implicit, 201, "gfx1250_conv_dgrad_aot_"),
+        tableUploadKernelOf(dgrad::GFX1250, 201)};
+    for(auto& kernel : kernels)
+    {
+        kernel.source.library = archive;
+    }
+    prepareKernels(kernels, GFX1250_CONV_DGRAD_AOT.kernelMatcher);
+    const auto& handler = dispatchHandler(GFX1250_CONV_DGRAD_AOT);
+
+    // Implicit GEMM, strided, KCYX W and NCHW dX.
+    DgradShape strided;
+    strided.h = strided.w = 15;
+    strided.sH = strided.sW = 2;
+    auto spec = graphSpec(strided);
+    for(const size_t operand : {1U, 2U})
+    {
+        const auto& dims = spec.tensors[operand].dims;
+        spec.tensors[operand].strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+    }
+    const GraphFixture fixture(buildGraph(spec, "gfx1250_conv_dgrad_test"), deviceProperties());
+    const auto bound = matchesGraph(GFX1250_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    // No transpose in the kernel's archive yet: not served.
+    EXPECT_FALSE(matchesKernel(GFX1250_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    EXPECT_THROW(handler.prepare(fixture.context(), *bound, kernels[0]),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+
+    // Wave-64 transposes are not the gfx1250 engine's: still not served.
+    std::vector<KernelDefinition> wave64;
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        wave64.push_back(nchwTransposeKernelOf(dgrad::GFX950, 201, width, archive));
+    }
+    prepareKernels(wave64, GFX1250_CONV_DGRAD_AOT.kernelMatcher);
+    EXPECT_FALSE(matchesKernel(GFX1250_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+
+    std::vector<KernelDefinition> transposes;
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        transposes.push_back(nchwTransposeKernelOf(dgrad::GFX1250, 201, width, archive));
+    }
+    prepareKernels(transposes, GFX1250_CONV_DGRAD_AOT.kernelMatcher);
+    EXPECT_TRUE(matchesKernel(GFX1250_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    // The plan's 480 bytes of record tables, then W's copy (32x32x3x3, 18432 bytes) at 512,
+    // then dX's (2x32x15x15, 28800 bytes) at 18944.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, kernels[0]), 18944U + 28800U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, kernels[0]);
+        ADD_FAILURE() << "preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // The lookups before the first load passed; the convolution kernel's own load is
+        // what fails, ahead of the transposes (TestConvNchwTranspose prepares those).
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("table-upload kernel"), std::string::npos) << message;
+    }
+}
+
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 namespace shipped = hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog;
 
