@@ -1,11 +1,22 @@
-# m1152-n32-k5120 compact weight scales
+# m1152-n32-k5120 corrected review1 results
 
-Compact weight scales are placed after `scale-preload`. The final paired change is +0.0067us (PLSIN1) and +0.0066us (PLSIN0), with spreads 0.0202/0.0595us and identical-copy gap 0.1562us.
+Compact scales remain after scale-preload. Their final paired cost is within measured noise.
 
-HipBLASLt descriptor dimensions are output features M=1152, tokens N=32, input features K=5120. PyTorch computes Y[N,M] = X[N,K] @ W[M,K].T. Compact weight scales are row-major SW[M/32,K/32] with 160 bytes per scale row. Activation scale tensors are unchanged. The exact native-owner hooks retain internal MXBlockFreeA=1; the new suffix implements the compact external contract directly.
+The tuned row and both mode records, including source, config, timing and default/FlyDSL comparisons, are restored exactly from mxopt-v21. Its current corrected replay is separate evidence. Later rows and their deltas come from one complete corrected comparison on physical GPU 6.
 
-The implementation requires `last-arrival-splitk`, `lds-ring`, `k-loop-unroll`, `scale-preload`, `preshuffle-to-registers`. All later rows are regenerated with the compact entry active. Before the selected position, the original kernels are byte-identical.
+| PLSIN mode | Old final (us) | Compact final trial (us) | Compact − old paired Δ (us) | Paired spread (us) |
+|---|---:|---:|---:|---:|
+| 1 | 4.439587 | 4.423767 | -0.012178 | 0.018199 |
+| 0 | 4.444481 | 4.445681 | +0.001200 | 0.021585 |
 
-The complete old/new chain, live default and FlyDSL are measured together in 3 processes on physical GPU4 with 70 rotated slots. The standard timer uses 30 event samples and four alternating passes. All kernel times pass the 2% cross-process drift gate. Maximum board power was 594.0W. Final compact latency is 4.430855768067496us; FlyDSL is 5.381475942475456us.
+FlyDSL is 5.344099 us; identical-copy gap is 0.151696 us. Each paired Δ is the median of within-process differences across three complete paired orders.
 
-Every old and supported compact row passes strict FP32 on every slot, 20-repeat bitwise determinism, 300 stress launches, head/tail input guards and wrong-scale negative checks in both PLSIN modes. Full paired data and validation evidence are in [drivers/fmtall-20261215](drivers/fmtall-20261215/). Source: `42452f8afb0a207639fa10eb11f65962802a0dd3`; parent: `mxopt-v20 a501e17107bc3e1a45a29cd669caae43edb8a4b1`. The per-case results commit changes artifacts only. Historical hand measurements remain identified as historical.
+The compact row requires the accepted last-arrival reducer, register-delivered preshuffled weights, LDS ring, k-loop-unroll and scale-preload. Every later row is regenerated on the compact parent; accepted kernel files remain byte-identical to provisional v22.
+
+The stock tuned kernel uses MT16×16, DepthU1024, uniform=false and accepted StreamK grid 144. The earlier reconstructed physical/ABI grid was four times larger (576); corrected replay returns to the accepted roughly 7.4–7.5us range.
+
+All old/compact rows pass strict FP32 on every rotated slot,20-repeat bitwise determinism,300 stress launches, wrong-scale negative and head/tail guards in both PLSIN modes. Timing uses 70 slots,30 samples,4 alternating passes,2*S calls and5 graph replays. Maximum complete-cohort median drift is 0.717% and maximum board power is 586W. Full calls remain in the graph: old/new/default have one kernel, FlyDSL one kernel plus its included memset.
+
+PyTorch Y[N,M]=X[N,K]@W[M,K].T; descriptor M is output features,N is tokens,K is input features. Old scales retain their expanded layout; compact trials use row-major SW[M/32,K/32],160 bytes per row. Activation scales are unchanged.
+
+Source base is mxopt-v22 c3fd2b1acff929aa6d8a56854bfcaacdb5077b80. The immutable executed generator snapshot 42452f8afb0a207639fa10eb11f65962802a0dd3 and v22 have identical Tensile subtree 7f4a6b8638d8a3fd07745c121cb69862cc449634. No generator changes. Accepted config regeneration/hash/assembly and mechanical checks pass. See [drivers/review1-20261216](drivers/review1-20261216/) for exact historical tuned references, current paired raw data, validation, launch manifests, resource/source identity, runtime helpers and generation audits.

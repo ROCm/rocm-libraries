@@ -11,13 +11,13 @@
     "check",
     "results/cap/hipbmm-32_5120_1152",
     "--out",
-    "results/validation/m1152-n32-k5120-tail.json",
+    "results/review1/validation/m1152-n32-k5120-tail.json",
     "--v",
     "prod=plain:prod:0:0",
     "--v",
-    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
-    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
     "old--base_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120--base--plsin1.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/32/32/256/0/144",
     "--v",
@@ -137,7 +137,7 @@
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "ea048e9e44564670",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
@@ -150,7 +150,7 @@
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "ea048e9e44564670",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
@@ -896,10 +896,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136913564729344,
-        "SW": 136914773737472,
-        "X": 136914794708992,
-        "SX": 136914788417536
+        "W": 137051221786624,
+        "SW": 137051692597248,
+        "X": 137051707277312,
+        "SX": 137051700985856
       },
       "layout": "plain",
       "grid": 0,
@@ -921,7 +921,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -1012,15 +1012,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911192850432,
-        "SW": 136913941168128,
-        "X": 136913951653888,
-        "SX": 136913947459584
+        "W": 137048849907712,
+        "SW": 137051579351040,
+        "X": 137051598225408,
+        "SX": 137051583545344
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s",
       "source_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -1031,7 +1031,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -1040,25 +1040,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1078,7 +1078,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -1169,15 +1169,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911159296000,
-        "SW": 136913628692480,
-        "X": 136913821630464,
-        "SX": 136913632886784
+        "W": 137048816353280,
+        "SW": 137051245903872,
+        "X": 137051285749760,
+        "SX": 137051256389632
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s",
       "source_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -1188,7 +1188,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -1197,25 +1197,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1326,10 +1326,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911125741568,
-        "SW": 136913288953856,
-        "X": 136913479794688,
-        "SX": 136913297342464
+        "W": 137048782798848,
+        "SW": 137050136510464,
+        "X": 137050946011136,
+        "SX": 137050589495296
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--base--plsin1.s",
       "source_sha256": "7fa30c05b443b1e6b7bbb0182417a61cd275df835080fa33e82e1ea9cacf83ad",
@@ -1483,10 +1483,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911092187136,
-        "SW": 136911428780032,
-        "X": 136911462334464,
-        "SX": 136911451848704
+        "W": 137048749244416,
+        "SW": 137049077448704,
+        "X": 137049085837312,
+        "SX": 137049081643008
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--base--plsin0.s",
       "source_sha256": "43ef00e27b0cc66cbe20eb48201be3486a794ec265b16568abee62bb71dc7951",
@@ -1640,10 +1640,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911058632704,
-        "SW": 136911158247424,
-        "X": 136911175024640,
-        "SX": 136911166636032
+        "W": 137048715689984,
+        "SW": 137048798527488,
+        "X": 137048815304704,
+        "SX": 137048806916096
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--last-arrival-splitk--plsin1.s",
       "source_sha256": "1695ad7abe284583c92ae376508f39df4a54dcb5cfb1778ed0e39ad07acf1e9e",
@@ -1797,10 +1797,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136911025078272,
-        "SW": 136911057584128,
-        "X": 136911074361344,
-        "SX": 136911065972736
+        "W": 137048682135552,
+        "SW": 137048697864192,
+        "X": 137048714641408,
+        "SX": 137048706252800
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--last-arrival-splitk--plsin0.s",
       "source_sha256": "7833dc45704ecdbf4a315799755eca8019d90087fc8bf7e1c3d08d462f4a38b7",
@@ -1954,10 +1954,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910987329536,
-        "SW": 136910986280960,
-        "X": 136910995718144,
-        "SX": 136910994669568
+        "W": 137048642289664,
+        "SW": 137048641241088,
+        "X": 137048650678272,
+        "SX": 137048649629696
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--parallel-reload--plsin1.s",
       "source_sha256": "a5ebc33ef5dd46cce6ebc50f2c696381f9da1e5b11e43541346bb5b81e4d21a1",
@@ -2111,10 +2111,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910945386496,
-        "SW": 136910944337920,
-        "X": 136910953775104,
-        "SX": 136910952726528
+        "W": 137048600346624,
+        "SW": 137048599298048,
+        "X": 137048608735232,
+        "SX": 137048607686656
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--parallel-reload--plsin0.s",
       "source_sha256": "10668d9271e63219cf4384c82852ba82bb6cb277c921c7d726501c91ec5cbce5",
@@ -2268,10 +2268,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910364475392,
-        "SW": 136910363426816,
-        "X": 136910642348032,
-        "SX": 136910371815424
+        "W": 137048017338368,
+        "SW": 137048295211008,
+        "X": 137048311988224,
+        "SX": 137048303599616
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--prologue-trim--plsin1.s",
       "source_sha256": "2862c475ad77bb837d1f710d26f58f486d91d40d1aa28a72c91e0765705fda54",
@@ -2425,10 +2425,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910322532352,
-        "SW": 136910321483776,
-        "X": 136910330920960,
-        "SX": 136910329872384
+        "W": 137047977492480,
+        "SW": 137047976443904,
+        "X": 137047985881088,
+        "SX": 137047984832512
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--prologue-trim--plsin0.s",
       "source_sha256": "248e1031c336b7a9be42c4af01f16ac4681cefa8cf740331c93d9e5c4e30bdbc",
@@ -2582,10 +2582,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910280589312,
-        "SW": 136910279540736,
-        "X": 136910288977920,
-        "SX": 136910287929344
+        "W": 137047935549440,
+        "SW": 137047934500864,
+        "X": 137047943938048,
+        "SX": 137047942889472
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--lds-ring--plsin1.s",
       "source_sha256": "3ff163c1c4dad02c24773232401970bf67912f1792920538ec8976488c517d12",
@@ -2739,10 +2739,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910238646272,
-        "SW": 136910237597696,
-        "X": 136910247034880,
-        "SX": 136910245986304
+        "W": 137047893606400,
+        "SW": 137047892557824,
+        "X": 137047901995008,
+        "SX": 137047900946432
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--lds-ring--plsin0.s",
       "source_sha256": "620dad238622efa9b464399f4fbd2719445f97c1390a7c232bdeda2c0872dc38",
@@ -2896,10 +2896,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910196703232,
-        "SW": 136910195654656,
-        "X": 136910205091840,
-        "SX": 136910204043264
+        "W": 137047851663360,
+        "SW": 137047850614784,
+        "X": 137047860051968,
+        "SX": 137047859003392
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-reducer-store--plsin1.s",
       "source_sha256": "ac5a7cc5dcd840f63aeb011ba03bd8258ac8c24bd0f00696e4ee86602271a854",
@@ -3053,10 +3053,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136910154760192,
-        "SW": 136910153711616,
-        "X": 136910163148800,
-        "SX": 136910162100224
+        "W": 137047809720320,
+        "SW": 137047808671744,
+        "X": 137047818108928,
+        "SX": 137047817060352
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-reducer-store--plsin0.s",
       "source_sha256": "0ebc895f6edabf755961e059105daea35e53f066c96d803679dde0297c289432",
@@ -3210,10 +3210,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907675926528,
-        "SW": 136910126448640,
-        "X": 136910128545792,
-        "SX": 136910127497216
+        "W": 137045332983808,
+        "SW": 137047242440704,
+        "X": 137047783505920,
+        "SX": 137047512973312
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--AIHPBLAS-5998-preshuffle--plsin1.s",
       "source_sha256": "4eadd95f10fd433f7657d21c0b72ccc6af6ed954fa0029db9f95a089757edfc9",
@@ -3367,10 +3367,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907642372096,
-        "SW": 136907666489344,
-        "X": 136907683266560,
-        "SX": 136907674877952
+        "W": 137045299429376,
+        "SW": 137045306769408,
+        "X": 137045323546624,
+        "SX": 137045315158016
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--AIHPBLAS-5998-preshuffle--plsin0.s",
       "source_sha256": "a1b85580e018ef963f75398192d2d86a44d29a39dd8197901c8da17a008367c7",
@@ -3524,10 +3524,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907602526208,
-        "SW": 136907609866240,
-        "X": 136907611963392,
-        "SX": 136907610914816
+        "W": 137045257486336,
+        "SW": 137045264826368,
+        "X": 137045266923520,
+        "SX": 137045265874944
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--preshuffle-to-registers--plsin1.s",
       "source_sha256": "94c90ac1ca917c6eb58aee940c75c12cede413698dced422b5597ca2f725cf8c",
@@ -3681,10 +3681,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907560583168,
-        "SW": 136907567923200,
-        "X": 136907570020352,
-        "SX": 136907568971776
+        "W": 137045215543296,
+        "SW": 137045222883328,
+        "X": 137045224980480,
+        "SX": 137045223931904
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--preshuffle-to-registers--plsin0.s",
       "source_sha256": "a22b4181cead218ffafca81c352d2eec73bd8f8d46e4c1aa07ca2c9f681d7b57",
@@ -3838,10 +3838,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907518640128,
-        "SW": 136907525980160,
-        "X": 136907528077312,
-        "SX": 136907527028736
+        "W": 137045173600256,
+        "SW": 137045180940288,
+        "X": 137045183037440,
+        "SX": 137045181988864
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--k-loop-unroll--plsin1.s",
       "source_sha256": "b2c34db86c3f87854ec542652de8b04002863f06d9c88d460b540403de17ecd2",
@@ -3995,10 +3995,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907476697088,
-        "SW": 136907484037120,
-        "X": 136907486134272,
-        "SX": 136907485085696
+        "W": 137045131657216,
+        "SW": 137045138997248,
+        "X": 137045141094400,
+        "SX": 137045140045824
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--k-loop-unroll--plsin0.s",
       "source_sha256": "4557c2290e7eb37bcd779bb1d7f621202678ec025a71a17f75ba7e37932ab0f7",
@@ -4152,10 +4152,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136907434754048,
-        "SW": 136907442094080,
-        "X": 136907444191232,
-        "SX": 136907443142656
+        "W": 137045089714176,
+        "SW": 137045097054208,
+        "X": 137045099151360,
+        "SX": 137045098102784
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--specialized-prologue--plsin1.s",
       "source_sha256": "cd43d9eb1fc787df8363b6ca816ba99eee168d1526246243fb313f74368aeece",
@@ -4309,10 +4309,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905769615360,
-        "SW": 136906613719040,
-        "X": 136907154784256,
-        "SX": 136906884251648
+        "W": 137043426672640,
+        "SW": 137043729711104,
+        "X": 137044270776320,
+        "SX": 137044000243712
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--specialized-prologue--plsin0.s",
       "source_sha256": "13378ae3f6f020ed809f618291e938fa4dc393f00dcd3591bb50abe4d0350cb9",
@@ -4466,10 +4466,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905733963776,
-        "SW": 136905741303808,
-        "X": 136905743400960,
-        "SX": 136905742352384
+        "W": 137043388923904,
+        "SW": 137043396263936,
+        "X": 137043398361088,
+        "SX": 137043397312512
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--direct-epilogue-entry--plsin1.s",
       "source_sha256": "53d93acb29c70f413f832bfca8fa30233569918dadcd832bcdd9e4c79de302ee",
@@ -4623,10 +4623,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905692020736,
-        "SW": 136905699360768,
-        "X": 136905701457920,
-        "SX": 136905700409344
+        "W": 137043346980864,
+        "SW": 137043354320896,
+        "X": 137043356418048,
+        "SX": 137043355369472
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--direct-epilogue-entry--plsin0.s",
       "source_sha256": "e5ba8d4d777c74db40abde1e4579ac98b8a3463b05fb1e2dc064d74e6589fbde",
@@ -4780,10 +4780,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905650077696,
-        "SW": 136905657417728,
-        "X": 136905659514880,
-        "SX": 136905658466304
+        "W": 137043305037824,
+        "SW": 137043312377856,
+        "X": 137043314475008,
+        "SX": 137043313426432
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--kernarg-preload-loads--plsin1.s",
       "source_sha256": "e795aa590baff93ed97282fc09f7729246d2554cef23e57660b7a21461f031cc",
@@ -4937,10 +4937,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905608134656,
-        "SW": 136905615474688,
-        "X": 136905617571840,
-        "SX": 136905616523264
+        "W": 137043263094784,
+        "SW": 137043270434816,
+        "X": 137043272531968,
+        "SX": 137043271483392
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--kernarg-preload-loads--plsin0.s",
       "source_sha256": "acfd0ea22d26cdad14773fff778bd86464198b7ec1aa2ee56c897a707c6a1cb3",
@@ -5094,10 +5094,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136905566191616,
-        "SW": 136905573531648,
-        "X": 136905575628800,
-        "SX": 136905574580224
+        "W": 137043221151744,
+        "SW": 137043228491776,
+        "X": 137043230588928,
+        "SX": 137043229540352
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-xcd-colocation--plsin1.s",
       "source_sha256": "63ec11e26ba8f317b69a9f63d7ddff17fa4a5e57c20219269e4eb73d879895fa",
@@ -5251,10 +5251,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136903603257344,
-        "SW": 136905538928640,
-        "X": 136905541025792,
-        "SX": 136905539977216
+        "W": 137041260314624,
+        "SW": 137043193888768,
+        "X": 137043195985920,
+        "SX": 137043194937344
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-xcd-colocation--plsin0.s",
       "source_sha256": "2d1d7fdb797029e846bd27a43b6a8fc69cada5bc8cbf455184de8b90919cf36c",
@@ -5408,10 +5408,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136903569702912,
-        "SW": 136903610597376,
-        "X": 136903904198656,
-        "SX": 136903881129984
+        "W": 137041226760192,
+        "SW": 137041250877440,
+        "X": 137041267654656,
+        "SX": 137041259266048
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--partial-store-scope--plsin1.s",
       "source_sha256": "31788e2c2afd9ba6c7acb82d2725a01c58f33748a4dbef1eb504a7f5f9ebefaa",
@@ -5565,10 +5565,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136903510982656,
-        "SW": 136903509934080,
-        "X": 136903541391360,
-        "SX": 136903518322688
+        "W": 137041165942784,
+        "SW": 137041164894208,
+        "X": 137041196351488,
+        "SX": 137041173282816
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--partial-store-scope--plsin0.s",
       "source_sha256": "941c1a3bd0a505cef0201c65fdfdad87ffd61bdb85572d5268fef4a671e831d9",
@@ -5722,10 +5722,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136903469039616,
-        "SW": 136903467991040,
-        "X": 136903477428224,
-        "SX": 136903476379648
+        "W": 137041123999744,
+        "SW": 137041122951168,
+        "X": 137041132388352,
+        "SX": 137041131339776
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--staged-packed-sum--plsin1.s",
       "source_sha256": "12b3ba7596b59ba3cb9353f8330d4e4f4a04cecffd0fcb4208f7de2694af937d",
@@ -5879,10 +5879,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136903404027904,
-        "SW": 136903411367936,
-        "X": 136903413465088,
-        "SX": 136903412416512
+        "W": 137041058988032,
+        "SW": 137041066328064,
+        "X": 137041068425216,
+        "SX": 137041067376640
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--staged-packed-sum--plsin0.s",
       "source_sha256": "3bd44f929b7245d8baca8d19d9a4a2b8ada99f5d67db042ce1afdbf2a393c50e",
@@ -6036,10 +6036,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901736792064,
-        "SW": 136903376764928,
-        "X": 136903378862080,
-        "SX": 136903377813504
+        "W": 137039393849344,
+        "SW": 137040762241024,
+        "X": 137041033822208,
+        "SX": 137041032773632
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--scale-preload--plsin1.s",
       "source_sha256": "eaad7aa43fccdf08f8ef9e2b2e9d08edf97be20d61dc8c73a62145c4c59d9e1a",
@@ -6193,10 +6193,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901680168960,
-        "SW": 136901710577664,
-        "X": 136901727354880,
-        "SX": 136901718966272
+        "W": 137039337226240,
+        "SW": 137039336177664,
+        "X": 137039367634944,
+        "SX": 137039344566272
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--scale-preload--plsin0.s",
       "source_sha256": "5a9881eb880c34d0a4d5dc56fa7cbd5a7abd584bdd3a133a70196e4efecd9bd6",
@@ -6350,10 +6350,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901640323072,
-        "SW": 136901639274496,
-        "X": 136901648711680,
-        "SX": 136901647663104
+        "W": 137039295283200,
+        "SW": 137039294234624,
+        "X": 137039303671808,
+        "SX": 137039302623232
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--five-way-split-k--plsin1.s",
       "source_sha256": "7e34a8de5cb0766c1d524b0b1fbd19bcefb12e032bae3b236b5d40ec2f10035f",
@@ -6507,10 +6507,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901575311360,
-        "SW": 136901582651392,
-        "X": 136901584748544,
-        "SX": 136901583699968
+        "W": 137039230271488,
+        "SW": 137039237611520,
+        "X": 137039239708672,
+        "SX": 137039238660096
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--five-way-split-k--plsin0.s",
       "source_sha256": "c2cc22163f7943ebd9febadb978c9ae89a4771920d2ec45d76f668a3e4d17de6",
@@ -6664,10 +6664,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901533368320,
-        "SW": 136901540708352,
-        "X": 136901542805504,
-        "SX": 136901541756928
+        "W": 137039188328448,
+        "SW": 137039195668480,
+        "X": 137039197765632,
+        "SX": 137039196717056
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--final-store-hint--plsin1.s",
       "source_sha256": "d5958485bdb3103564bac03e0538bc62c49520a23a31761ae8b5cbf7b3c082c9",
@@ -6821,10 +6821,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136901489328128,
-        "SW": 136901488279552,
-        "X": 136901500862464,
-        "SX": 136901496668160
+        "W": 137039144288256,
+        "SW": 137039143239680,
+        "X": 137039155822592,
+        "SX": 137039151628288
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--final-store-hint--plsin0.s",
       "source_sha256": "4f0daf30a22ba5700c4fc2c58aa420726b87f541e30cc634e7f577d51d7086a2",
@@ -6978,10 +6978,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136900077944832,
-        "SW": 136900076896256,
-        "X": 136900093673472,
-        "SX": 136900085284864
+        "W": 137037732904960,
+        "SW": 137037731856384,
+        "X": 137037741293568,
+        "SX": 137037740244992
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--wide-output-store--plsin1.s",
       "source_sha256": "4a7a9e44535272069c5aea1a9edbeb5e05006f78fc2f545ff92f5a500843f236",
@@ -7135,10 +7135,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136900012933120,
-        "SW": 136900020273152,
-        "X": 136900022370304,
-        "SX": 136900021321728
+        "W": 137037667893248,
+        "SW": 137037675233280,
+        "X": 137037677330432,
+        "SX": 137037676281856
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--wide-output-store--plsin0.s",
       "source_sha256": "30ae43fbe9100e9a369e286dd1ce601d8421de579cc154922aa2d7341c20fb24",
@@ -7292,10 +7292,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136899970990080,
-        "SW": 136899978332544,
-        "X": 136899980427264,
-        "SX": 136899979378688
+        "W": 137037625950208,
+        "SW": 137037633292672,
+        "X": 137037635387392,
+        "SX": 137037634338816
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin1.s",
       "source_sha256": "13700ee27a47289e2bb80f2c20b843fc25eb78dc028b3f32b04142bb586f9a49",
@@ -7449,10 +7449,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136899908075520,
-        "SW": 136899907029376,
-        "X": 136899938484224,
-        "SX": 136899915415552
+        "W": 137037563035648,
+        "SW": 137037561989504,
+        "X": 137037593444352,
+        "SX": 137037570375680
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--scale-preload--plsin1.s",
       "source_sha256": "83cc13e21335e2de9a19eef77773d66e7598a1a2fdef0b3259c21068cd237753",
@@ -7606,10 +7606,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136898777710592,
-        "SW": 136899872426368,
-        "X": 136899874521088,
-        "SX": 136899873472512
+        "W": 137036434767872,
+        "SW": 137037527386496,
+        "X": 137037529481216,
+        "SX": 137037528432640
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--five-way-split-k--plsin1.s",
       "source_sha256": "957c6658f54b9c751d647e6f232b6c343b24f73e256eb69b1bbf0da708488de1",
@@ -7763,10 +7763,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136898450554880,
-        "SW": 136898759887232,
-        "X": 136898776662016,
-        "SX": 136898768273408
+        "W": 137036107612160,
+        "SW": 137036385487232,
+        "X": 137036416942080,
+        "SX": 137036408553472
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--final-store-hint--plsin1.s",
       "source_sha256": "174cdb10789b02bcff04db81514e59bfbf7c6aaf7817ffd5e294970ea1fe5fb9",
@@ -7920,10 +7920,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136898412806144,
-        "SW": 136898411760000,
-        "X": 136898421194752,
-        "SX": 136898420146176
+        "W": 137036067766272,
+        "SW": 137036066720128,
+        "X": 137036076154880,
+        "SX": 137036075106304
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin1.s",
       "source_sha256": "13700ee27a47289e2bb80f2c20b843fc25eb78dc028b3f32b04142bb586f9a49",
@@ -8077,10 +8077,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136898347794432,
-        "SW": 136898355136896,
-        "X": 136898357231616,
-        "SX": 136898356183040
+        "W": 137036002754560,
+        "SW": 137036010097024,
+        "X": 137036012191744,
+        "SX": 137036011143168
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin0.s",
       "source_sha256": "1ef18f42cd4a3d23e474be8e0b4abea5ee7aec56547408b8abb8e85fd0fbf903",
@@ -8234,10 +8234,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136898305851392,
-        "SW": 136898313193856,
-        "X": 136898315288576,
-        "SX": 136898314240000
+        "W": 137035960811520,
+        "SW": 137035968153984,
+        "X": 137035970248704,
+        "SX": 137035969200128
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--scale-preload--plsin0.s",
       "source_sha256": "119c547ff1148902b1c583bdd75b27b7ce52c2a61c575c364a89a9dbaf8641f2",
@@ -8391,10 +8391,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136896888176640,
-        "SW": 136898249230720,
-        "X": 136898273345536,
-        "SX": 136898250276864
+        "W": 137034545233920,
+        "SW": 137035634706816,
+        "X": 137035928305664,
+        "SX": 137035905236992
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--five-way-split-k--plsin0.s",
       "source_sha256": "d4ca94f2fff74956cd181fd2071f9d5008d6a0e21d34818c1cddfc447861a326",
@@ -8548,10 +8548,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136896584089600,
-        "SW": 136896583043456,
-        "X": 136896861962240,
-        "SX": 136896591429632
+        "W": 137034239049728,
+        "SW": 137034238003584,
+        "X": 137034516922368,
+        "SX": 137034246389760
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--final-store-hint--plsin0.s",
       "source_sha256": "3d1d0ef3bfee37ebe3b3235d2a920573cff9e87f12a9eb0eaf739e4b51a9d754",
@@ -8705,10 +8705,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 136896519077888,
-        "SW": 136896526420352,
-        "X": 136896528515072,
-        "SX": 136896527466496
+        "W": 137034174038016,
+        "SW": 137034181380480,
+        "X": 137034183475200,
+        "SX": 137034182426624
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin0.s",
       "source_sha256": "1ef18f42cd4a3d23e474be8e0b4abea5ee7aec56547408b8abb8e85fd0fbf903",

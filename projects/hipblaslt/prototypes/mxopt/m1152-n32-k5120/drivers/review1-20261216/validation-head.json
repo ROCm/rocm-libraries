@@ -5,19 +5,19 @@
     5120
   ],
   "mode": "check",
-  "slots": 70,
+  "slots": 4,
   "argv": [
     "patches/rt.py",
     "check",
     "results/cap/hipbmm-32_5120_1152",
     "--out",
-    "results/validation/m1152-n32-k5120-full.json",
+    "results/review1/validation/m1152-n32-k5120-head.json",
     "--v",
     "prod=plain:prod:0:0",
     "--v",
-    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
-    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:576:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/576",
+    "old--tuned_p0=plain:/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/16/16/1024/0/144",
     "--v",
     "old--base_p1=plain:/workspace/generation/accepted3/m1152-n32-k5120--base--plsin1.s:144:1073807361:block=64,info0=0,sk=1152/32/5120/32/32/256/0/144",
     "--v",
@@ -137,7 +137,7 @@
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "ea048e9e44564670",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
@@ -150,7 +150,7 @@
       "deterministic": true,
       "repeat": 20,
       "bitwise_equal_capture": false,
-      "out_sha256": "ea048e9e44564670",
+      "out_sha256": "8925575cb805936b",
       "stress_reference": "own slot-0 output",
       "stress_launches": 300,
       "stress_mismatches": 0
@@ -896,10 +896,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129285650382848,
+        "SW": 129286121193472,
+        "X": 129286135873536,
+        "SX": 129286129582080
       },
       "layout": "plain",
       "grid": 0,
@@ -921,7 +921,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -1012,15 +1012,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283278503936,
+        "SW": 129286007947264,
+        "X": 129286026821632,
+        "SX": 129286012141568
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin1.s",
       "source_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -1031,7 +1031,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -1040,25 +1040,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1078,7 +1078,7 @@
         "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
         "api": "ext",
         "grid": [
-          576,
+          144,
           1,
           1
         ],
@@ -1169,15 +1169,15 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283244949504,
+        "SW": 129285674500096,
+        "X": 129285714345984,
+        "SX": 129285684985856
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120-mt16x16--tuned--plsin0.s",
       "source_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
       "layout": "plain",
-      "grid": 576,
+      "grid": 144,
       "wgm_word": "0x40010001",
       "reconstructed": {
         "settings": {
@@ -1188,7 +1188,7 @@
             "mt0": 16,
             "mt1": 16,
             "du": 1024,
-            "grid": 576,
+            "grid": 144,
             "uniform": false
           },
           "block": [
@@ -1197,25 +1197,25 @@
             1
           ],
           "grid": [
-            576,
+            144,
             1,
             1
           ],
           "args": {
-            "numWG": 576,
+            "numWG": 144,
             "kernel info1": 1073807361,
             "kernel info0": 0
           }
         },
         "argument_patches": {
-          "numWG": 576,
+          "numWG": 144,
           "kernel info1": 1073807361,
           "kernel info0": 0,
           "ItersPerTile": 5,
           "MagicNumberItersPerTile": 3435973837,
           "MagicShiftItersPerTile": 2,
-          "SKItersPerWG": 1,
-          "skGrid": 576,
+          "SKItersPerWG": 5,
+          "skGrid": 144,
           "skTiles": 144
         },
         "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
@@ -1326,10 +1326,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283211395072,
+        "SW": 129284565106688,
+        "X": 129285374607360,
+        "SX": 129285018091520
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--base--plsin1.s",
       "source_sha256": "7fa30c05b443b1e6b7bbb0182417a61cd275df835080fa33e82e1ea9cacf83ad",
@@ -1483,10 +1483,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283177840640,
+        "SW": 129283506044928,
+        "X": 129283514433536,
+        "SX": 129283510239232
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--base--plsin0.s",
       "source_sha256": "43ef00e27b0cc66cbe20eb48201be3486a794ec265b16568abee62bb71dc7951",
@@ -1640,10 +1640,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283144286208,
+        "SW": 129283227123712,
+        "X": 129283243900928,
+        "SX": 129283235512320
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--last-arrival-splitk--plsin1.s",
       "source_sha256": "1695ad7abe284583c92ae376508f39df4a54dcb5cfb1778ed0e39ad07acf1e9e",
@@ -1797,10 +1797,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283110731776,
+        "SW": 129283126460416,
+        "X": 129283143237632,
+        "SX": 129283134849024
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--last-arrival-splitk--plsin0.s",
       "source_sha256": "7833dc45704ecdbf4a315799755eca8019d90087fc8bf7e1c3d08d462f4a38b7",
@@ -1954,10 +1954,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283070885888,
+        "SW": 129283069837312,
+        "X": 129283079274496,
+        "SX": 129283078225920
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--parallel-reload--plsin1.s",
       "source_sha256": "a5ebc33ef5dd46cce6ebc50f2c696381f9da1e5b11e43541346bb5b81e4d21a1",
@@ -2111,10 +2111,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129283028942848,
+        "SW": 129283027894272,
+        "X": 129283037331456,
+        "SX": 129283036282880
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--parallel-reload--plsin0.s",
       "source_sha256": "10668d9271e63219cf4384c82852ba82bb6cb277c921c7d726501c91ec5cbce5",
@@ -2268,10 +2268,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282445934592,
+        "SW": 129282723807232,
+        "X": 129282740584448,
+        "SX": 129282732195840
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--prologue-trim--plsin1.s",
       "source_sha256": "2862c475ad77bb837d1f710d26f58f486d91d40d1aa28a72c91e0765705fda54",
@@ -2425,10 +2425,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282406088704,
+        "SW": 129282405040128,
+        "X": 129282414477312,
+        "SX": 129282413428736
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--prologue-trim--plsin0.s",
       "source_sha256": "248e1031c336b7a9be42c4af01f16ac4681cefa8cf740331c93d9e5c4e30bdbc",
@@ -2582,10 +2582,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282364145664,
+        "SW": 129282363097088,
+        "X": 129282372534272,
+        "SX": 129282371485696
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--lds-ring--plsin1.s",
       "source_sha256": "3ff163c1c4dad02c24773232401970bf67912f1792920538ec8976488c517d12",
@@ -2739,10 +2739,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282322202624,
+        "SW": 129282321154048,
+        "X": 129282330591232,
+        "SX": 129282329542656
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--lds-ring--plsin0.s",
       "source_sha256": "620dad238622efa9b464399f4fbd2719445f97c1390a7c232bdeda2c0872dc38",
@@ -2896,10 +2896,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282280259584,
+        "SW": 129282279211008,
+        "X": 129282288648192,
+        "SX": 129282287599616
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-reducer-store--plsin1.s",
       "source_sha256": "ac5a7cc5dcd840f63aeb011ba03bd8258ac8c24bd0f00696e4ee86602271a854",
@@ -3053,10 +3053,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126485160787968,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129282238316544,
+        "SW": 129282237267968,
+        "X": 129282246705152,
+        "SX": 129282245656576
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-reducer-store--plsin0.s",
       "source_sha256": "0ebc895f6edabf755961e059105daea35e53f066c96d803679dde0297c289432",
@@ -3210,10 +3210,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279761580032,
+        "SW": 129281671036928,
+        "X": 129282212102144,
+        "SX": 129281941569536
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--AIHPBLAS-5998-preshuffle--plsin1.s",
       "source_sha256": "4eadd95f10fd433f7657d21c0b72ccc6af6ed954fa0029db9f95a089757edfc9",
@@ -3367,10 +3367,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279728025600,
+        "SW": 129279735365632,
+        "X": 129279752142848,
+        "SX": 129279743754240
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--AIHPBLAS-5998-preshuffle--plsin0.s",
       "source_sha256": "a1b85580e018ef963f75398192d2d86a44d29a39dd8197901c8da17a008367c7",
@@ -3524,10 +3524,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279686082560,
+        "SW": 129279693422592,
+        "X": 129279695519744,
+        "SX": 129279694471168
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--preshuffle-to-registers--plsin1.s",
       "source_sha256": "94c90ac1ca917c6eb58aee940c75c12cede413698dced422b5597ca2f725cf8c",
@@ -3681,10 +3681,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279644139520,
+        "SW": 129279651479552,
+        "X": 129279653576704,
+        "SX": 129279652528128
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--preshuffle-to-registers--plsin0.s",
       "source_sha256": "a22b4181cead218ffafca81c352d2eec73bd8f8d46e4c1aa07ca2c9f681d7b57",
@@ -3838,10 +3838,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279602196480,
+        "SW": 129279609536512,
+        "X": 129279611633664,
+        "SX": 129279610585088
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--k-loop-unroll--plsin1.s",
       "source_sha256": "b2c34db86c3f87854ec542652de8b04002863f06d9c88d460b540403de17ecd2",
@@ -3995,10 +3995,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279560253440,
+        "SW": 129279567593472,
+        "X": 129279569690624,
+        "SX": 129279568642048
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--k-loop-unroll--plsin0.s",
       "source_sha256": "4557c2290e7eb37bcd779bb1d7f621202678ec025a71a17f75ba7e37932ab0f7",
@@ -4152,10 +4152,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129279518310400,
+        "SW": 129279525650432,
+        "X": 129279527747584,
+        "SX": 129279526699008
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--specialized-prologue--plsin1.s",
       "source_sha256": "cd43d9eb1fc787df8363b6ca816ba99eee168d1526246243fb313f74368aeece",
@@ -4309,10 +4309,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277855268864,
+        "SW": 129278158307328,
+        "X": 129278699372544,
+        "SX": 129278428839936
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--specialized-prologue--plsin0.s",
       "source_sha256": "13378ae3f6f020ed809f618291e938fa4dc393f00dcd3591bb50abe4d0350cb9",
@@ -4466,10 +4466,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277817520128,
+        "SW": 129277824860160,
+        "X": 129277826957312,
+        "SX": 129277825908736
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--direct-epilogue-entry--plsin1.s",
       "source_sha256": "53d93acb29c70f413f832bfca8fa30233569918dadcd832bcdd9e4c79de302ee",
@@ -4623,10 +4623,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277775577088,
+        "SW": 129277782917120,
+        "X": 129277785014272,
+        "SX": 129277783965696
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--direct-epilogue-entry--plsin0.s",
       "source_sha256": "e5ba8d4d777c74db40abde1e4579ac98b8a3463b05fb1e2dc064d74e6589fbde",
@@ -4780,10 +4780,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277733634048,
+        "SW": 129277740974080,
+        "X": 129277743071232,
+        "SX": 129277742022656
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--kernarg-preload-loads--plsin1.s",
       "source_sha256": "e795aa590baff93ed97282fc09f7729246d2554cef23e57660b7a21461f031cc",
@@ -4937,10 +4937,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277691691008,
+        "SW": 129277699031040,
+        "X": 129277701128192,
+        "SX": 129277700079616
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--kernarg-preload-loads--plsin0.s",
       "source_sha256": "acfd0ea22d26cdad14773fff778bd86464198b7ec1aa2ee56c897a707c6a1cb3",
@@ -5094,10 +5094,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129277649747968,
+        "SW": 129277657088000,
+        "X": 129277659185152,
+        "SX": 129277658136576
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-xcd-colocation--plsin1.s",
       "source_sha256": "63ec11e26ba8f317b69a9f63d7ddff17fa4a5e57c20219269e4eb73d879895fa",
@@ -5251,10 +5251,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129275688910848,
+        "SW": 129277622484992,
+        "X": 129277624582144,
+        "SX": 129277623533568
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--splitk-xcd-colocation--plsin0.s",
       "source_sha256": "2d1d7fdb797029e846bd27a43b6a8fc69cada5bc8cbf455184de8b90919cf36c",
@@ -5408,10 +5408,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129275655356416,
+        "SW": 129275679473664,
+        "X": 129275696250880,
+        "SX": 129275687862272
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--partial-store-scope--plsin1.s",
       "source_sha256": "31788e2c2afd9ba6c7acb82d2725a01c58f33748a4dbef1eb504a7f5f9ebefaa",
@@ -5565,10 +5565,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129275594539008,
+        "SW": 129275593490432,
+        "X": 129275624947712,
+        "SX": 129275601879040
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--partial-store-scope--plsin0.s",
       "source_sha256": "941c1a3bd0a505cef0201c65fdfdad87ffd61bdb85572d5268fef4a671e831d9",
@@ -5722,10 +5722,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129275552595968,
+        "SW": 129275551547392,
+        "X": 129275560984576,
+        "SX": 129275559936000
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--staged-packed-sum--plsin1.s",
       "source_sha256": "12b3ba7596b59ba3cb9353f8330d4e4f4a04cecffd0fcb4208f7de2694af937d",
@@ -5879,10 +5879,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129275487584256,
+        "SW": 129275494924288,
+        "X": 129275497021440,
+        "SX": 129275495972864
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--staged-packed-sum--plsin0.s",
       "source_sha256": "3bd44f929b7245d8baca8d19d9a4a2b8ada99f5d67db042ce1afdbf2a393c50e",
@@ -6036,10 +6036,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273822445568,
+        "SW": 129275190837248,
+        "X": 129275462418432,
+        "SX": 129275461369856
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--scale-preload--plsin1.s",
       "source_sha256": "eaad7aa43fccdf08f8ef9e2b2e9d08edf97be20d61dc8c73a62145c4c59d9e1a",
@@ -6193,10 +6193,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273765822464,
+        "SW": 129273764773888,
+        "X": 129273796231168,
+        "SX": 129273773162496
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--scale-preload--plsin0.s",
       "source_sha256": "5a9881eb880c34d0a4d5dc56fa7cbd5a7abd584bdd3a133a70196e4efecd9bd6",
@@ -6350,10 +6350,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273723879424,
+        "SW": 129273722830848,
+        "X": 129273732268032,
+        "SX": 129273731219456
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--five-way-split-k--plsin1.s",
       "source_sha256": "7e34a8de5cb0766c1d524b0b1fbd19bcefb12e032bae3b236b5d40ec2f10035f",
@@ -6507,10 +6507,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273658867712,
+        "SW": 129273666207744,
+        "X": 129273668304896,
+        "SX": 129273667256320
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--five-way-split-k--plsin0.s",
       "source_sha256": "c2cc22163f7943ebd9febadb978c9ae89a4771920d2ec45d76f668a3e4d17de6",
@@ -6664,10 +6664,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273616924672,
+        "SW": 129273624264704,
+        "X": 129273626361856,
+        "SX": 129273625313280
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--final-store-hint--plsin1.s",
       "source_sha256": "d5958485bdb3103564bac03e0538bc62c49520a23a31761ae8b5cbf7b3c082c9",
@@ -6821,10 +6821,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129273572884480,
+        "SW": 129273571835904,
+        "X": 129273584418816,
+        "SX": 129273580224512
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--final-store-hint--plsin0.s",
       "source_sha256": "4f0daf30a22ba5700c4fc2c58aa420726b87f541e30cc634e7f577d51d7086a2",
@@ -6978,10 +6978,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129272161501184,
+        "SW": 129272160452608,
+        "X": 129272169889792,
+        "SX": 129272168841216
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--wide-output-store--plsin1.s",
       "source_sha256": "4a7a9e44535272069c5aea1a9edbeb5e05006f78fc2f545ff92f5a500843f236",
@@ -7135,10 +7135,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126520578670592,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129272096489472,
+        "SW": 129272103829504,
+        "X": 129272105926656,
+        "SX": 129272104878080
       },
       "source": "/workspace/generation/accepted3/m1152-n32-k5120--wide-output-store--plsin0.s",
       "source_sha256": "30ae43fbe9100e9a369e286dd1ce601d8421de579cc154922aa2d7341c20fb24",
@@ -7292,10 +7292,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129272054546432,
+        "SW": 129272061886464,
+        "X": 129272063983616,
+        "SX": 129272062935040
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin1.s",
       "source_sha256": "13700ee27a47289e2bb80f2c20b843fc25eb78dc028b3f32b04142bb586f9a49",
@@ -7449,10 +7449,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129271991631872,
+        "SW": 129271990583296,
+        "X": 129272022040576,
+        "SX": 129271998971904
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--scale-preload--plsin1.s",
       "source_sha256": "83cc13e21335e2de9a19eef77773d66e7598a1a2fdef0b3259c21068cd237753",
@@ -7606,10 +7606,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129270863364096,
+        "SW": 129271955980288,
+        "X": 129271958077440,
+        "SX": 129271957028864
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--five-way-split-k--plsin1.s",
       "source_sha256": "957c6658f54b9c751d647e6f232b6c343b24f73e256eb69b1bbf0da708488de1",
@@ -7763,10 +7763,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129270536208384,
+        "SW": 129270814081024,
+        "X": 129270845538304,
+        "SX": 129270837149696
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--final-store-hint--plsin1.s",
       "source_sha256": "174cdb10789b02bcff04db81514e59bfbf7c6aaf7817ffd5e294970ea1fe5fb9",
@@ -7920,10 +7920,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129270496362496,
+        "SW": 129270495313920,
+        "X": 129270504751104,
+        "SX": 129270503702528
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin1.s",
       "source_sha256": "13700ee27a47289e2bb80f2c20b843fc25eb78dc028b3f32b04142bb586f9a49",
@@ -8077,10 +8077,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129270431350784,
+        "SW": 129270438690816,
+        "X": 129270440787968,
+        "SX": 129270439739392
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin0.s",
       "source_sha256": "1ef18f42cd4a3d23e474be8e0b4abea5ee7aec56547408b8abb8e85fd0fbf903",
@@ -8234,10 +8234,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129270389407744,
+        "SW": 129270396747776,
+        "X": 129270398844928,
+        "SX": 129270397796352
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--scale-preload--plsin0.s",
       "source_sha256": "119c547ff1148902b1c583bdd75b27b7ce52c2a61c575c364a89a9dbaf8641f2",
@@ -8391,10 +8391,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129268973830144,
+        "SW": 129270063300608,
+        "X": 129270356901888,
+        "SX": 129270333833216
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--five-way-split-k--plsin0.s",
       "source_sha256": "d4ca94f2fff74956cd181fd2071f9d5008d6a0e21d34818c1cddfc447861a326",
@@ -8548,10 +8548,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129268667645952,
+        "SW": 129268666597376,
+        "X": 129268945518592,
+        "SX": 129268674985984
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--final-store-hint--plsin0.s",
       "source_sha256": "3d1d0ef3bfee37ebe3b3235d2a920573cff9e87f12a9eb0eaf739e4b51a9d754",
@@ -8705,10 +8705,10 @@
         ]
       },
       "input_ptrs": {
-        "W": 126483057737728,
-        "SW": 126484842799104,
-        "X": 126484829560832,
-        "SX": 126520578465792
+        "W": 129268602634240,
+        "SW": 129268609974272,
+        "X": 129268612071424,
+        "SX": 129268611022848
       },
       "source": "/workspace/generation/trial10/m1152-n32-k5120--early--wide-output-store--plsin0.s",
       "source_sha256": "1ef18f42cd4a3d23e474be8e0b4abea5ee7aec56547408b8abb8e85fd0fbf903",
@@ -8790,472 +8790,472 @@
   },
   "slot_check": {
     "prod": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--tuned_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--tuned_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--base_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--base_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--last-arrival-splitk_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--last-arrival-splitk_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--parallel-reload_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--parallel-reload_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--prologue-trim_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--prologue-trim_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--lds-ring_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--lds-ring_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--splitk-reducer-store_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--splitk-reducer-store_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--AIHPBLAS-5998-preshuffle_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--AIHPBLAS-5998-preshuffle_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--preshuffle-to-registers_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--preshuffle-to-registers_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--k-loop-unroll_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--k-loop-unroll_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--specialized-prologue_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--specialized-prologue_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--direct-epilogue-entry_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--direct-epilogue-entry_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--kernarg-preload-loads_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--kernarg-preload-loads_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--splitk-xcd-colocation_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--splitk-xcd-colocation_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--partial-store-scope_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--partial-store-scope_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--staged-packed-sum_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--staged-packed-sum_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--scale-preload_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--scale-preload_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--five-way-split-k_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--five-way-split-k_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--final-store-hint_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--final-store-hint_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--wide-output-store_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "old--wide-output-store_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 421.09375
+      "rotation_MiB": 24.0625
     },
     "end--wide-output-store_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--scale-preload_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--five-way-split-k_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--final-store-hint_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--wide-output-store_p1": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "end--wide-output-store_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--scale-preload_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--five-way-split-k_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--final-store-hint_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "preload--wide-output-store_p0": {
-      "slots": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
+      "slots": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
       "W_bytes_per_slot": 5898240,
-      "rotation_MiB": 407.806396484375
+      "rotation_MiB": 23.30322265625
     },
     "flydsl": {
-      "slots": 70,
-      "distinct_X_ptrs": 70,
-      "distinct_SX_ptrs": 70,
-      "distinct_W_ptrs": 70,
-      "distinct_SW_ptrs": 70,
+      "slots": 4,
+      "distinct_X_ptrs": 4,
+      "distinct_SX_ptrs": 4,
+      "distinct_W_ptrs": 4,
+      "distinct_SW_ptrs": 4,
       "bytes_per_slot": 6072960,
-      "rotation_MiB": 405.413818359375
+      "rotation_MiB": 23.16650390625
     }
   },
   "flydsl_binding": {

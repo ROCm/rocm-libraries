@@ -1,5 +1,3 @@
-# Copyright Advanced Micro Devices, Inc., or its affiliates.
-# SPDX-License-Identifier: MIT
 import runpy,json,re
 from pathlib import Path
 ns=dict(__name__='__main__',__file__='patches/rt.py')

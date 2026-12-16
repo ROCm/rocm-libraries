@@ -1,193 +1,198 @@
 {
-  "max_cohort_median_drift": 0.013801475575773381,
-  "end_trial_final": {
-    "1": {
-      "delta_us": 0.0032570532390039375,
-      "delta_pct": 0.07361951335326455,
-      "spread_us": 0.0309726170131146,
-      "per_order_delta_us": [
-        -0.013958215713500977,
-        0.0032570532390039375,
-        0.017014401299613624
-      ]
-    },
-    "0": {
-      "delta_us": 0.005409547260828873,
-      "delta_pct": 0.12182450888978356,
-      "spread_us": 0.05114461694444827,
-      "per_order_delta_us": [
-        -0.038915021078926415,
-        0.012229595865521858,
-        0.005409547260828873
-      ]
-    }
-  },
   "case": "m1152-n32-k5120",
-  "gpu": 4,
+  "gpu": 6,
   "changed": true,
   "row_after": "scale-preload",
-  "position": 16,
   "prefix": "preload",
   "final": {
     "1": {
-      "delta_us": 0.00668466091155917,
-      "delta_pct": 0.15109408631928753,
-      "spread_us": 0.0202151707240521,
+      "delta_us": -0.012177569525581688,
+      "spread_us": 0.01819925648825471,
       "per_order_delta_us": [
-        -0.005043659891400765,
-        0.00668466091155917,
-        0.015171510832651336
-      ]
+        -0.028355973107474064,
+        -0.012177569525581688,
+        -0.010156716619219353
+      ],
+      "delta_pct": -0.27429508269664954
     },
     "0": {
-      "delta_us": 0.006571412086486816,
-      "delta_pct": 0.14799002791704594,
-      "spread_us": 0.0595260517937799,
+      "delta_us": 0.0011999266488205151,
+      "spread_us": 0.021585055759976157,
       "per_order_delta_us": [
-        -0.036482896123613884,
-        0.023043155670166016,
-        0.006571412086486816
-      ]
+        -0.014455744198390796,
+        0.0011999266488205151,
+        0.007129311561585361
+      ],
+      "delta_pct": 0.02699812517062788
+    }
+  },
+  "end_trial_final": {
+    "1": {
+      "delta_us": -0.007226126534597199,
+      "spread_us": 0.026769382613045067,
+      "per_order_delta_us": [
+        -0.03200003079005587,
+        -0.007226126534597199,
+        -0.005230648177010799
+      ],
+      "delta_pct": -0.16276572851585616
+    },
+    "0": {
+      "delta_us": -0.011414289474487305,
+      "spread_us": 0.040294613157000114,
+      "per_order_delta_us": [
+        -0.047486083848135685,
+        -0.011414289474487305,
+        -0.007191470691135571
+      ],
+      "delta_pct": -0.2568193783085851
     }
   },
   "final_old_us": {
-    "1": 4.424171107155937,
-    "0": 4.445727552686419
+    "1": 4.439587252480642,
+    "0": 4.44448138986315
   },
   "final_new_us": {
-    "1": 4.430855768067496,
-    "0": 4.447013906070165
+    "1": 4.423766817365373,
+    "0": 4.445681316511971
   },
   "new_vs_flydsl": {
     "1": {
-      "delta_us": -0.9506201744079599,
-      "delta_pct": -17.66467386585916,
-      "spread_us": 0.057742510523113744,
+      "delta_us": -0.9203324999128073,
+      "spread_us": 0.01834392547607422,
       "per_order_delta_us": [
-        -0.9411350318363736,
-        -0.9506201744079599,
-        -0.9988775423594873
-      ]
+        -0.9203324999128073,
+        -0.9342485666275024,
+        -0.9159046411514282
+      ],
+      "delta_pct": -17.221470733847525
     },
     "0": {
-      "delta_us": -0.9498032501765659,
-      "delta_pct": -17.65933188537173,
-      "spread_us": 0.06287234170096134,
+      "delta_us": -0.8957460948399136,
+      "spread_us": 0.021700859069825107,
       "per_order_delta_us": [
-        -0.9498032501765659,
-        -0.9127052341188708,
-        -0.9755775758198322
-      ]
+        -0.8957460948399136,
+        -0.915976933070592,
+        -0.8942760740007669
+      ],
+      "delta_pct": -16.76140433887237
     }
   },
-  "flydsl_us": 5.381475942475456,
-  "duplicate_noise_us": 0.15617591994149294,
-  "insertions_tried": {
-    "scale-preload": {
-      "1": {
-        "delta_us": 0.002942851611545727,
-        "delta_pct": 0.06409585673446683,
-        "spread_us": 0.0038425411496838535,
-        "per_order_delta_us": [
-          0.0013000624520440596,
-          0.002942851611545727,
-          0.005142603601727913
-        ]
-      },
-      "0": {
-        "delta_us": 0.021742497171674202,
-        "delta_pct": 0.4765299504985085,
-        "spread_us": 0.06057296480451324,
-        "per_order_delta_us": [
-          -0.026314684322902515,
-          0.021742497171674202,
-          0.034258280481610726
-        ]
-      }
+  "old_vs_flydsl": {
+    "1": {
+      "delta_us": -0.9057479245322089,
+      "spread_us": 0.030094470296587517,
+      "per_order_delta_us": [
+        -0.8919765268053332,
+        -0.9220709971019208,
+        -0.9057479245322089
+      ],
+      "delta_pct": -16.966381645469855
     },
-    "five-way-split-k": {
-      "1": {
-        "delta_us": -0.017828515597751782,
-        "delta_pct": -0.4007682046160868,
-        "spread_us": 0.012804695538112476,
-        "per_order_delta_us": [
-          -0.01927188464573426,
-          -0.006467189107621785,
-          -0.017828515597751782
-        ]
-      },
-      "0": {
-        "delta_us": 0.012455156871251205,
-        "delta_pct": 0.27968199075054784,
-        "spread_us": 0.03694185188838439,
-        "per_order_delta_us": [
-          -0.013484273638043831,
-          0.02345757825034056,
-          0.012455156871251205
-        ]
-      }
-    },
-    "final-store-hint": {
-      "1": {
-        "delta_us": 0.0009856053761065908,
-        "delta_pct": 0.022199603026969206,
-        "spread_us": 0.010436177253722256,
-        "per_order_delta_us": [
-          0.0009856053761065908,
-          -0.004117233412605614,
-          0.006318943841116642
-        ]
-      },
-      "0": {
-        "delta_us": 0.023111360413687443,
-        "delta_pct": 0.5251317226025375,
-        "spread_us": 0.029956613268169896,
-        "per_order_delta_us": [
-          -0.0009997401918679927,
-          0.028956873076301903,
-          0.023111360413687443
-        ]
-      }
-    },
-    "wide-output-store": {
-      "1": {
-        "delta_us": 0.00668466091155917,
-        "delta_pct": 0.15109408631928753,
-        "spread_us": 0.0202151707240521,
-        "per_order_delta_us": [
-          -0.005043659891400765,
-          0.00668466091155917,
-          0.015171510832651336
-        ]
-      },
-      "0": {
-        "delta_us": 0.006571412086486816,
-        "delta_pct": 0.14799002791704594,
-        "spread_us": 0.0595260517937799,
-        "per_order_delta_us": [
-          -0.036482896123613884,
-          0.023043155670166016,
-          0.006571412086486816
-        ]
-      }
+    "0": {
+      "delta_us": -0.9014053855623523,
+      "spread_us": 0.035886509077889706,
+      "per_order_delta_us": [
+        -0.8812903506415228,
+        -0.9171768597194125,
+        -0.9014053855623523
+      ],
+      "delta_pct": -16.88503762968206
     }
   },
-  "dependencies": [
-    "last-arrival-splitk",
-    "lds-ring",
-    "k-loop-unroll",
-    "scale-preload",
-    "preshuffle-to-registers"
-  ],
+  "flydsl_us": 5.3440993172781805,
+  "duplicate_noise_us": 0.1516963754381475,
   "slots": 70,
   "orders": 3,
-  "mode": "standard",
-  "max_power_w": 594.0,
-  "summary_file": "results/gpu4/m1152-n32-k5120-paired-summary.json",
+  "max_cohort_median_drift": 0.007171335959280101,
+  "max_power_w": 586.0,
+  "reason": "Compact scales after scale-preload remain neutral within paired noise with the exact accepted tuned launch.",
+  "insertion_pairs": {
+    "preload--scale-preload_p1": {
+      "delta_us": -0.016334056854248047,
+      "spread_us": 0.008152127265929288,
+      "per_order_delta_us": [
+        -0.024452464921133732,
+        -0.016300337655204444,
+        -0.016334056854248047
+      ],
+      "delta_pct": -0.35431491279233307
+    },
+    "preload--five-way-split-k_p1": {
+      "delta_us": -0.03568717411586153,
+      "spread_us": 0.0027297224317281987,
+      "per_order_delta_us": [
+        -0.03568717411586153,
+        -0.037215352058410645,
+        -0.034485629626682446
+      ],
+      "delta_pct": -0.7967445694268159
+    },
+    "preload--final-store-hint_p1": {
+      "delta_us": -0.027928522654941723,
+      "spread_us": 0.0261156899588455,
+      "per_order_delta_us": [
+        -0.051444258008684685,
+        -0.027928522654941723,
+        -0.025328568049839184
+      ],
+      "delta_pct": -0.6282795042147993
+    },
+    "preload--wide-output-store_p1": {
+      "delta_us": -0.012177569525581688,
+      "spread_us": 0.01819925648825471,
+      "per_order_delta_us": [
+        -0.028355973107474064,
+        -0.012177569525581688,
+        -0.010156716619219353
+      ],
+      "delta_pct": -0.27429508269664954
+    },
+    "preload--scale-preload_p0": {
+      "delta_us": -0.011513488633291047,
+      "spread_us": 0.009985480989728401,
+      "per_order_delta_us": [
+        -0.017528619085039665,
+        -0.007543138095311264,
+        -0.011513488633291047
+      ],
+      "delta_pct": -0.25035410900587707
+    },
+    "preload--five-way-split-k_p0": {
+      "delta_us": -0.008743575641086743,
+      "spread_us": 0.01210025378635926,
+      "per_order_delta_us": [
+        -0.020471640995570972,
+        -0.008743575641086743,
+        -0.008371387209211711
+      ],
+      "delta_pct": -0.1952520764488281
+    },
+    "preload--final-store-hint_p0": {
+      "delta_us": -0.004513859748838556,
+      "spread_us": 0.009630152157374283,
+      "per_order_delta_us": [
+        -0.008430055209569076,
+        0.001200096947805207,
+        -0.004513859748838556
+      ],
+      "delta_pct": -0.10202174178751373
+    },
+    "preload--wide-output-store_p0": {
+      "delta_us": 0.0011999266488205151,
+      "spread_us": 0.021585055759976157,
+      "per_order_delta_us": [
+        -0.014455744198390796,
+        0.0011999266488205151,
+        0.007129311561585361
+      ],
+      "delta_pct": 0.02699812517062788
+    }
+  },
   "validation": {
     "full": {
       "pass_": true,
-      "file": "results/validation/m1152-n32-k5120-full.json",
+      "file": "results/review1/validation/m1152-n32-k5120-full.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -245,7 +250,7 @@
     },
     "tail": {
       "pass_": true,
-      "file": "results/validation/m1152-n32-k5120-tail.json",
+      "file": "results/review1/validation/m1152-n32-k5120-tail.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -303,7 +308,7 @@
     },
     "head": {
       "pass_": true,
-      "file": "results/validation/m1152-n32-k5120-head.json",
+      "file": "results/review1/validation/m1152-n32-k5120-head.json",
       "checks": {
         "prod": true,
         "old--tuned_p1": true,
@@ -361,7 +366,7 @@
     },
     "negative": {
       "pass_": true,
-      "file": "results/validation/m1152-n32-k5120-negative.json",
+      "file": "results/review1/validation/m1152-n32-k5120-negative.json",
       "checks": {
         "prod": false,
         "old--tuned_p1": false,
@@ -416,96 +421,6 @@
         "preload--wide-output-store_p0": false,
         "flydsl": false
       }
-    }
-  },
-  "kernels_per_call": {
-    "prod": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "flydsl": {
-      "nodes": 2,
-      "type_counts": {
-        "2": 1,
-        "0": 1
-      },
-      "kernels_per_call": 1
-    }
-  },
-  "kernels_per_call_all_modes": {
-    "prod": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "old--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "preload--wide-output-store_p1": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "end--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "preload--wide-output-store_p0": {
-      "nodes": 1,
-      "type_counts": {
-        "0": 1
-      },
-      "kernels_per_call": 1
-    },
-    "flydsl": {
-      "nodes": 2,
-      "type_counts": {
-        "2": 1,
-        "0": 1
-      },
-      "kernels_per_call": 1
     }
   }
 }
