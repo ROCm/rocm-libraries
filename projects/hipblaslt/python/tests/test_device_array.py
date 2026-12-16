@@ -372,3 +372,36 @@ def test_a_free_hip_refuses_leaves_the_array_usable():
     np.testing.assert_array_equal(dev.to_numpy(), np.arange(4, dtype=np.float32))
     dev.free()
     assert dev.freed
+
+
+_DROP_WITH_A_CALLBACK_QUEUED = """
+    import ctypes, time, numpy as np, hipblaslt
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    ran = []
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: ran.append(time.sleep(0.2)))
+    stream = ctypes.c_void_p()
+    assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+    dev = hipblaslt.from_numpy(np.zeros(1 << 20, np.float32))
+    assert hip.hipLaunchHostFunc(stream, callback, None) == 0
+    del dev  # hipFree waits for the callback, which needs the GIL
+    assert hip.hipStreamSynchronize(stream) == 0
+    print("callback ran:", bool(ran))
+    """
+
+
+@pytest.mark.gpu
+def test_dropping_an_array_doesnt_hold_the_gil_while_hip_free_waits():
+    # A Python callback queued on a stream needs the GIL; a destructor that held it through
+    # hipFree would wait forever. In a subprocess, so a hang is a timeout rather than a stuck run.
+    import subprocess
+    import sys
+    import textwrap
+
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(_DROP_WITH_A_CALLBACK_QUEUED)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "callback ran: True" in r.stdout

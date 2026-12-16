@@ -46,12 +46,24 @@ namespace hipblaslt_py
 
     void DeviceArray::free_nothrow() noexcept
     {
-        freed_ = true;
-        if(d_)
+        freed_  = true;
+        void* p = d_.exchange(nullptr);
+        if(!p)
+            return;
+            // hipFree can wait for work queued on a stream, including a host callback that needs the
+            // GIL, so it mustn't hold the GIL while it waits (free() doesn't either).
+#if PY_VERSION_HEX >= 0x030D0000
+        bool finalizing = Py_IsFinalizing();
+#else
+        bool finalizing = _Py_IsFinalizing();
+#endif
+        if(!finalizing && PyGILState_Check())
         {
-            hipFree(d_);
-            d_ = nullptr;
+            nb::gil_scoped_release release;
+            hipFree(p);
         }
+        else
+            hipFree(p);
     }
 
     void DeviceArray::free()
