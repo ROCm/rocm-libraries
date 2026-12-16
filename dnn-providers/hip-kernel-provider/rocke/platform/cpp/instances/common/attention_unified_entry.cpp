@@ -33,6 +33,8 @@
  * the internal header.
  */
 #include "rocke/helper_rocke.helpers.attention.h" /* rocke_attention_next_power_of_2 */
+#include "rocke/helper_rocke.helpers.spec.h" /* ROCKE_SPEC_FAIL */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_attention_unified_internal.h"
 
@@ -115,6 +117,19 @@ rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void)
     p.right_bound = 0;
     p.emit_lse = false;
     return p;
+}
+
+bool rocke_unified_attention_problem_validate(const rocke_unified_attention_problem_t* p,
+                                              char* reason,
+                                              size_t reason_cap)
+{
+    if(p->right_bound < -1)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "right_bound must be >= -1 (-1 = unbounded), got %d",
+                        p->right_bound);
+    return rocke_is_unified_band_below_i32_far(
+        p->sliding_window, p->right_bound, reason, reason_cap);
 }
 
 /* @property num_queries_per_kv:
@@ -274,6 +289,8 @@ bool rocke_unified_attention_supports_scalar(const rocke_unified_attention_probl
     char arch[64];
     if(p == NULL)
         return scalar_gate_fail(reason, reason_cap, "null problem");
+    if(!rocke_unified_attention_problem_validate(p, reason, reason_cap))
+        return false;
     if(rocke_unified_attention_canonical_arch(arch_in, arch, sizeof(arch)) == NULL)
         return scalar_gate_fail(reason, reason_cap, "arch is required");
     /* The scalar kernel writes no LSE; refusing here keeps the auto tail from
@@ -320,15 +337,12 @@ bool rocke_unified_attention_supports_scalar(const rocke_unified_attention_probl
  *  kernel_name fns  (UnifiedAttention*Spec.kernel_name)
  * ===================================================================== */
 
-/* Python _right_bound_flag: "rbu" for an unbounded right side, else "rb<R>"
- * (only emitted when right_bound != 0). */
+/* Python _right_bound_flag: {right_bound_tag(right_bound): True}, only emitted
+ * when right_bound != 0. */
 static const char*
     right_bound_token(const rocke_unified_attention_problem_t* p, char* buf, size_t cap)
 {
-    if(p->right_bound < 0)
-        return "rbu";
-    snprintf(buf, cap, "rb%d", p->right_bound);
-    return buf;
+    return rocke_attn_right_bound_tag(p->right_bound, buf, cap);
 }
 
 rocke_status_t rocke_unified_attention_2d_scalar_kernel_name(
@@ -491,7 +505,7 @@ rocke_status_t
     rocke_signature_builder_scalar(&sb, "softcap", "f32");
     rocke_signature_builder_scalar(&sb, "num_seqs", "i32");
     rocke_signature_builder_scalar(&sb, "block_table_stride", "i32");
-    /* include_qq_bias_stride=False => no qq_bias_stride_0 tail scalar */
+    /* include_qq_bias_stride=False => no qq_bias_stride0 tail scalar */
 
     return rocke_signature_builder_build(&sb, out_items, out_count);
 }

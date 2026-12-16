@@ -1084,7 +1084,7 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
     };
 
     const auto biasWindowGraph = windowed(withBias({BATCH, HEADS, SEQ, SEQ}));
-    EXPECT_EQ(matchGraph(arch(), biasWindowGraph).has_value(), arch().servesSlidingWindow);
+    EXPECT_EQ(matchGraph(arch(), biasWindowGraph).has_value(), arch().servesBands);
 
     // The three shapes the catalog ships for this tile: plain, bias without a window, and a
     // window without a bias.
@@ -1097,7 +1097,7 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
         EXPECT_FALSE(servedBy(biasWindowGraph, candidate(bias, window)));
     }
 
-    if(arch().servesSlidingWindow)
+    if(arch().servesBands)
     {
         // Each half of the combination is served on its own, by the candidate built for it.
         EXPECT_TRUE(servedBy(windowed(baseGraph()), candidate(0, WINDOW)));

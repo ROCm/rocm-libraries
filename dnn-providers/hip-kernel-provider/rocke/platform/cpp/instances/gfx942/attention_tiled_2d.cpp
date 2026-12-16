@@ -29,14 +29,16 @@
  * IRBuilder and return the sentinel. A dead/NULL builder is a no-op.
  */
 
-#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
-#include "rocke/instance_attention_unified_internal.h"
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
+#include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
+#include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
 #include "rocke/ir.h"
 
 /* ------------------------------------------------------------- error latch */
@@ -68,204 +70,34 @@ static bool rocke_streq(const char* a, const char* c)
     return strcmp(a, c) == 0;
 }
 
-/* ------------------------------------------------------------- spec default */
-
-rocke_attention_tiled_2d_spec_t rocke_attention_tiled_2d_spec_default(void)
+/* ------------------------------------------- direct K / V read refusal */
+bool rocke_attention_tiled_2d_spec_check_no_kv_hbm_direct(rocke_ir_builder_t* b,
+                                                          const rocke_attention_tiled_2d_spec_t* s,
+                                                          const char* message_prefix,
+                                                          const char* reason)
 {
-    rocke_attention_tiled_2d_spec_t s;
-    memset(&s, 0, sizeof(s));
-
-    /* required fields stay zero/NULL until the caller sets them. */
-
-    /* defaulted fields (mirror the dataclass defaults). */
-    s.use_alibi = false;
-    s.use_qq_bias = false;
-    s.use_additive_bias = false;
-    s.num_seqs = 0;
-    s.num_warps = 1;
-    s.has_waves_per_eu = false;
-    s.waves_per_eu = 0;
-    s.kv_storage_dtype = NULL;
-    s.use_fp8_mfma_qk = false;
-    s.use_fp8_mfma_pv = false;
-    s.use_register_pv = false;
-    s.use_v_double_buffer = false;
-    s.kv_ring_depth = 2;
-    s.use_staggered_iter_wait = false;
-    s.use_q_reread = false;
-    s.use_q_direct_reg = false; /* #79 */
-    s.use_sched_barrier = false;
-    s.sched_barrier_mask = 0;
-    s.use_softmax_mfma_interleave = false; /* #80 */
-    s.softmax_interleave_mode = 1;
-    s.softmax_interleave_groups = 4;
-    s.has_tile_size = false;
-    s.tile_size = 0;
-    s.block_m_per_warp = 16;
-    s.use_mfma_32x32 = false;
-    s.use_mfma_32x32x8 = false;
-    s.use_transposed_qk_32x32 = false;
-    s.use_transposed_scalar_state = false;
-    s.use_transposed_invariant_hoist = false;
-    s.use_transposed_mask_once = false;
-    s.use_transposed_half_local_pv = false;
-    s.use_mfma32_skip_legacy_qreg = false;
-    s.use_transposed_mask_limit = false;
-    s.use_grouped_kv2_softmax = false;
-    s.use_fast_paged_kv_desc = false;
-    s.use_i64_kv_addr = false;
-    s.use_early_v_schedule = false;
-    s.use_agpr_alloc_zero = false;
-    s.use_conflict_free_v = false;
-    s.use_conflict_free_v_store = false;
-    s.use_conflict_free_v_store_split = true;
-    s.use_conflict_free_v_ck_vlds = true;
-    s.use_k_single_buffer = false;
-    s.use_k_sliced_ring = false;
-    s.ring_depth = 3;
-    s.k_slice_hd = 32;
-    s.use_k_sliced_ldsseq = false;
-    s.use_iglp_opt = false;
-    s.use_qk_pv_sched_group_barrier = false;
-    s.use_q_direct_global = false;
-    s.kv_cache_policy = "stream";
-    s.use_global_load_lds_k = false;
-    s.use_q_major_grid = false;
-    s.use_qblock_reverse = false;
-    s.emit_lse = false;
-    s.lse_head_major = false;
-    s.use_kq_lds_pad = false;
-    s.kq_lds_pad_halves = 8;
-    s.use_mask_phase_split = false;
-    s.use_v_hbm_direct = false;
-    s.use_k_hbm_direct = false;
-    s.use_causal_mask_phase_split = false;
-    s.causal_top_left = false;
-    s.right_bound = 0;
-    return s;
-}
-
-/* ------------------------------------------------- derived @property bodies */
-
-int rocke_attention_tiled_2d_spec_num_queries_per_kv(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s == NULL || s->num_kv_heads == 0)
+    if(b == NULL)
     {
-        return 0;
-    }
-    return s->num_query_heads / s->num_kv_heads;
-}
-
-int rocke_attention_tiled_2d_spec_block_m(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s == NULL)
-    {
-        return 0;
-    }
-    return s->block_m_per_warp * s->num_warps;
-}
-
-int rocke_attention_tiled_2d_spec_regs_per_lane(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s == NULL)
-    {
-        return 0;
-    }
-    if(s->use_mfma_32x32 || s->use_mfma_32x32x8)
-    {
-        return 16;
-    }
-    return s->block_m_per_warp / 4; /* 4 for M=16, 8 for M=32 */
-}
-
-int rocke_attention_tiled_2d_spec_block_q(const rocke_attention_tiled_2d_spec_t* s)
-{
-    int nqk;
-    if(s == NULL)
-    {
-        return 0;
-    }
-    nqk = rocke_attention_tiled_2d_spec_num_queries_per_kv(s);
-    if(nqk == 0)
-    {
-        return 0;
-    }
-    return rocke_attention_tiled_2d_spec_block_m(s) / nqk;
-}
-
-int rocke_attention_tiled_2d_spec_tile_size_eff(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s == NULL)
-    {
-        return 0;
-    }
-    return s->has_tile_size ? s->tile_size : s->block_size;
-}
-
-int rocke_attention_tiled_2d_spec_n_blocks_per_tile(const rocke_attention_tiled_2d_spec_t* s)
-{
-    int bs;
-    if(s == NULL)
-    {
-        return 0;
-    }
-    bs = s->block_size;
-    if(bs == 0)
-    {
-        return 0;
-    }
-    return rocke_attention_tiled_2d_spec_tile_size_eff(s) / bs;
-}
-
-int rocke_attention_tiled_2d_spec_kq_lds_pad_slab_rows(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(!s->use_kq_lds_pad || s->use_fp8_mfma_qk || s->kq_lds_pad_halves == 0
-       || !s->use_k_single_buffer || s->head_size <= 0
-       || ROCKE_ATTENTION_KQ_PAD_SLAB_HALVES % s->head_size != 0 || s->kq_lds_pad_halves % 8 != 0)
-        return 0;
-    const int slab_rows = ROCKE_ATTENTION_KQ_PAD_SLAB_HALVES / s->head_size;
-    return rocke_attention_tiled_2d_spec_tile_size_eff(s) % slab_rows == 0 ? slab_rows : 0;
-}
-
-bool rocke_attention_tiled_2d_spec_q_staged_in_k_lds(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s->use_fp8_mfma_qk || s->use_q_reread || s->use_q_direct_reg)
         return false;
-    const long q_bytes = (long)rocke_attention_tiled_2d_spec_block_m(s) * s->head_size * 2;
-    const long k_slots_bytes
-        = 2L * rocke_attention_tiled_2d_spec_tile_size_eff(s) * s->head_size * 2;
-    return q_bytes <= k_slots_bytes;
-}
-
-const char* rocke_attention_tiled_2d_spec_kq_pad_refusal(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(!rocke_attention_tiled_2d_spec_kq_lds_pad_slab_rows(s)
-       || !rocke_attention_tiled_2d_spec_q_staged_in_k_lds(s))
-        return NULL;
-    return "KQ LDS pad failed - use_q_reread=False, use_q_direct_reg=False, expected one of "
-           "them True (transposed 32x32 path) or use_kq_lds_pad=False (Q staged in the "
-           "padded single K slot is read unpadded)";
-}
-
-const rocke_type_t* rocke_attention_tiled_2d_spec_dtype_ir(const rocke_attention_tiled_2d_spec_t* s)
-{
-    if(s != NULL && rocke_streq(s->dtype, "fp16"))
-    {
-        return rocke_f16();
     }
-    return rocke_bf16();
-}
-
-int rocke_attention_tiled_2d_spec_binary_search_iters(const rocke_attention_tiled_2d_spec_t* s)
-{
-    int it;
-    if(s == NULL || s->num_seqs <= 0)
+    if(s == NULL)
     {
-        return 32;
+        rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_2d spec is NULL");
+        return false;
     }
-    /* max(1, ceil(log2(num_seqs + 1))) */
-    it = (int)ceil(log2((double)(s->num_seqs + 1)));
-    return it < 1 ? 1 : it;
+    if(s->use_k_hbm_direct || s->use_v_hbm_direct)
+    {
+        rocke_attn2d_set_err(b,
+                             ROCKE_ERR_VALUE,
+                             "%s use_k_hbm_direct=%s, use_v_hbm_direct=%s, expected both "
+                             "False: %s",
+                             message_prefix,
+                             s->use_k_hbm_direct ? "True" : "False",
+                             s->use_v_hbm_direct ? "True" : "False",
+                             reason);
+        return false;
+    }
+    return true;
 }
 
 /* --------------------------------------------------------- __post_init__ */
@@ -288,6 +120,7 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_2d spec is NULL");
         return false;
     }
+
     if(s->block_size <= 0)
     {
         rocke_attn2d_set_err(
@@ -295,16 +128,23 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* gfx942 implements causal_top_left in both engines but right_bound only in
-     * the Python engine, so the C builder refuses a non-zero one rather than
-     * silently building the causal kernel. */
-    if(s->right_bound != 0)
+    /* The window literal and context_len + qb_start_pos - sliding_window are i32. */
     {
-        char label[64];
-        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
-        return false;
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
+    }
+    {
+        char msg[ROCKE_ERR_MSG_CAP];
+        if(!rocke_attn_check_band(
+               s->right_bound, s->sliding_window, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+            return false;
+        }
     }
 
     /* gfx950-only experimental knobs rejected up front on gfx942, named in
@@ -427,24 +267,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         }
     }
 
-    /* transposed sub-knob dependencies. */
-    if(s->use_transposed_scalar_state && !s->use_transposed_qk_32x32)
+    /* transposed sub-knob dependencies (the rule both tiled-2D specs share). */
     {
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "use_transposed_scalar_state requires use_transposed_qk_32x32");
-        return false;
-    }
-    if(s->use_transposed_invariant_hoist && !s->use_transposed_qk_32x32)
-    {
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "use_transposed_invariant_hoist requires use_transposed_qk_32x32");
-        return false;
-    }
-    if(s->use_transposed_mask_once && !s->use_transposed_qk_32x32)
-    {
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "use_transposed_mask_once requires use_transposed_qk_32x32");
-        return false;
+        char reason[ROCKE_ERR_MSG_CAP];
+        if(!rocke_attention_tiled_2d_validate_transposed_sub_knobs(s, reason, sizeof(reason)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", reason);
+            return false;
+        }
     }
 
     /* conflict-free V feed requires the transposed-x8 orientation. */
@@ -636,8 +466,12 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
+    /* A direct K or V read is an i32 offset into the one cache buffer resource,
+     * so it cannot reach the pages past 2 GiB that i64 addressing exists for:
+     * they would read as zero. */
     {
         const char* const hbm_names[] = {"use_k_hbm_direct", "use_v_hbm_direct"};
+        const char* const operands[] = {"K", "V"};
         const bool hbm_on[] = {s->use_k_hbm_direct, s->use_v_hbm_direct};
         for(int i = 0; i < 2; ++i)
         {
@@ -645,9 +479,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
             {
                 rocke_attn2d_set_err(b,
                                      ROCKE_ERR_VALUE,
-                                     "%s reads K/V with i32 offsets; it cannot be combined "
-                                     "with use_i64_kv_addr",
-                                     hbm_names[i]);
+                                     "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+                                     "%s=True, expected %s=False: the direct %s read is an i32 "
+                                     "offset into one %s cache buffer resource, which cannot "
+                                     "reach pages past 2 GiB",
+                                     hbm_names[i],
+                                     hbm_names[i],
+                                     operands[i],
+                                     operands[i]);
                 return false;
             }
         }
@@ -673,20 +512,13 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         }
         if(s->use_global_load_lds_k)
         {
-            rocke_attn2d_set_err(b,
-                                 ROCKE_ERR_VALUE,
-                                 "use_k_hbm_direct is mutually exclusive with "
-                                 "use_global_load_lds_k");
+            rocke_attn2d_set_err(
+                b,
+                ROCKE_ERR_VALUE,
+                "use_k_hbm_direct is mutually exclusive with use_global_load_lds_k");
             return false;
         }
-        /* The C++ engine has no K-from-HBM loader: Python's version aliases Q
-         * into a K stub too small to hold it, so the flag stays refused until
-         * that staging is fixed in both engines. */
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_NOTIMPL, "use_k_hbm_direct is not ported to the C++ engine yet");
-        return false;
     }
-
     if(s->use_global_load_lds_k && s->kv_storage_dtype != NULL)
     {
         rocke_attn2d_set_err(
@@ -694,40 +526,19 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    if(s->use_mfma32_skip_legacy_qreg && !s->use_mfma_32x32)
+    /* use_mfma32_skip_legacy_qreg, then the transposed-softmax VALU opts (rules
+     * both tiled-2D specs share), then the fast descriptor's K/V read refusal:
+     * the Python relative order. */
     {
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "use_mfma32_skip_legacy_qreg requires use_mfma_32x32");
-        return false;
-    }
-
-    /* The grouped_kv2 arm of the Python check is unreachable here: grouped_kv2 is
-     * rejected up front on gfx942. */
-    if(s->use_transposed_mask_limit)
-    {
-        if(!((s->use_mfma_32x32 || s->use_mfma_32x32x8) && s->use_transposed_qk_32x32
-             && s->use_transposed_scalar_state && s->use_transposed_mask_once))
+        char reason[ROCKE_ERR_MSG_CAP];
+        if(!rocke_attention_tiled_2d_validate_skip_legacy_qreg(s, reason, sizeof(reason))
+           || !rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
+               s, reason, sizeof(reason)))
         {
-            rocke_attn2d_set_err(
-                b, ROCKE_ERR_VALUE, "transposed softmax VALU opts require the R4_s1mask path");
-            return false;
-        }
-        if(s->sliding_window > 0)
-        {
-            rocke_attn2d_set_err(
-                b, ROCKE_ERR_VALUE, "transposed softmax VALU opts require no sliding window");
-            return false;
-        }
-        if(s->has_softcap || s->use_alibi || s->use_qq_bias)
-        {
-            rocke_attn2d_set_err(b,
-                                 ROCKE_ERR_VALUE,
-                                 "transposed softmax VALU opts do not support softcap, ALiBi, "
-                                 "or QQ bias");
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", reason);
             return false;
         }
     }
-
     if(s->use_fast_paged_kv_desc
        && !(rocke_streq(s->dtype, "bf16") && s->kv_storage_dtype == NULL && s->head_size == 64
             && s->block_size == 32 && t_eff == 64 && s->num_query_heads == 64
@@ -739,16 +550,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                              "HD=64 BS=32 T=64 num_warps=4");
         return false;
     }
-    if(s->use_fast_paged_kv_desc && (s->use_k_hbm_direct || s->use_v_hbm_direct))
+    if(s->use_fast_paged_kv_desc
+       && !rocke_attention_tiled_2d_spec_check_no_kv_hbm_direct(
+           b,
+           s,
+           "gfx942 tiled 2D spec failed - use_fast_paged_kv_desc=True with",
+           "the direct K and V reads address the cache through the paged-KV "
+           "descriptor, which the fast descriptor path does not build"))
     {
-        rocke_attn2d_set_err(b,
-                             ROCKE_ERR_VALUE,
-                             "gfx942 tiled 2D spec failed - use_fast_paged_kv_desc=True with "
-                             "use_k_hbm_direct=%s, use_v_hbm_direct=%s, expected both False: "
-                             "the direct K and V reads address the cache through the paged-KV "
-                             "descriptor, which the fast descriptor path does not build",
-                             s->use_k_hbm_direct ? "True" : "False",
-                             s->use_v_hbm_direct ? "True" : "False");
         return false;
     }
 
@@ -888,9 +697,9 @@ bool rocke_unified_attention_2d_tiled_config_from_spec(
  * arena-allocated off the *current build's* rocke_ir_builder. When that builder is
  * freed at the end of a build, this pointer dangles; reusing it on the next
  * build feeds freed memory into calculate_x. So the cache is per-build, not
- * process-lifetime: rocke_attn2d_c32_dist_reset() clears it at each build entry
- * (see the gfx942/gfx950 public entries). */
-static const rocke_tile_distribution_t* g_c32_dist = NULL;
+ * process-lifetime: rocke_attn2d_c32_dist_reset() clears it at each build entry.
+ * Concurrent native builders must not share pointers into each other's arenas. */
+static thread_local const rocke_tile_distribution_t* g_c32_dist = NULL;
 
 /* Re-entrancy reset: drop the dangling per-build cache before a new build. */
 void rocke_attn2d_c32_dist_reset(void)

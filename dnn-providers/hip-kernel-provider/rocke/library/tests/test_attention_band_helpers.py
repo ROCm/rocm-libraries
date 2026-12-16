@@ -170,7 +170,8 @@ def test_causal_band_mask_emits_only_the_causal_ops():
         assert len(ops) == extra
         upper, ops = _new_ops(b, lambda: m.upper_ok(x, y))
         assert len(ops) == 1 + extra
-        _, ops = _new_ops(b, lambda: m.row_mask(x, upper, z))
+        row_ok = b.cmp_le(x, z)
+        _, ops = _new_ops(b, lambda: m.row_mask(row_ok, upper, row_ok))
         assert len(ops) == 2
         _, ops = _new_ops(b, lambda: m.last_key(x, y, z))
         assert len(ops) == 1 + extra
@@ -183,7 +184,8 @@ def test_unbounded_band_mask_skips_the_right_compare():
     m = TiledBand(b, -1)
     upper, ops = _new_ops(b, lambda: m.upper_ok(x, y))
     assert upper is None and ops == []
-    _, ops = _new_ops(b, lambda: m.row_mask(x, upper, z))
+    row_ok = b.cmp_le(x, z)
+    _, ops = _new_ops(b, lambda: m.row_mask(row_ok, upper, row_ok))
     assert len(ops) == 1
     out, ops = _new_ops(b, lambda: m.max_prefix_len(x, y, 3, z))
     assert out is z and ops == []

@@ -58,6 +58,12 @@ things these bodies need: vector loads through a buffer view serve f16 only
 claim 8 and 16 bytes), and a descriptor offset is one ``i32`` element offset,
 with no 64-bit (batch, head) slab rebase.
 
+The IR-emitting functions (:func:`declare_dense_stride_params`,
+:func:`emit_dense_slab_ptr` and :func:`dense_slab_bytes` with a builder) are
+mirrored for the C++ gfx950 dense builder by
+``library/cpp/include/rocke/instance_attention_dense_strides.h``; the
+byte-identity gate holds the two engines together.
+
 Pure host code, apart from the IR helpers that take a builder ``b``
 (:func:`declare_dense_stride_params`, :func:`emit_dense_slab_ptr` and
 :func:`dense_slab_bytes`): no torch import, no GPU.
@@ -69,7 +75,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
+from kernels.common._launch_aliasing import refuse_span_overlap
 from kernels.common._sdpa_fwd_strides import contiguous_strides
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_dense_spec import INT32_LIMIT
 
 if TYPE_CHECKING:
@@ -501,19 +509,6 @@ def _raise_declined(verdict: DenseStrideVerdict) -> None:
     )
 
 
-def _overlap_free(dims: Sequence[int], strides: Sequence[int]) -> bool:
-    """No two index tuples of the view share an element: walking the axes of
-    extent > 1 by increasing stride, each stride clears the span of the axes
-    before it."""
-    axes = sorted((s, n) for n, s in zip(dims, strides) if n > 1)
-    span = 1
-    for stride, extent in axes:
-        if stride < span:
-            return False
-        span += (extent - 1) * stride
-    return True
-
-
 def dense_strides_admit(
     spec: DenseProblem, operands: Mapping[str, DenseOperand]
 ) -> DenseStrideVerdict:
@@ -597,7 +592,7 @@ def dense_strides_admit(
                 )
     for t in names:
         op = operands[t]
-        if not _overlap_free(op.dims, op.strides):
+        if not sorted_strides_prove_disjoint(op.dims, op.strides):
             return _decline(
                 "overlap",
                 f"{t} dims {tuple(op.dims)} with strides {tuple(op.strides)} "
@@ -655,34 +650,22 @@ def _byte_span(
 
 
 def _refuse_output_overlap(spans: Mapping[str, tuple[int, int] | None]) -> None:
-    """Raise ``ValueError`` when O's byte span meets the span of Q, K or V.
+    """Raise ``ValueError`` when O's byte span meets the span of Q, K or V
+    (:func:`kernels.common._launch_aliasing.refuse_span_overlap`).
 
     The kernels declare O ``noalias`` and write it while other workgroups still
     read the inputs, so an O that shares storage with one (say, a view into a
-    fused QKV buffer) gives wrong results with no error. It is a span test: an O
-    interleaved with an input without sharing an element is refused too. A
-    tensor whose span is None (``_byte_span``) is not checked.
+    fused QKV buffer) gives wrong results with no error. A tensor whose span is
+    None (``_byte_span``: address 0, unknown, or an empty view) is not checked.
 
-    The LSE output has a check of its own (``_lse_store._check_lse_buffer``) with
-    the same span formula. The two stay apart because their inputs differ: that
-    one reads ``data_ptr()`` and ``element_size()`` off torch-like tensors and
-    holds LSE against every input of the launch, the bias and the sinks included.
-    This one takes the address forms the launcher packs (an int, ``data_ptr()``
-    or ``ptr()``), counts each tensor at the spec's element size, skips address 0
-    (synthetic host launches), and holds O against Q, K and V only: the runner
-    passes it no other tensor, and the C++ launch check
-    (``denseOutputOverlapsInput``) has the same scope."""
-    o = spans.get("o")
-    if o is None:
-        return
-    for t in ("q", "k", "v"):
-        span = spans.get(t)
-        if span is not None and span[0] < o[1] and o[0] < span[1]:
-            raise ValueError(
-                f"dense attention: o overlaps {t}: o bytes [{o[0]:#x}, {o[1]:#x}) "
-                f"meet {t} bytes [{span[0]:#x}, {span[1]:#x}); the kernel writes O "
-                f"while it still reads {t}, so O needs storage of its own"
-            )
+    The spans come from the address forms the launcher packs for Q, K, V and O
+    (an int, ``data_ptr()`` or ``ptr()``), each counted at the spec's element
+    size. O against the bias and the sinks, and the LSE output against every
+    array, are ``refuse_output_aliasing``'s, from ``validate_dense_launch``, on
+    arrays ``array_info`` describes. The C++ launch check
+    (``denseOutputOverlapsInput``) holds O against Q, K, V and the bias, the
+    only other array the dense engines serve."""
+    refuse_span_overlap("o", spans.get("o"), {t: spans.get(t) for t in ("q", "k", "v")})
 
 
 def _launch_operand(spec: DenseProblem, tensor: str, view: Any) -> DenseOperand:
@@ -791,8 +774,9 @@ def admit_dense_launch_strides(
             got = tuple(verdict.strides[key] for key in keys)
             want = tuple(packed[key] for key in keys)
             raise ValueError(
-                f"dense attention: {t} is not packed: (batch, head, token) strides "
-                f"{got} != packed {want}; this kernel reads packed [B, S, H, D] only"
+                f"dense attention launch failed - {t} (batch, head, token) "
+                f"strides={got}, expected the packed {want}: this kernel reads "
+                "packed [B, S, H, D] only"
             )
         if t == "o" and getattr(spec, "kv_segments", 1) > 1:
             raise ValueError(

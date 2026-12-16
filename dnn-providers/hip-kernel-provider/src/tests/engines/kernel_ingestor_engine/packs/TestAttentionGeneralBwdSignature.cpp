@@ -26,6 +26,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionGeneralBwdTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestAttentionGeneralBwdSignature.cpp
@@ -153,8 +154,8 @@ void identify(KernelDefinition& kernel)
         = hipdnn_flatbuffers_sdk::utilities::parseUuid("00000000-0000-4000-8000-00000000b002");
     kernel.dispatchId
         = hipdnn_flatbuffers_sdk::utilities::parseUuid("00000000-0000-4000-8000-00000000b003");
-    kernel.originDirectory = "/nonexistent";
-    kernel.treeRoot = "/nonexistent";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
 }
 
 /// The fragment only the signature refusal carries.

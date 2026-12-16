@@ -35,6 +35,7 @@
  * UnifiedAttention2DTiledSpec.kernel_name (lines 827-885) through
  * rocke_kernel_name_join.
  */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 
@@ -384,7 +385,7 @@ bool rocke_gfx942_attention_tiled_2d_supports(
  *  -> SSA constants -> KV-loop bounds + iter-arg carry), then run the phase
  *  functions in Python execution order and return b->kernel from the epilogue.
  * ===================================================================== */
-rocke_kernel_def_t* rocke_build_unified_attention_2d_tiled_scalar(
+rocke_kernel_def_t* rocke_gfx942_attn2d_build_without_spec_checks(
     rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec, const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
@@ -471,6 +472,20 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_tiled_scalar(
     });
 }
 
+rocke_kernel_def_t* rocke_build_unified_attention_2d_tiled_scalar(
+    rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec, const char* arch)
+{
+    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
+        if(b == NULL || spec == NULL)
+            return NULL;
+        /* The Python gfx942 spec runs these checks when it is constructed,
+         * whatever target it is later built for, so check every target here. */
+        if(!rocke_attention_tiled_2d_spec_validate(b, spec))
+            return NULL;
+        return rocke_gfx942_attn2d_build_without_spec_checks(b, spec, arch);
+    });
+}
+
 /* ===================================================================== *
  *  spec.kernel_name()  (Python lines 827-885), needed by the _new wrapper.
  * ===================================================================== */
@@ -483,6 +498,8 @@ static rocke_status_t
     char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], wpe_buf[32], mw_buf[32], kvcp_buf[64];
     char rd_buf[32], ks_buf[32];
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
     int nqh, nkv;
 
     if(s == NULL || out == NULL)
@@ -568,7 +585,8 @@ static rocke_status_t
             s->has_softcap ? "softcap" : "",
             s->use_alibi ? "alibi" : "",
             s->use_qq_bias ? "qqb" : "",
-            s->causal_top_left ? "tl" : "",
+            band.tl,
+            band.rb,
             w_buf,
             wpe_buf,
             mw_buf,

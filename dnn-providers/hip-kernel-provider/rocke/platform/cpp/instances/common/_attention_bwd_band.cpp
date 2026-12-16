@@ -358,7 +358,7 @@ Value* side_offset(Builder* b, const rocke_band_limit_t& bound, Value* off, int 
     {
         return nullptr;
     }
-    Value* far = c32(b, (int64_t)sign * ROCKE_ATTN_I32_FAR);
+    Value* far = c32(b, (int64_t)sign * ROCKE_ATTENTION_I32_FAR);
     if(!bound.bound.is_value)
     {
         Value* v = c32(b, (int64_t)sign * bound.bound.i);

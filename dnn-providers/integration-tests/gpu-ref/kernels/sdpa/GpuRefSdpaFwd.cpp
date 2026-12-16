@@ -119,9 +119,10 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
     long long kvHeadV = h / (args.numHeads / args.numHeadsV);
 
     // Padding (cuDNN): this batch's valid lengths.
-    const long long liveQ = sdpa_common::liveLength(args.seqLenQ, args.seqLenQStride, b, args.seqQ);
-    const long long liveKv
-        = sdpa_common::liveLength(args.seqLenKv, args.seqLenKvStride, b, args.seqKv);
+    const long long liveQ = sdpa_common::liveLength(
+        args.seqLenQ, args.seqLenQStride, b, args.seqQ, args.seqLenQIsCumulative);
+    const long long liveKv = sdpa_common::liveLength(
+        args.seqLenKv, args.seqLenKvStride, b, args.seqKv, args.seqLenKvIsCumulative);
 
     // Element offset of logical key `skv` (row base, without head and dim terms) in a dense or
     // paged K / V. Only called for skv < liveKv, so unused table entries are never read.
@@ -204,8 +205,14 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
 
     // PASS 1: numerically stable softmax maximum. Keys past liveKv are padding: never read.
     // An attention sink joins the max and the denominator but has no value row.
-    const COMPUTE_TYPE sink
-        = args.sink != nullptr ? static_cast<COMPUTE_TYPE>(args.sink[h * args.sinkStride]) : negInf;
+    // The sink is FLOAT or the graph I/O dtype (Q_TYPE); either is read to fp32.
+    COMPUTE_TYPE sink = negInf;
+    if(args.sink != nullptr)
+    {
+        sink = args.sinkIsFloat != 0
+                   ? static_cast<const float*>(args.sink)[h * args.sinkStride]
+                   : toAccum(static_cast<const Q_TYPE*>(args.sink)[h * args.sinkStride]);
+    }
     COMPUTE_TYPE maxVal = sink;
     for(long long skv = 0; skv < liveKv; ++skv)
     {

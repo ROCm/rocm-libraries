@@ -600,3 +600,4 @@ static const char* const CONFIGS[] = {
 
 #define ROCKE_ATTN_BWD_SCHED_EMIT_CONFIGS 1
 #include "attention_bwd_sched_emit.c"
+#include "parity_stdio.h"

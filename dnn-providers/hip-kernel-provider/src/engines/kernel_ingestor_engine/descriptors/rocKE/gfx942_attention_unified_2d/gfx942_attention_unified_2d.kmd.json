@@ -33,6 +33,11 @@
       "default_value": 0
     },
     {
+      "name": "lookahead",
+      "type": "int",
+      "default_value": 0
+    },
+    {
       "name": "tile_size",
       "type": "int",
       "default_value": 32

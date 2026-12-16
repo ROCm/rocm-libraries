@@ -576,6 +576,67 @@ def _refuse_unchecked_launch_contract(kernel, builder, arch):
             )
 
 
+def build_rocke_kernel(
+    source, builder, spec, arch, target=ROCKE_TARGET_NATIVE, *, before_build=None
+):
+    """Build one variant's kernel exactly as `compile_rocke_variant` does before it
+    compiles; returns (kernel, compile_arch).
+
+    The kernel is a `KernelDef` or a `rocke.helpers.KernelModule`. Every step the
+    packer applies runs here: module import, builder and spec class resolution,
+    the builder's `arch` signature, the spec, the support predicate and the
+    launch-contract refusal; each deviation is an HkpPackError.
+    `before_build(spec_obj, builder_fn)`, when given, runs just before the
+    builder is called.
+    """
+    compile_arch = rocke_compile_arch(arch, target)
+    dotted = _module_from_source(source)
+    try:
+        module = import_module(dotted)
+    except Exception as exc:
+        raise HkpPackError(
+            f"module not importable: '{source}' (as '{dotted}'): {exc}"
+        ) from exc
+
+    try:
+        builder_fn = getattr(module, builder)
+    except AttributeError as exc:
+        raise HkpPackError(
+            f"builder not found: '{builder}' in module '{dotted}'"
+        ) from exc
+
+    spec_cls = _resolve_spec_class(module, builder_fn)
+    _require_spec_arch_signature(builder_fn, builder)
+
+    try:
+        spec_obj = build_spec(spec_cls, spec)
+    except HkpPackError:
+        raise
+    except Exception as exc:
+        raise HkpPackError(f"invalid spec for {spec_cls.__name__}: {exc}") from exc
+
+    _check_support_predicate(module, builder, spec_obj, compile_arch)
+    # Observed BEFORE the builder runs, on the object `builder_fn` is about to be
+    # handed: reading the same attributes afterwards would observe whatever the
+    # builder left behind.
+    if before_build is not None:
+        before_build(spec_obj, builder_fn)
+
+    try:
+        kernel = builder_fn(spec_obj, arch=compile_arch)
+    except NotImplementedError as exc:
+        raise HkpPackError(
+            f"arch not supported by builder '{builder}' @ {compile_arch}: {exc}"
+        ) from exc
+    except Exception as exc:
+        raise HkpPackError(
+            f"builder call failed ({type(exc).__name__}): {exc}"
+        ) from exc
+
+    _refuse_unchecked_launch_contract(kernel, builder, compile_arch)
+    return kernel, compile_arch
+
+
 def compile_rocke_variant(
     source,
     builder,
@@ -618,57 +679,22 @@ def compile_rocke_variant(
     `kernel_source.target`) decides the processor it is compiled for, which the
     support predicate, the builder and comgr all receive. See `rocke_compile_arch`.
     """
-    compile_arch = rocke_compile_arch(arch, target)
-    dotted = _module_from_source(source)
-    try:
-        module = import_module(dotted)
-    except Exception as exc:
-        raise HkpPackError(
-            f"module not importable: '{source}' (as '{dotted}'): {exc}"
-        ) from exc
-
-    try:
-        builder_fn = getattr(module, builder)
-    except AttributeError as exc:
-        raise HkpPackError(
-            f"builder not found: '{builder}' in module '{dotted}'"
-        ) from exc
-
-    spec_cls = _resolve_spec_class(module, builder_fn)
-    _require_spec_arch_signature(builder_fn, builder)
-
-    try:
-        spec_obj = build_spec(spec_cls, spec)
-    except HkpPackError:
-        raise
-    except Exception as exc:
-        raise HkpPackError(f"invalid spec for {spec_cls.__name__}: {exc}") from exc
-
-    _check_support_predicate(module, builder, spec_obj, compile_arch)
-    # Observed BEFORE the builder runs, on the object `builder_fn` is about to be
-    # handed: reading the same attributes afterwards would observe whatever the
-    # builder left behind.
     origins = origins if origins is not None else OriginObserver()
-    observations = observe(
-        spec_obj,
-        builder_fn,
-        requests or {},
-        origins,
-        tolerate_missing=tolerate_missing,
+    observed = {}
+
+    def _observe(spec_obj, builder_fn):
+        observed["observations"] = observe(
+            spec_obj,
+            builder_fn,
+            requests or {},
+            origins,
+            tolerate_missing=tolerate_missing,
+        )
+
+    kernel, compile_arch = build_rocke_kernel(
+        source, builder, spec, arch, target, before_build=_observe
     )
-
-    try:
-        kernel = builder_fn(spec_obj, arch=compile_arch)
-    except NotImplementedError as exc:
-        raise HkpPackError(
-            f"arch not supported by builder '{builder}' @ {compile_arch}: {exc}"
-        ) from exc
-    except Exception as exc:
-        raise HkpPackError(
-            f"builder call failed ({type(exc).__name__}): {exc}"
-        ) from exc
-
-    _refuse_unchecked_launch_contract(kernel, builder, compile_arch)
+    observations = observed["observations"]
 
     compile_kernel, ComgrError = _load_compiler()
     KernelModule, compile_module = _load_module_compiler()

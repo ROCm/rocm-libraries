@@ -62,6 +62,8 @@ inline constexpr int64_t RAGGED_OFFSET_UID = 55;
 inline constexpr int64_t NO_MASK = 0;
 inline constexpr int64_t TOP_LEFT_CAUSAL = 1;
 inline constexpr int64_t BOTTOM_RIGHT_CAUSAL = 2;
+/// The bottom-right lookahead (rocKE's 3, any other band): set with setLookahead().
+inline constexpr int64_t BOTTOM_RIGHT_LOOKAHEAD = 3;
 
 inline constexpr float SCALE = 0.08838834764831843F;
 
@@ -146,6 +148,14 @@ void setMask(Spec& spec, int64_t maskType)
         spec.rightBound = 0;
         spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
     }
+}
+
+/// A bottom-right lookahead of @p rightBound keys past the diagonal, no left bound.
+template <typename Spec>
+void setLookahead(Spec& spec, int64_t rightBound)
+{
+    setMask(spec, BOTTOM_RIGHT_CAUSAL);
+    spec.rightBound = rightBound;
 }
 
 template <typename Spec>
@@ -287,9 +297,9 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
                                                        attributesFor().Union()));
     }
 
-    auto name = builder.CreateString("gfx950_attention_unified_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("gfx950_attention_unified_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
 
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);

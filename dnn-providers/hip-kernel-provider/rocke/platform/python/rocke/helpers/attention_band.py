@@ -11,6 +11,11 @@ epilogue hook (per-row validity), and to derive a per-tile K-loop range.
   diagonal band whose limits may be compile-time ints or runtime i32 values.
 * ``BandEmitter`` -- emits the per-row band, per-cell keep predicate,
   per-row validity and k-tile range from those bounds.
+* ``is_band_bound_below_i32_far`` / ``is_sliding_window_below_i32_far`` -- the
+  host-side ``(ok, reason)`` check that a band bound is below ``I32_FAR``,
+  shared by the attention spec validators and dispatch (C twins
+  ``rocke_is_band_bound_below_i32_far`` / ``rocke_is_sliding_window_below_i32_far``).
+  They emit no IR.
 
 Band semantics (the keep rule)::
 
@@ -59,6 +64,8 @@ __all__ = [
     "RowBand",
     "TiledBand",
     "diagonal_offset",
+    "is_band_bound_below_i32_far",
+    "is_sliding_window_below_i32_far",
     "window_to_left_bound",
 ]
 
@@ -68,6 +75,35 @@ __all__ = [
 I32_FAR = 1 << 30
 
 IntOrValue = Union[int, Value]
+
+
+def is_band_bound_below_i32_far(
+    name: str, value: int, *, unbounded_hint: str
+) -> tuple[bool, str]:
+    """``(ok, reason)``: is the band bound ``name = value`` below :data:`I32_FAR`?
+
+    A bound at or past ``I32_FAR`` is past every key, and a kernel adding it to a
+    row or key position overflows i32. Only the upper side is checked: the
+    caller owns its lower limit and its spelling of "no bound", which
+    ``unbounded_hint`` names (e.g. ``"-1 for unbounded"``) so the reason says
+    what to pass instead. The C++ engine's validators share this reason text
+    (``rocke_is_band_bound_below_i32_far``).
+    """
+    if value < I32_FAR:
+        return True, ""
+    return False, (
+        f"{name} must be < {I32_FAR} (2**30): a larger bound is past every key and "
+        f"would overflow the i32 band arithmetic; use {unbounded_hint}, got {value}"
+    )
+
+
+def is_sliding_window_below_i32_far(sliding_window: int) -> tuple[bool, str]:
+    """:func:`is_band_bound_below_i32_far` for an attention spec's
+    ``sliding_window`` (0 = no window), the one spelling of its name and hint.
+    C twin: ``rocke_is_sliding_window_below_i32_far``."""
+    return is_band_bound_below_i32_far(
+        "sliding_window", sliding_window, unbounded_hint="0 for no window"
+    )
 
 
 def _is_static_unbounded(x: IntOrValue) -> bool:
@@ -677,6 +713,28 @@ class DenseBand:
             upper = b.add(qpos, b.const_i32(self.right_bound))
         return floor, upper
 
+    def lane_score_limits(
+        self, qpos: Value, row_offset: Value, *, lower: bool, upper: bool
+    ) -> Tuple[Optional[Value], Optional[Value]]:
+        """:meth:`score_limits` less ``row_offset``, for keys addressed as a
+        constant offset from the lane's first key.  The floor is ``None`` unless
+        ``lower``, the upper limit ``None`` unless ``upper`` and causal."""
+        b = self.b
+        floor = (
+            b.sub(b.sub(qpos, b.const_i32(self.window)), row_offset) if lower else None
+        )
+        up = None
+        if upper and self.causal:
+            up = b.sub(
+                (
+                    b.add(qpos, b.const_i32(self.right_bound))
+                    if self.right_bound
+                    else qpos
+                ),
+                row_offset,
+            )
+        return floor, up
+
     def mask_score(
         self,
         score: Value,
@@ -706,6 +764,7 @@ class DenseBand:
         n_ktiles,
         *,
         diagonal: Union[int, Value] = 0,
+        keep_one: bool = False,
     ) -> Value:
         """Exclusive end of query block ``qb``'s KV tiles: the ceil of its last
         kept key ``qb * block_m + block_m - 1 + diagonal + right_bound``, clipped
@@ -713,6 +772,9 @@ class DenseBand:
 
         ``n_ktiles`` is a value or a zero-argument callable (called at each use).
         A runtime ``diagonal`` (bottom-right) admits no right bound.
+        ``keep_one`` (runtime diagonal only) raises an end at or below zero to 1:
+        a block whose rows all precede the diagonal runs one fully masked tile
+        instead of a zero- or negative-trip loop.
         """
         b = self.b
 
@@ -739,6 +801,9 @@ class DenseBand:
                 ),
                 b.const_i32(1),
             )
+            if keep_one:
+                end = b.select(b.cmp_lt(end, nk()), end, nk())
+                return b.select(b.cmp_gt(end, b.const_i32(0)), end, b.const_i32(1))
         return b.select(b.cmp_lt(end, nk()), end, nk())
 
     def window_start_tile(self, qb: Value, block_m: int, block_n: int) -> Value:
@@ -761,18 +826,24 @@ class DenseBand:
         *,
         diagonal: Union[int, Value] = 0,
         lookahead: bool = True,
+        keyless_rows: bool = False,
     ) -> Value:
         """First KV tile of block ``qb`` that may need the causal mask: every key
         of an earlier tile is kept by every row of the block (window-free).
 
         ``lookahead=False`` leaves the right bound's extra tiles masked (a
         conservative split; the mask on a kept key is a no-op).
+        ``keyless_rows`` (runtime diagonal only): rows may precede the diagonal,
+        so a negative split is raised to tile 0.
         """
         b = self.b
         if not isinstance(diagonal, int):
-            return b.div(
+            start = b.div(
                 b.add(b.mul(qb, b.const_i32(block_m)), diagonal), b.const_i32(block_n)
             )
+            if keyless_rows:
+                start = b.select(b.cmp_gt(start, b.const_i32(0)), start, b.const_i32(0))
+            return start
         start = b.mul(qb, b.const_i32(block_m // block_n))
         extra = self._lookahead_tiles(block_n, diagonal) if lookahead else 0
         if extra:
@@ -827,14 +898,15 @@ class DenseBand:
     # -- keyless rows -----------------------------------------------------------
 
     def row_has_key(
-        self, query_row: Value, kv_length: Value, *, diagonal: int = 0
+        self, query_row: Value, kv_length: Value, *, diagonal: Union[int, Value] = 0
     ) -> Value:
         """Whether row ``query_row`` keeps any key of ``[0, kv_length)``: its kept
         range ``[max(0, q - (W - 1)), min(kv_length - 1, q + right_bound)]`` is
-        non-empty.  Decided from the bounds, never from the softmax sum."""
+        non-empty.  Decided from the bounds, never from the softmax sum.
+        ``diagonal`` is a build-time int (0 emits nothing) or a runtime i32."""
         b = self.b
         last_key = b.sub(kv_length, b.const_i32(1))
-        shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
+        shifted_q = self.query_pos(query_row, diagonal)
         upper_q = (
             b.add(shifted_q, b.const_i32(self.right_bound))
             if self.right_bound

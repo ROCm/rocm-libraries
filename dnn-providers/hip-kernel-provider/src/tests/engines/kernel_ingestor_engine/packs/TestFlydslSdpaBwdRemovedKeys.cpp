@@ -39,8 +39,7 @@ enum class Removal
     /// Bottom-right window (left 48, right 0) over more keys than queries: keys 0..208 are in
     /// no row's window, a straddled tile among them.
     WINDOW,
-    /// Padded batches with the second batch's valid key length 301: its keys past it. A window
-    /// beside padding_mask with bottom-right alignment is declined (MW-13), so the two are apart.
+    /// Padded batches with the second batch's valid key length 301: its keys past it.
     TAIL,
     /// Top-left causal with 100 queries over 384 keys: 100 is no tile multiple, so the last
     /// query tile holds padded rows, and keys 100..383 are seen by no row.
@@ -166,6 +165,7 @@ const std::vector<int64_t> HEAD_DIMS_FLOAT{64};
 
 // The sweep fixture of one engine and dtype: the engine's device fixture with a dummy parameter.
 #define FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_SUITE(SUITE, BASE)                                  \
+    /* NOLINTNEXTLINE(bugprone-macro-parentheses) class and base names, not expressions */     \
     class SUITE : public BASE, public ::testing::WithParamInterface<int>                       \
     {                                                                                          \
     };                                                                                         \

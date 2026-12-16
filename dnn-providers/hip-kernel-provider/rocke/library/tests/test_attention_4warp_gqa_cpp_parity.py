@@ -33,20 +33,21 @@ from kernels.gfx942.attention_tiled_2d import (
     supports_gfx942_4warp_gqa_spec,
     supports_tiled_2d_spec,
 )
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 _ARCH = "gfx942"
 
 
 @pytest.fixture
-def engine(monkeypatch):
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
-    return pytest.importorskip("rocke_engine")
+def engine():
+    # Both engines lower at the flavor of the compiler discovery loads.
+    return import_or_skip_until("rocke_engine", BUILD_VARIANT)
 
 
 def _lower_python(kernel, arch):
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.helpers.compile import _lower_llvm_via_backend
 
-    return _lower_kernel_to_llvm_python(kernel, arch=arch)
+    return _lower_llvm_via_backend(kernel, arch=arch, backend="python", spec=None)
 
 
 def _problem(**kw) -> UnifiedAttentionProblem:

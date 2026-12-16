@@ -22,6 +22,7 @@
  */
 #include <string>
 
+#include "parity_stdio.h"
 #include "rocke/instance_attention_bwd_unified.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
@@ -970,6 +971,7 @@ static bool parse_unified(const char* config, std::string* arch, rocke_attn_bwd_
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

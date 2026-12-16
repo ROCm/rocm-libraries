@@ -76,6 +76,14 @@ bool rocke_attn_unified_ctx_init(rocke_attn_unified_build_ctx_t* ctx,
         return false;
     }
 
+    /* The problem's __post_init__ band rules, which Python runs when the problem
+     * is constructed. */
+    if(!rocke_unified_attention_problem_validate(p, b->err, ROCKE_ERR_MSG_CAP))
+    {
+        b->status = ROCKE_ERR_VALUE;
+        return false;
+    }
+
     memset(ctx, 0, sizeof(*ctx));
     ctx->b = b;
     ctx->kind = kind;

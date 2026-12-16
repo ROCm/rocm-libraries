@@ -24,9 +24,11 @@ import itertools
 import json
 import math
 import random
+import re
 from pathlib import Path
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -35,6 +37,7 @@ from tests.sdpa.bwd_kernel_cases import (
 )
 
 from kernels.common import attention_bwd_plan as plan_mod
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_bwd import AttnBwdSpec, attn_bwd_params
 from kernels.common.attention_bwd_plan import (
     ATTN_BWD_DECLARATION_VERSION,
@@ -434,9 +437,9 @@ def test_per_side_ragged_and_lse_forms():
     # a dense request ignores the multipliers and lse_ragged=False
     dense = _req(ragged_offset_multipliers={"q": 0}, lse_ragged=False)
     assert attn_bwd_support(dense, "gfx942", policy=FULL).ok
-    with pytest.raises(TypeError, match="ragged_offset_multipliers"):
+    with pytest.raises(ValueError, match=r"ragged_offset_multipliers\['q'\]=1.5"):
         _req(ragged_offset_multipliers={"q": 1.5})
-    with pytest.raises(TypeError, match="lse_ragged"):
+    with pytest.raises(ValueError, match="lse_ragged=1, expected a bool"):
         _req(lse_ragged=1)
 
 
@@ -605,7 +608,7 @@ def test_interleaved_disjoint_outputs_are_admitted():
     req = _req(
         b=1, h_q=2, h_k=2, h_v=2, s_q=3, s_kv=3, d_qk=32, d_v=32, strides=strides
     )
-    assert plan_mod._overlaps_sorted((1, 2, 3, 32), strides["dq"])
+    assert not sorted_strides_prove_disjoint((1, 2, 3, 32), strides["dq"])
     assert attn_bwd_support(req, "gfx942", policy=FULL).ok
     # one more token row lands on the next head's first row: overlap
     over = dict(strides, dq=(512, 96, 48, 1))
@@ -644,7 +647,7 @@ def test_overlap_test_is_exact_on_random_small_layouts():
         want = _brute_overlap(dims, strides)
         assert plan_mod._overlaps(dims, strides) == want, (dims, strides)
         checked += 1
-        interleaved += plan_mod._overlaps_sorted(dims, strides) and not want
+        interleaved += not sorted_strides_prove_disjoint(dims, strides) and not want
     # the sample really exercises layouts the sorted test cannot prove
     assert checked == 4000 and interleaved > 50, interleaved
 
@@ -1306,7 +1309,10 @@ def test_worklist_refusals():
         with pytest.raises(ValueError, match="lb_order|mirror"):
             attn_bwd_plan(_thd_req(), "gfx942", policy=_wl_policy(lb_order=order))
     bad = dataclasses.replace(FULL, tuning=lambda *a: {"use_worklist": "yes"})
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal(
+        "use_worklist", "yes", what="attention backward runtime knobs"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         attn_bwd_plan(_thd_req(), "gfx942", policy=bad)
     # B * ceil(S_kv / kN0) items past i32 word indexing (kN0 = 16 on gfx1151;
     # rows by storage token keep the workspace rows in range)
@@ -2208,17 +2214,25 @@ def test_untakeable_tuned_knobs_are_declined_not_raised():
 )
 @pytest.mark.parametrize("bad", [1, 0, "yes", None])
 def test_request_flags_must_be_bools(field_name, bad):
-    with pytest.raises(TypeError, match=f"{field_name} must be a bool"):
+    message = bool_flag_refusal(field_name, bad, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{field_name: bad})
 
 
 def test_request_extents_must_be_ints():
     import numpy as np
 
-    for name, bad in (("s_q", 128.0), ("b", True), ("h_k", "8"), ("num_cus", 1.5)):
-        with pytest.raises(TypeError, match=f"{name} must be"):
+    for name, bad, expected in (
+        ("s_q", 128.0, "an int"),
+        ("b", True, "an int"),
+        ("h_k", "8", "an int"),
+        ("num_cus", 1.5, "None or an int"),
+    ):
+        message = f"AttnBwdRequest failed - {name}={bad!r}, expected {expected}"
+        with pytest.raises(ValueError, match=re.escape(message)):
             _req(**{name: bad})
-    with pytest.raises(TypeError, match="block_table_injective must be a bool"):
+    message = bool_flag_refusal("block_table_injective", 1, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(block_table_injective=1)
     # numpy integers are integers; None stays legal for the optional hints
     assert attn_bwd_support(_req(s_q=np.int64(128), num_cus=None), "gfx942").ok

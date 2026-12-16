@@ -216,11 +216,15 @@ class CountedWaits:
         self._issued += n
 
     def end_step(self) -> None:
-        """Check that the step issued exactly ``n_atomics`` atomics."""
+        """Check that the step issued exactly ``n_atomics`` atomics.
+
+        Raises ``ValueError`` otherwise: the waits counted so far assume
+        ``n_atomics``, so a step that issued another number would wait on the
+        wrong loads."""
         if self._issued != self.n_atomics:
-            raise AssertionError(
-                f"the q step issued {self._issued} dQ atomics, the count model "
-                f"assumes {self.n_atomics}"
+            raise ValueError(
+                f"counted q step failed - issued_atomics={self._issued}, "
+                f"expected n_atomics={self.n_atomics}"
             )
 
     def barrier(self, b: IRBuilder) -> None:

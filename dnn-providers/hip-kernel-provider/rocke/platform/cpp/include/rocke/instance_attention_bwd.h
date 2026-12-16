@@ -399,6 +399,10 @@ std::string kernel_name(const rocke_attn_bwd_spec_t& spec, const std::string& st
  * of every field that differs from its declared default, in field order. */
 std::vector<std::pair<std::string, std::string>>
     non_default_fields(const rocke_attn_bwd_spec_t& spec);
+/* rocke.helpers.spec.salted_kernel_name(base, salted): salted are
+ * (name, repr(value)); the one C++ home of the salt for every backward spec. */
+std::string salted_kernel_name(const std::string& base,
+                               std::vector<std::pair<std::string, std::string>> salted);
 /* salted_kernel_name(base, [(k, v) for k, v in non_default_fields(spec) if k
  * not in skip]): non_default_fields skips head_size and name. */
 std::string salted_kernel_name(const std::string& base,

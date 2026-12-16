@@ -108,31 +108,14 @@ to `attention_strided_decode`, which reads K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). Paged or
 unspecified layouts keep the unified route.
 
-The dense kernels take the Q/K/V/O strides at launch: twelve trailing `i32`
-kernel arguments (a batch, head and token element stride per tensor; the
-head-dim stride is 1). The request carries no stride field and the pinned
-spec does not change. The binding (`bind_dense_attention_torch`) hands the
-tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`,
-which reads their strides and launches only what
-`kernels.common._attention_dense_strides.admit_dense_launch_strides` accepts
-(its stride check is `dense_strides_admit`), so a BHSD buffer viewed as
-`[B, S, H, D]`, a batch slice or a packed QKV view launches without a copy. A
-view with a head-dim stride other than 1, a stride that is not a multiple of 8
-elements or a base that is not 16-byte aligned (among the other reasons in
-`DENSE_STRIDE_REASONS`) raises `ValueError` with the decline reason. The
-alignment is that of the real address, also for a raw address or an object
-with only `data_ptr()` or `ptr()`. A view that has `stride()` is judged packed
-by its strides (extent-1 axes ignored), not by `is_contiguous()`; a view with
-no `stride()` that says it is not contiguous is refused, because its layout
-cannot be read. An O whose bytes meet those of Q, K or V also raises
-`ValueError`: the kernel writes O while other workgroups still read the inputs,
-so an O cut out of a fused QKV buffer would give a wrong result. The bodies
-that keep packed `[B, S, H, D]` addressing take the same twelve arguments but
-do not read them (`body_serves_strides` is False), and the runner admits packed
-tensors only for them: on gfx950 the `gqa_pair` orders, the fp8 K/V-cache
-bodies, ragged, varlen and paged specs; on gfx942 the `v_reg_prefetch=1` and
-`lds_num_buffers=2` pipelines and paged specs; and the additive-bias bodies on
-both (a request with `use_attn_bias=True` needs packed Q, K, V and O).
+The dense kernels take the Q/K/V/O strides at launch
+([launch-time strides](../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
+owns the contract and the admission rules). The request carries no stride field and
+the pinned spec does not change. The binding (`bind_dense_attention_torch`) hands the
+tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`, which
+launches the layouts `admit_dense_launch_strides` accepts and raises `ValueError` with
+the decline reason for any other. A request with `use_attn_bias=True` needs packed
+Q, K, V and O.
 
 ## Tuning knob space
 
@@ -258,9 +241,9 @@ base values. The checks run in this order:
   and the kernel's `supports_tiled_*` run. On gfx950 2D, `UnifiedSpace.validate`
   then checks what that validator does not model: the LDS footprint
   (`_gfx950_2d_lds_bytes`, the pool the LLVM lowering packs) against the
-  arch's LDS capacity. Over-budget specs fail codegen on MI355X. A padded K
+  arch's LDS capacity. Over-budget specs fail codegen on gfx950. A padded K
   slot that holds Q is not this check's: the kernel spec's `__post_init__`
-  refuses it (such specs mismatched the reference on MI355X).
+  refuses it (such specs mismatched the reference on gfx950).
 - **Dense:** `DenseSpace` (through `KnobSpace.canonicalize`) applies the
   knobs to the base spec, so the dataclass validators run. It drops any
   setting that would compile to the same IR as another under a new symbol:
@@ -524,12 +507,16 @@ Masks are runtime arguments: one prefill object per mask class (`none`, or
 `causal` for every causal/window request) and one decode object serve every
 bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 `attn_bias` tensor `[B|1, H|1, Sq|1, Sk]` with a unit-stride key dimension;
-`attn_bias_dtype` is `"f32"` (default) or `"q"` (the Q dtype). Broadcast,
-expanded, permuted, and row-padded views are accepted without copies; invalid
-dtype, rank, extent, or key stride raises `ValueError`. (This contract is the
-RDNA WMMA candidates'; the gfx950 unified 2D/3D path also takes a bias, f32
-only, and needs a pinned tuning spec that declares `attn_bias` -- see
-`AttentionRequest.use_attn_bias`'s comment in `common.py`.) `emit_lse=True`
+`attn_bias_dtype` is `"f32"` (default) or `"q"` (the Q dtype); any other
+spelling, or a flag that is not a real bool, raises `ValueError` when the
+request is built. Broadcast, expanded, permuted, and row-padded views are
+accepted without copies; invalid dtype, rank, extent, or key stride raises
+`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
+2D/3D path also takes a bias, f32 only: unpinned, the generic unified 2D/3D
+candidates serve it and the runner (`run_unified_attention_torch`) takes it as
+`additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
+`tensors["attn_bias"]` -- see `AttentionRequest.use_attn_bias`'s comment in
+`common.py`.) `emit_lse=True`
 requires a caller-owned FP32 `lse` tensor; direct dispatch accepts
 `[B,Hq,Sq]`, `[Hq,total_q]`, and layout-shaped forms, while the hipDNN graph
 contract uses rank-4 stats. Fully masked rows store `-inf` (the sink with

@@ -1860,6 +1860,12 @@ def _held_at_dataclass_default(ks, name: str) -> bool:
     return getattr(ks, name) == field.default
 
 
+def _bound_method(specialization, name: str):
+    """The accessor ``specialization.bindings.<name>.method`` names, or None."""
+    binding = (specialization.get("bindings") or {}).get(name) or {}
+    return binding.get("method")
+
+
 def _metadata(spec: dict, ks, request: dict, accessors: dict, specialization) -> dict:
     vocabulary = specialization.get("vocabulary") or {}
     metadata = {}
@@ -1873,6 +1879,10 @@ def _metadata(spec: dict, ks, request: dict, accessors: dict, specialization) ->
         elif _held_at_dataclass_default(ks, name):
             # The spec omits it, so the builder builds this default: metadata agrees.
             value = getattr(ks, name)
+        elif callable(getattr(ks, _bound_method(specialization, name) or "", None)):
+            # A field bound to an accessor (`bindings.<name>.method`) that no spec
+            # field or request field carries: read it the way the checker will.
+            value = getattr(ks, _bound_method(specialization, name))()
         else:
             raise EnumerationError(
                 f"metadata field '{name}' is neither a field of the projected spec "

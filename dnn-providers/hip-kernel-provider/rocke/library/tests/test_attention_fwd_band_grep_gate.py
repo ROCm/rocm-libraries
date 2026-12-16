@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from rocke.assets import platform_root
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 # Python sources, relative to the parent of each package's directory.
 _PY_GLOBS = {
@@ -240,7 +241,7 @@ def test_python_forward_bodies_use_the_band():
 def test_cpp_twins_use_the_band():
     sources = _cpp_sources()
     if not sources:
-        pytest.skip("C++ sources are not in this tree (install layout)")
+        skip_until(SOURCE_TREE, reason="the C++ sources are not in this tree")
     _check(sources, _REQUIRED_CPP, (".cpp", ".h"))
 
 

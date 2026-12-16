@@ -403,9 +403,9 @@ void geometry_check(B* b, Geom* g)
     }
     /* one query column per lane in every C fragment (per-column stats) */
     const rocke_mma_op_t* op = g->g0t.op;
-    const rocke_layout_map_t* m = op->dst.layout;
-    if(m == NULL)
-        throw ckc::NotImplError(std::string("no verified C lane map for ") + op->op_id);
+    /* py: self.g0t.op.dst_layout() -- throws the catalog's refusal when the
+     * map is unverified, so the (initialized, non-NULL) op always gets a map */
+    const rocke_layout_map_t* m = rocke_mma_op_dst_layout(op, b);
     int lanes = m->wave_size, n = m->frag_len;
     std::vector<int> ev((size_t)lanes * (size_t)n * 2 + 2);
     need(b, rocke_attn_bwd_eval_layout(b, m, ev.data(), (int)ev.size()));
@@ -844,7 +844,7 @@ void softmax_grad_t(Step* t, B* b, V* s_acc, V* dp_acc, V k0, bool edge, V* out)
 
 void run_kv_step(Step* t,
                  B* b,
-                 V const* dq,
+                 const V* dq,
                  const rocke_attn_bwd_row_slab_t* k_slab,
                  const rocke_attn_bwd_row_slab_t* v_slab,
                  V k0,
@@ -940,7 +940,7 @@ void run_kv_step(Step* t,
 
 void store_dq(Step* t,
               B* b,
-              V const* dq,
+              const V* dq,
               V mult,
               const rocke_attn_bwd_row_slab_t* dq_slab,
               V head_step,

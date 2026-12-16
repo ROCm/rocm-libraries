@@ -109,17 +109,54 @@ TEST(TestGfx942AttentionUnified2DMatchers, AcceptsTheDefaultGraph)
     EXPECT_TRUE(graphMatches(GraphSpec{}));
 }
 
-TEST(TestGfx942AttentionUnified2DMatchers, AcceptsBottomRightCausalAtBothDataTypes)
+/// The catalog carries a kernel for each of the four mask kinds, so each is served and binds
+/// its own kind (and, for the bottom-right lookahead, its right bound; 0 for the others),
+/// over shorter queries and at Sq == Skv alike.
+TEST(TestGfx942AttentionUnified2DMatchers, AcceptsEveryMaskKindAtBothDataTypes)
 {
     for(const auto dataType : {data_objects::DataType::BFLOAT16, data_objects::DataType::HALF})
     {
+        for(const int64_t mask :
+            {NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL, BOTTOM_RIGHT_LOOKAHEAD})
+        {
+            for(const int64_t seqLenQ : {128, 256})
+            {
+                GraphSpec spec;
+                spec.dataType = dataType;
+                spec.seqLenQ = seqLenQ;
+                if(mask == BOTTOM_RIGHT_LOOKAHEAD)
+                {
+                    setLookahead(spec, SHIPPED_LOOKAHEAD);
+                }
+                else
+                {
+                    setMask(spec, mask);
+                }
+                const auto bound = matchGraph(spec);
+                ASSERT_TRUE(bound.has_value()) << "mask " << mask << ", Sq " << seqLenQ;
+                EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, MASK_TOKEN), mask)
+                    << "Sq " << seqLenQ;
+                EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, LOOKAHEAD_TOKEN),
+                          mask == BOTTOM_RIGHT_LOOKAHEAD ? SHIPPED_LOOKAHEAD : 0)
+                    << "mask " << mask << ", Sq " << seqLenQ;
+            }
+        }
+    }
+}
+
+/// The lookahead is bound as the graph spells it, whichever right bound that is: which R
+/// ships is kernel_match's question, not graph_match's.
+TEST(TestGfx942AttentionUnified2DMatchers, BindsAnyBottomRightLookaheadsRightBound)
+{
+    for(const int64_t rightBound : {int64_t{1}, int64_t{64}, SHIPPED_LOOKAHEAD, int64_t{4096}})
+    {
         GraphSpec spec;
-        spec.dataType = dataType;
-        setMask(spec, BOTTOM_RIGHT_CAUSAL);
+        setLookahead(spec, rightBound);
         const auto bound = matchGraph(spec);
-        ASSERT_TRUE(bound.has_value());
+        ASSERT_TRUE(bound.has_value()) << "right bound " << rightBound;
         EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, MASK_TOKEN),
-                  BOTTOM_RIGHT_CAUSAL);
+                  BOTTOM_RIGHT_LOOKAHEAD);
+        EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, LOOKAHEAD_TOKEN), rightBound);
     }
 }
 
@@ -331,6 +368,11 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAQueryLongerThanTheKeysForEve
         setMask(spec, mask);
         cases.push_back({"Sq 512 over Skv 256, mask " + std::to_string(mask), spec});
     }
+    GraphSpec lookahead;
+    lookahead.seqLenQ = 512;
+    lookahead.seqLenKv = 256;
+    setLookahead(lookahead, SHIPPED_LOOKAHEAD);
+    cases.push_back({"Sq 512 over Skv 256, bottom-right lookahead", lookahead});
     expectEveryCaseDeclines(cases);
 }
 
@@ -356,28 +398,9 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesASeqLenKvThatSixteenDoesNotDi
 // graph_match declines: the mask
 // =============================================================================
 
-/// The gfx942 kernel computes the bottom-right causal band only, so no shipped kernel is
-/// built for no mask or top-left causal and graph_match declines both by name. Top-left at
-/// Sq == Skv is the same computation as bottom-right; declining it is a scope choice.
-TEST(TestGfx942AttentionUnified2DMatchers, DeclinesEveryMaskButBottomRightCausal)
-{
-    std::vector<DeclineCase> cases;
-    for(const int64_t mask : {NO_MASK, TOP_LEFT_CAUSAL})
-    {
-        GraphSpec prefill;
-        setMask(prefill, mask);
-        cases.push_back({"mask " + std::to_string(mask) + ", Sq 128 over Skv 256", prefill});
-        GraphSpec square;
-        square.seqLenQ = 256;
-        square.seqLenKv = 256;
-        setMask(square, mask);
-        cases.push_back({"mask " + std::to_string(mask) + ", Sq == Skv", square});
-    }
-    expectEveryCaseDeclines(cases);
-}
-
-/// A band other than unmasked or causal is a sliding window, and no shipped variant carries
-/// one: serving it as plain causal would attend to keys the window excludes.
+/// A band other than unmasked, causal or a bottom-right lookahead is a sliding window, and no
+/// shipped variant carries one: serving it as plain causal would attend to keys the window
+/// excludes. A top-left lookahead and a windowed lookahead are such bands.
 TEST(TestGfx942AttentionUnified2DMatchers, DeclinesABandThatIsNeitherUnmaskedNorCausal)
 {
     std::vector<DeclineCase> cases;
@@ -388,7 +411,12 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesABandThatIsNeitherUnmaskedNor
     GraphSpec lookahead;
     lookahead.leftBound = std::nullopt;
     lookahead.rightBound = 5;
-    cases.push_back({"right bound 5", lookahead});
+    lookahead.alignment = data_objects::DiagonalAlignment::TOP_LEFT;
+    cases.push_back({"top-left right bound 5", lookahead});
+    GraphSpec windowedLookahead;
+    setLookahead(windowedLookahead, SHIPPED_LOOKAHEAD);
+    windowedLookahead.leftBound = 128;
+    cases.push_back({"bottom-right left bound 128, right bound 128", windowedLookahead});
     GraphSpec both;
     both.causalMaskDeprecated = true;
     both.causalMaskBottomRightDeprecated = true;
@@ -398,8 +426,8 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesABandThatIsNeitherUnmaskedNor
     expectEveryCaseDeclines(cases);
 }
 
-/// The deprecated booleans still mean what they meant: the bottom-right one is served as
-/// bottom-right causal, and the top-left one is declined like any top-left graph.
+/// The deprecated booleans still mean what they meant: they merge with the bounds and
+/// alignment into the bottom-right and top-left causal kinds.
 TEST(TestGfx942AttentionUnified2DMatchers, ReadsTheDeprecatedCausalBooleansAsTheirMaskKinds)
 {
     // The default graph's bottom-right alignment is reset, so the boolean alone says which.
@@ -418,7 +446,10 @@ TEST(TestGfx942AttentionUnified2DMatchers, ReadsTheDeprecatedCausalBooleansAsThe
     topLeft.rightBound = std::nullopt;
     topLeft.alignment = data_objects::DiagonalAlignment::TOP_LEFT;
     topLeft.causalMaskDeprecated = true;
-    EXPECT_FALSE(graphMatches(topLeft));
+    const auto topLeftBound = matchGraph(topLeft);
+    ASSERT_TRUE(topLeftBound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*topLeftBound, MASK_TOKEN),
+              TOP_LEFT_CAUSAL);
 }
 
 // =============================================================================
@@ -625,11 +656,64 @@ TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchDeclinesACandidateBuiltFor
     with("a window of 128", [](KernelSpec& s) { s.slidingWindow = 128; });
     with("no mask for a causal graph", [](KernelSpec& s) { s.maskType = NO_MASK; });
     with("top-left for a bottom-right graph", [](KernelSpec& s) { s.maskType = TOP_LEFT_CAUSAL; });
+    with("a lookahead for a causal graph", [](KernelSpec& s) {
+        s.maskType = BOTTOM_RIGHT_LOOKAHEAD;
+        s.lookahead = SHIPPED_LOOKAHEAD;
+    });
 
     ASSERT_FALSE(cases.empty());
     for(const auto& [name, kernelSpec] : cases)
     {
         EXPECT_FALSE(matchesKernel(GraphSpec{}, kernelSpec)) << name;
+    }
+}
+
+/// Top-left and bottom-right causal coincide only at Sq == Skv, but they are distinct kernel
+/// bodies, and each graph must reach its own: the matrix of every candidate against every
+/// graph mask matches on the diagonal and nowhere else.
+TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchPairsEachMaskKindWithItsOwnKernelOnly)
+{
+    for(const int64_t graphMask : {NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL})
+    {
+        for(const int64_t kernelMask : {NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL})
+        {
+            GraphSpec graph;
+            setMask(graph, graphMask);
+            KernelSpec kernel;
+            kernel.maskType = kernelMask;
+            EXPECT_EQ(matchesKernel(graph, kernel), graphMask == kernelMask)
+                << "graph mask " << graphMask << ", kernel mask " << kernelMask;
+        }
+    }
+}
+
+/// A lookahead graph matches only a lookahead kernel baked with its own right bound, and a
+/// causal graph never matches a lookahead kernel.
+TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchPairsALookaheadWithItsOwnBoundOnly)
+{
+    KernelSpec lookaheadKernel;
+    lookaheadKernel.maskType = BOTTOM_RIGHT_LOOKAHEAD;
+    lookaheadKernel.lookahead = SHIPPED_LOOKAHEAD;
+
+    GraphSpec lookaheadGraph;
+    setLookahead(lookaheadGraph, SHIPPED_LOOKAHEAD);
+    EXPECT_TRUE(matchesKernel(lookaheadGraph, lookaheadKernel));
+
+    for(const int64_t mask : {NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL})
+    {
+        GraphSpec graph;
+        setMask(graph, mask);
+        EXPECT_FALSE(matchesKernel(graph, lookaheadKernel)) << "graph mask " << mask;
+        KernelSpec kernel;
+        kernel.maskType = mask;
+        EXPECT_FALSE(matchesKernel(lookaheadGraph, kernel)) << "kernel mask " << mask;
+    }
+
+    for(const int64_t rightBound : {1, 64, 256})
+    {
+        GraphSpec graph;
+        setLookahead(graph, rightBound);
+        EXPECT_FALSE(matchesKernel(graph, lookaheadKernel)) << "right bound " << rightBound;
     }
 }
 
@@ -733,6 +817,13 @@ TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchDeclinesACandidateWithAnUn
     with("a K ring flag of 2", [](KernelSpec& s) { s.useKSlicedRing = 2; });
     with("a mask limit flag of -1", [](KernelSpec& s) { s.useTransposedMaskLimit = -1; });
     with("mask 7", [](KernelSpec& s) { s.maskType = 7; });
+    with("a lookahead mask with no lookahead",
+         [](KernelSpec& s) { s.maskType = BOTTOM_RIGHT_LOOKAHEAD; });
+    with("a causal mask with a lookahead", [](KernelSpec& s) { s.lookahead = SHIPPED_LOOKAHEAD; });
+    with("a negative lookahead", [](KernelSpec& s) {
+        s.maskType = BOTTOM_RIGHT_LOOKAHEAD;
+        s.lookahead = -1;
+    });
     with("ratio 0", [](KernelSpec& s) { s.numQueriesPerKv = 0; });
     with("ratio 17", [](KernelSpec& s) { s.numQueriesPerKv = 17; });
 
@@ -814,8 +905,9 @@ KernelSpec geometry(int64_t tile, int64_t warps, int64_t rows, int64_t x8 = 0, i
     return spec;
 }
 
-/// rocKE's short-prefill bound (`_enable_gfx942_small_q_narrow`: 1 < max_seqlen_q <= 768).
-constexpr int64_t SHORT_PREFILL_MAX_SEQ_LEN_Q = 768;
+/// The engine's narrow-first bound (1 < max_seqlen_q <= 64), tighter than rocKE's own 768 (see
+/// Gfx942AttentionUnified2DNative.cpp, SHORT_PREFILL_MAX_SEQ_LEN_Q).
+constexpr int64_t SHORT_PREFILL_MAX_SEQ_LEN_Q = 64;
 
 /// The default graph (bf16, D128, 8 query heads over 2) at @p seqLenQ over 2048 keys.
 GraphSpec prefill(int64_t seqLenQ)
@@ -1057,13 +1149,13 @@ constexpr auto HALF = data_objects::DataType::HALF;
 
 } // namespace
 
-/// Where rocKE builds its light narrow geometry (bf16 at every ratio, fp16 GQA, 1 < Sq <= 768)
-/// and the cell ships narrow kernels, the narrow kernel nearest rocKE's geometry (16 rows per
-/// warp, then the tile nearest rocKE's, then the warps nearest 1 for MHA or 2 for GQA) ranks first
-/// up to and at Sq 768; one row past it the cell's own order returns (the production stack,
-/// else the default). These are every cell of the shipped catalog where that holds.
+/// Where rocKE builds its light narrow geometry (bf16 at every ratio, fp16 GQA) and the cell
+/// ships narrow kernels, the narrow kernel nearest rocKE's geometry (16 rows per warp, then the
+/// tile nearest rocKE's, then the warps nearest 1 for MHA or 2 for GQA) ranks first up to and at
+/// the engine's bound (Sq 64); past it, mid prefill included, the cell's own order returns (the
+/// production stack, else the default), although rocKE's own route stays narrow up to Sq 768.
 TEST(TestGfx942AttentionUnified2DMatchers,
-     ScoreRanksTheNarrowKernelFirstWhereRockeRoutesShortPrefillToIt)
+     ScoreRanksTheNarrowKernelFirstUpToTheEngineShortPrefillBound)
 {
     struct Case
     {
@@ -1123,11 +1215,12 @@ TEST(TestGfx942AttentionUnified2DMatchers,
     };
     for(const auto& c : cases)
     {
-        for(const int64_t sq : {int64_t{2}, int64_t{128}, SHORT_PREFILL_MAX_SEQ_LEN_Q})
+        for(const int64_t sq : {int64_t{2}, int64_t{32}, SHORT_PREFILL_MAX_SEQ_LEN_Q})
         {
             EXPECT_EQ(ranking(c.cell, sq).front(), c.shortFirst) << c.cell.name << " at Sq " << sq;
         }
-        for(const int64_t sq : {SHORT_PREFILL_MAX_SEQ_LEN_Q + 1, int64_t{2048}})
+        for(const int64_t sq :
+            {SHORT_PREFILL_MAX_SEQ_LEN_Q + 1, int64_t{128}, int64_t{768}, int64_t{2048}})
         {
             EXPECT_EQ(ranking(c.cell, sq).front(), c.longFirst) << c.cell.name << " at Sq " << sq;
         }
@@ -1136,7 +1229,8 @@ TEST(TestGfx942AttentionUnified2DMatchers,
 
 /// rocKE's narrow tile is one paged-KV block at D64 and 64 tokens at D128
 /// (`_select_2d_tile_size`), so between two otherwise equal narrow kernels the D64 graph prefers
-/// the block-sized tile and the D128 graph the 64-token one.
+/// the block-sized tile and the D128 graph the 64-token one (at a short prefill, where narrow
+/// kernels rank first).
 TEST(TestGfx942AttentionUnified2DMatchers, ScoreKeysTheNarrowTileOnTheHeadSizeAsRockeDoes)
 {
     const Cell d64{
@@ -1145,7 +1239,7 @@ TEST(TestGfx942AttentionUnified2DMatchers, ScoreKeysTheNarrowTileOnTheHeadSizeAs
         64,
         1,
         {cellKernel("BF16", 64, 1, 16, 1, 16, 0), cellKernel("BF16", 64, 1, 64, 1, 16, 0)}};
-    EXPECT_EQ(ranking(d64, 128).front(), "t16_nw1_mw16_x00_f00000");
+    EXPECT_EQ(ranking(d64, 32).front(), "t16_nw1_mw16_x00_f00000");
 
     const Cell d128{
         "bf16 D128 ratio 1",
@@ -1153,10 +1247,10 @@ TEST(TestGfx942AttentionUnified2DMatchers, ScoreKeysTheNarrowTileOnTheHeadSizeAs
         128,
         1,
         {cellKernel("BF16", 128, 1, 16, 1, 16, 0), cellKernel("BF16", 128, 1, 64, 1, 16, 0)}};
-    EXPECT_EQ(ranking(d128, 128).front(), "t64_nw1_mw16_x00_f00000");
+    EXPECT_EQ(ranking(d128, 32).front(), "t64_nw1_mw16_x00_f00000");
 }
 
-/// Everywhere else the ranking is the same on both sides of Sq 768: in a cell that ships no
+/// Everywhere else the ranking is the same on both sides of Sq 64: in a cell that ships no
 /// narrow kernel (rocKE's short-prefill kernel is not in it) and in fp16 MHA cells, where rocKE
 /// keeps its flash stack at every Sq (`_enable_gfx942_fp16_flash`'s narrow carve-out is GQA
 /// only). The production stack ranks first wherever it ships, and D64's, which has the

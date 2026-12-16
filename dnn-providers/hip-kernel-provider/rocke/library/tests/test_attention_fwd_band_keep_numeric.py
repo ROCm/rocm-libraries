@@ -40,17 +40,20 @@ import pytest
 from kernels.common import attention_unified as au
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, keep
+from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
 from rocke.tests.arch_marks import arch_specific
+from rocke.tests.lanes import arch_skip_reason
 
-from ._attention_device_array import DeviceArray
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 
 _ARCHES = ("gfx942", "gfx950")
 _ARCH = get_device_arch()
 # Off a gfx942 / gfx950 device the GPU tests collect gfx942's cases and skip.
 _CASE_ARCH = _ARCH if _ARCH in _ARCHES else "gfx942"
 _ON_DEVICE = pytest.mark.skipif(
-    _ARCH not in _ARCHES, reason=f"needs a gfx942 or gfx950 GPU, found {_ARCH}"
+    _ARCH not in _ARCHES,
+    reason=arch_skip_reason(_ARCHES, f"needs a gfx942 or gfx950 GPU, found {_ARCH}"),
 )
 
 # A window multiple of the dense key tile (64), so dense serves it too.
@@ -140,21 +143,6 @@ def _attend(q, k, v, mask):
     return out, lse
 
 
-# The attention output bound of TESTING.md section 3.1 for an fp16 / bf16
-# output against the float64 oracle: |out - ref| <= atol + rtol * |ref| +
-# row_rms_rtol * rms(ref row), with rtol one epsilon of the output type, room of
-# four epsilons of each row's root mean square over the head dimension, and an
-# atol of sqrt(2**16) subnormal steps. The LSE bound is 1e-3 + 1e-3 * |ref|.
-_EPSILON = {"fp16": 2.0**-10, "bf16": 2.0**-7}
-_SUBNORMAL_STEP = {"fp16": 2.0**-24, "bf16": 2.0**-133}
-
-
-def _out_bound(want, dtype):
-    eps = _EPSILON[dtype]
-    row_rms = np.sqrt(np.mean(want * want, axis=-1, keepdims=True))
-    return _SUBNORMAL_STEP[dtype] * 2.0**8 + eps * np.abs(want) + 4 * eps * row_rms
-
-
 def _assert_within(got, want, bound, label):
     assert np.isfinite(got).all(), f"{label}: non-finite (unwritten or NaN) element"
     err = np.abs(got - want)
@@ -172,7 +160,7 @@ def _assert_within(got, want, bound, label):
 def _check(got, want, keyless, dtype, label, got_lse=None, want_lse=None):
     """Every output element in its bound, and a keyless row (first axis) exactly 0;
     with an LSE, -inf exactly on the keyless rows and every other in its bound."""
-    _assert_within(got, want, _out_bound(want, dtype), label)
+    _assert_within(got, want, attention_tolerance(dtype).bound(want), label)
     if keyless.any():
         worst = float(np.abs(got[keyless]).max())
         assert (
@@ -187,7 +175,7 @@ def _check(got, want, keyless, dtype, label, got_lse=None, want_lse=None):
     _assert_within(
         got_lse[live],
         want_lse[live],
-        1e-3 + 1e-3 * np.abs(want_lse[live]),
+        LSE_TOLERANCE.bound(want_lse[live]),
         f"{label} LSE",
     )
 
@@ -351,8 +339,6 @@ EXPECTED_REFUSALS = {
         "four_warp-left_only": "4-warp cohort",
         "four_warp-right_only": "4-warp cohort",
         "four_warp-two_sided": "4-warp cohort",
-        "dense-bottom_right-512x256": "seqlen_q <= seqlen_kv",
-        "dense-bottom_right-512x256-lse": "seqlen_q <= seqlen_kv",
     },
     "gfx950": {
         "dense-bottom_right-512x256": "seqlen_q <= seqlen_kv",
@@ -406,22 +392,22 @@ def _run_unified(rt, problem, mode, backend):
     v_bits, v = _rounded(rng.standard_normal((num_blocks, _BS, hkv, D)), dtype)
     cu = np.array([0, *itertools.accumulate(q_lens)], dtype=np.int32)
 
-    out = DeviceArray(rt, _encode(np.full(q.shape, np.nan), dtype))
+    out = DeviceArray(_encode(np.full(q.shape, np.nan), dtype), dtype)
     lse = (
-        DeviceArray(rt, np.full((q.shape[0], hq, 1), np.nan, dtype=np.float32))
+        DeviceArray(np.full((q.shape[0], hq, 1), np.nan, dtype=np.float32))
         if problem.emit_lse
         else None
     )
     au.run_unified_attention_torch(
         problem=problem,
-        q=DeviceArray(rt, q_bits),
-        k=DeviceArray(rt, k_bits),
-        v=DeviceArray(rt, v_bits),
+        q=DeviceArray(q_bits, dtype),
+        k=DeviceArray(k_bits, dtype),
+        v=DeviceArray(v_bits, dtype),
         out=out,
-        cu_seqlens_q=DeviceArray(rt, cu),
-        seqused_k=DeviceArray(rt, np.array(kv_lens, dtype=np.int32)),
+        cu_seqlens_q=DeviceArray(cu),
+        seqused_k=DeviceArray(np.array(kv_lens, dtype=np.int32)),
         softmax_scale=1.0 / math.sqrt(D),
-        block_table=DeviceArray(rt, table),
+        block_table=DeviceArray(table),
         softcap=0.0,
         backend=backend,
         lse=lse,
@@ -460,7 +446,10 @@ def test_tiled_matches_keep(rt, case):
 
 
 @arch_specific(("gfx942",), reason="the 4-warp GQA bodies exist on gfx942 only")
-@pytest.mark.skipif(_ARCH != "gfx942", reason=f"needs a gfx942 GPU, found {_ARCH}")
+@pytest.mark.skipif(
+    _ARCH != "gfx942",
+    reason=arch_skip_reason(("gfx942",), f"needs a gfx942 GPU, found {_ARCH}"),
+)
 @pytest.mark.gpu
 @pytest.mark.parametrize("case", _served("four_warp"))
 def test_four_warp_matches_keep(rt, case):
@@ -488,17 +477,17 @@ def test_dense_matches_keep(rt, case):
     q_bits, q = _rounded(rng.standard_normal((b, sq, _DENSE_HQ, D)), dtype)
     k_bits, k = _rounded(rng.standard_normal((b, skv, _DENSE_HKV, D)), dtype)
     v_bits, v = _rounded(rng.standard_normal((b, skv, _DENSE_HKV, D)), dtype)
-    out = DeviceArray(rt, _encode(np.full(q.shape, np.nan), dtype))
+    out = DeviceArray(_encode(np.full(q.shape, np.nan), dtype), dtype)
     lse = (
-        DeviceArray(rt, np.full((b, _DENSE_HQ, sq, 1), np.nan, dtype=np.float32))
+        DeviceArray(np.full((b, _DENSE_HQ, sq, 1), np.nan, dtype=np.float32))
         if case.lse
         else None
     )
     run(
         spec=spec,
-        q=DeviceArray(rt, q_bits),
-        k=DeviceArray(rt, k_bits),
-        v=DeviceArray(rt, v_bits),
+        q=DeviceArray(q_bits, dtype),
+        k=DeviceArray(k_bits, dtype),
+        v=DeviceArray(v_bits, dtype),
         out=out,
         scale=1.0 / math.sqrt(D),
         arch=_ARCH,
@@ -558,8 +547,8 @@ def test_fmha_mfma_matches_keep(rt, case):
     q_bits, q = _rounded(rng.standard_normal((sq, H, D)), "fp16")
     k_bits, k = _rounded(rng.standard_normal((skv, H, D)), "fp16")
     v_bits, v = _rounded(rng.standard_normal((skv, H, D)), "fp16")
-    bufs = [DeviceArray(rt, x) for x in (q_bits, k_bits, v_bits)]
-    out = DeviceArray(rt, _encode(np.full(q.shape, np.nan), "fp16"))
+    bufs = [DeviceArray(x, "fp16") for x in (q_bits, k_bits, v_bits)]
+    out = DeviceArray(_encode(np.full(q.shape, np.nan), "fp16"), "fp16")
     mod = rt.load_module(art.hsaco)
     try:
         fn = mod.get_function(art.kernel_name)

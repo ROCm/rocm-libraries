@@ -80,6 +80,12 @@ constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view CAUSAL_FIELD = "causal";
 constexpr std::string_view SLIDING_WINDOW_FIELD = "sliding_window";
+// The band past causal, declared only by the KMD of an arch that serves bands
+// (AttentionDenseArch::servesBands), with the default 0 that every kernel built before the
+// bands carries: the keys visible ahead of the top-left diagonal on a causal kernel, and 1
+// for a bottom-right causal kernel.
+constexpr std::string_view RIGHT_BOUND_FIELD = "right_bound";
+constexpr std::string_view CAUSAL_BOTTOM_RIGHT_FIELD = "causal_bottom_right";
 constexpr std::string_view BLOCK_M_FIELD = "block_m";
 constexpr std::string_view BLOCK_N_FIELD = "block_n";
 // A split-KV build multiplies the grid's x extent by kv_segments and takes a workspace and
@@ -186,8 +192,9 @@ std::optional<std::string> supportedDataTypeName(data_objects::DataType dataType
     return std::nullopt;
 }
 
-/// Whether a top-left causal window of @p slidingWindow keys leaves the last query rows no
-/// key: row q sees (q - W, q], and q - W + 1 >= seqlen_kv once seqlen_q - seqlen_kv >= W.
+/// Whether a top-left window of @p slidingWindow keys leaves the last query rows no key: row
+/// q sees (q - W, q + R] (R the right bound, unbounded on a left-only window), and
+/// q - W + 1 >= seqlen_kv once seqlen_q - seqlen_kv >= W, whatever R is.
 /// The kernel zeroes such rows, with or without a stats output, and a pack built from it
 /// compiles every variant that way, so a graph without stats is served. A graph that binds
 /// stats is not yet served: the keyless rows are graded only against an infinite LSE, which
@@ -420,11 +427,15 @@ std::optional<int64_t> largestAdditiveBiasIndex(const AttentionDenseProblem& pro
     return largest;
 }
 
-/// The mask the kernel is built for: causal or not, and the window in keys (0 = none).
+/// The mask the kernel is built for: causal or not, the window in keys (0 = none), the keys
+/// visible ahead of the diagonal on a causal mask, and whether the causal diagonal is anchored
+/// bottom-right. The last two are non-zero only on an arch that serves bands.
 struct AttentionDenseMask
 {
     int64_t causal = 0;
     int64_t slidingWindow = 0;
+    int64_t rightBound = 0;
+    int64_t bottomRight = 0;
 };
 
 /**
@@ -434,25 +445,38 @@ struct AttentionDenseMask
  * Deprecated causal booleans are merged with the bounds and alignment by
  * asm_sdpa_engine::plan_utils::resolveDiagonalBand, then classified by getMaskType
  * without makeCoveringBoundsUnbound (the Python shape miner does not unbound covering
- * windows either). Both booleans set, invalid bounds, or any band other than unmasked,
- * causal or (where the arch serves one) a causal window, is declined.
+ * windows either). Both booleans set, invalid bounds, or a band the arch does not serve,
+ * is declined.
  *
- * The kernel's causal clamp and window are anchored TOP-LEFT: key k is visible to query q
- * iff `q - sliding_window < k <= q`. The hipDNN reference keeps k iff
- * `q - left_bound < k <= q + right_bound` (SEM-001), so a causal window of left_bound L
- * is the kernel's sliding_window L. resolveDiagonalBand hands back L - 1, the keys left of
- * the diagonal, and rejects L == 0. Bottom-right alignment coincides with top-left exactly
- * when seqlen_q == seqlen_kv, and is declined otherwise: the kernels build a bottom-right
- * causal mask (causal_bottom_right), but no shipped variant carries one, and neither
- * builds a bottom-right window. A band with a right bound other than 0 is not causal and
- * is declined; this pack ships no lookahead or non-causal window.
+ * The kernel's band is anchored TOP-LEFT: key k is visible to query q iff
+ * `q - sliding_window < k` (with a window) and `k <= q + right_bound` (causal; a non-causal
+ * kernel's right side is unbounded). The hipDNN reference keeps k iff
+ * `q - left_bound < k <= q + right_bound` (SEM-001), so a band of left_bound L is the
+ * kernel's sliding_window L. resolveDiagonalBand hands back L - 1, the keys left of the
+ * diagonal, and rejects L == 0. Bottom-right alignment coincides with top-left exactly when
+ * seqlen_q == seqlen_kv.
  *
- * An arch that serves no window (servesSlidingWindow() false) declines every windowed
- * band: its catalog carries no non-zero sliding_window.
+ * An arch that serves bands (servesBands) maps every band its catalog can carry:
+ *   - unmasked {0, 0} and top-left causal {1, 0};
+ *   - bottom-right causal at seqlen_q != seqlen_kv: causal with causal_bottom_right 1, whose
+ *     diagonal offset seqlen_kv - seqlen_q the kernel reads at runtime. At seqlen_q >
+ *     seqlen_kv the offset is negative and the first seqlen_q - seqlen_kv rows see no key:
+ *     the kernel tests each row against the shifted diagonal (rocKE's dense_row_has_key) and
+ *     writes O = 0 and, with a stats output, LSE = -inf for them, as the hipDNN reference
+ *     does;
+ *   - a top-left band of left_bound L (or none) and right_bound R >= 0: causal, window L
+ *     (0 for none), right_bound R; R == 0 is the causal window, R > 0 a lookahead;
+ *   - a top-left window with no right bound: non-causal, window L.
+ * A bottom-right band other than causal is declined at unequal lengths: the kernel anchors
+ * windows and right bounds top-left. Which (window, right_bound) pairs ship is the catalog's
+ * business: kernelMatches compares both against the candidate's baked fields.
  *
- * A top-left window that leaves the last query rows no key is served: the kernel zeroes
- * them. graphMatches declines it only for a graph that binds stats
- * (windowLeavesRowsWithoutKeys says why). Both packs decline sinks.
+ * An arch that does not serve bands declines every windowed band (its catalog carries no
+ * non-zero sliding_window) and bottom-right causal at unequal lengths.
+ *
+ * A window that leaves the last query rows no key is served: the kernel zeroes them.
+ * graphMatches declines it only for a graph that binds stats (windowLeavesRowsWithoutKeys
+ * says why). Both packs decline sinks.
  */
 std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& attributes,
                                           const AttentionDenseProblem& problem,
@@ -485,7 +509,11 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
     case PlanMaskType::TOP_LEFT_CAUSAL:
         return AttentionDenseMask{1, 0};
     case PlanMaskType::BOTTOM_RIGHT_CAUSAL:
-        if(!sameLengths)
+        if(sameLengths)
+        {
+            return AttentionDenseMask{1, 0};
+        }
+        if(!arch.servesBands)
         {
             HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask")
                                    << "bottom-right causal needs seqlen_q == seqlen_kv, got "
@@ -494,10 +522,10 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
                                       "all top-left");
             return std::nullopt;
         }
-        return AttentionDenseMask{1, 0};
+        return AttentionDenseMask{1, 0, 0, 1};
     case PlanMaskType::SLIDING_WINDOW:
     {
-        if(!arch.servesSlidingWindow())
+        if(!arch.servesBands)
         {
             HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask")
                                    << "left_bound " << attributes.left_bound().value_or(-1)
@@ -506,25 +534,28 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
                                       "no shipped variant carries a sliding_window");
             return std::nullopt;
         }
-        if(band.rightBound != 0 || band.leftBound < 0)
-        {
-            HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask")
-                                   << "left_bound " << band.leftBound << ", right_bound "
-                                   << band.rightBound
-                                   << " is not a causal window; the gfx942 and gfx950 kernels "
-                                      "implement right_bound 0 windows only");
-            return std::nullopt;
-        }
         if(bottomRight && !sameLengths)
         {
             HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask")
                                    << "a bottom-right window needs seqlen_q == seqlen_kv, got "
                                    << problem.seqLenQ << " and " << problem.seqLenKv
-                                   << "; the kernel builds top-left windows only");
+                                   << "; the kernel builds top-left windows and right bounds "
+                                      "only");
             return std::nullopt;
         }
-        const int64_t window = band.leftBound + 1;
-        return AttentionDenseMask{1, window};
+        const int64_t window = band.leftBound >= 0 ? band.leftBound + 1 : 0;
+        if(band.rightBound >= 0)
+        {
+            return AttentionDenseMask{1, window, band.rightBound, 0};
+        }
+        if(band.rightBound == -1 && window > 0)
+        {
+            return AttentionDenseMask{0, window, 0, 0};
+        }
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask")
+                               << "left_bound " << band.leftBound << ", right_bound "
+                               << band.rightBound << " is not a band the kernel builds");
+        return std::nullopt;
     }
     default:
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask") << "mask type " << static_cast<int>(planMask)
@@ -859,7 +890,8 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
     // --- 7. The mask. hipDNN has no `causal` boolean; see maskFor, which logs its own
     // declines. The window is bound even when it is zero: kernelMatches compares it
     // against the candidate's sliding_window field, so a variant built with a window is
-    // never matched by a graph that asks for a different one or none.
+    // never matched by a graph that asks for a different one or none. An arch that serves
+    // bands binds the right bound and the bottom-right flag the same way.
     const auto mask = maskFor(attributes, problem, arch);
     if(!mask.has_value())
     {
@@ -1062,6 +1094,11 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
     bound[std::string(arch.tokens.o)] = attributes.o_tensor_uid();
     bound[std::string(arch.tokens.causal)] = mask->causal;
     bound[std::string(arch.tokens.slidingWindow)] = mask->slidingWindow;
+    if(arch.servesBands)
+    {
+        bound[std::string(arch.tokens.rightBound)] = mask->rightBound;
+        bound[std::string(arch.tokens.causalBottomRight)] = mask->bottomRight;
+    }
     int32_t scaleBits = 0;
     static_assert(sizeof(scaleBits) == sizeof(scale), "float must be 32-bit to round-trip");
     std::memcpy(&scaleBits, &scale, sizeof(scale));
@@ -1233,27 +1270,59 @@ void requireBiasBindingMatchesContract(const AttentionDenseBinding& binding,
             : where + "passes a bias pointer and strides, but the plan binds no additive bias");
 }
 
-void requireOutputDisjointFromInputs(const AttentionDenseLaunchInputs& launch,
-                                     const std::array<const void*, 4>& operands,
-                                     std::string_view archLabel)
+namespace
+{
+
+/// The buffers denseOutputOverlapsInput and denseStatsOverlapsOperand report, by the index they
+/// report them with (Q, K, V, O, then DENSE_BIAS_BUFFER), as the refusals name them.
+constexpr std::array<std::string_view, DENSE_BIAS_BUFFER + 1> DENSE_BUFFER_NAMES{
+    "query input", "key input", "value input", "output", "additive bias"};
+
+/// The base addresses of Q, K, V and O, in that order.
+std::array<std::uintptr_t, 4> operandBases(const std::array<const void*, 4>& operands)
 {
     std::array<std::uintptr_t, 4> bases{};
     for(std::size_t tensor = 0; tensor < bases.size(); ++tensor)
     {
         bases.at(tensor) = reinterpret_cast<std::uintptr_t>(operands.at(tensor));
     }
-    const auto shared = denseOutputOverlapsInput(
-        denseStrideProblem(launch.problem, launch.binding.blockN), launch.binding.strides, bases);
+    return bases;
+}
+
+/// The (batch, query head, query row) element strides of the bias @p launch binds, or nullopt
+/// for a launch that binds none.
+std::optional<std::array<int64_t, 3>> boundBiasStrides(const AttentionDenseLaunchInputs& launch)
+{
+    if(!launch.binding.bias.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto& strides = launch.binding.bias->strides;
+    return std::array<int64_t, 3>{strides.at(0), strides.at(1), strides.at(2)};
+}
+
+} // namespace
+
+void requireOutputDisjointFromInputs(const AttentionDenseLaunchInputs& launch,
+                                     const std::array<const void*, 4>& operands,
+                                     const void* bias,
+                                     std::string_view archLabel)
+{
+    const auto shared
+        = denseOutputOverlapsInput(denseStrideProblem(launch.problem, launch.binding.blockN),
+                                   launch.binding.strides,
+                                   operandBases(operands),
+                                   reinterpret_cast<std::uintptr_t>(bias),
+                                   boundBiasStrides(launch));
     if(!shared.has_value())
     {
         return;
     }
-    constexpr std::array<std::string_view, 3> INPUTS{"query", "key", "value"};
     throw hipdnn_plugin_sdk::HipdnnPluginException(
         HIPDNN_PLUGIN_STATUS_BAD_PARAM,
         std::string(archLabel) + " attention_dense: the output shares memory with the "
-            + std::string(INPUTS.at(*shared))
-            + " input; the kernel writes the output while other workgroups still read the "
+            + std::string(DENSE_BUFFER_NAMES.at(*shared))
+            + "; the kernel writes the output while other workgroups still read the "
               "inputs, so it would give a wrong result. Give the output storage of its own");
 }
 
@@ -1263,34 +1332,21 @@ void requireStatsDisjointFromOperands(const AttentionDenseLaunchInputs& launch,
                                       const void* bias,
                                       std::string_view archLabel)
 {
-    std::array<std::uintptr_t, 4> bases{};
-    for(std::size_t tensor = 0; tensor < bases.size(); ++tensor)
-    {
-        bases.at(tensor) = reinterpret_cast<std::uintptr_t>(operands.at(tensor));
-    }
-    std::optional<std::array<int64_t, 3>> biasStrides;
-    if(launch.binding.bias.has_value())
-    {
-        const auto& strides = launch.binding.bias->strides;
-        biasStrides = std::array<int64_t, 3>{strides.at(0), strides.at(1), strides.at(2)};
-    }
     const auto shared
         = denseStatsOverlapsOperand(denseStrideProblem(launch.problem, launch.binding.blockN),
                                     launch.binding.strides,
-                                    bases,
+                                    operandBases(operands),
                                     reinterpret_cast<std::uintptr_t>(lse),
                                     reinterpret_cast<std::uintptr_t>(bias),
-                                    biasStrides);
+                                    boundBiasStrides(launch));
     if(!shared.has_value())
     {
         return;
     }
-    constexpr std::array<std::string_view, 5> OPERANDS{
-        "query input", "key input", "value input", "output", "additive bias"};
     throw hipdnn_plugin_sdk::HipdnnPluginException(
         HIPDNN_PLUGIN_STATUS_BAD_PARAM,
         std::string(archLabel) + " attention_dense: the stats output shares memory with the "
-            + std::string(OPERANDS.at(*shared))
+            + std::string(DENSE_BUFFER_NAMES.at(*shared))
             + "; the kernel writes the LSE while other workgroups still read the inputs and "
               "write the output, so it would give a wrong result. Give the stats output storage "
               "of its own");
@@ -1475,6 +1531,26 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
 
+    // The band past causal, also baked: a lookahead or bottom-right graph needs the candidate
+    // built for it, and a plain causal graph one built without either. A field the record
+    // lacks is the KMD default 0; one of another type declines.
+    if(arch.servesBands)
+    {
+        for(const auto& [token, field] :
+            {std::pair{arch.tokens.rightBound, RIGHT_BOUND_FIELD},
+             std::pair{arch.tokens.causalBottomRight, CAUSAL_BOTTOM_RIGHT_FIELD}})
+        {
+            const auto wanted = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, token);
+            const auto built = kernel.metadata.count(std::string(field)) == 0
+                                   ? std::optional<int64_t>{0}
+                                   : integerMetadata(kernel, field);
+            if(!wanted.has_value() || built != wanted)
+            {
+                return false;
+            }
+        }
+    }
+
     if(arch.servesStats())
     {
         const auto stats = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.stats);
@@ -1596,7 +1672,9 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
 /// error and no status code. hkp_pack lowers the recorded names out of the rocKE builder's
 /// own parameter list, so keep these spellings identical to the Python
 /// (kernels/gfx9xx/attention_dense.py, the attention_dense_signature parameter list); a
-/// divergence here fails every dispatch rather than silently weakening the check.
+/// divergence here fails every dispatch rather than silently weakening the check. The dense
+/// signature tests check every form against the one rocKE declares, generated from rocKE at
+/// build time (tests/.../packs/RockeKernelSignatures.hpp).
 ///
 /// Offsets mirror the packed kernarg layout. They are not compared -- they exist so the
 /// mismatch diagnostic prints the real layout beside the recorded one instead of ten
@@ -1690,11 +1768,16 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
     // The first point at which the buffers are known: the stride checks saw each operand
     // alone, so an output inside an input's storage is refused here, before any argument is
     // packed. Every launch builds its arguments here, so none can skip the check.
+    // A contract without a bias passes no bias pointer, so it is compared with nothing there.
+    const void* readBias = addsBias(abi) ? bias : nullptr;
     requireOutputDisjointFromInputs(
-        launch, {operands.at(0), operands.at(1), operands.at(2), operands.at(3)}, archLabel);
+        launch,
+        {operands.at(0), operands.at(1), operands.at(2), operands.at(3)},
+        readBias,
+        archLabel);
     // The LSE is written the same way, so a launch that writes it holds the stats output apart
-    // from every buffer the kernel touches. A launch without LSE passes no lse_ptr, and a
-    // contract without a bias passes no bias pointer, so neither is compared there.
+    // from every buffer the kernel touches. A launch without LSE passes no lse_ptr, so its LSE
+    // pointer is not compared.
     const bool writesLse = launch.binding.stats != ATTENTION_DENSE_NO_STATS;
     if(writesLse)
     {
@@ -1702,7 +1785,7 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
             launch,
             {operands.at(0), operands.at(1), operands.at(2), operands.at(3)},
             lse,
-            addsBias(abi) ? bias : nullptr,
+            readBias,
             archLabel);
     }
     // Exactly the arguments kernelSignature lists for this ABI: a BAKED_HEAD_COUNTS code
@@ -2172,7 +2255,7 @@ public:
                                                 lse,
                                                 biasPointer,
                                                 _arch.label);
-        auto& kernel = preparedDense.kernelForStream(handle.getStream());
+        const auto& kernel = preparedDense.kernelForStream(handle.getStream());
         // The count is the signature's by construction; checked so a skew can never launch.
         const auto expected = kernelSignature(abi, launchInputs.grid, writesLse).size();
         if(arguments.params().size() != expected)
@@ -2206,11 +2289,13 @@ private:
 }
 
 // Refuses a saved causal flag or window outside maskFor's rules, without asking whether the
-// arch serves a window (see readLaunchInputs for gfx950's exception). The one exception is a
-// window that leaves the last query rows no key: an arch that serves windows restores it for
-// a plan without a stats output, and every other plan is refused (windowLeavesRowsWithoutKeys
-// says why). Both are baked into the code object and the launch does not read them, so these
-// are checks of the plan's integrity, not of the launch.
+// arch serves a window (see readLaunchInputs for gfx950's exception), except that a window
+// without the causal flag (a left-only window) restores only on an arch that serves bands. A
+// window that leaves the last query rows no key restores on an arch that serves bands for a
+// plan without a stats output, and every other plan is refused (windowLeavesRowsWithoutKeys
+// says why). All are baked into the code object and the launch does not read them, so these
+// are checks of the plan's integrity, not of the launch. The right bound and the bottom-right
+// flag are baked too and not saved: the plan's code object carries them.
 void requireServedSavedMask(const SavedLaunchInputs& inputs,
                             const AttentionDenseLaunchInputs& launch,
                             const AttentionDenseArch& arch)
@@ -2231,7 +2316,7 @@ void requireServedSavedMask(const SavedLaunchInputs& inputs,
                                         "must not be negative; the plan holds "
                                             + std::to_string(binding.slidingWindow));
     }
-    if(binding.slidingWindow > 0 && binding.causal != 1)
+    if(binding.slidingWindow > 0 && binding.causal != 1 && !arch.servesBands)
     {
         refuseAttentionDenseLaunchValue(
             inputs,
@@ -2239,9 +2324,8 @@ void requireServedSavedMask(const SavedLaunchInputs& inputs,
             "must be 0 unless 'causal' is 1; the kernel's window is causal");
     }
     // A window that leaves the last query rows no key is served only where the arch serves
-    // windows and the plan binds no stats output.
-    const bool keylessWindowServed
-        = arch.servesSlidingWindow() && binding.stats == ATTENTION_DENSE_NO_STATS;
+    // bands and the plan binds no stats output.
+    const bool keylessWindowServed = arch.servesBands && binding.stats == ATTENTION_DENSE_NO_STATS;
     if(!keylessWindowServed
        && windowLeavesRowsWithoutKeys(problem.seqLenQ, problem.seqLenKv, binding.slidingWindow))
     {

@@ -3,7 +3,8 @@
 
 // GPU reference RMSNorm backward kernel.
 // Compiled via HipRTC with -DGRAD_OUTPUT_TYPE=<type> -DINPUT_TYPE=<type> -DSCALE_TYPE=<type>
-// -DGRAD_INPUT_TYPE=<type> -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value>.
+// -DGRAD_INPUT_TYPE=<type> -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value>, and optionally
+// -DINV_RMS_TYPE=<type> (the inverse RMS tensor's type; the compute type when not given).
 // In the RMSNormBwdData kernel, each thread block computes one normalization group
 // reducing over the innerSize elements in parallel across the threads to compute the
 // mean of dy * w * x and then computing the gradInput elements for the group using
@@ -15,12 +16,16 @@
 
 using namespace gpu_ref;
 
+#ifndef INV_RMS_TYPE
+#define INV_RMS_TYPE COMPUTE_TYPE
+#endif
+
 extern "C" __global__ void RMSNormBwdDataRef(RMSNormBwdArgs args)
 {
     auto* gradOutput = static_cast<const GRAD_OUTPUT_TYPE*>(args.gradOutput);
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* scale = static_cast<const SCALE_TYPE*>(args.scale);
-    auto* rstd = static_cast<const COMPUTE_TYPE*>(args.invRms);
+    auto* rstd = static_cast<const INV_RMS_TYPE*>(args.invRms);
     auto* gradInput = static_cast<GRAD_INPUT_TYPE*>(args.gradInput);
 
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
@@ -64,7 +69,7 @@ extern "C" __global__ void RMSNormBwdDataRef(RMSNormBwdArgs args)
     }
 
     mean = ltmp[0] / static_cast<COMPUTE_TYPE>(innerSize);
-    COMPUTE_TYPE prstd = rstd[gid];
+    COMPUTE_TYPE prstd = toAccum(rstd[gid]);
 
     // Compute gradInput for each element using the group's invRms and mean
     GRAD_INPUT_TYPE* tag = nullptr;
@@ -85,7 +90,7 @@ extern "C" __global__ void RMSNormBwdWeightBiasRef(RMSNormBwdArgs args)
 {
     auto* gradOutput = static_cast<const GRAD_OUTPUT_TYPE*>(args.gradOutput);
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
-    auto* rstd = static_cast<const COMPUTE_TYPE*>(args.invRms);
+    auto* rstd = static_cast<const INV_RMS_TYPE*>(args.invRms);
     auto* gradScale = static_cast<SCALE_TYPE*>(args.gradScale);
     auto* gradBias = static_cast<SCALE_TYPE*>(args.gradBias);
 
@@ -115,7 +120,7 @@ extern "C" __global__ void RMSNormBwdWeightBiasRef(RMSNormBwdArgs args)
         {
             long long idx = o * innerSize * stride + tidx * stride + s;
 
-            COMPUTE_TYPE prstd = rstd[o * stride + s];
+            COMPUTE_TYPE prstd = toAccum(rstd[o * stride + s]);
             COMPUTE_TYPE pdy = toAccum(gradOutput[idx]);
             COMPUTE_TYPE px = toAccum(input[idx]);
 

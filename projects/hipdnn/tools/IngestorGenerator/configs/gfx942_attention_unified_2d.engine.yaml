@@ -24,17 +24,26 @@
 # counts and num_seqs IR-neutral for one tuning candidate per codepath (narrow, transposed
 # x8, wide 32x8).
 #
-# Mask: the gfx942 tiled 2D body computes the bottom-right causal band only, so every
-# kernel is bottom-right causal. hipDNN's top-left causal mask is the same computation
-# when every sequence has seqlen_q == seqlen_kv, but this engine declines every top-left
-# graph: serving that case is a scope choice left to a follow-up, not a kernel limit.
-# No-mask and top-left kernels join the cells when the gfx942 body gains those bands.
+# Mask: the gfx942 tiled 2D body computes the cuDNN band (causal_top_left picks the
+# diagonal, right_bound the right side: 0 causal, -1 unbounded, R > 0 an R-key lookahead).
+# The catalog ships four masks: bottom-right causal (mask_type 2, the catalog's first
+# kernels), top-left causal (1), full attention (0, NO_MASK: right side unbounded, no
+# window) and the bottom-right lookahead of 128 keys (3, right_bound 128, no window; the
+# dense catalog's lookahead R). The band sections at the end of enumerate.also add the last
+# three. A lookahead's kernels differ only in the baked R, so the KMD carries it as
+# lookahead, observed through the spec's lookahead() accessor: R past the diagonal, 0 for
+# causal and for unbounded (the full-attention spec's -1 is the generator's unset sentinel,
+# which metadata cannot carry; mask_type tells those two apart).
 #
 # Geometry: ten tuning geometries, five per head size, chosen by a correctness-checked
 # gfx942 sweep, through rocKE's own launcher, of every LDS-legal geometry over 80 prefill
 # shapes (D64/D128, bf16/fp16, GQA ratios 1..16, seqlen 256..4096 and a 512 -> 4096
 # cross-length). A geometry that does not fit the 64 KiB LDS at a head size lists only the
 # other head size's cells. The shipped selection is variant_reduce's cut of this space.
+# The 1-warp narrow geometry (16 rows, 16x16 MFMA) joins at every KV tile that fits the LDS
+# (the 8x tile exceeds it at D128): a gfx942 sweep of every LDS-legal registry geometry over
+# short (seqlen_q <= 64), mid and long prefill found it the fastest kernel for most
+# short-prefill graphs of every cell, which no geometry above served.
 #
 # Production stacks: rocKE's own spec for these cells is not a geometry in that sweep space.
 # `_spec_gfx942_fp16_flash` and `_spec_gfx942_bf16_flash` (builders/common/attention_spec_builder.py)
@@ -44,11 +53,12 @@
 # No registry sweep spec combines those, so three `enumerate.also` sections pin them with
 # `spec_overrides`, each on the geometry rocKE selects: D64 (both dtypes in one section) and
 # fp16 D128 at 4 warps x 32 rows with a 64-token tile (fp16 D128 with a depth-2 ring), and
-# bf16 D128 at 2 warps x 32 rows with a single K buffer. The reduction kept no bf16 D128
-# production kernel. rocKE routes short prefill (seqlen_q <= 768) to a light narrow geometry
-# (16x16x16, 1 or 2 warps, 16 rows per warp, 64-token tile, register PV); this space has no
-# such geometry at D128. After the reduction, D64 and fp16 D128 keep a narrow kernel only in
-# their ratio-1 cells, and bf16 D128 keeps narrow kernels at ratios 1, 2, 4 and 8. The five
+# bf16 D128 at 2 warps x 32 rows with a single K buffer. The reduction keeps the production
+# stack in every cell. rocKE routes short prefill (seqlen_q <= 768) to a light narrow geometry
+# (16x16x16, 1 or 2 warps, 16 rows per warp, 64-token tile, register PV); the 1-warp narrow
+# sections below cover it at both head sizes. After the reduction every cell keeps at least
+# one 1-warp narrow kernel, and every D128 cell keeps the 2-warp x 16-row narrow at a
+# 16-token tile. The five
 # stack fields that tell a production kernel from a geometry's default kernel are KMD fields,
 # knobs and `reduction.fields.performance`, so the sweep ranks them and the catalog key never
 # collides; the rest are fixed by the stack and recorded in the kernel spec.
@@ -76,6 +86,20 @@ engine:
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
   heuristic: native
+  # Trained sort_kernel_catalog model (tflops) for gfx942, beside the native
+  # default, and the catalog and kernel code it was trained on; retrain when
+  # either changes (tests/test_trained_rankers.py, README "Shipping a trained
+  # model").
+  heuristics:
+    sort_kernel_catalog:
+      gfx942:
+      - 364c8def-0f95-41fe-bab5-6ab83dbe9769
+  trained_catalog_sha256:
+    gfx942: ab5a02788acf9050763aecc1d79c927443929dbee71e951853fd37792797644a
+  trained_codegen:
+    gfx942:
+      llvm_flavor: llvm24
+      sha256: ecb9a2ebce487af19847d7fefd026fd965bf2c82ab982c8e78df81801bc1e77a
 kmd_fields:
 - name: dtype
   type: string
@@ -93,14 +117,23 @@ kmd_fields:
   type: int
   default_value: 16
 # The mask kind, in hipDNN's / rocKE's AttentionMaskType numbering: 0 NO_MASK, 1
-# TOP_LEFT_CAUSAL, 2 BOTTOM_RIGHT_CAUSAL. hkp_pack observes it from the compiled spec
-# through the bound accessor UnifiedAttention2DTiledSpec.mask_type().
+# TOP_LEFT_CAUSAL, 2 BOTTOM_RIGHT_CAUSAL, 3 any other band (here only the bottom-right
+# lookahead). hkp_pack observes it from the compiled spec through the bound accessor
+# UnifiedAttention2DTiledSpec.mask_type(), which reads the spec's causal_top_left and
+# right_bound; with lookahead below, the kind is the whole band of every shipped kernel
+# (no window).
 - name: mask_type
   type: int
   default_value: 2
 # Always 0: no window kernels ship. Kept so the matcher compares it with the graph's
 # left bound.
 - name: sliding_window
+  type: int
+  default_value: 0
+# Keys visible past the diagonal: R for a lookahead kernel (mask_type 3), 0 for every
+# other (causal and unbounded alike). Observed through UnifiedAttention2DTiledSpec.lookahead();
+# not named right_bound because the spec field of that name is -1 for full attention.
+- name: lookahead
   type: int
   default_value: 0
 # Geometry, also public engine knobs: the KV tile, the CTA and the MFMA codepath
@@ -159,6 +192,7 @@ specialization:
   - use_conflict_free_v_store
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
+  - lookahead
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -197,6 +231,8 @@ specialization:
       field: use_transposed_mask_limit
     use_transposed_invariant_hoist:
       field: use_transposed_invariant_hoist
+    lookahead:
+      method: lookahead
 kernel_source_kind: rocke
 workspace_policy: derived
 
@@ -315,6 +351,43 @@ enumerate:
       cells: *d128_cells
       spec_fields: *spec_fields
       neutral_fields: *neutral
+    # The 1-warp narrow geometry (16x16 MFMA, 16 rows per warp) at every KV tile that fits
+    # the LDS: 1x to 8x at D64, 1x to 4x at D128 (see the header).
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t8xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
     # rocKE's production stacks (see the header). Each section's spec_overrides are the
     # fields rocKE's builder sets beyond the pinned geometry's default spec for that
     # (dtype, head size) at prefill; tests/test_registry_regeneration.py::test_g9 holds them
@@ -390,11 +463,310 @@ enumerate:
       spec_fields: *production_spec_fields
       neutral_fields: *neutral
 
+    # The band cells (see the header): every section above again, its cells crossed with
+    # the top-left causal and full-attention masks instead of bottom-right causal, in the
+    # same order, so each cell's default is the same geometry. Separate sections keep every
+    # bottom-right kernel's spec as it shipped: only these carry causal_top_left and
+    # right_bound (the full-attention spec's -1, the unbounded right side), which the
+    # mask_type metadata (0 or 1) already names, so the KMD gains no field.
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: *fixed
+      cells: &d64_band_cells
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d64_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL, NO_MASK]
+      spec_fields: &band_spec_fields [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, causal_top_left, right_bound]
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: *fixed
+      cells: &d128_band_cells
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL, NO_MASK]
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw8_mw32_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw32_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw32_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t8xb_llvm}
+      fixed: *fixed
+      cells: *d64_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d128_band_cells
+      spec_fields: *band_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: *fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d64_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL, NO_MASK]
+      spec_overrides: {k_slice_hd: 16, kv_cache_policy: all, use_conflict_free_v_store: true, use_k_sliced_ring: true, use_q_direct_global: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: &band_production_spec_fields [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, waves_per_eu, use_transposed_scalar_state, use_transposed_mask_once, use_k_single_buffer, ring_depth, k_slice_hd, kv_cache_policy, causal_top_left, right_bound]
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t2xb_llvm}
+      fixed: *fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL, NO_MASK]
+      spec_overrides: {kv_cache_policy: all, ring_depth: 2, tile_size: 64, use_conflict_free_v_store: true, use_k_sliced_ring: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: *band_production_spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: *fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [bf16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL, NO_MASK]
+      spec_overrides: {kv_cache_policy: all, tile_size: 64, use_k_single_buffer: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: *band_production_spec_fields
+      neutral_fields: *neutral
+
+    # The lookahead cells (see the header): every section above again, its cells crossed
+    # with the bottom-right lookahead band (right_bound 128, no window) instead, in the same
+    # order. The request spells it SLIDING_WINDOW with no window and, fixed per section
+    # (every section crosses the same cell fields), right_bound 128 and bottom-right
+    # alignment; the kernel's mask_type() is 3 and its lookahead() 128 (the lookahead
+    # KMD field). Their own name template carries the bound, so a later R gets
+    # its own names.
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: &lookahead_fixed {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512, right_bound: 128, diagonal_alignment: 1}
+      cells: &d64_look_cells
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d64_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [SLIDING_WINDOW]
+      spec_fields: *band_spec_fields
+      kernel_name_template: &lookahead_name attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_rb{right_bound}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}.gfx942
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: &d128_look_cells
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [SLIDING_WINDOW]
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw8_mw32_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw32_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw16_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw16_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw32_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw16_t1xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t8xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d64_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells: *d128_look_cells
+      spec_fields: *band_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: *lookahead_fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d64_heads
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [SLIDING_WINDOW]
+      spec_overrides: {k_slice_hd: 16, kv_cache_policy: all, use_conflict_free_v_store: true, use_k_sliced_ring: true, use_q_direct_global: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: *band_production_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [fp16]
+        - fields: [mask_type]
+          values: [SLIDING_WINDOW]
+      spec_overrides: {kv_cache_policy: all, ring_depth: 2, tile_size: 64, use_conflict_free_v_store: true, use_k_sliced_ring: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: *band_production_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: *lookahead_fixed
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *d128_heads
+        - fields: [dtype]
+          values: [bf16]
+        - fields: [mask_type]
+          values: [SLIDING_WINDOW]
+      spec_overrides: {kv_cache_policy: all, tile_size: 64, use_k_single_buffer: true, use_transposed_invariant_hoist: true, use_transposed_mask_limit: true, use_transposed_mask_once: true, use_transposed_scalar_state: true, waves_per_eu: 2}
+      spec_fields: *band_production_spec_fields
+      kernel_name_template: *lookahead_name
+      neutral_fields: *neutral
 reduction:
   fields:
-    # Spec fields and the ratio property the cells are keyed by. The mask is constant
-    # (bottom-right causal) until the gfx942 body gains other bands.
-    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size]
+    # Spec fields and the ratio property the cells are keyed by, and the mask kind.
+    feature: [dtype, head_size, num_queries_per_kv, mask_type, lookahead, sliding_window, block_size]
     # The geometry: constant within a section, so variant reduction compares sections.
     performance:
       - {name: tile_size}
@@ -422,6 +794,11 @@ ground_truth:
     dtype: {bf16: bfloat16, fp16: half}
     mask_type:
       BOTTOM_RIGHT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
+      TOP_LEFT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask: true}
+      NO_MASK: {/nodes/sdpa_node/attributes/causal_mask: false}
+      # The lookahead cells are floor-only (no owner benchmark row reaches them). The
+      # template has no right_bound slot, so a SLIDING_WINDOW row would need one first.
+      SLIDING_WINDOW: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
@@ -445,7 +822,7 @@ launch_surface:
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DGeometry.cpp
 
   - name: workspace
-    python_source: kernels/common/attention_unified.py:_tiled_2d_signature
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DGeometry.hpp
     kmd_fields: [block_size]
     guard: >
@@ -466,19 +843,20 @@ launch_surface:
       without one of the five codegen stack fields, or with a value outside 0/1, is
       declined too. graph_match leaves the single-token decode cells the split-KV gfx942
       engine serves to it. score() follows rocKE's route: where rocKE builds its light
-      narrow geometry (1 < seqlen_q <= 768, bf16 at every ratio, fp16 GQA) and the cell
+      narrow geometry (bf16 at every ratio, fp16 GQA), within the engine's tighter
+      1 < seqlen_q <= 64 bound (rocKE's own is 768), and the cell
       ships narrow kernels, the one nearest that geometry ranks first; otherwise rocKE's
       production stack for the cell, then the cell's default geometry, then ascending
       (tile_size, num_warps, block_m_per_warp, the MFMA flags, the codegen stack).
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DMatchers.cpp
 
   - name: kernargs
-    python_source: kernels/common/attention_unified.py:_tiled_2d_signature
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
     kmd_fields: [dtype]
     guard: >
       gfx942Unified2DKernelSignature() is the 21-argument form (10 pointers, 5 f32, then
-      num_seqs, block_table_stride, qq_bias_stride_0, num_query_heads, num_kv_heads,
+      num_seqs, block_table_stride, qq_bias_stride0, num_query_heads, num_kv_heads,
       sliding_window as i32). Validated at prepare() time by
       buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DSignature.cpp

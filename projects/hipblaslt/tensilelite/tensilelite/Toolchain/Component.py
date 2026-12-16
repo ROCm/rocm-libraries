@@ -28,11 +28,11 @@ from os import name as os_name
 from pathlib import Path
 from re import IGNORECASE, MULTILINE, match, search, sub
 from shlex import split
-from subprocess import PIPE, STDOUT, CalledProcessError, check_output, run
-from typing import List, Optional
+from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, check_output, run
+from typing import List, Optional, Union
 
 from ..Common import SemanticVersion, print2
-from ..Common.Architectures import compilerTargetOf
+from ..Common.Architectures import codeObjectVersionFor, compilerTargetOf
 from .Validators import validateToolchain
 
 def _invoke(args: List[str], desc: str=""):
@@ -54,6 +54,18 @@ def _invoke(args: List[str], desc: str=""):
           f"Failed command: {' '.join(args)}"
       )
   return out
+
+
+def driverJobs(args: List[str]) -> List[List[str]]:
+    """The jobs (each a command line) the compiler driver command args would run (`-###`).
+
+    Raises:
+        CalledProcessError: If the driver rejects the command.
+    """
+    out = run(
+        [*map(str, args), "-###"], stdin=DEVNULL, stdout=PIPE, stderr=STDOUT, check=True
+    ).stdout.decode()
+    return [split(line) for line in out.splitlines() if line.startswith(' "')]
 
 
 def _getVersion(executable: str, versionFlag: str, regex: str) -> str:
@@ -226,7 +238,8 @@ class Assembler(Component):
 
         Args:
             assembler_path: The path to the assember.
-            co_version: The code object version to use.
+            co_version: The code object version to use, raised per target to
+                that architecture's minimum (codeObjectVersionFor).
         """
 
         super(Assembler, self).__init__(component_path)
@@ -275,6 +288,32 @@ class Assembler(Component):
             print2(f"Retargeting assembly source {path.name} to {targetGfx}")
             path.write_text(updated)
 
+    @staticmethod
+    def _checkCodeObjectVersion(srcPath: str, coVersion: str):
+        """Refuse a source that declares an older code object version than ``coVersion``.
+
+        An older ``.amdhsa_code_object_version`` directive overrides the flag, and
+        ld.lld refuses to link objects of different versions. Older metadata
+        assembles cleanly, but comgr reads only the notes whose amdhsa.version
+        matches the first one in a code object, so the kernel goes missing at load.
+        """
+        try:
+            src = Path(srcPath).read_text()
+        except (UnicodeDecodeError, OSError):
+            return
+        directive = search(r"^\s*\.amdhsa_code_object_version\s+(\d+)", src, MULTILINE)
+        if directive and int(directive.group(1)) < int(coVersion):
+            raise RuntimeError(
+                f"{srcPath} sets .amdhsa_code_object_version {directive.group(1)}, "
+                f"but its target needs code object v{coVersion} or later")
+        metadata = search(
+            r"amdhsa\.version:\s*(?:\[\s*1\s*,\s*(\d+)\s*\]|\n\s*-\s*1\s*\n\s*-\s*(\d+))", src)
+        minor = metadata and (metadata.group(1) or metadata.group(2))
+        if minor is not None and int(coVersion) >= 5 and int(minor) < 2:
+            raise RuntimeError(
+                f"{srcPath} declares amdhsa.version [1, {minor}] (code object v4 or older), "
+                f"but its target needs code object v{coVersion}: use [1, 2]")
+
     def __call__(self, targetGfx: str, wavefrontSize: int, srcPath: str, destPath: str):
         """Assemble an assembly source file into an object file.
         Args:
@@ -287,6 +326,11 @@ class Assembler(Component):
         targetGfx = compilerTargetOf(targetGfx, self.path)
         self._retargetAssemblySource(targetGfx, srcPath)
         args = self._default_args
+        coVersion = codeObjectVersionFor(self._code_object_version, targetGfx)
+        if coVersion != self._code_object_version:
+            self._checkCodeObjectVersion(srcPath, coVersion)
+            # The last -mcode-object-version wins.
+            args = args + [f"-mcode-object-version={coVersion}"]
         # Enable true16 on all gfx11*/gfx12* (NoSDWA); gfx10* stays fake16.
         if targetGfx.startswith(("gfx11", "gfx12")):
             args = args + ["-Xclangas", "-target-feature", "-Xclangas", "+real-true16"]
@@ -318,19 +362,33 @@ class Compiler(Component):
         the ROCm version
     path : str
         path to compiler
+    launcher : List[str]
+        the Tensile_CXX_COMPILER_LAUNCHER command the compiler runs under (empty if none)
+    save_temps : bool
+        whether compiles keep their intermediate files (--save-temps)
 
     Methods
     -------
-    __call__(self, include_path: str, target_list: List[str], srcPath: str, destPath: str):
-        Invokes the compiler on the provided arguments
+    __call__(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
+             pch_path: Optional[str]=None):
+        Invokes the compiler on the provided arguments, with a precompiled header if given
+    compileArgs(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
+                pch_path: Optional[str]=None):
+        The command __call__ runs
+    pchArgs(self, target_list: List[str], preprocess: bool=False):
+        The command that builds or preprocesses the PCH source from stdin to stdout
+    buildPch(self, target_list: List[str], source: bytes, pchPath: Union[Path, str]):
+        Builds a precompiled header of source for target_list into pchPath
     """
 
     def __init__(self, compiler_path: Path, build_id_kind: str, asan_build: bool=False, save_temps: bool=False):
         """Constructs an instance of a Compiler."""
         super(Compiler, self).__init__(compiler_path)
 
+        self.launcher = split(environ.get("Tensile_CXX_COMPILER_LAUNCHER", ""))
+        self.save_temps = save_temps
         self.default_args = [
-            *split(environ.get("Tensile_CXX_COMPILER_LAUNCHER", "")),
+            *self.launcher,
              compiler_path,
             "-D__HIP_HCC_COMPAT_MODE__=1",
             "--offload-device-only",
@@ -352,7 +410,57 @@ class Compiler(Component):
                 self.default_args.append(f"--rocm-path={rocm_path}")
 
 
-    def __call__(self, include_path: str, target_list: List[str], srcPath: str, destPath: str):
+    def _targetArgs(self, target_list: List[str]) -> List[str]:
+        return [f"--offload-arch={compilerTargetOf(gfx, self.path)}" for gfx in target_list]
+
+    def pchArgs(self, target_list: List[str], *, preprocess: bool=False,
+                include_path: Optional[str]=None) -> List[str]:
+        """The command that builds or preprocesses the PCH source from stdin to stdout.
+
+        The same arguments as a compile for target_list, minus the files: clang refuses a
+        PCH built with another target, -O or -std, and silently keeps a -D the PCH was built
+        with in a compile that does not define it.
+
+        Preprocessing retains macro definitions as well as expanded header contents, so the
+        cache can detect changed header lookup and macros that affect the later helper source.
+        """
+        includeArgs = [] if include_path is None else ["-I", include_path]
+        actionArgs = ["-E", "-dD"] if preprocess else [
+            "-fpch-instantiate-templates", "-Xclang", "-emit-pch", "-fsyntax-only"
+        ]
+        return [
+            *(self.default_args), *includeArgs, *self._targetArgs(target_list), *actionArgs, "-"
+        ]
+
+    def buildPch(self, target_list: List[str], source: bytes, pchPath: Union[Path, str],
+                 *, include_path: Optional[str]=None):
+        """Builds a precompiled header of source for target_list into pchPath.
+
+        Raises:
+            RuntimeError: If building the precompiled header fails.
+        """
+        args = self.pchArgs(target_list, include_path=include_path)
+        desc = "Building the HIP header precompiled header (.h -> .pch)"
+        print2(f"{desc}: {' '.join(map(str, args))}")
+        with open(pchPath, "wb") as pch:
+            result = run(args, input=source, stdout=pch, stderr=PIPE)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Error with {desc}: {result.stderr}\n"
+                f"Failed command: {' '.join(map(str, args))}"
+            )
+
+    def compileArgs(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
+                    pch_path: Optional[str]=None) -> List[str]:
+        """The command that compiles a source file into an object file (see __call__)."""
+        pchFlags = [] if pch_path is None else ["-include-pch", str(pch_path)]
+        return [
+            *(self.default_args), "-I", include_path, *self._targetArgs(target_list), *pchFlags,
+            srcPath, "-c", "-o", destPath
+        ]
+
+    def __call__(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
+                 pch_path: Optional[str]=None):
         """Compiles a source file into an object file.
 
         Args:
@@ -360,13 +468,13 @@ class Compiler(Component):
             target_list: List of offload architectures of the form gfxXYZ e.g. gfx942.
             sercPath: The path to the source file.
             destPath: Path to the object file output during compilation.
+            pch_path: A precompiled header from buildPch for the same target_list to compile
+                with, or None. Clang does not check the modification times of the system
+                headers in it: HelperKernelPch keys the PCH on their preprocessed contents.
         Raises:
             RuntimeError: If the compilation command fails.
         """
-        archFlags = [f"--offload-arch={compilerTargetOf(gfx, self.path)}" for gfx in target_list]
-        args = [
-            *(self.default_args), "-I", include_path, *archFlags, srcPath, "-c", "-o", destPath
-        ]
+        args = self.compileArgs(include_path, target_list, srcPath, destPath, pch_path)
         return _invoke(args, f"Compiling HIP source kernels into objects (.cpp -> .o)")
 
 

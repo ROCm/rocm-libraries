@@ -3,6 +3,10 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
 #include <gtest/gtest.h>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -51,6 +55,64 @@ TEST(TestGfx942AttentionDenseCatalogTiles, EveryShippedKernelReadsItsStridesAsRo
 {
     expectEveryShippedAttentionDenseKernelReadsItsStridesAsRockeSaysItDoes(
         GFX942_ATTENTION_DENSE_ENGINE_NAME, "gfx942", gfx942AttentionDenseArch());
+}
+
+/// Every shipped kernel's band (causal, sliding_window, right_bound, causal_bottom_right; an
+/// absent band field is the KMD default 0) is one attention_dense::maskFor binds, so no kernel
+/// ships that no graph reaches: bottom-right is plain causal, a right bound is causal, and a
+/// window is a whole number of key tiles. Each band kind past causal ships at least once.
+TEST(TestGfx942AttentionDenseCatalogTiles, EveryShippedKernelsBandIsOneTheGraphMatchBinds)
+{
+    const auto& set = loadedSet(GFX942_ATTENTION_DENSE_ENGINE_NAME);
+    std::size_t lookahead = 0;
+    std::size_t leftOnly = 0;
+    std::size_t twoSided = 0;
+    std::size_t bottomRight = 0;
+    for(const auto& pack : set.packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            const auto field = [&kernel](const char* name, bool defaulted) {
+                if(defaulted && kernel.metadata.count(name) == 0)
+                {
+                    return std::optional<int64_t>{0};
+                }
+                return attentionDenseIntegerField(kernel, name);
+            };
+            const auto causal = field("causal", false);
+            const auto window = field("sliding_window", false);
+            const auto blockN = field("block_n", false);
+            const auto rightBound = field("right_bound", true);
+            const auto br = field("causal_bottom_right", true);
+            ASSERT_TRUE(causal.has_value() && window.has_value() && blockN.has_value()
+                        && rightBound.has_value() && br.has_value())
+                << "kernel '" << kernel.name << "' does not carry an integer band";
+            SCOPED_TRACE("kernel '" + kernel.name + "'");
+            EXPECT_TRUE(*causal == 0 || *causal == 1);
+            EXPECT_TRUE(*br == 0 || *br == 1);
+            EXPECT_GE(*window, 0);
+            EXPECT_GE(*rightBound, 0);
+            EXPECT_EQ(*window % *blockN, 0);
+            if(*br == 1)
+            {
+                EXPECT_EQ(*causal, 1);
+                EXPECT_EQ(*window, 0);
+                EXPECT_EQ(*rightBound, 0);
+            }
+            if(*causal == 0)
+            {
+                EXPECT_EQ(*rightBound, 0);
+            }
+            lookahead += *causal == 1 && *window == 0 && *rightBound > 0 ? 1 : 0;
+            leftOnly += *causal == 0 && *window > 0 ? 1 : 0;
+            twoSided += *causal == 1 && *window > 0 && *rightBound > 0 ? 1 : 0;
+            bottomRight += *br == 1 ? 1 : 0;
+        }
+    }
+    EXPECT_GT(lookahead, 0U);
+    EXPECT_GT(leftOnly, 0U);
+    EXPECT_GT(twoSided, 0U);
+    EXPECT_GT(bottomRight, 0U);
 }
 
 } // namespace

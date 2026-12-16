@@ -3,7 +3,8 @@
  *
  * rocke/helper_rocke.helpers.attention_band.h -- C port of
  * rocke.helpers.attention_band (the runtime two-sided diagonal band of the
- * attention shells).
+ * attention shells, the forward tiled and dense bands, and the band-bound check
+ * of the spec validators).
  *
  * Band semantics (the keep rule):
  *
@@ -14,10 +15,17 @@
  *   * AttnRuntimeBounds -> rocke_attn_runtime_bounds_t (+ _make / _validate)
  *   * RowBand           -> rocke_row_band_t
  *   * BandEmitter       -> rocke_band_emitter_t and rocke_band_*
- *   * I32_FAR           -> ROCKE_ATTN_I32_FAR
  *   * TiledBand         -> rocke_tiled_band_t and rocke_tiled_band_*
  *   * diagonal_offset   -> rocke_attn_diagonal_offset
  *   * window_to_left_bound -> rocke_attn_window_to_left_bound
+ *   * DenseBand         -> rocke_dense_band_t and rocke_dense_band_*
+ *   * I32_FAR           -> ROCKE_ATTENTION_I32_FAR
+ *   * is_band_bound_below_i32_far(name, value, *, unbounded_hint)
+ *                       -> rocke_is_band_bound_below_i32_far(name, value,
+ *                          unbounded_hint, reason, cap)
+ *   * is_sliding_window_below_i32_far(sliding_window)
+ *                       -> rocke_is_sliding_window_below_i32_far(sliding_window,
+ *                          reason, cap)
  *
  * Python takes "int or i32 Value" in several places; the C port spells that as
  * rocke_int_or_value_t. A field Python holds as None is an unset
@@ -25,7 +33,9 @@
  *
  * Errors: the Python ValueError cases record ROCKE_ERR_VALUE and the Python
  * message on the builder (sticky error); Value-returning entries return NULL
- * and status-returning entries return the status code.
+ * and status-returning entries return the status code. The band-bound checks
+ * never call the IR builder: spec validators use them so both engines refuse
+ * the same band bounds with the same text.
  *
  * Every emitter reproduces the Python builder-call order exactly (the .ll must
  * match byte for byte); sub-emissions Python nests as call arguments are bound
@@ -44,8 +54,9 @@
 extern "C" {
 #endif
 
-/* A limit past every row, key, length and band bound (all stay below 2**30). */
-#define ROCKE_ATTN_I32_FAR (1 << 30)
+/* I32_FAR: a limit past every row, key, length and band bound (all stay below
+ * 2**30), with i32 headroom for one more addition of such a value. */
+#define ROCKE_ATTENTION_I32_FAR (1 << 30)
 
 /* IntOrValue: a build-time int or an i32 SSA value. */
 typedef struct rocke_int_or_value
@@ -297,11 +308,13 @@ rocke_status_t rocke_dense_band_init(
 
 /* row_has_key(query_row, kv_length, *, diagonal): i1, the row's kept range
  * [max(0, q - (W - 1)), min(kv_length - 1, q + right_bound)] is non-empty;
- * diagonal / right_bound / window 0 skip their ops. */
+ * diagonal / right_bound / window 0 skip their ops. The diagonal is the runtime
+ * i32 diagonal_value when non-NULL (Python passes a Value), else the int. */
 rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
                                             rocke_value_t* query_row,
                                             rocke_value_t* kv_length,
-                                            int diagonal);
+                                            int diagonal,
+                                            rocke_value_t* diagonal_value);
 
 /* keyless_rows(Sq, Skv): some row of an Sq x Skv window band sees no key. */
 bool rocke_dense_band_keyless_rows(const rocke_dense_band_t* self, int sq, int skv);
@@ -324,6 +337,17 @@ rocke_value_t* rocke_dense_band_mask_score(const rocke_dense_band_t* self,
                                            rocke_value_t* floor,
                                            rocke_value_t* fill,
                                            bool apply_upper);
+/* is_band_bound_below_i32_far(name, value, *, unbounded_hint): true when
+ * value < I32_FAR. Otherwise writes the Python reason into reason (capacity
+ * cap; NULL or 0 writes nothing) and returns false. Only the upper side is
+ * checked; `unbounded_hint` says how the caller spells "no bound", e.g.
+ * "-1 for unbounded". */
+bool rocke_is_band_bound_below_i32_far(
+    const char* name, int value, const char* unbounded_hint, char* reason, size_t cap);
+
+/* is_sliding_window_below_i32_far(sliding_window): the check above for an
+ * attention spec's sliding_window (0 = no window). */
+bool rocke_is_sliding_window_below_i32_far(int sliding_window, char* reason, size_t cap);
 
 #ifdef __cplusplus
 }

@@ -11,7 +11,8 @@
 # The specs are the ones _tiled_spec_from_problem produces for the routed
 # cohorts (num_warps=1, tile_size=max(32, block_size), block_m_per_warp=32,
 # waves_per_eu=2), covering the D256 lean body, the D128 double-buffer pipe with
-# and without the GQA head-fold, and the D128 block_size=64 single-buffer body.
+# and without the GQA head-fold, and the D128 block_size=64 single-buffer body,
+# each at bottom-right and top-left alignment.
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec,
     build_gfx942_4warp_gqa,
@@ -138,8 +139,9 @@ _CONFIGS = {
         tile_size=32,
         waves_per_eu=None,
     ),
-    # Top-left mask (context_len 0): the lean body, the fold pipe whose keyless
-    # row is the window-start form, and the bs64 body.
+    # Top-left alignment (context_off = 0) on each body: the D256 lean body, the
+    # D128 pipe + head-fold with a window (the top-left no_key test), the D128
+    # bs64 single-buffer body with a window, and the causal D128 pipe.
     9: dict(
         _ROUTE,
         head_size=256,
@@ -171,10 +173,23 @@ _CONFIGS = {
         block_size=64,
         num_query_heads=32,
         num_kv_heads=8,
-        dtype="fp16",
-        sliding_window=2048,
-        num_seqs=2,
+        dtype="bf16",
+        sliding_window=4096,
+        num_seqs=1,
         tile_size=64,
+        causal_top_left=True,
+    ),
+    12: dict(
+        _ROUTE,
+        head_size=128,
+        block_size=32,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="bf16",
+        sliding_window=0,
+        num_seqs=1,
+        tile_size=32,
+        waves_per_eu=None,
         causal_top_left=True,
     ),
 }

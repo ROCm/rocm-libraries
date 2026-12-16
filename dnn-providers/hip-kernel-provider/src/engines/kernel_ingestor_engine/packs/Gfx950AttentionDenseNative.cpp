@@ -159,9 +159,10 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     arch.tokens.biasStrideQuery = "gfx950_attention_dense.bias.stride_query";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
-    // No catalog variant carries a non-zero sliding_window, so a windowed mask has no
+    // No catalog variant carries a non-zero sliding_window or a band past causal, so a
+    // windowed mask, a right bound and bottom-right causal at unequal lengths have no
     // spelling here.
-    arch.servesWindows = false;
+    arch.servesBands = false;
     // No catalog variant writes LSE, so every stats output declines under 'stats'.
     arch.candidateWritesLse = nullptr;
     // The grid and persistent bodies read the strides; the gqa_pair orders, the ragged body

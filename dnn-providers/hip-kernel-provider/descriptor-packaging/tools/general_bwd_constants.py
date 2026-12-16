@@ -63,6 +63,7 @@ from kernels.common.attention_bwd import (  # noqa: E402
 )
 from kernels.common.attention_bwd_aux import CONVERT_VECS  # noqa: E402
 from rocke.helpers.attention_band import I32_FAR  # noqa: E402
+from rocke.helpers.split_k import num_cus  # noqa: E402
 
 CONSTANTS_HEADER = "AttentionGeneralBwdConstants.generated.hpp"
 CATALOG_HEADER = "AttentionGeneralBwdCatalog.generated.hpp"
@@ -72,8 +73,9 @@ STAGES = ("prep", "main", "convert", "dq")
 SEQ_MODES = ("batched", "thd")
 # The head size of the HEAD_DIM_256_BWD decline (a literal of the predicate).
 HEAD_DIM_256 = 256
-# Full compute-unit count per arch: the representatives' device fill hint.
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
+# Full compute-unit count of each engine arch, from rocKE's one CU table: the
+# representatives' device fill hint.
+FULL_CUS = {arch: num_cus(arch) for arch in H.ENGINE_ARCHS}
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +265,8 @@ def constants_header() -> str:
     )
     parts.append(_str_array("PREP_TOKENS", H.PREP_TOKENS))
     parts.append(_str_array("MAIN_TOKENS", H.MAIN_TOKENS))
+    parts.append(_str_array("MAIN_PINNED_FIELDS", H.MAIN_PINNED_FIELDS))
+    parts.append(_str_array("MAIN_KNOBS", H.MAIN_KNOBS))
     parts.append(
         _struct(
             "WorkspaceRegion",

@@ -59,9 +59,51 @@ namespace
 
 constexpr ServedEngine ENGINE{"hipkernel:Gfx942AttentionUnified2D", "gfx942"};
 
-/// The catalog carries only the bottom-right causal kernel (mask_type 2); the other two masks
-/// appear only in declines.
-constexpr int64_t BOTTOM_RIGHT_MASK_TYPE = 2;
+/// The four mask kinds the catalog carries, each as its own kernel over the same classes: the
+/// graph's mask, the KMD mask_type it binds (0 none, 1 top-left, 2 bottom-right causal, 3 the
+/// bottom-right lookahead), the right bound a lookahead graph sets (its KMD `lookahead`; -1
+/// for the others, which carry lookahead 0) and the suffix a case name carries for it (none
+/// for bottom-right, the original catalog's only kind).
+struct MaskKind
+{
+    SdpaMask mask;
+    int64_t maskType;
+    int64_t rightBound;
+    const char* suffix;
+};
+
+/// The lookahead the catalog ships.
+constexpr int64_t SHIPPED_LOOKAHEAD = 128;
+
+constexpr std::array<MaskKind, 4> MASK_KINDS{{
+    {SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, -1, ""},
+    {SdpaMask::BOUNDS_TOP_LEFT, 1, -1, "_TopLeftCausal"},
+    {SdpaMask::NO_MASK, 0, -1, "_NoMask"},
+    {SdpaMask::BAND_BOTTOM_RIGHT, 3, SHIPPED_LOOKAHEAD, "_Lookahead"},
+}};
+
+/// The KMD lookahead a case's graph binds: its right bound for the bottom-right lookahead,
+/// 0 for every other kind.
+int64_t lookaheadOf(const IngestorSdpaGraphSpec& shape)
+{
+    return shape.mask == SdpaMask::BAND_BOTTOM_RIGHT && shape.window == 0 && shape.rightBound > 0
+               ? shape.rightBound
+               : 0;
+}
+
+/// The KMD mask_type a case's graph binds; every case uses one of MASK_KINDS.
+int64_t maskTypeOf(SdpaMask mask)
+{
+    for(const auto& kind : MASK_KINDS)
+    {
+        if(kind.mask == mask)
+        {
+            return kind.maskType;
+        }
+    }
+    ADD_FAILURE() << "a case uses a mask outside MASK_KINDS";
+    return -1;
+}
 
 /// One forced knob value, as a (KMD field = knob id, value) pair.
 using Knobs = std::vector<std::pair<std::string, int64_t>>;
@@ -116,19 +158,26 @@ struct Geometry
 
 /// The catalog's classes per head size; the first of each is every cell's default geometry.
 /// D64's production stack (ring, direct-global Q, conflict-free V stores, mask limit and
-/// hoist) rides the default's 4 x 32 geometry; fp16 D128's drops direct-global Q.
-constexpr std::array<Geometry, 3> D64_GEOMETRIES{{
+/// hoist) rides the default's 4 x 32 geometry; fp16 D128's drops direct-global Q; bf16 D128's
+/// is mask limit and hoist alone on 2 x 32 rows at KV tile 64. The 1-warp narrow kernels
+/// (16x16 MFMA, 16 rows) ship at every KV tile that fits the LDS.
+constexpr std::array<Geometry, 7> D64_GEOMETRIES{{
     {"Transposed4x32T64", 64, 4, 32, 1, 1},
     {"Production4x32T64", 64, 4, 32, 1, 1, 1, 1, 1, 1, 1},
     {"Narrow2x16T64", 64, 2, 16, 0, 0},
+    {"Narrow1x16T16", 16, 1, 16, 0, 0},
+    {"Narrow1x16T32", 32, 1, 16, 0, 0},
+    {"Narrow1x16T64", 64, 1, 16, 0, 0},
+    {"Narrow1x16T128", 128, 1, 16, 0, 0},
 }};
-constexpr std::array<Geometry, 6> D128_GEOMETRIES{{
+constexpr std::array<Geometry, 7> D128_GEOMETRIES{{
     {"Transposed2x32T32", 32, 2, 32, 1, 1},
-    {"Transposed4x32T32", 32, 4, 32, 1, 1},
-    {"Narrow4x16T32", 32, 4, 16, 0, 0},
-    {"Narrow2x32T32", 32, 2, 32, 0, 0},
     {"Narrow2x16T16", 16, 2, 16, 0, 0},
     {"Production4x32T64Ring", 64, 4, 32, 1, 1, 1, 0, 1, 1, 1},
+    {"Production2x32T64", 64, 2, 32, 1, 1, 0, 0, 0, 1, 1},
+    {"Narrow1x16T16", 16, 1, 16, 0, 0},
+    {"Narrow1x16T32", 32, 1, 16, 0, 0},
+    {"Narrow1x16T64", 64, 1, 16, 0, 0},
 }};
 
 /// A (query heads, KV heads) pair. Several forced cases use pairs no manifest cell lists,
@@ -163,84 +212,119 @@ struct ForcedClass
     Heads heads;
 };
 
-/// Every kernel class the catalog ships, forced once on a prefill shape with B > 1 and
-/// Sq != Skv; then cold cases the engine's own ranking serves. Where rocKE builds its light
-/// narrow geometry (1 < Sq <= 768, bf16 at every ratio, fp16 GQA) and the cell ships a narrow
-/// kernel, that kernel; otherwise rocKE's production stack where the catalog ships one for the
-/// cell, the default geometry where it does not (bf16 D128, whose production stack lost to the
-/// default on every sweep graph). Variant reduction kept 14 classes; the rest of the
-/// geometries have no case.
+/// Every kernel class the catalog ships, forced once per mask kind on a prefill shape with B > 1
+/// and Sq != Skv; then cold cases the engine's own ranking serves. A cold case checks that the
+/// graph's cell serves it and that the launch is correct: with the trained ranker bound (a
+/// pulled model.bin, as every build that packs this engine has) it accepts any kernel of the
+/// cell. Its expected class, the native score's pick, is pinned only on a descriptor tree
+/// packed without the model, and always by the CPU suite TestGfx942AttentionUnified2DMatchers:
+/// for short prefill (1 < Sq <= 64, bf16 at every ratio, fp16 GQA) a narrow kernel; otherwise
+/// rocKE's production stack, which the catalog ships in every cell.
 std::vector<KnobCase> knobCases()
 {
     constexpr auto BF16 = DataType::BFLOAT16;
     constexpr auto FP16 = DataType::HALF;
-    const std::array<ForcedClass, 14> forced{{
-        {64, D64_GEOMETRIES.data(), BF16, {8, 8}},
-        {64, D64_GEOMETRIES.data(), FP16, {24, 6}},
-        {64, &D64_GEOMETRIES[1], BF16, {64, 8}},
-        {64, &D64_GEOMETRIES[1], FP16, {64, 8}},
-        {64, &D64_GEOMETRIES[2], BF16, {8, 8}},
-        {64, &D64_GEOMETRIES[2], FP16, {8, 8}},
-        {128, D128_GEOMETRIES.data(), BF16, {48, 3}},
-        {128, D128_GEOMETRIES.data(), FP16, {64, 8}},
-        {128, &D128_GEOMETRIES[1], BF16, {20, 10}},
-        {128, &D128_GEOMETRIES[2], BF16, {16, 2}},
-        {128, &D128_GEOMETRIES[3], BF16, {16, 4}},
-        {128, &D128_GEOMETRIES[4], BF16, {64, 8}},
-        {128, &D128_GEOMETRIES[4], FP16, {8, 8}},
-        {128, &D128_GEOMETRIES[5], FP16, {20, 10}},
+    const std::array<ForcedClass, 24> forced{{
+        {64, D64_GEOMETRIES.data(), BF16, {8, 8}},    {64, D64_GEOMETRIES.data(), FP16, {24, 6}},
+        {64, &D64_GEOMETRIES[1], BF16, {64, 8}},      {64, &D64_GEOMETRIES[1], FP16, {64, 8}},
+        {64, &D64_GEOMETRIES[2], BF16, {16, 1}},      {64, &D64_GEOMETRIES[3], BF16, {8, 4}},
+        {64, &D64_GEOMETRIES[3], FP16, {32, 2}},      {64, &D64_GEOMETRIES[4], BF16, {8, 8}},
+        {64, &D64_GEOMETRIES[4], FP16, {16, 2}},      {64, &D64_GEOMETRIES[5], BF16, {16, 4}},
+        {64, &D64_GEOMETRIES[5], FP16, {64, 4}},      {64, &D64_GEOMETRIES[6], BF16, {32, 8}},
+        {64, &D64_GEOMETRIES[6], FP16, {12, 3}},      {128, D128_GEOMETRIES.data(), BF16, {48, 3}},
+        {128, D128_GEOMETRIES.data(), FP16, {64, 8}}, {128, &D128_GEOMETRIES[1], BF16, {64, 8}},
+        {128, &D128_GEOMETRIES[1], FP16, {8, 8}},     {128, &D128_GEOMETRIES[2], FP16, {20, 10}},
+        {128, &D128_GEOMETRIES[3], BF16, {32, 4}},    {128, &D128_GEOMETRIES[4], FP16, {32, 2}},
+        {128, &D128_GEOMETRIES[5], BF16, {16, 8}},    {128, &D128_GEOMETRIES[5], FP16, {8, 8}},
+        {128, &D128_GEOMETRIES[6], BF16, {8, 2}},     {128, &D128_GEOMETRIES[6], FP16, {24, 12}},
     }};
     std::vector<KnobCase> cases;
-    for(const auto& f : forced)
+    for(const auto& kind : MASK_KINDS)
     {
-        const auto& g = *f.geometry;
-        const auto& h = f.heads;
-        cases.push_back({"D" + std::to_string(f.headSize) + "_" + g.name + "_"
-                             + dtypeSuffix(f.dataType) + "_Hq" + std::to_string(h.queryHeads)
-                             + "Hkv" + std::to_string(h.kvHeads),
-                         {f.dataType,
-                          f.headSize,
-                          h.queryHeads,
-                          h.kvHeads,
-                          SdpaMask::BOUNDS_BOTTOM_RIGHT,
-                          2,
-                          96,
-                          256},
-                         knobsOf(g),
-                         knobsOf(g)});
+        for(const auto& f : forced)
+        {
+            const auto& g = *f.geometry;
+            const auto& h = f.heads;
+            IngestorSdpaGraphSpec shape{
+                f.dataType, f.headSize, h.queryHeads, h.kvHeads, kind.mask, 2, 96, 256};
+            shape.rightBound = kind.rightBound;
+            cases.push_back({"D" + std::to_string(f.headSize) + "_" + g.name + "_"
+                                 + dtypeSuffix(f.dataType) + "_Hq" + std::to_string(h.queryHeads)
+                                 + "Hkv" + std::to_string(h.kvHeads) + kind.suffix,
+                             shape,
+                             knobsOf(g),
+                             knobsOf(g)});
+        }
     }
 
-    cases.push_back({"D64_Cold_SelectsTheProductionStack",
+    cases.push_back({"D64_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 32, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 3, 512, 512},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
-    cases.push_back({"D128_Fp16_Cold_SelectsTheProductionStack",
+    cases.push_back({"D128_Fp16_Cold_ServesTheCell",
                      {DataType::HALF, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 512, 2048},
                      {},
-                     knobsOf(D128_GEOMETRIES[5])});
-    cases.push_back({"D128_Bf16_ShortPrefill_Cold_SelectsTheNarrowKernel",
-                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 768, 2048},
-                     {},
                      knobsOf(D128_GEOMETRIES[2])});
-    cases.push_back({"D128_Bf16_Cold_SelectsTheDefaultGeometry",
-                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 769, 2048},
+    cases.push_back({"D128_Bf16_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 64, 2048},
                      {},
-                     knobsOf(D128_GEOMETRIES[0])});
-    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
+                     knobsOf(D128_GEOMETRIES[5])});
+    // One past the short-prefill bound: the production stack, not rocKE's 768 narrow route.
+    cases.push_back({"D128_Bf16_PastShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 65, 2048},
+                     {},
+                     knobsOf(D128_GEOMETRIES[3])});
+    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
+                     {},
+                     knobsOf(D64_GEOMETRIES[4])});
+    cases.push_back({"D64_Bf16_Mha_MidPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
-                     knobsOf(D64_GEOMETRIES[2])});
+                     knobsOf(D64_GEOMETRIES[1])});
     // rocKE keeps its fp16 flash stack for MHA at every Sq.
-    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheProductionStack",
-                     {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
+    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
+    // Top-left and no mask are served cold too, top-left at equal lengths and over longer keys.
+    cases.push_back({"D128_TopLeftCausal_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_TOP_LEFT, 2, 512, 512},
+                     {},
+                     knobsOf(D128_GEOMETRIES[3])});
+    cases.push_back({"D64_Fp16_TopLeftCausal_Cold_ServesTheCell",
+                     {DataType::HALF, 64, 32, 8, SdpaMask::BOUNDS_TOP_LEFT, 3, 256, 1024},
+                     {},
+                     knobsOf(D64_GEOMETRIES[1])});
+    cases.push_back({"D64_NoMask_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 64, 32, 8, SdpaMask::NO_MASK, 2, 384, 1024},
+                     {},
+                     knobsOf(D64_GEOMETRIES[1])});
+    // The lookahead cold, at equal lengths (where it reaches past the last key) and over
+    // longer keys.
+    IngestorSdpaGraphSpec lookaheadEqual{
+        DataType::BFLOAT16, 128, 64, 8, SdpaMask::BAND_BOTTOM_RIGHT, 2, 512, 512};
+    lookaheadEqual.rightBound = SHIPPED_LOOKAHEAD;
+    cases.push_back(
+        {"D128_Lookahead_Cold_ServesTheCell", lookaheadEqual, {}, knobsOf(D128_GEOMETRIES[3])});
+    IngestorSdpaGraphSpec lookaheadLonger{
+        DataType::HALF, 64, 32, 8, SdpaMask::BAND_BOTTOM_RIGHT, 3, 256, 1024};
+    lookaheadLonger.rightBound = SHIPPED_LOOKAHEAD;
+    cases.push_back(
+        {"D64_Fp16_Lookahead_Cold_ServesTheCell", lookaheadLonger, {}, knobsOf(D64_GEOMETRIES[1])});
     // The kernel derives its cu_q search trip count from the num_seqs kernarg.
     cases.push_back({"D128_Cold_Batch512",
                      {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 512, 16, 64},
                      {},
-                     knobsOf(D128_GEOMETRIES[4])});
+                     knobsOf(D128_GEOMETRIES[6])});
     return cases;
+}
+
+/// @p shape with right bound @p rightBound.
+IngestorSdpaGraphSpec lookahead(IngestorSdpaGraphSpec shape, int64_t rightBound)
+{
+    shape.rightBound = rightBound;
+    return shape;
 }
 
 /// Shapes the engine must refuse at graph or kernel match, so it is not offered at all.
@@ -253,13 +337,23 @@ std::vector<DeclineCase> declineCases()
         // Decode at a ratio the split-KV gfx942 engine ships is that engine's.
         {"LeavesDecodeToTheSplitKvEngine",
          {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 1, 512}},
-        // The kernel computes the bottom-right causal band only.
-        {"NoMask", {DataType::BFLOAT16, 128, 8, 2, SdpaMask::NO_MASK, 2, 96, 256}},
-        {"TopLeftCausal", {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_TOP_LEFT, 2, 96, 256}},
-        {"TopLeftCausalAtEqualLengths",
-         {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_TOP_LEFT, 2, 256, 256}},
+        // The kernel's seq_lens contract is q_len <= kv_len, for every mask kind.
+        {"TopLeftCausalQueryLongerThanTheKeys",
+         {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_TOP_LEFT, 2, 512, 256}},
+        // No shipped kernel carries a window.
+        {"WindowBottomRight",
+         {DataType::BFLOAT16, 128, 8, 2, SdpaMask::WINDOW_BOTTOM_RIGHT, 2, 96, 256, 128}},
         // A GQA ratio the catalog does not ship: graph_match declines it by name.
         {"RatioThree", {DataType::BFLOAT16, 128, 24, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 96, 256}},
+        // The lookahead is baked: only R = 128 ships, and only bottom-right.
+        {"LookaheadOfAnotherRightBound",
+         lookahead({DataType::BFLOAT16, 128, 8, 2, SdpaMask::BAND_BOTTOM_RIGHT, 2, 96, 256}, 64)},
+        {"TopLeftLookahead",
+         lookahead({DataType::BFLOAT16, 128, 8, 2, SdpaMask::BAND_TOP_LEFT, 2, 96, 256},
+                   SHIPPED_LOOKAHEAD)},
+        {"LookaheadQueryLongerThanTheKeys",
+         lookahead({DataType::BFLOAT16, 128, 8, 2, SdpaMask::BAND_BOTTOM_RIGHT, 2, 512, 256},
+                   SHIPPED_LOOKAHEAD)},
     };
 }
 
@@ -281,8 +375,9 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
         {"dtype", detail::catalogDtypeName(knobCase.shape.dataType)},
         {"head_size", knobCase.shape.headSize},
         {"num_queries_per_kv", knobCase.shape.queryHeads / knobCase.shape.kvHeads},
-        {"mask_type", BOTTOM_RIGHT_MASK_TYPE},
+        {"mask_type", maskTypeOf(knobCase.shape.mask)},
         {"sliding_window", int64_t{0}},
+        {"lookahead", lookaheadOf(knobCase.shape)},
     };
     for(const auto& [field, value] : knobCase.expected)
     {
@@ -362,7 +457,7 @@ TEST_F(IntegrationGpuGfx942AttentionUnified2DKnobCoverage, CoversEveryCatalogKer
         {
             tableClasses.emplace(knobCase.shape.headSize,
                                  detail::catalogDtypeName(knobCase.shape.dataType),
-                                 BOTTOM_RIGHT_MASK_TYPE,
+                                 maskTypeOf(knobCase.shape.mask),
                                  knobCase.knobs);
         }
     }
@@ -422,7 +517,7 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DKnobs,
     const detail::SelectedKernelReport report(ENGINE, testCase.name, capture);
     const auto& recorder = capture.recorder();
 
-    auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
     ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
 
     auto result
@@ -454,7 +549,24 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DKnobs,
             << "Captured logs:\n"
             << recorder.getRecordedLogsAsString();
     }
-    EXPECT_NE(std::find(expectedIds.begin(), expectedIds.end(), *selected), expectedIds.end())
+    // Cold: a trained ranker bound for this arch picks whichever kernel of the graph's cell it
+    // ranks fastest, so only the cell is pinned (the CPU reference below still checks the
+    // launch); one that could not rank fell back to declared kernel order, which is a failure
+    // unless the pack left the ranker out because its model.bin was never pulled. Without a
+    // trained ranker the native score decides, and the case's expected class is pinned; the
+    // native pick itself is TestGfx942AttentionUnified2DMatchers' to check.
+    const auto decidedBy = testCase.knobs.empty() ? detail::rankingDecidedBy(ENGINE, recorder)
+                                                  : std::optional<std::string>{};
+    if(testCase.knobs.empty())
+    {
+        testing::expectRankerDecided(decidedBy,
+                                     detail::boundRankerLeftOutAsUnpulled(ENGINE),
+                                     recorder.getRecordedLogsAsString());
+    }
+    const auto acceptedIds = decidedBy.has_value()
+                                 ? kernelIdsFor({testCase.name, testCase.shape, {}, {}})
+                                 : expectedIds;
+    EXPECT_NE(std::find(acceptedIds.begin(), acceptedIds.end(), *selected), acceptedIds.end())
         << "selected " << *selected << ". Captured logs:\n"
         << recorder.getRecordedLogsAsString();
 
@@ -469,7 +581,7 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DKnobs,
 TEST_P(IntegrationGpuGfx942AttentionUnified2DDeclines, IsNotOffered)
 {
     const auto& testCase = GetParam();
-    auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
     EXPECT_FALSE(offersToServe(*sdpa.graph))
         << ENGINE.name << " offered to serve " << testCase.name;
 }

@@ -34,8 +34,11 @@
  * shared operand, layout and declined-feature rules:
  *   - head counts are runtime kernel arguments, so a candidate built at one head count
  *     serves every other;
- *   - a causal sliding window of graph left_bound L (L keys, diagonal included) is the
- *     kernel's sliding_window L, and every other band is declined;
+ *   - a band of graph left_bound L (L keys, diagonal included) and right_bound R is the
+ *     kernel's sliding_window L and right_bound R (no right bound: causal 0), bottom-right
+ *     causal at seqlen_q != seqlen_kv is causal_bottom_right 1 (past the keys, with or
+ *     without stats: the kernel zeroes the keyless rows), and a candidate serves only the
+ *     band it was built for;
  *   - tile divisibility is per candidate, and a keyless window is served without stats;
  *   - the stats (LSE) output is bound, and served only by a candidate built with
  *     emit_lse, while the gfx950 twin still declines every stats output;
@@ -54,6 +57,8 @@ using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx942_attention_dense.score";
 constexpr std::string_view CAUSAL_TOKEN = "gfx942_attention_dense.causal";
 constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx942_attention_dense.sliding_window";
+constexpr std::string_view RIGHT_BOUND_TOKEN = "gfx942_attention_dense.right_bound";
+constexpr std::string_view BOTTOM_RIGHT_TOKEN = "gfx942_attention_dense.causal_bottom_right";
 constexpr std::string_view STATS_TOKEN = "gfx942_attention_dense.stats.uid";
 
 /// The stats uid of a graph that binds no stats output.
@@ -116,6 +121,9 @@ struct KernelSpec
     int64_t ldsKGroupPad = 8;
     /// The additive bias (an fp32 attn_mask) the candidate adds; its grid is qb_minor.
     int64_t useAdditiveBias = 0;
+    /// The band past causal: the lookahead keys and the bottom-right diagonal.
+    int64_t rightBound = 0;
+    int64_t causalBottomRight = 0;
 };
 
 KernelDefinition makeKernel(const KernelSpec& spec)
@@ -152,6 +160,8 @@ KernelDefinition makeKernel(const KernelSpec& spec)
         {std::string("use_exp2_fast"), spec.useExp2Fast},
         {std::string("lds_k_group_pad"), spec.ldsKGroupPad},
         {std::string("use_additive_bias"), spec.useAdditiveBias},
+        {std::string("right_bound"), spec.rightBound},
+        {std::string("causal_bottom_right"), spec.causalBottomRight},
     };
     return kernel;
 }
@@ -234,6 +244,8 @@ struct ScoreGolden
     int64_t useExp2Fast;
     int64_t ldsKGroupPad;
     int64_t useAdditiveBias;
+    int64_t rightBound;
+    int64_t causalBottomRight;
     bool gridPolicy;
     bool persistentPolicy;
 };
@@ -265,6 +277,8 @@ KernelSpec kernelSpecOf(const ScoreGolden& golden)
     spec.useExp2Fast = golden.useExp2Fast;
     spec.ldsKGroupPad = golden.ldsKGroupPad;
     spec.useAdditiveBias = golden.useAdditiveBias;
+    spec.rightBound = golden.rightBound;
+    spec.causalBottomRight = golden.causalBottomRight;
     return spec;
 }
 
@@ -284,6 +298,36 @@ GraphSpec headsGraph(int64_t heads, int64_t kvHeads)
     spec.numKvHeads = kvHeads;
     return spec;
 }
+
+/// The base graph with a top-left band of @p leftBound and @p rightBound (-1 unbounded).
+GraphSpec bandGraph(int64_t leftBound, int64_t rightBound)
+{
+    auto spec = baseGraph();
+    spec.leftBound = leftBound;
+    spec.rightBound = rightBound;
+    return spec;
+}
+
+/// Bottom-right causal over @p seqLenQ queries and @p seqLenKv keys.
+GraphSpec bottomRightGraph(int64_t seqLenQ, int64_t seqLenKv)
+{
+    auto spec = baseGraph();
+    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    spec.seqLenQ = seqLenQ;
+    spec.seqLenKv = seqLenKv;
+    return spec;
+}
+
+/// The (causal, sliding_window, right_bound, causal_bottom_right) a match bound.
+std::array<std::optional<int64_t>, 4> boundBand(const BoundTokens& bound)
+{
+    return {tryGetBoundInt(bound, CAUSAL_TOKEN),
+            tryGetBoundInt(bound, SLIDING_WINDOW_TOKEN),
+            tryGetBoundInt(bound, RIGHT_BOUND_TOKEN),
+            tryGetBoundInt(bound, BOTTOM_RIGHT_TOKEN)};
+}
+
+using Band = std::array<std::optional<int64_t>, 4>;
 
 } // namespace
 
@@ -333,13 +377,82 @@ TEST(TestGfx942AttentionDenseGraphMatch, BindsACausalWindowAsLeftBoundKeys)
     }
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, ServesABottomRightCausalMaskOnlyAtEqualLengths)
+// Bottom-right causal coincides with top-left at equal lengths; at any other lengths it is the
+// causal_bottom_right kernel, which reads the diagonal offset at runtime. Past the keys
+// (seqlen_q > seqlen_kv) the first rows see no key and the kernel zeroes them (LSE -inf).
+TEST(TestGfx942AttentionDenseGraphMatch, ServesABottomRightCausalMaskAtEveryLength)
 {
-    auto spec = baseGraph();
-    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-    spec.seqLenQ = 512;
-    EXPECT_FALSE(matchGraph(spec).has_value());
+    const auto equal = matchGraph(bottomRightGraph(1024, 1024));
+    ASSERT_TRUE(equal.has_value());
+    EXPECT_EQ(boundBand(*equal), (Band{1, 0, 0, 0}));
+
+    for(const auto& [seqLenQ, seqLenKv] : {std::pair{512, 1024},
+                                           std::pair{1, 1024},
+                                           std::pair{2048, 1024},
+                                           std::pair{512, 256},
+                                           std::pair{1024, 960}})
+    {
+        SCOPED_TRACE(std::to_string(seqLenQ) + "/" + std::to_string(seqLenKv));
+        const auto bound = matchGraph(bottomRightGraph(seqLenQ, seqLenKv));
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(boundBand(*bound), (Band{1, 0, 0, 1}));
+    }
+}
+
+// Past the keys, every shipped (dtype, head size) cell is served with and without a stats
+// output, by the causal_bottom_right candidate whose emit_lse matches the graph: the band is
+// baked, so a top-left causal candidate does not stand in, and the LSE form is the stats
+// graph's alone.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesBottomRightPastTheKeysFromItsOwnCandidate)
+{
+    for(const auto& [seqLenQ, seqLenKv] : {std::pair{512, 256}, std::pair{1024, 960}})
+    {
+        for(const int64_t headSize : {int64_t{64}, int64_t{128}})
+        {
+            for(const auto& [dataType, dtype] :
+                {std::pair{data_objects::DataType::BFLOAT16, "BF16"},
+                 std::pair{data_objects::DataType::HALF, "FP16"}})
+            {
+                for(const bool stats : {false, true})
+                {
+                    SCOPED_TRACE(std::to_string(seqLenQ) + "/" + std::to_string(seqLenKv) + " d"
+                                 + std::to_string(headSize) + " " + dtype + (stats ? " lse" : ""));
+                    auto graph = bottomRightGraph(seqLenQ, seqLenKv);
+                    graph.headSize = headSize;
+                    graph.dataType = dataType;
+                    if(stats)
+                    {
+                        graph = withStats(graph);
+                    }
+                    const auto bound = matchGraph(graph);
+                    ASSERT_TRUE(bound.has_value());
+                    EXPECT_EQ(boundBand(*bound), (Band{1, 0, 0, 1}));
+                    EXPECT_EQ(tryGetBoundInt(*bound, STATS_TOKEN),
+                              stats ? std::optional<int64_t>{STATS_UID}
+                                    : std::optional<int64_t>{NO_STATS});
+
+                    KernelSpec kernel;
+                    kernel.dtype = dtype;
+                    kernel.headSize = headSize;
+                    kernel.causalBottomRight = 1;
+                    kernel.emitLse = stats ? 1 : 0;
+                    for(const auto& [blockM, blockN] :
+                        {std::pair{int64_t{64}, int64_t{64}}, std::pair{int64_t{256}, int64_t{32}}})
+                    {
+                        kernel.blockM = blockM;
+                        kernel.blockN = blockN;
+                        EXPECT_TRUE(matches(graph, kernel)) << blockM << "/" << blockN;
+                    }
+                    auto topLeft = kernel;
+                    topLeft.causalBottomRight = 0;
+                    EXPECT_FALSE(matches(graph, topLeft));
+                    auto otherLse = kernel;
+                    otherLse.emitLse = stats ? 0 : 1;
+                    EXPECT_FALSE(matches(graph, otherLse));
+                }
+            }
+        }
+    }
 }
 
 TEST(TestGfx942AttentionDenseGraphMatch, ServesABottomRightWindowOnlyAtEqualLengths)
@@ -351,6 +464,17 @@ TEST(TestGfx942AttentionDenseGraphMatch, ServesABottomRightWindowOnlyAtEqualLeng
     EXPECT_EQ(tryGetBoundInt(*bound, SLIDING_WINDOW_TOKEN), 128);
     spec.seqLenQ = 512;
     EXPECT_FALSE(matchGraph(spec).has_value());
+
+    // Every other bottom-right band too: the kernel anchors windows and right bounds top-left.
+    for(const auto& [leftBound, rightBound] :
+        {std::pair{int64_t{-1}, int64_t{128}}, std::pair{int64_t{128}, int64_t{-1}}})
+    {
+        auto other = bandGraph(leftBound, rightBound);
+        other.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+        EXPECT_TRUE(matchGraph(other).has_value()) << leftBound << "/" << rightBound;
+        other.seqLenQ = 512;
+        EXPECT_EQ(loggedDecline(other).cause, "mask") << leftBound << "/" << rightBound;
+    }
 }
 
 TEST(TestGfx942AttentionDenseGraphMatch, ServesATopLeftWindowAtUnequalLengths)
@@ -360,24 +484,70 @@ TEST(TestGfx942AttentionDenseGraphMatch, ServesATopLeftWindowAtUnequalLengths)
     EXPECT_TRUE(matchGraph(spec).has_value());
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesEveryBandThatIsNotCausal)
+// A lookahead (right_bound R, no left bound), a left-only window (no right bound) and a
+// two-sided band: each binds its kernel spelling. Which R and L ship is the catalog's
+// business (the kernel match compares them), so the graph match binds any.
+TEST(TestGfx942AttentionDenseGraphMatch, BindsEveryTopLeftBand)
 {
-    // A lookahead, a non-causal left-only window and a two-sided band: the kernel
-    // computes keys up to the diagonal only.
-    auto lookahead = baseGraph();
-    lookahead.leftBound = -1;
-    lookahead.rightBound = 16;
-    EXPECT_FALSE(matchGraph(lookahead).has_value());
+    struct Case
+    {
+        int64_t leftBound;
+        int64_t rightBound;
+        Band band;
+    };
+    for(const auto& [leftBound, rightBound, band] : {Case{-1, 128, {1, 0, 128, 0}},
+                                                     Case{-1, 16, {1, 0, 16, 0}},
+                                                     Case{128, -1, {0, 128, 0, 0}},
+                                                     Case{2048, -1, {0, 2048, 0, 0}},
+                                                     Case{128, 128, {1, 128, 128, 0}},
+                                                     Case{128, 8, {1, 128, 8, 0}},
+                                                     Case{128, 0, {1, 128, 0, 0}}})
+    {
+        SCOPED_TRACE(std::to_string(leftBound) + "/" + std::to_string(rightBound));
+        const auto bound = matchGraph(bandGraph(leftBound, rightBound));
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(boundBand(*bound), band);
+    }
+    // The plain masks bind no band past them.
+    EXPECT_EQ(boundBand(*matchGraph(baseGraph())), (Band{1, 0, 0, 0}));
+    EXPECT_EQ(boundBand(*matchGraph(bandGraph(-1, -1))), (Band{0, 0, 0, 0}));
+}
 
-    auto leftOnly = baseGraph();
-    leftOnly.leftBound = 128;
-    leftOnly.rightBound = -1;
-    EXPECT_FALSE(matchGraph(leftOnly).has_value());
-
-    auto twoSided = baseGraph();
-    twoSided.leftBound = 128;
-    twoSided.rightBound = 8;
-    EXPECT_FALSE(matchGraph(twoSided).has_value());
+// gfx950's catalog carries no band: it declines each one, and binds no band token.
+TEST(TestGfx942AttentionDenseGraphMatch, LeavesTheGfx950TwinDecliningEveryBand)
+{
+    for(const auto& spec : {bandGraph(-1, 128),
+                            bandGraph(128, -1),
+                            bandGraph(128, 128),
+                            bottomRightGraph(512, 1024),
+                            bottomRightGraph(2048, 1024)})
+    {
+        EXPECT_EQ(loggedDecline(GFX950_ATTENTION_DENSE, spec).cause, "mask");
+    }
+    // Bottom-right causal past the keys in particular, in every (head size, dtype) cell: the
+    // gfx950 kernel does not zero the keyless rows, and its rocKE spec refuses those lengths.
+    for(const auto& [seqLenQ, seqLenKv] : {std::pair{512, 256}, std::pair{1024, 960}})
+    {
+        for(const int64_t headSize : {int64_t{64}, int64_t{128}})
+        {
+            for(const auto dataType :
+                {data_objects::DataType::BFLOAT16, data_objects::DataType::HALF})
+            {
+                auto spec = bottomRightGraph(seqLenQ, seqLenKv);
+                spec.headSize = headSize;
+                spec.dataType = dataType;
+                const auto decline = loggedDecline(GFX950_ATTENTION_DENSE, spec);
+                EXPECT_EQ(decline.cause, "mask") << seqLenQ << "/" << seqLenKv << " d" << headSize;
+                EXPECT_NE(decline.detail.find("needs seqlen_q == seqlen_kv"), std::string::npos)
+                    << decline.detail;
+                ASSERT_TRUE(matchGraph(spec).has_value()) << "gfx942 serves the same graph";
+            }
+        }
+    }
+    const auto bound = matchGraph(GFX950_ATTENTION_DENSE, baseGraph());
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(bound->count("gfx950_attention_dense.right_bound"), 0U);
+    EXPECT_EQ(bound->count("gfx950_attention_dense.causal_bottom_right"), 0U);
 }
 
 TEST(TestGfx942AttentionDenseGraphMatch, DeclinesALeftBoundOfZero)
@@ -625,6 +795,37 @@ TEST(TestGfx942AttentionDenseGraphMatch, KeepsDecliningAWindowThatLeavesRowsNoKe
 
     spec.seqLenKv = 385;
     EXPECT_TRUE(matchGraph(spec).has_value());
+
+    // The same rule for a left-only and a two-sided window: the last row's keys end at the
+    // left bound whatever the right side is. A lookahead and bottom-right causal at
+    // seqlen_q < seqlen_kv leave no row keyless.
+    for(const int64_t rightBound : {int64_t{-1}, int64_t{128}})
+    {
+        SCOPED_TRACE(rightBound);
+        auto band = withStats(bandGraph(128, rightBound));
+        band.seqLenQ = 512;
+        band.seqLenKv = 384;
+        const auto bandDecline = loggedDecline(band);
+        EXPECT_EQ(bandDecline.cause, "mask");
+        EXPECT_NE(bandDecline.detail.find("not yet supported with a stats output"),
+                  std::string::npos)
+            << bandDecline.detail;
+        band.seqLenKv = 385;
+        EXPECT_TRUE(matchGraph(band).has_value());
+        // Without stats the kernel zeroes the keyless rows.
+        auto noStats = bandGraph(128, rightBound);
+        noStats.seqLenQ = 512;
+        noStats.seqLenKv = 384;
+        EXPECT_TRUE(matchGraph(noStats).has_value());
+    }
+    auto lookahead = withStats(bandGraph(-1, 128));
+    lookahead.seqLenQ = 4096;
+    lookahead.seqLenKv = 128;
+    EXPECT_TRUE(matchGraph(lookahead).has_value());
+    EXPECT_TRUE(matchGraph(withStats(bottomRightGraph(512, 1024))).has_value());
+    // Bottom-right causal past the keys leaves its first rows keyless and is served with
+    // stats: those rows' LSE is -inf, which the hipDNN reference also writes.
+    EXPECT_TRUE(matchGraph(withStats(bottomRightGraph(1024, 512))).has_value());
 }
 
 // The gfx950 twin has no LSE kernel: every stats output still declines there, under its
@@ -790,6 +991,60 @@ TEST(TestGfx942AttentionDenseKernelMatch, ServesAWindowOnlyFromTheCandidateBuilt
     EXPECT_FALSE(matches(baseGraph(), w128));
     // left_bound 129 asks for 129 keys, which no block_n-aligned build carries.
     EXPECT_FALSE(matches(windowGraph(129), w128));
+}
+
+// Each band graph is served only by the candidate built for its band: the window, the right
+// bound and the bottom-right flag are all baked. A record without the band fields is the KMD
+// default (plain), and a mistyped one declines.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesEachBandOnlyFromTheCandidateBuiltForIt)
+{
+    const auto kernelFor = [](int64_t causal, int64_t window, int64_t rightBound, int64_t br) {
+        KernelSpec spec;
+        spec.causal = causal;
+        spec.slidingWindow = window;
+        spec.rightBound = rightBound;
+        spec.causalBottomRight = br;
+        return spec;
+    };
+    struct Kind
+    {
+        const char* name;
+        GraphSpec graph;
+        KernelSpec kernel;
+    };
+    const std::vector<Kind> kinds{
+        {"causal", baseGraph(), kernelFor(1, 0, 0, 0)},
+        {"full", bandGraph(-1, -1), kernelFor(0, 0, 0, 0)},
+        {"causal window", windowGraph(128), kernelFor(1, 128, 0, 0)},
+        {"lookahead", bandGraph(-1, 128), kernelFor(1, 0, 128, 0)},
+        {"left-only", bandGraph(512, -1), kernelFor(0, 512, 0, 0)},
+        {"two-sided", bandGraph(128, 128), kernelFor(1, 128, 128, 0)},
+        {"bottom-right", bottomRightGraph(512, 1024), kernelFor(1, 0, 0, 1)},
+    };
+    for(const auto& graphKind : kinds)
+    {
+        for(const auto& kernelKind : kinds)
+        {
+            EXPECT_EQ(matches(graphKind.graph, kernelKind.kernel), &graphKind == &kernelKind)
+                << graphKind.name << " graph, " << kernelKind.name << " kernel";
+        }
+    }
+
+    // A lookahead the catalog does not ship has no candidate.
+    EXPECT_FALSE(matches(bandGraph(-1, 64), kernelFor(1, 0, 128, 0)));
+
+    // An absent field is the KMD default 0; a mistyped one declines.
+    auto bare = makeKernel(KernelSpec{});
+    bare.metadata.erase("right_bound");
+    bare.metadata.erase("causal_bottom_right");
+    EXPECT_TRUE(matches(baseGraph(), bare));
+    EXPECT_FALSE(matches(bandGraph(-1, 128), bare));
+    for(const char* field : {"right_bound", "causal_bottom_right"})
+    {
+        auto mistyped = makeKernel(KernelSpec{});
+        mistyped.metadata[std::string(field)] = std::string("0");
+        EXPECT_FALSE(matches(baseGraph(), mistyped)) << field;
+    }
 }
 
 // A candidate serves a window whose last query block sees no key tile: at 256/64 tiles,
@@ -1326,7 +1581,9 @@ TEST(TestGfx942AttentionDenseScore, AMalformedBodyLeverScoresZero)
 // distinctly and positively, and the cell's policy arm scores strictly highest -- the
 // persistent base arm where persistent leads (D128 with no window or one wider than 256 keys,
 // 304 % CUs == 0), the cell default elsewhere. A bias cell ships no persistent kernel (the
-// persistent grid has no bias form), so its cell default leads at every CU count.
+// persistent grid has no bias form), and neither does a band cell (lookahead, left-only or
+// two-sided window, bottom-right causal: tile-only, on the qb_minor grid), so their cell
+// default leads at every CU count.
 TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumeration)
 {
     const auto score
@@ -1340,7 +1597,7 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
             cells[golden.cell].emplace_back(
                 score(graph.context(), BoundTokens{}, makeKernel(kernelSpecOf(golden))), &golden);
         }
-        EXPECT_EQ(cells.size(), 64U);
+        EXPECT_EQ(cells.size(), 120U);
         for(const auto& [cell, scored] : cells)
         {
             std::set<double> distinct;
@@ -1357,8 +1614,12 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
                 }
             }
             EXPECT_EQ(distinct.size(), scored.size()) << "cell " << cell << " CUs " << cus;
-            const bool persistentLeads = cus == 304 && best->headSize == 128
-                                         && best->useAdditiveBias == 0
+            // Only a D128 cell without a bias or a band past causal has a persistent arm.
+            const bool hasPersistentArm
+                = std::any_of(scored.begin(), scored.end(), [](const auto& entry) {
+                      return entry.second->persistentPolicy;
+                  });
+            const bool persistentLeads = cus == 304 && hasPersistentArm
                                          && (best->slidingWindow == 0 || best->slidingWindow > 256);
             EXPECT_TRUE(persistentLeads ? best->persistentPolicy : best->gridPolicy)
                 << "cell " << cell << " CUs " << cus << ": the best arm is block " << best->blockM

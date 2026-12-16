@@ -67,6 +67,8 @@ __all__ = [
     "ENGINE_ARCHS",
     "ENGINE_NAME",
     "LOWERING",
+    "MAIN_KNOBS",
+    "MAIN_PINNED_FIELDS",
     "MAIN_TOKENS",
     "PREP_TOKENS",
     "WS_REGIONS",
@@ -577,7 +579,7 @@ def to_hipdnn_graph(req: AttnBwdRequest, *, uids: dict | None = None) -> dict:
     Raises ``ValueError`` for a request hipDNN cannot express (paged,
     deterministic, ``max_total_*``, XCD hints, unknown features, a band
     combining the deprecated booleans with other settings, a bound below
-    ``-1``).
+    ``-1``, SEQ_LEN tensors of mixed forms).
     """
     u = dict(_DEFAULT_UIDS, **(uids or {}))
     if req.paged or req.deterministic:
@@ -720,7 +722,13 @@ def to_hipdnn_graph(req: AttnBwdRequest, *, uids: dict | None = None) -> dict:
         add("dbias", u["dbias"], req.dtype, bias_dims, bias_st)
     sl_dims = req.seq_len_dims or (req.b, 1, 1, 1)
     sl_st = (req.seq_len_stride,) + (1,) * (len(sl_dims) - 1)
-    sl_dt = req.seq_len_dtype if req.seq_len_dtype != "mixed" else "int32"
+    if req.seq_len_dtype == "mixed":
+        raise ValueError(
+            "to_hipdnn_graph failed - seq_len_dtype='mixed', expected one form for "
+            "both SEQ_LEN tensors (a mixed pair records neither, so it has no hipDNN "
+            "spelling)"
+        )
+    sl_dt = req.seq_len_dtype
     for side, has in (("q", req.has_seq_len_q), ("kv", req.has_seq_len_kv)):
         if has:
             inputs[f"seq_len_{side}_tensor_uid"] = u[f"seq_len_{side}"]
@@ -879,6 +887,32 @@ MAIN_TOKENS = (
     "main_worklist",
     "main_static_scale",
 )
+# The main fields the graph pins: what the main kernel computes, so what the other slot and
+# the shared workspace were built for. The engine admits a main kernel only when it agrees
+# on all of them; the rest of MAIN_TOKENS choose among kernels that compute the same result.
+MAIN_PINNED_FIELDS = (
+    "dtype",
+    "head_size",
+    "seq_mode",
+    "stage_vec",
+    "dkv_mode",
+    "mask_class",
+    "dq_mode",
+)
+# The int KMD fields a main-slot ranker reads as `$kernel.*` (RFC 0021 section 4). A slot
+# knob must be int-typed, so the bool and string choices among MAIN_TOKENS are restated as
+# ints; together they tell apart every main kernel of one class.
+MAIN_KNOBS = (
+    "main_block_n",
+    "tuning_key_id",
+    "head_pack_on",
+    "lb_mirror_on",
+    "lb_interleave_on",
+    "worklist_on",
+    "static_scale_id",
+)
+if not set(MAIN_PINNED_FIELDS) <= set(MAIN_TOKENS):
+    raise AssertionError("MAIN_PINNED_FIELDS names a field MAIN_TOKENS lacks")
 
 
 def _encode(field: str, value) -> int:

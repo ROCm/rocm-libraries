@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_lse_store_internal.h"
 #include "rocke/ir.h"
@@ -26,7 +27,7 @@
 typedef struct lse_cfg
 {
     bool causal;
-    int diagonal;
+    int diagonal; /* -1: a runtime diagonal, the "diag" kernel param */
     int window;
     int right_bound;
     const char* dtype;
@@ -43,6 +44,7 @@ static const lse_cfg_t CONFIGS[] = {
     {false, 0, 128, 0, "bf16", 2},
     {true, 192, 0, 0, "fp16", 4},
     {true, 0, 0, 32, "bf16", 1},
+    {true, -1, 0, 0, "fp16", 2},
 };
 
 static const int NUM_CONFIGS = (int)(sizeof(CONFIGS) / sizeof(CONFIGS[0]));
@@ -56,6 +58,7 @@ static void build(rocke_ir_builder_t* b, const lse_cfg_t* c)
     rocke_value_t* q_base = rocke_b_param(b, "q_base", rocke_i32(), NULL);
     rocke_value_t* m = rocke_b_param(b, "m", rocke_f32(), NULL);
     rocke_value_t* l = rocke_b_param(b, "l", rocke_f32(), NULL);
+    rocke_value_t* diag = c->diagonal < 0 ? rocke_b_param(b, "diag", rocke_i32(), NULL) : NULL;
     rocke_value_t* tid = rocke_b_thread_id_x(b);
     rocke_value_t* query_row = rocke_b_add(b, q_base, tid);
     rocke_dense_band_t band;
@@ -63,7 +66,8 @@ static void build(rocke_ir_builder_t* b, const lse_cfg_t* c)
     {
         return;
     }
-    rocke_value_t* has_key = rocke_dense_band_row_has_key(&band, query_row, kv_len, c->diagonal);
+    rocke_value_t* has_key = rocke_dense_band_row_has_key(
+        &band, query_row, kv_len, c->diagonal < 0 ? 0 : c->diagonal, diag);
     rocke_lse_store(b, lse, tid, m, l, has_key);
     rocke_value_t* val = rocke_b_cast_f32_to(b, m, dtype);
     rocke_value_t* vals[4] = {val, val, val, val};
@@ -77,6 +81,7 @@ static void build(rocke_ir_builder_t* b, const lse_cfg_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(

@@ -5,7 +5,9 @@
 ``rocke_engine.<arch>_attn_tiled_spec_from_problem`` runs the C++ selectors and
 spec assembly; ``attention_unified._tiled_spec_from_problem`` is the reference.
 Every field both specs carry must match, and where Python raises (spec
-validation, LDS budget) C++ must raise the same exception type."""
+validation, LDS budget) C++ must raise the same exception type. Python's
+reference has its development knobs unset; C++ runs with one set, since it reads
+no environment (``_python_selector_knobs``)."""
 
 from __future__ import annotations
 
@@ -19,32 +21,25 @@ from kernels.common.attention_unified import (
     _tiled_3d_spec_from_problem,
     _tiled_spec_from_problem,
 )
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-# Every HIPDNN_GFX942_* knob the gfx942 selectors read, one setting each.
-_GFX942_ENVS = (
-    {},
-    {"HIPDNN_GFX942_FLASH_WIDE": "0"},
-    {"HIPDNN_GFX942_FLASH_WIDE": "2"},
-    {"HIPDNN_GFX942_FLASH_MLIM": "d64"},
-    {"HIPDNN_GFX942_K_SLICED_RING": "0"},
-    {"HIPDNN_GFX942_K_SLICE_HD": "8"},
-    {"HIPDNN_GFX942_K_LDSSEQ": " Ck "},
-    {"HIPDNN_GFX942_BF16_CFVST": "0"},
-    {"HIPDNN_GFX942_D128_SMALLTILE_DK": "0"},
+from ._python_selector_knobs import (
+    KNOB_SETTINGS,
+    knob_set,
+    knob_setting_id,
+    unset_knobs,
 )
-_3D_ENVS = ({}, {"HIPDNN_GFX942_3D_WKV": " Off "})
 
 
 @pytest.fixture(scope="module")
 def engine():
-    return pytest.importorskip("rocke_engine")
+    return import_or_skip_until("rocke_engine", BUILD_VARIANT)
 
 
-@pytest.fixture
-def clean_env(monkeypatch):
-    for name in {k for env in _GFX942_ENVS + _3D_ENVS for k in env}:
-        monkeypatch.delenv(name, raising=False)
-    return monkeypatch
+@pytest.fixture(autouse=True)
+def _unset_python_selector_knobs():
+    with unset_knobs():
+        yield
 
 
 def _problems_2d():
@@ -96,16 +91,19 @@ def _outcome(fn, *args):
         return None, type(e)
 
 
-def _check_spec(engine, arch, problems, keys=None, dim="2d"):
+def _check_spec(engine, arch, problems, keys=None, dim="2d", knobs=None):
+    """Python's spec with the knobs unset against C++'s with ``knobs`` set."""
     if dim == "3d":
         hook = getattr(engine, f"{arch}_attn_tiled_3d_spec_from_problem")
         py_fn = _tiled_3d_spec_from_problem
     else:
         hook = getattr(engine, f"{arch}_attn_tiled_spec_from_problem")
         py_fn = _tiled_spec_from_problem
-    for p in problems:
-        py, py_err = _outcome(py_fn, p, arch)
-        cpp, cpp_err = _outcome(hook, asdict(p), arch)
+    problems = list(problems)
+    references = [_outcome(py_fn, p, arch) for p in problems]
+    with knob_set(knobs or {}):
+        results = [_outcome(hook, asdict(p), arch) for p in problems]
+    for p, (py, py_err), (cpp, cpp_err) in zip(problems, references, results):
         assert py_err == cpp_err, (p, py_err, cpp_err)
         if py is None:
             continue
@@ -115,13 +113,9 @@ def _check_spec(engine, arch, problems, keys=None, dim="2d"):
         assert not diff, (p, diff)
 
 
-@pytest.mark.parametrize(
-    "env", _GFX942_ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
-)
-def test_gfx942_2d_spec_matches_python(engine, clean_env, env):
-    for name, value in env.items():
-        clean_env.setenv(name, value)
-    _check_spec(engine, "gfx942", _problems_2d())
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS, ids=knob_setting_id)
+def test_gfx942_2d_spec_matches_python(engine, knobs):
+    _check_spec(engine, "gfx942", _problems_2d(), knobs=knobs)
 
 
 def test_gfx942_2d_hook_serves_only_gfx942(engine):
@@ -133,7 +127,7 @@ def test_gfx942_2d_hook_serves_only_gfx942(engine):
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-def test_2d_hook_honours_waves_per_eu_pin(engine, clean_env, arch):
+def test_2d_hook_honours_waves_per_eu_pin(engine, arch):
     problems = [
         replace(p, waves_per_eu=wpe)
         for p in itertools.islice(_problems_2d(), 0, None, 37)
@@ -154,7 +148,7 @@ _GFX942_2D_COPIED_MESSAGES = (
 )
 
 
-def test_gfx942_2d_validator_messages_match_python(engine, clean_env):
+def test_gfx942_2d_validator_messages_match_python(engine):
     hits = dict.fromkeys(_GFX942_2D_COPIED_MESSAGES, 0)
     for p in _problems_2d():
         try:
@@ -187,7 +181,7 @@ def test_gfx942_2d_knob_list_order_matches_python(engine):
         engine.gfx942_attention_tiled_2d_lower_llvm({**spec, **knobs}, "gfx942")
 
 
-def test_gfx942_2d_lds_budget_messages_match_python(engine, clean_env):
+def test_gfx942_2d_lds_budget_messages_match_python(engine):
     # The single-K lever is rejected by spec validation on these shapes, so the
     # text carries the validator's message as well as the per-lever results.
     rejected = 0
@@ -298,16 +292,28 @@ def _problems_3d():
             target_ctas=target_ctas,
             **kw,
         )
+    # Long prefills whose preferred segment count puts the segment workspace's
+    # last index past i32, so the count is capped (and, at 32 x 8193 tokens,
+    # floors at one segment).
+    for num_seqs, seqlen in ((1, 65536), (2, 32768), (32, 8193)):
+        yield UnifiedAttentionProblem(
+            dtype="bf16",
+            head_size=256,
+            block_size=32,
+            num_query_heads=32,
+            num_kv_heads=8,
+            num_seqs=num_seqs,
+            total_q=num_seqs * seqlen,
+            max_seqlen_q=seqlen,
+            max_seqlen_k=seqlen,
+            num_cus=304,
+        )
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-@pytest.mark.parametrize(
-    "env", _3D_ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
-)
-def test_3d_spec_matches_python(engine, clean_env, arch, env):
-    for name, value in env.items():
-        clean_env.setenv(name, value)
-    _check_spec(engine, arch, _problems_3d(), dim="3d")
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS, ids=knob_setting_id)
+def test_3d_spec_matches_python(engine, arch, knobs):
+    _check_spec(engine, arch, _problems_3d(), dim="3d", knobs=knobs)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
@@ -319,12 +325,7 @@ def test_3d_hook_rejects_other_arch_and_bad_fields(engine, arch):
         hook(p, other)
     biased = hook(dict(p, use_additive_bias=True), arch)
     assert biased["use_additive_bias"] is (arch == "gfx950")
-    band = dict(p, causal_top_left=True, right_bound=-1)
-    if arch == "gfx950":
-        spec = hook(band, arch)
-        assert (spec["causal_top_left"], spec["right_bound"]) == (True, -1)
-    else:
-        with pytest.raises(ValueError, match="top-left/unbounded"):
-            hook(band, arch)
+    spec = hook(dict(p, causal_top_left=True, right_bound=-1), arch)
+    assert (spec["causal_top_left"], spec["right_bound"]) == (True, -1)
     with pytest.raises(ValueError):
         hook(dict(p, num_kv_heads=3), arch)

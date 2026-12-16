@@ -57,6 +57,10 @@ struct UnifiedAttentionArchTraits
     /// Whether the architecture ships LSE-on kernels, so a graph asking for the stats output
     /// can be served. When false, the graph match declines every softmax statistics output.
     bool servesStats = true;
+    /// Whether the architecture's catalog ships bottom-right lookahead kernels (a bottom-right
+    /// band with no left bound and a right bound R > 0, baked per R). When false, the graph
+    /// match declines that band as it does every window.
+    bool servesBottomRightLookahead = false;
 };
 
 /// gfx950 (CDNA4): wave64, kv-major grid. Ships LSE-on kernels.
@@ -65,10 +69,12 @@ inline constexpr UnifiedAttentionArchTraits GFX950_UNIFIED_ATTENTION_TRAITS{"gfx
 /// gfx942 (CDNA3): wave64, kv-major grid. The 2D builder takes the same block sizes, warp
 /// counts and rows per warp as gfx950; the q-major grid (`use_q_major_grid`) is a codegen
 /// stack no shipped kernel enables. No LSE-on kernel ships, so a stats output is declined.
+/// The 2D catalog ships bottom-right lookahead kernels (the only engine these traits serve).
 constexpr UnifiedAttentionArchTraits gfx942UnifiedAttentionTraits()
 {
     UnifiedAttentionArchTraits traits{"gfx942"};
     traits.servesStats = false;
+    traits.servesBottomRightLookahead = true;
     return traits;
 }
 inline constexpr UnifiedAttentionArchTraits GFX942_UNIFIED_ATTENTION_TRAITS
@@ -420,6 +426,25 @@ inline bool unifiedAttentionSegmentScratchFitsI32(int64_t totalQ,
 {
     return unifiedAttentionSegmentScratchLayout(0, totalQ, numQueryHeads, numSegments, headSize)
         .has_value();
+}
+
+/// The most segments, a power of two no greater than @p maxSegments, whose segment scratch
+/// fits (unifiedAttentionSegmentScratchFitsI32), and at least 1: rocKE's
+/// `kernels/common/attention_dense_kv_split.py::max_segments_for_extent(total_q,
+/// num_query_heads, head_size, max_segments, 2**31)`, the cap `_num_segments` applies. One
+/// segment that does not fit is the caller's to refuse; there is no smaller split.
+inline int64_t unifiedAttentionMaxSegmentsFittingI32(int64_t totalQ,
+                                                     int64_t numQueryHeads,
+                                                     int64_t headSize,
+                                                     int64_t maxSegments)
+{
+    int64_t segments = 1;
+    while(segments * 2 <= maxSegments
+          && unifiedAttentionSegmentScratchFitsI32(totalQ, numQueryHeads, segments * 2, headSize))
+    {
+        segments *= 2;
+    }
+    return segments;
 }
 
 /// Where each workspace section sits, in bytes: the identity paged-KV metadata (exactly

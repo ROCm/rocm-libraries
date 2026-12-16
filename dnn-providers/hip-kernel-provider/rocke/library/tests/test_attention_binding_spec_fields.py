@@ -10,7 +10,6 @@ import re
 from dataclasses import asdict, fields
 
 import pytest
-
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
 )
@@ -24,6 +23,7 @@ from kernels.gfx950.attention_tiled_2d import (
     build_unified_attention_2d_tiled as build_gfx950_2d,
 )
 from kernels.gfx950.attention_tiled_3d import UnifiedAttention3DTiledSpec
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 _REQUIRED_2D = {
     "head_size": 64,
@@ -37,15 +37,15 @@ _REQUIRED_2D = {
 
 
 @pytest.fixture
-def engine(monkeypatch):
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
-    return pytest.importorskip("rocke_engine")
+def engine():
+    # Both engines lower at the flavor of the compiler discovery loads.
+    return import_or_skip_until("rocke_engine", BUILD_VARIANT)
 
 
 def _lower_python(kernel, arch):
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.helpers.compile import _lower_llvm_via_backend
 
-    return _lower_kernel_to_llvm_python(kernel, arch=arch)
+    return _lower_llvm_via_backend(kernel, arch=arch, backend="python", spec=None)
 
 
 def test_gfx942_2d_binding_keeps_the_x8_path(engine):
@@ -94,16 +94,20 @@ def _x8_spec_fields(**overrides):
     return d
 
 
-def test_gfx942_2d_binding_refuses_k_hbm_direct(engine):
+def test_gfx942_2d_binding_builds_k_hbm_direct(engine):
     d = _x8_spec_fields(use_k_hbm_direct=True)
-    build_gfx942_2d(Gfx942Spec2D(**d), arch="gfx942")
-    with pytest.raises(RuntimeError, match="use_k_hbm_direct is not ported"):
-        engine.gfx942_attention_tiled_2d_lower_llvm(d, "gfx942")
+    expected = _lower_python(
+        build_gfx942_2d(Gfx942Spec2D(**d), arch="gfx942"), "gfx942"
+    )
+    assert engine.gfx942_attention_tiled_2d_lower_llvm(d, "gfx942") == expected
 
 
 def _hbm_i64_message(flag):
+    operand = "K" if flag == "use_k_hbm_direct" else "V"
     return (
-        f"{flag} reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr"
+        f"gfx942 tiled 2D spec failed - use_i64_kv_addr=True with {flag}=True, "
+        f"expected {flag}=False: the direct {operand} read is an i32 offset into "
+        f"one {operand} cache buffer resource, which cannot reach pages past 2 GiB"
     )
 
 
@@ -200,23 +204,39 @@ def test_gfx950_2d_mask_band_rejects_match_python(engine, changes):
 
 
 @pytest.mark.parametrize(
-    "band, label",
+    "band",
     [
-        ({"causal_top_left": True, "right_bound": -1}, "top-left/unbounded"),
-        ({"right_bound": -1}, "bottom-right/unbounded"),
-        ({"right_bound": 4}, "bottom-right/right_bound=4"),
+        {"causal_top_left": True, "right_bound": -1},
+        {"right_bound": -1},
+        {"right_bound": 4},
+        {"right_bound": 5, "sliding_window": 64},
+        {"causal_top_left": True, "right_bound": 3, "sliding_window": 64},
     ],
 )
-def test_gfx942_2d_binding_rejects_mask_band(engine, band, label):
-    # gfx942 builds right_bound in the Python engine only; the C++ validator
-    # refuses it rather than build the causal kernel (known_gaps.md section 9).
-    d = asdict(Gfx942Spec2D(**_REQUIRED_2D, dtype="fp16"))
-    d.update(band)
-    with pytest.raises(
-        (ValueError, RuntimeError),
-        match=re.escape(f"gfx942 tiled attention does not implement {label} masks"),
-    ):
-        engine.gfx942_attention_tiled_2d_lower_llvm(d, "gfx942")
+def test_gfx942_2d_binding_reads_mask_band(engine, band):
+    spec = Gfx942Spec2D(**dict(_REQUIRED_2D, dtype="fp16", **band))
+    expected = _lower_python(build_gfx942_2d(spec, arch="gfx942"), "gfx942")
+    assert (
+        engine.gfx942_attention_tiled_2d_lower_llvm(asdict(spec), "gfx942") == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"right_bound": -2},
+        {"right_bound": 3, "use_alibi": True},
+        {"right_bound": -1, "use_qq_bias": True},
+    ],
+)
+def test_gfx942_2d_mask_band_rejects_match_python(engine, changes):
+    d = dict(_REQUIRED_2D, dtype="fp16", **changes)
+    with pytest.raises(ValueError) as py_err:
+        Gfx942Spec2D(**d)
+    full = asdict(Gfx942Spec2D(**_REQUIRED_2D, dtype="fp16"))
+    full.update(d)
+    with pytest.raises((ValueError, RuntimeError), match=re.escape(str(py_err.value))):
+        engine.gfx942_attention_tiled_2d_lower_llvm(full, "gfx942")
 
 
 def test_gfx942_2d_binding_builds_top_left(engine):
@@ -388,19 +408,53 @@ def test_gfx950_3d_mask_band_rejects_match_python(engine, changes):
 
 
 @pytest.mark.parametrize(
-    "band, label",
+    "band",
     [
-        ({"causal_top_left": True, "right_bound": 4}, "top-left/right_bound=4"),
-        ({"right_bound": -1}, "bottom-right/unbounded"),
-        ({"right_bound": 4}, "bottom-right/right_bound=4"),
+        {"causal_top_left": True, "right_bound": 4},
+        {"right_bound": -1},
+        {"right_bound": 4},
+        {"right_bound": 6, "sliding_window": 64},
     ],
 )
-def test_gfx942_3d_binding_rejects_mask_band(engine, band, label):
-    d = dict(_REQUIRED_3D, **band)
-    with pytest.raises(
-        (ValueError, RuntimeError),
-        match=re.escape(f"gfx942 tiled attention does not implement {label} masks"),
-    ):
+def test_gfx942_3d_binding_reads_mask_band(engine, band):
+    from kernels.gfx942.attention_tiled_3d import (
+        UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+    )
+    from kernels.gfx942.attention_tiled_3d import (
+        build_unified_attention_3d_tiled,
+        build_unified_attention_reduce_tiled,
+        reduce_spec_for,
+    )
+
+    spec = Gfx942Spec3D(**dict(_REQUIRED_3D, **band))
+    expected = _lower_python(
+        build_unified_attention_3d_tiled(spec, arch="gfx942"), "gfx942"
+    ) + _lower_python(
+        build_unified_attention_reduce_tiled(reduce_spec_for(spec), arch="gfx942"),
+        "gfx942",
+    )
+    assert (
+        engine.gfx942_attention_tiled_3d_lower_llvm(asdict(spec), "gfx942") == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"right_bound": -2},
+        {"right_bound": 3, "use_alibi": True},
+        {"right_bound": -1, "use_qq_bias": True},
+    ],
+)
+def test_gfx942_3d_mask_band_rejects_match_python(engine, changes):
+    from kernels.gfx942.attention_tiled_3d import (
+        UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+    )
+
+    d = dict(_REQUIRED_3D, **changes)
+    with pytest.raises(ValueError) as py_err:
+        Gfx942Spec3D(**d)
+    with pytest.raises((ValueError, RuntimeError), match=re.escape(str(py_err.value))):
         engine.gfx942_attention_tiled_3d_lower_llvm(d, "gfx942")
 
 

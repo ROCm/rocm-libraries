@@ -37,6 +37,7 @@ try:
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
 from rocke.core.ir_serialize import serialize
+from _emit_common import MODES, hip_case
 from rocke.core.verify import verify
 
 
@@ -549,6 +550,30 @@ _CONFIGS[39] = dict(
 )
 
 
+# idx40-48: the right bound of the band (right_bound: -1 unbounded "rbu", R > 0 an
+# R-key lookahead "rb<R>") and the windows it enables, bottom-right and top-left.
+# idx40: idx0 + unbounded right (rbu).
+_CONFIGS[40] = dict(_CONFIGS[0], right_bound=-1)
+# idx41: idx1 + 16-key lookahead (rb16).
+_CONFIGS[41] = dict(_CONFIGS[1], right_bound=16)
+# idx42: idx3 + softcap, top-left rb16.
+_CONFIGS[42] = dict(_CONFIGS[3], right_bound=16, causal_top_left=True)
+# idx43: idx2 + SW 4096 + rbu: non-causal window.
+_CONFIGS[43] = dict(_CONFIGS[2], right_bound=-1)
+# idx44: idx13 + SW 64 + rb16: two-sided window (wkv, wpid).
+_CONFIGS[44] = dict(_CONFIGS[13], right_bound=16)
+# idx45: idx2 + SW 4096 on the top-left diagonal: left-only window.
+_CONFIGS[45] = dict(_CONFIGS[2], causal_top_left=True)
+# idx46: idx5 + decode grid, top-left rbu.
+_CONFIGS[46] = dict(_CONFIGS[5], right_bound=-1, causal_top_left=True)
+# idx47: idx23 + strided-KV decode, rb8.
+_CONFIGS[47] = dict(_CONFIGS[23], right_bound=8)
+# idx48: idx18 + top-left two-sided window.
+_CONFIGS[48] = dict(
+    _CONFIGS[18], right_bound=16, sliding_window=256, causal_top_left=True
+)
+
+
 def _kernels(idx: int):
     if idx not in _CONFIGS:
         raise SystemExit(f"unknown config index {idx}")
@@ -568,7 +593,7 @@ def main() -> int:
         return 2
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
+    if mode not in MODES:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     for kernel in _kernels(idx):
@@ -576,6 +601,8 @@ def main() -> int:
             sys.stdout.write(_native_lower(kernel, arch="gfx942"))
         elif mode == "ir":
             sys.stdout.write(serialize(kernel))
+        elif mode == "hip-case":
+            sys.stdout.write(hip_case(kernel, "gfx942"))
         else:
             sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     return 0

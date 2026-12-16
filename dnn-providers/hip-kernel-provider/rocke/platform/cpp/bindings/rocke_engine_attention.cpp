@@ -64,17 +64,23 @@ namespace py = pybind11;
 namespace
 {
 
+/* A spec flag the Python spec refuses unless it is a bool (family_glue.hpp). */
+using rocke_bind::dict_spec_flag;
+
+/* The Python classes whose flags the spec builders below read with
+ * dict_spec_flag; a refusal names the class as the Python one does. */
+constexpr const char* TILED_2D_SPEC_OWNER = "UnifiedAttention2DTiledSpec";
+constexpr const char* TILED_3D_SPEC_OWNER = "UnifiedAttention3DTiledSpec";
+constexpr const char* PROBLEM_OWNER = "UnifiedAttentionProblem";
+constexpr const char* FMHA_COMMON_SPEC_OWNER = "FmhaCommonSpec";
+constexpr const char* VSA_SPARSE_SPEC_OWNER = "VsaSparseSpec";
+constexpr const char* REDUCE_SPEC_OWNER = "UnifiedAttentionReduceTiledSpec";
+
 /* ----------------------------- dict helpers ----------------------------- */
 int a_int(const py::dict& d, const char* key, int dflt)
 {
     if(d.contains(key) && !d[key].is_none())
         return d[key].cast<int>();
-    return dflt;
-}
-bool a_bool(const py::dict& d, const char* key, bool dflt)
-{
-    if(d.contains(key) && !d[key].is_none())
-        return d[key].cast<bool>();
     return dflt;
 }
 double a_double(const py::dict& d, const char* key, double dflt)
@@ -91,12 +97,6 @@ bool a_str(const py::dict& d, const char* key, std::string& out)
         return true;
     }
     return false;
-}
-
-[[noreturn]] void raise_not_implemented(const std::string& msg)
-{
-    PyErr_SetString(PyExc_NotImplementedError, msg.c_str());
-    throw py::error_already_set();
 }
 
 /* A Python spec/problem field the C struct has no slot for. Its default is
@@ -119,8 +119,8 @@ void reject_unported(const py::dict& d, const char* binding, const unported_fiel
             continue;
         if(!f.dflt_none && d[f.key].cast<double>() == f.dflt)
             continue;
-        raise_not_implemented(std::string(binding) + ": " + f.key
-                              + " is not yet ported to the C++ engine");
+        rocke_bind::refuse_not_implemented(std::string(binding) + ": " + f.key
+                                           + " is not yet ported to the C++ engine");
     }
 }
 
@@ -230,10 +230,10 @@ rocke_fmha_common_spec_t common_of(const py::dict& d, Store& st)
     c.mask_mode = mask_of(d, "mask_mode");
     c.sliding_window = a_int(d, "sliding_window", c.sliding_window);
     c.scale_log2 = a_double(d, "scale_log2", c.scale_log2);
-    c.use_softcap = a_bool(d, "use_softcap", c.use_softcap);
-    c.use_rotary = a_bool(d, "use_rotary", c.use_rotary);
-    c.use_dropout = a_bool(d, "use_dropout", c.use_dropout);
-    c.use_sinks = a_bool(d, "use_sinks", c.use_sinks);
+    c.use_softcap = dict_spec_flag(d, FMHA_COMMON_SPEC_OWNER, "use_softcap", c.use_softcap);
+    c.use_rotary = dict_spec_flag(d, FMHA_COMMON_SPEC_OWNER, "use_rotary", c.use_rotary);
+    c.use_dropout = dict_spec_flag(d, FMHA_COMMON_SPEC_OWNER, "use_dropout", c.use_dropout);
+    c.use_sinks = dict_spec_flag(d, FMHA_COMMON_SPEC_OWNER, "use_sinks", c.use_sinks);
     return c;
 }
 
@@ -262,19 +262,20 @@ rocke_unified_attention_problem_t au_build(const py::dict& d, Store& st)
     p.num_seqs = a_int(d, "num_seqs", p.num_seqs);
     p.sliding_window = a_int(d, "sliding_window", p.sliding_window);
     p.softcap = a_double(d, "softcap", p.softcap);
-    p.use_sinks = a_bool(d, "use_sinks", p.use_sinks);
-    p.use_alibi = a_bool(d, "use_alibi", p.use_alibi);
-    p.use_qq_bias = a_bool(d, "use_qq_bias", p.use_qq_bias);
+    p.use_sinks = dict_spec_flag(d, PROBLEM_OWNER, "use_sinks", p.use_sinks);
+    p.use_alibi = dict_spec_flag(d, PROBLEM_OWNER, "use_alibi", p.use_alibi);
+    p.use_qq_bias = dict_spec_flag(d, PROBLEM_OWNER, "use_qq_bias", p.use_qq_bias);
     p.num_cus = a_int(d, "num_cus", p.num_cus);
     p.num_kv_blocks = a_int(d, "num_kv_blocks", p.num_kv_blocks);
-    p.causal_top_left = a_bool(d, "causal_top_left", p.causal_top_left);
+    p.causal_top_left = dict_spec_flag(d, PROBLEM_OWNER, "causal_top_left", p.causal_top_left);
     p.right_bound = a_int(d, "right_bound", p.right_bound);
     if(d.contains("waves_per_eu") && !d["waves_per_eu"].is_none())
     {
         p.waves_per_eu_set = true;
         p.waves_per_eu = d["waves_per_eu"].cast<int>();
     }
-    p.use_additive_bias = a_bool(d, "use_additive_bias", p.use_additive_bias);
+    p.use_additive_bias
+        = dict_spec_flag(d, PROBLEM_OWNER, "use_additive_bias", p.use_additive_bias);
     std::string v;
     if(a_str(d, "dtype", v))
         p.dtype = st.keep(v);
@@ -632,7 +633,8 @@ rocke_kernel_def_t* sparse_build(const py::dict& d,
         s.block_q = a_int(d, "block_q", s.block_q);
         s.block_k = a_int(d, "block_k", s.block_k);
         s.max_blocks_per_q = a_int(d, "max_blocks_per_q", s.max_blocks_per_q);
-        s.use_wave_ballot_scatter = a_bool(d, "use_wave_ballot_scatter", s.use_wave_ballot_scatter);
+        s.use_wave_ballot_scatter = dict_spec_flag(
+            d, VSA_SPARSE_SPEC_OWNER, "use_wave_ballot_scatter", s.use_wave_ballot_scatter);
 
         std::memset(vsa_ctx, 0, sizeof *vsa_ctx);
         vsa_ctx->spec = &s;
@@ -860,27 +862,23 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
 {
     /* The KQ XOR swizzle exists only in the Python builder; the C spec has no
      * field for it, so lowering it here would silently emit an unswizzled K
-     * read. The spec is valid, the C++ path is not written:
-     * NotImplementedError, as the Python style guide assigns. Every set
-     * swizzle is refused: this binding sees only the knob dict. */
-    if(a_bool(d, "use_kq_xor_swizzle", false))
+     * read. The spec is valid, the C++ path is not written: NotImplementedError,
+     * as the Python style guide assigns. */
+    if(dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_kq_xor_swizzle", false))
     {
-        PyErr_SetString(PyExc_NotImplementedError,
-                        "rocke_engine tiled-2d: use_kq_xor_swizzle=True is not implemented in "
-                        "the C++ engine; build this spec with the Python engine or set it to "
-                        "False");
-        throw py::error_already_set();
+        rocke_bind::refuse_not_implemented(
+            "rocke_engine tiled-2d: use_kq_xor_swizzle=True is not implemented in the C++ "
+            "engine; build this spec with the Python engine or set it to False");
     }
     s.head_size = a_int(d, "head_size", s.head_size);
     s.block_size = a_int(d, "block_size", s.block_size);
     s.num_query_heads = a_int(d, "num_query_heads", s.num_query_heads);
     s.num_kv_heads = a_int(d, "num_kv_heads", s.num_kv_heads);
-    s.use_sinks = a_bool(d, "use_sinks", s.use_sinks);
+    s.use_sinks = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_sinks", s.use_sinks);
     s.sliding_window = a_int(d, "sliding_window", s.sliding_window);
-    s.has_softcap = a_bool(d, "has_softcap", s.has_softcap);
-    s.use_qq_bias = a_bool(d, "use_qq_bias", s.use_qq_bias);
-    s.use_alibi = a_bool(d, "use_alibi", s.use_alibi);
-    s.use_additive_bias = a_bool(d, "use_additive_bias", s.use_additive_bias);
+    s.has_softcap = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "has_softcap", s.has_softcap);
+    s.use_qq_bias = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_qq_bias", s.use_qq_bias);
+    s.use_alibi = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_alibi", s.use_alibi);
     s.num_warps = a_int(d, "num_warps", s.num_warps);
     s.num_seqs = a_int(d, "num_seqs", s.num_seqs);
     if(d.contains("tile_size") && !d["tile_size"].is_none())
@@ -893,70 +891,102 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
         s.has_waves_per_eu = true;
         s.waves_per_eu = d["waves_per_eu"].cast<int>();
     }
-    s.use_fp8_mfma_qk = a_bool(d, "use_fp8_mfma_qk", s.use_fp8_mfma_qk);
-    s.use_fp8_mfma_pv = a_bool(d, "use_fp8_mfma_pv", s.use_fp8_mfma_pv);
-    s.use_register_pv = a_bool(d, "use_register_pv", s.use_register_pv);
-    s.use_v_double_buffer = a_bool(d, "use_v_double_buffer", s.use_v_double_buffer);
+    s.use_fp8_mfma_qk
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_fp8_mfma_qk", s.use_fp8_mfma_qk);
+    s.use_fp8_mfma_pv
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_fp8_mfma_pv", s.use_fp8_mfma_pv);
+    s.use_register_pv
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_register_pv", s.use_register_pv);
+    s.use_v_double_buffer
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_v_double_buffer", s.use_v_double_buffer);
     s.kv_ring_depth = a_int(d, "kv_ring_depth", s.kv_ring_depth);
-    s.use_staggered_iter_wait = a_bool(d, "use_staggered_iter_wait", s.use_staggered_iter_wait);
-    s.use_q_reread = a_bool(d, "use_q_reread", s.use_q_reread);
-    s.use_q_direct_reg = a_bool(d, "use_q_direct_reg", s.use_q_direct_reg);
-    s.use_sched_barrier = a_bool(d, "use_sched_barrier", s.use_sched_barrier);
+    s.use_staggered_iter_wait = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_staggered_iter_wait", s.use_staggered_iter_wait);
+    s.use_q_reread = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_q_reread", s.use_q_reread);
+    s.use_q_direct_reg
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_q_direct_reg", s.use_q_direct_reg);
+    s.use_sched_barrier
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_sched_barrier", s.use_sched_barrier);
     s.sched_barrier_mask = a_int(d, "sched_barrier_mask", s.sched_barrier_mask);
-    s.use_softmax_mfma_interleave
-        = a_bool(d, "use_softmax_mfma_interleave", s.use_softmax_mfma_interleave);
+    s.use_softmax_mfma_interleave = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_softmax_mfma_interleave", s.use_softmax_mfma_interleave);
     s.softmax_interleave_mode = a_int(d, "softmax_interleave_mode", s.softmax_interleave_mode);
     s.softmax_interleave_groups
         = a_int(d, "softmax_interleave_groups", s.softmax_interleave_groups);
     s.block_m_per_warp = a_int(d, "block_m_per_warp", s.block_m_per_warp);
-    s.use_mfma_32x32 = a_bool(d, "use_mfma_32x32", s.use_mfma_32x32);
-    s.use_mfma_32x32x8 = a_bool(d, "use_mfma_32x32x8", s.use_mfma_32x32x8);
-    s.use_transposed_qk_32x32 = a_bool(d, "use_transposed_qk_32x32", s.use_transposed_qk_32x32);
-    s.use_transposed_scalar_state
-        = a_bool(d, "use_transposed_scalar_state", s.use_transposed_scalar_state);
-    s.use_transposed_invariant_hoist
-        = a_bool(d, "use_transposed_invariant_hoist", s.use_transposed_invariant_hoist);
-    s.use_transposed_mask_once = a_bool(d, "use_transposed_mask_once", s.use_transposed_mask_once);
-    s.use_transposed_half_local_pv
-        = a_bool(d, "use_transposed_half_local_pv", s.use_transposed_half_local_pv);
-    s.use_mfma32_skip_legacy_qreg
-        = a_bool(d, "use_mfma32_skip_legacy_qreg", s.use_mfma32_skip_legacy_qreg);
-    s.use_transposed_mask_limit
-        = a_bool(d, "use_transposed_mask_limit", s.use_transposed_mask_limit);
-    s.use_grouped_kv2_softmax = a_bool(d, "use_grouped_kv2_softmax", s.use_grouped_kv2_softmax);
-    s.use_fast_paged_kv_desc = a_bool(d, "use_fast_paged_kv_desc", s.use_fast_paged_kv_desc);
-    s.use_i64_kv_addr = a_bool(d, "use_i64_kv_addr", s.use_i64_kv_addr);
-    s.use_early_v_schedule = a_bool(d, "use_early_v_schedule", s.use_early_v_schedule);
-    s.use_agpr_alloc_zero = a_bool(d, "use_agpr_alloc_zero", s.use_agpr_alloc_zero);
-    s.use_conflict_free_v = a_bool(d, "use_conflict_free_v", s.use_conflict_free_v);
-    s.use_qblock_reverse = a_bool(d, "use_qblock_reverse", s.use_qblock_reverse);
-    s.emit_lse = a_bool(d, "emit_lse", s.emit_lse);
+    s.use_mfma_32x32 = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_mfma_32x32", s.use_mfma_32x32);
+    s.use_mfma_32x32x8
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_mfma_32x32x8", s.use_mfma_32x32x8);
+    s.use_transposed_qk_32x32 = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_qk_32x32", s.use_transposed_qk_32x32);
+    s.use_transposed_scalar_state = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_scalar_state", s.use_transposed_scalar_state);
+    s.use_transposed_invariant_hoist = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_invariant_hoist", s.use_transposed_invariant_hoist);
+    s.use_transposed_mask_once = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_mask_once", s.use_transposed_mask_once);
+    s.use_transposed_half_local_pv = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_half_local_pv", s.use_transposed_half_local_pv);
+    s.use_mfma32_skip_legacy_qreg = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_mfma32_skip_legacy_qreg", s.use_mfma32_skip_legacy_qreg);
+    s.use_transposed_mask_limit = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_transposed_mask_limit", s.use_transposed_mask_limit);
+    s.use_grouped_kv2_softmax = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_grouped_kv2_softmax", s.use_grouped_kv2_softmax);
+    s.use_fast_paged_kv_desc = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_fast_paged_kv_desc", s.use_fast_paged_kv_desc);
+    s.use_i64_kv_addr
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_i64_kv_addr", s.use_i64_kv_addr);
+    s.use_early_v_schedule
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_early_v_schedule", s.use_early_v_schedule);
+    s.use_agpr_alloc_zero
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_agpr_alloc_zero", s.use_agpr_alloc_zero);
+    s.use_conflict_free_v
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_conflict_free_v", s.use_conflict_free_v);
+    s.use_qblock_reverse
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_qblock_reverse", s.use_qblock_reverse);
+    /* emit_lse, then use_additive_bias: the order the Python spec checks them. */
+    s.emit_lse = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "emit_lse", s.emit_lse);
+    s.use_additive_bias
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_additive_bias", s.use_additive_bias);
     s.lse_head_major = t2d_lse_head_major(d, s.lse_head_major);
-    s.use_conflict_free_v_store
-        = a_bool(d, "use_conflict_free_v_store", s.use_conflict_free_v_store);
-    s.use_conflict_free_v_store_split
-        = a_bool(d, "use_conflict_free_v_store_split", s.use_conflict_free_v_store_split);
-    s.use_conflict_free_v_ck_vlds
-        = a_bool(d, "use_conflict_free_v_ck_vlds", s.use_conflict_free_v_ck_vlds);
-    s.use_k_single_buffer = a_bool(d, "use_k_single_buffer", s.use_k_single_buffer);
-    s.use_k_sliced_ring = a_bool(d, "use_k_sliced_ring", s.use_k_sliced_ring);
+    s.use_conflict_free_v_store = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_conflict_free_v_store", s.use_conflict_free_v_store);
+    s.use_conflict_free_v_store_split = dict_spec_flag(d,
+                                                       TILED_2D_SPEC_OWNER,
+                                                       "use_conflict_free_v_store_split",
+                                                       s.use_conflict_free_v_store_split);
+    s.use_conflict_free_v_ck_vlds = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_conflict_free_v_ck_vlds", s.use_conflict_free_v_ck_vlds);
+    s.use_k_single_buffer
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_k_single_buffer", s.use_k_single_buffer);
+    s.use_k_sliced_ring
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_k_sliced_ring", s.use_k_sliced_ring);
     s.ring_depth = a_int(d, "ring_depth", s.ring_depth);
     s.k_slice_hd = a_int(d, "k_slice_hd", s.k_slice_hd);
-    s.use_k_sliced_ldsseq = a_bool(d, "use_k_sliced_ldsseq", s.use_k_sliced_ldsseq);
-    s.use_iglp_opt = a_bool(d, "use_iglp_opt", s.use_iglp_opt);
-    s.use_qk_pv_sched_group_barrier
-        = a_bool(d, "use_qk_pv_sched_group_barrier", s.use_qk_pv_sched_group_barrier);
-    s.use_q_direct_global = a_bool(d, "use_q_direct_global", s.use_q_direct_global);
-    s.use_global_load_lds_k = a_bool(d, "use_global_load_lds_k", s.use_global_load_lds_k);
-    s.use_q_major_grid = a_bool(d, "use_q_major_grid", s.use_q_major_grid);
-    s.use_kq_lds_pad = a_bool(d, "use_kq_lds_pad", s.use_kq_lds_pad);
+    s.use_k_sliced_ldsseq
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_k_sliced_ldsseq", s.use_k_sliced_ldsseq);
+    s.use_iglp_opt = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_iglp_opt", s.use_iglp_opt);
+    s.use_qk_pv_sched_group_barrier = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_qk_pv_sched_group_barrier", s.use_qk_pv_sched_group_barrier);
+    s.use_q_direct_global
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_q_direct_global", s.use_q_direct_global);
+    s.use_global_load_lds_k
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_global_load_lds_k", s.use_global_load_lds_k);
+    s.use_q_major_grid
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_q_major_grid", s.use_q_major_grid);
+    s.use_kq_lds_pad = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_kq_lds_pad", s.use_kq_lds_pad);
     s.kq_lds_pad_halves = a_int(d, "kq_lds_pad_halves", s.kq_lds_pad_halves);
-    s.use_mask_phase_split = a_bool(d, "use_mask_phase_split", s.use_mask_phase_split);
-    s.use_v_hbm_direct = a_bool(d, "use_v_hbm_direct", s.use_v_hbm_direct);
-    s.use_k_hbm_direct = a_bool(d, "use_k_hbm_direct", s.use_k_hbm_direct);
-    s.use_causal_mask_phase_split
-        = a_bool(d, "use_causal_mask_phase_split", s.use_causal_mask_phase_split);
-    s.causal_top_left = a_bool(d, "causal_top_left", s.causal_top_left);
+    s.use_mask_phase_split
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_mask_phase_split", s.use_mask_phase_split);
+    s.use_v_hbm_direct
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_v_hbm_direct", s.use_v_hbm_direct);
+    s.use_k_hbm_direct
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_k_hbm_direct", s.use_k_hbm_direct);
+    s.use_causal_mask_phase_split = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_causal_mask_phase_split", s.use_causal_mask_phase_split);
+    s.causal_top_left
+        = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "causal_top_left", s.causal_top_left);
     s.right_bound = a_int(d, "right_bound", s.right_bound);
     std::string v;
     if(a_str(d, "dtype", v))
@@ -1238,6 +1268,26 @@ std::vector<std::string> fkv_verify(const py::dict& d, const std::string& arch)
     return out;
 }
 
+/* The split-KV reduce spec's emit_lse, which the dict carries as
+ * reduce_emit_lse; absent, it is the segment's (production pairs them). A
+ * non-bool is refused as UnifiedAttentionReduceTiledSpec refuses its emit_lse. */
+bool reduce_emit_lse_of(const py::dict& d, bool segment_emit_lse)
+{
+    if(!d.contains("reduce_emit_lse"))
+        return segment_emit_lse;
+    return rocke_bind::spec_flag(REDUCE_SPEC_OWNER, "emit_lse", d["reduce_emit_lse"]);
+}
+
+/* The gfx950 split-KV reduce spec's use_scalar_reduce, carried as
+ * reduce_use_scalar_reduce (default false). Refuses non-bools like Python. */
+bool reduce_use_scalar_reduce_of(const py::dict& d)
+{
+    if(!d.contains("reduce_use_scalar_reduce"))
+        return false;
+    return rocke_bind::spec_flag(
+        REDUCE_SPEC_OWNER, "use_scalar_reduce", d["reduce_use_scalar_reduce"]);
+}
+
 /* ===================== gfx942 / gfx950 tiled-3d ======================== */
 
 rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
@@ -1249,15 +1299,19 @@ rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
     s.num_kv_heads = a_int(d, "num_kv_heads", s.num_kv_heads);
     s.num_segments = a_int(d, "num_segments", s.num_segments);
     s.sliding_window = a_int(d, "sliding_window", s.sliding_window);
-    s.use_sinks = a_bool(d, "use_sinks", s.use_sinks);
-    s.has_softcap = a_bool(d, "has_softcap", s.has_softcap);
-    s.use_alibi = a_bool(d, "use_alibi", s.use_alibi);
-    s.use_qq_bias = a_bool(d, "use_qq_bias", s.use_qq_bias);
-    s.use_additive_bias = a_bool(d, "use_additive_bias", s.use_additive_bias);
+    s.use_sinks = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_sinks", s.use_sinks);
+    s.has_softcap = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "has_softcap", s.has_softcap);
+    s.use_alibi = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_alibi", s.use_alibi);
+    s.use_qq_bias = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_qq_bias", s.use_qq_bias);
+    s.use_additive_bias
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_additive_bias", s.use_additive_bias);
     s.num_seqs = a_int(d, "num_seqs", s.num_seqs);
-    s.use_invariant_hoist = a_bool(d, "use_invariant_hoist", s.use_invariant_hoist);
-    s.use_wide_kv_load = a_bool(d, "use_wide_kv_load", s.use_wide_kv_load);
-    s.use_i64_kv_addr = a_bool(d, "use_i64_kv_addr", s.use_i64_kv_addr);
+    s.use_invariant_hoist
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_invariant_hoist", s.use_invariant_hoist);
+    s.use_wide_kv_load
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_wide_kv_load", s.use_wide_kv_load);
+    s.use_i64_kv_addr
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_i64_kv_addr", s.use_i64_kv_addr);
     if(d.contains("waves_per_eu") && !d["waves_per_eu"].is_none())
     {
         s.has_waves_per_eu = true;
@@ -1268,12 +1322,16 @@ rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
         s.has_tile_size_override = true;
         s.tile_size_override = a_int(d, "tile_size_override", 0);
     }
-    s.use_decode_grid = a_bool(d, "use_decode_grid", s.use_decode_grid);
-    s.use_kv_lds_swizzle = a_bool(d, "use_kv_lds_swizzle", s.use_kv_lds_swizzle);
-    s.use_wave_page_id_load = a_bool(d, "use_wave_page_id_load", s.use_wave_page_id_load);
-    s.causal_top_left = a_bool(d, "causal_top_left", s.causal_top_left);
+    s.use_decode_grid
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_decode_grid", s.use_decode_grid);
+    s.use_kv_lds_swizzle
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_kv_lds_swizzle", s.use_kv_lds_swizzle);
+    s.use_wave_page_id_load
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "use_wave_page_id_load", s.use_wave_page_id_load);
+    s.causal_top_left
+        = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "causal_top_left", s.causal_top_left);
     s.right_bound = a_int(d, "right_bound", s.right_bound);
-    s.emit_lse = a_bool(d, "emit_lse", s.emit_lse);
+    s.emit_lse = dict_spec_flag(d, TILED_3D_SPEC_OWNER, "emit_lse", s.emit_lse);
     std::string v;
     if(a_str(d, "dtype", v))
         s.dtype = st.keep(v);
@@ -1316,8 +1374,8 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     r.num_segments = s.num_segments;
     r.has_waves_per_eu = s.has_waves_per_eu;
     r.waves_per_eu = s.waves_per_eu;
-    /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-    r.emit_lse = a_bool(d, "reduce_emit_lse", s.emit_lse);
+    r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+    r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
     char* ll = nullptr;
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
@@ -1411,8 +1469,8 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
         r.num_segments = s.num_segments;
         r.has_waves_per_eu = s.has_waves_per_eu;
         r.waves_per_eu = s.waves_per_eu;
-        /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-        r.emit_lse = a_bool(d, "reduce_emit_lse", s.emit_lse);
+        r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+        r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
         rocke_ir_builder_t b;
         rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
         rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &r, a);
@@ -1433,6 +1491,29 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
         guard.reset();
     }
     return out;
+}
+std::string t3d950_reduce_lower(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    Store st;
+    rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
+    rocke_unified_attention_reduce_tiled_spec_t r
+        = rocke_unified_attention_reduce_tiled_spec_default();
+    r.head_size = s.head_size;
+    r.num_query_heads = s.num_query_heads;
+    r.num_kv_heads = s.num_kv_heads;
+    r.dtype = s.dtype;
+    r.num_segments = s.num_segments;
+    r.has_waves_per_eu = s.has_waves_per_eu;
+    r.waves_per_eu = s.waves_per_eu;
+    r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+    r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t status = rocke_build_unified_attention_reduce_tiled_gfx950_lower_to_llvm(
+        &r, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_ll(status, ll, err, "rocke_engine.gfx950_attention_tiled_3d_reduce_lower_llvm");
 }
 std::string t3d950_serialize(const py::dict& d, const std::string& arch)
 {
@@ -1513,20 +1594,21 @@ static rocke_unified_attention_problem_t problem_fields_from_dict(const py::dict
     p.max_seqlen_k = a_int(d, "max_seqlen_k", 0);
     p.sliding_window = a_int(d, "sliding_window", 0);
     p.softcap = a_double(d, "softcap", 0.0);
-    p.use_sinks = a_bool(d, "use_sinks", false);
-    p.use_alibi = a_bool(d, "use_alibi", false);
-    p.use_qq_bias = a_bool(d, "use_qq_bias", false);
-    p.use_additive_bias = a_bool(d, "use_additive_bias", false);
-    p.use_fp8 = a_bool(d, "use_fp8", false);
-    p.fp8_fnuz = a_bool(d, "fp8_fnuz", false);
+    p.use_sinks = dict_spec_flag(d, PROBLEM_OWNER, "use_sinks", false);
+    p.use_alibi = dict_spec_flag(d, PROBLEM_OWNER, "use_alibi", false);
+    p.use_qq_bias = dict_spec_flag(d, PROBLEM_OWNER, "use_qq_bias", false);
+    p.use_fp8 = dict_spec_flag(d, PROBLEM_OWNER, "use_fp8", false);
+    p.fp8_fnuz = dict_spec_flag(d, PROBLEM_OWNER, "fp8_fnuz", false);
     p.num_cus = a_int(d, "num_cus", 120);
     p.target_ctas = a_int(d, "target_ctas", 0);
     p.waves_per_eu_set = d.contains("waves_per_eu") && !d["waves_per_eu"].is_none();
     p.waves_per_eu = a_int(d, "waves_per_eu", 0);
     p.num_kv_blocks = a_int(d, "num_kv_blocks", 0);
-    p.causal_top_left = a_bool(d, "causal_top_left", false);
+    p.causal_top_left = dict_spec_flag(d, PROBLEM_OWNER, "causal_top_left", false);
     p.right_bound = a_int(d, "right_bound", 0);
-    p.emit_lse = a_bool(d, "emit_lse", false);
+    /* emit_lse, then use_additive_bias: the order UnifiedAttentionProblem checks them. */
+    p.emit_lse = dict_spec_flag(d, PROBLEM_OWNER, "emit_lse", false);
+    p.use_additive_bias = dict_spec_flag(d, PROBLEM_OWNER, "use_additive_bias", false);
     std::string v;
     if(a_str(d, "dtype", v))
         p.dtype = st.keep(v);
@@ -1659,7 +1741,7 @@ static void raise_if_spec_invalid(const char* who, Fn&& validate)
     if(err.empty())
         return;
     if(code == ROCKE_ERR_NOTIMPL)
-        raise_not_implemented(err);
+        rocke_bind::refuse_not_implemented(err);
     throw py::value_error(err);
 }
 
@@ -1672,8 +1754,9 @@ py::dict attn_tiled_spec_from_problem(const py::dict& d,
 {
     require_arch(arch);
     if(arch != hook_arch)
-        raise_not_implemented("attn_tiled_spec_from_problem: this hook builds only the " + hook_arch
-                              + " spec (got " + arch + ")");
+        rocke_bind::refuse_not_implemented(
+            "attn_tiled_spec_from_problem: this hook builds only the " + hook_arch + " spec (got "
+            + arch + ")");
     Store st;
     rocke_unified_attention_problem_t p = problem_dict_to_c(d, st);
     const char* a = arch.c_str();
@@ -1696,10 +1779,10 @@ py::dict attn_tiled_spec_from_problem(const py::dict& d,
  * with Python on any arch, not only the arches C++ assembles a spec for. */
 static py::dict tiled_2d_selectors(const py::dict& d, const std::string& arch)
 {
+    const char* a = require_arch(arch);
     Store st;
     const rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
     const rocke_unified_attention_problem_t* pp = &p;
-    const char* a = arch.c_str();
     py::dict r;
     r["select_2d_tile_size"] = rocke_unified_attn_select_2d_tile_size(pp, a);
     r["select_2d_num_warps"] = rocke_unified_attn_select_2d_num_warps(pp, a);
@@ -1790,8 +1873,9 @@ static py::dict attn_tiled_3d_spec_from_problem(const py::dict& d,
 {
     require_arch(arch);
     if(arch != hook_arch)
-        raise_not_implemented("attn_tiled_3d_spec_from_problem: this hook builds only the "
-                              + hook_arch + " spec (got " + arch + ")");
+        rocke_bind::refuse_not_implemented(
+            "attn_tiled_3d_spec_from_problem: this hook builds only the " + hook_arch
+            + " spec (got " + arch + ")");
     Store st;
     rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
     if(p.num_kv_heads <= 0 || p.num_query_heads % p.num_kv_heads != 0)
@@ -1855,6 +1939,11 @@ void register_attention(py::module_& m)
     reg3(m, "gfx950_attention_tiled_2d_fastkv_regp", &fkv_lower, &fkv_serialize, &fkv_verify);
     reg3(m, "gfx942_attention_tiled_3d", &t3d942_lower, &t3d942_serialize, &t3d942_verify);
     reg3(m, "gfx950_attention_tiled_3d", &t3d950_lower, &t3d950_serialize, &t3d950_verify);
+    m.def("gfx950_attention_tiled_3d_reduce_lower_llvm",
+          &t3d950_reduce_lower,
+          py::arg("spec"),
+          py::arg("arch") = std::string("gfx950"),
+          "Build and lower the gfx950 split-KV 3D reduce kernel via the C++ engine.");
 
     m.def(
         "gfx950_attn_tiled_spec_from_problem",
@@ -1952,11 +2041,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_scalar",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok
-                = rocke_unified_attention_supports_scalar(&p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_scalar(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),
@@ -1965,11 +2054,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_tiled_2d",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok = rocke_unified_attention_supports_tiled_2d(
-                &p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_tiled_2d(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),
@@ -1978,11 +2067,11 @@ void register_attention(py::module_& m)
     m.def(
         "gfx942_attention_tiled_2d_supports_spec",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_attention_tiled_2d_spec_t s = t2d_build(d, st);
             char reason[1024] = {};
-            bool ok = rocke_gfx942_attention_tiled_2d_supports_spec(
-                &s, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_gfx942_attention_tiled_2d_supports_spec(&s, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("spec"),
@@ -1991,11 +2080,11 @@ void register_attention(py::module_& m)
     m.def(
         "gfx942_attention_4warp_gqa_supports_spec",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_attention_tiled_2d_spec_t s = t2d_build(d, st);
             char reason[1024] = {};
-            bool ok = rocke_gfx942_attention_4warp_gqa_supports_spec(
-                &s, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_gfx942_attention_4warp_gqa_supports_spec(&s, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("spec"),
@@ -2032,11 +2121,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_tiled_3d",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok = rocke_unified_attention_supports_tiled_3d(
-                &p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_tiled_3d(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),

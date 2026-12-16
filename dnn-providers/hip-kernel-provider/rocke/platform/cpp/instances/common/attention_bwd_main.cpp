@@ -1192,7 +1192,7 @@ struct KvTile
         return out;
     }
 
-    rocke_attn_bwd_dkdv_acc_t acc_of(V const* cur)
+    rocke_attn_bwd_dkdv_acc_t acc_of(const V* cur)
     {
         if(!n_acc)
             return acc0;

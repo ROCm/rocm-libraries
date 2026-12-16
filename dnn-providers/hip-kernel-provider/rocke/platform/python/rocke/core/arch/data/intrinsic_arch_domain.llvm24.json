@@ -18051,52 +18051,52 @@
     },
     "tensor.load.to.lds": {
       "gfx11-generic": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1100": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1101": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1102": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1103": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1150": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1151": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1152": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1153": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1154": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
@@ -18120,74 +18120,74 @@
         "verified_on": "llvm24"
       },
       "gfx908": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx90a": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx942": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx950": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       }
     },
     "tensor.store.from.lds": {
       "gfx11-generic": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1100": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1101": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1102": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1103": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1150": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1151": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1152": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1153": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx1154": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
@@ -18211,22 +18211,22 @@
         "verified_on": "llvm24"
       },
       "gfx908": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx90a": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx942": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       },
       "gfx950": {
-        "evidence": "Aborted",
+        "evidence": "Segmentation fault",
         "status": "toolchain_crash",
         "verified_on": "llvm24"
       }
@@ -21139,7 +21139,7 @@
       "gfx942",
       "gfx950"
     ],
-    "clang": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git 424729dba65359a5e521ab2e729af131c8a5b0d4)",
+    "clang": "AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git d196b6e0be625ae654e4d7e06bbeba0e380b51f4)",
     "flavor": "llvm24",
     "generator": 7,
     "probe_cflags": [

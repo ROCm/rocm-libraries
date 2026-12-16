@@ -1950,15 +1950,16 @@ rocke_value_t* rocke_attn_bwd_load_frag_lds_tr16(rocke_ir_builder_t* b,
                                                  const rocke_attn_bwd_lds_view_t* view,
                                                  rocke_value_t* lane,
                                                  const char* dtype,
-                                                 bool has_tr_read_b64,
+                                                 const char* arch,
                                                  rocke_attn_bwd_iv_t mn0,
                                                  rocke_attn_bwd_iv_t k0)
 {
     if(!live(b))
         return NULL;
-    if(!has_tr_read_b64)
+    rocke_attn_bwd_err_t err;
+    if(rocke_attn_bwd_check_transpose_read(arch, 64, &err) != ROCKE_OK)
     {
-        rocke_i_set_err(b, ROCKE_ERR_VALUE, "this arch has no ds_read_tr16_b64");
+        rocke_i_set_err(b, err.code, "%s", err.msg);
         return NULL;
     }
     if(view == NULL)

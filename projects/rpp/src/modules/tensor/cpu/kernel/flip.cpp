@@ -38,7 +38,7 @@ static inline RppStatus flip_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr src
 
     // Initialize hFactor, vFactor and hStrideSrcIncrement with default values (used for getting src
     // pointer location)
-    Rpp32u hFactor = roi.xywhROI.xy.x * layoutParams.bufferMultiplier;
+    Rpp32s hFactor = roi.xywhROI.xy.x * static_cast<Rpp32s>(layoutParams.bufferMultiplier);
     Rpp32u vFactor = roi.xywhROI.xy.y * srcDescPtr->strides.hStride;
     Rpp32s hStrideSrcIncrement = srcDescPtr->strides.hStride;
 
@@ -50,8 +50,8 @@ static inline RppStatus flip_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr src
     // Update the load functions, hFactor, vFactor and hStrideSrcIncrement based on the flags
     // enabled
     if (horizontalFlag == 1) {
-        hFactor +=
-            (roi.xywhROI.roiWidth - vectorIncrementPerChannel) * layoutParams.bufferMultiplier;
+        hFactor += (roi.xywhROI.roiWidth - static_cast<Rpp32s>(vectorIncrementPerChannel)) *
+                   static_cast<Rpp32s>(layoutParams.bufferMultiplier);
         load48FnPkdPln = &rpp_load48_u8pkd3_to_f32pln3_mirror_avx;
         load48FnPlnPln = &rpp_load48_u8pln3_to_f32pln3_mirror_avx;
         load16Fn = &rpp_load16_u8_to_f32_mirror_avx;
@@ -297,7 +297,7 @@ static inline RppStatus flip_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr 
 
     // Initialize hFactor, vFactor and hStrideSrcIncrement with default values (used for getting src
     // pointer location)
-    Rpp32u hFactor = roi.xywhROI.xy.x * layoutParams.bufferMultiplier;
+    Rpp32s hFactor = roi.xywhROI.xy.x * static_cast<Rpp32s>(layoutParams.bufferMultiplier);
     Rpp32u vFactor = roi.xywhROI.xy.y * srcDescPtr->strides.hStride;
     Rpp32s hStrideSrcIncrement = srcDescPtr->strides.hStride;
     constexpr Rpp32u RGB_CHANNELS = 3;  // Number of channels in RGB processing.
@@ -315,8 +315,8 @@ static inline RppStatus flip_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr 
     // Update the load functions, hFactor, vFactor and hStrideSrcIncrement based on the flags
     // enabled
     if (horizontalFlag == 1) {
-        hFactor +=
-            (roi.xywhROI.roiWidth - vectorIncrementPerChannel) * layoutParams.bufferMultiplier;
+        hFactor += (roi.xywhROI.roiWidth - static_cast<Rpp32s>(vectorIncrementPerChannel)) *
+                   static_cast<Rpp32s>(layoutParams.bufferMultiplier);
         load24FnPkdPln = &rpp_load24_f32pkd3_to_f32pln3_mirror_avx;
         load24FnPlnPln = &rpp_load24_f32pln3_to_f32pln3_mirror_avx;
         load8Fn = &rpp_load8_f32_to_f32_mirror_avx;
@@ -562,7 +562,7 @@ static inline RppStatus flip_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr 
 
     // Initialize hFactor, vFactor and hStrideSrcIncrement with default values (used for getting src
     // pointer location)
-    Rpp32u hFactor = roi.xywhROI.xy.x * layoutParams.bufferMultiplier;
+    Rpp32s hFactor = roi.xywhROI.xy.x * static_cast<Rpp32s>(layoutParams.bufferMultiplier);
     Rpp32u vFactor = roi.xywhROI.xy.y * srcDescPtr->strides.hStride;
     Rpp32s hStrideSrcIncrement = srcDescPtr->strides.hStride;
 
@@ -574,8 +574,8 @@ static inline RppStatus flip_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr 
     // Update the load functions, hFactor, vFactor and hStrideSrcIncrement based on the flags
     // enabled
     if (horizontalFlag == 1) {
-        hFactor +=
-            (roi.xywhROI.roiWidth - vectorIncrementPerChannel) * layoutParams.bufferMultiplier;
+        hFactor += (roi.xywhROI.roiWidth - static_cast<Rpp32s>(vectorIncrementPerChannel)) *
+                   static_cast<Rpp32s>(layoutParams.bufferMultiplier);
         load24FnPkdPln = &rpp_load24_f16pkd3_to_f32pln3_mirror_avx;
         load24FnPlnPln = &rpp_load24_f16pln3_to_f32pln3_mirror_avx;
         load8Fn = &rpp_load8_f16_to_f32_mirror_avx;
@@ -825,7 +825,7 @@ static inline RppStatus flip_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr src
 
     // Initialize hFactor, vFactor and hStrideSrcIncrement with default values (used for getting src
     // pointer location)
-    Rpp32u hFactor = roi.xywhROI.xy.x * layoutParams.bufferMultiplier;
+    Rpp32s hFactor = roi.xywhROI.xy.x * static_cast<Rpp32s>(layoutParams.bufferMultiplier);
     Rpp32u vFactor = roi.xywhROI.xy.y * srcDescPtr->strides.hStride;
     Rpp32s hStrideSrcIncrement = srcDescPtr->strides.hStride;
 
@@ -837,8 +837,8 @@ static inline RppStatus flip_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr src
     // Update the load functions, hFactor, vFactor and hStrideSrcIncrement based on the flags
     // enabled
     if (horizontalFlag == 1) {
-        hFactor +=
-            (roi.xywhROI.roiWidth - vectorIncrementPerChannel) * layoutParams.bufferMultiplier;
+        hFactor += (roi.xywhROI.roiWidth - static_cast<Rpp32s>(vectorIncrementPerChannel)) *
+                   static_cast<Rpp32s>(layoutParams.bufferMultiplier);
         load48FnPkdPln = &rpp_load48_i8pkd3_to_f32pln3_mirror_avx;
         load48FnPlnPln = &rpp_load48_i8pln3_to_f32pln3_mirror_avx;
         load16Fn = &rpp_load16_i8_to_f32_mirror_avx;

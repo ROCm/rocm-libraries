@@ -112,12 +112,22 @@ inline bool hasHeadMajorStatsStrides(const data_objects::TensorAttributes& tenso
 
 /// The mask kinds these engines serve, in the numbering of rocKE's AttentionMaskType and of
 /// the catalog's `mask_type` field. No variant carries a non-zero sliding_window, so a
-/// windowed mask has no spelling here.
+/// windowed mask has no spelling here; the only band past causal is the bottom-right
+/// lookahead (rocKE's 3, any other band), on an arch whose traits serve it.
 enum class MaskType : int
 {
     NO_MASK = 0,
     TOP_LEFT_CAUSAL = 1,
-    BOTTOM_RIGHT_CAUSAL = 2
+    BOTTOM_RIGHT_CAUSAL = 2,
+    BOTTOM_RIGHT_LOOKAHEAD = 3
+};
+
+/// The mask a graph asks for: its kind and, for BOTTOM_RIGHT_LOOKAHEAD, the keys it sees
+/// past the bottom-right diagonal (the graph's right_bound, > 0). 0 for every other kind.
+struct UnifiedAttentionMask
+{
+    MaskType type = MaskType::NO_MASK;
+    int64_t lookahead = 0;
 };
 
 /**
@@ -126,19 +136,25 @@ enum class MaskType : int
  * Deprecated causal booleans are merged with the bounds and alignment by
  * asm_sdpa_engine::plan_utils::resolveDiagonalBand, then classified by getMaskType. Both
  * booleans set, invalid bounds, or any band other than unmasked or causal, is declined: no
- * shipped variant carries a non-zero sliding_window, and the right bound is -1 or 0.
+ * shipped variant carries a non-zero sliding_window, and the right bound is -1 or 0. An arch
+ * whose traits serve the bottom-right lookahead (servesBottomRightLookahead) also takes a
+ * bottom-right band with no left bound and a right bound R > 0, as BOTTOM_RIGHT_LOOKAHEAD
+ * with lookahead R; which R ships is the catalog's.
  */
-inline std::optional<MaskType> maskTypeFor(const data_objects::SdpaAttributes& attributes,
-                                           std::string_view engine)
+inline std::optional<UnifiedAttentionMask> maskFor(const data_objects::SdpaAttributes& attributes,
+                                                   std::string_view engine,
+                                                   const UnifiedAttentionArchTraits& traits)
 {
+    using asm_sdpa_engine::plan_utils::DiagonalBand;
     using asm_sdpa_engine::plan_utils::getMaskType;
     using asm_sdpa_engine::plan_utils::resolveDiagonalBand;
     using PlanMaskType = asm_sdpa_engine::plan_utils::MaskType;
 
+    DiagonalBand band{};
     PlanMaskType planMask{};
     try
     {
-        const auto band = resolveDiagonalBand(attributes);
+        band = resolveDiagonalBand(attributes);
         planMask = getMaskType(band.leftBound, band.rightBound, band.alignment);
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
@@ -150,12 +166,17 @@ inline std::optional<MaskType> maskTypeFor(const data_objects::SdpaAttributes& a
     switch(planMask)
     {
     case PlanMaskType::NO_MASK:
-        return MaskType::NO_MASK;
+        return UnifiedAttentionMask{MaskType::NO_MASK};
     case PlanMaskType::TOP_LEFT_CAUSAL:
-        return MaskType::TOP_LEFT_CAUSAL;
+        return UnifiedAttentionMask{MaskType::TOP_LEFT_CAUSAL};
     case PlanMaskType::BOTTOM_RIGHT_CAUSAL:
-        return MaskType::BOTTOM_RIGHT_CAUSAL;
+        return UnifiedAttentionMask{MaskType::BOTTOM_RIGHT_CAUSAL};
     case PlanMaskType::SLIDING_WINDOW:
+        if(traits.servesBottomRightLookahead && band.leftBound == -1 && band.rightBound > 0
+           && band.alignment == data_objects::DiagonalAlignment::BOTTOM_RIGHT)
+        {
+            return UnifiedAttentionMask{MaskType::BOTTOM_RIGHT_LOOKAHEAD, band.rightBound};
+        }
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "mask"})
                                << "left_bound " << attributes.left_bound().value_or(-1)
                                << ", right_bound " << attributes.right_bound().value_or(-1)
@@ -368,6 +389,8 @@ struct MatchedAttributes
     float scale = 0.0F;
     /// The stats output's uid, or NO_STATS. Only an LSE-on kernel serves a graph with one.
     int64_t stats = NO_STATS;
+    /// Keys past the bottom-right diagonal for BOTTOM_RIGHT_LOOKAHEAD, else 0.
+    int64_t lookahead = 0;
 };
 
 /**
@@ -478,9 +501,9 @@ inline std::optional<MatchedAttributes>
         return std::nullopt;
     }
 
-    // --- 7. The mask. hipDNN has no `causal` boolean; see maskTypeFor, which logs its own
+    // --- 7. The mask. hipDNN has no `causal` boolean; see maskFor, which logs its own
     // declines. Which catalog kernel serves each kind is the engine's (bindGraph's maskKey).
-    const auto mask = maskTypeFor(attributes, engine);
+    const auto mask = maskFor(attributes, engine, traits);
     if(!mask.has_value())
     {
         return std::nullopt;
@@ -640,7 +663,7 @@ inline std::optional<MatchedAttributes>
         return std::nullopt;
     }
 
-    return MatchedAttributes{*mask, scale, statsUid};
+    return MatchedAttributes{mask->type, scale, statsUid, mask->lookahead};
 }
 
 /// An engine's bound-token names: each engine prefixes its own, so two engines' bindings
@@ -653,7 +676,7 @@ struct BoundTokenNames
     std::string_view o;
     /// The catalog mask key (a MaskType value), so kernelMatches does not re-derive it.
     std::string_view maskType;
-    /// The sliding window the candidate must have been built with. Always 0: maskTypeFor
+    /// The sliding window the candidate must have been built with. Always 0: maskFor
     /// declines every left bound, so no graph that reaches the bind asks for a window.
     std::string_view slidingWindow;
     /// The softmax scale, f32, bound as its bit pattern (BoundTokens carry int64_t).
@@ -662,16 +685,21 @@ struct BoundTokenNames
     /// emit_lse.
     std::string_view stats;
     std::string_view dispatchLabel;
+    /// The keys past the bottom-right diagonal the candidate must bake (its `lookahead`
+    /// field), or empty for an engine whose traits serve no lookahead: then it is not bound.
+    std::string_view lookahead;
 };
 
 /// The bound tokens of a matched graph. @p maskKey is the catalog mask kind that serves the
 /// graph's mask, which the engine may map (Unified3D serves NO_MASK decode by its
-/// bottom-right causal kernel).
+/// bottom-right causal kernel). @p lookahead (MatchedAttributes::lookahead) is bound only
+/// under a non-empty names.lookahead.
 inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
                              MaskType maskKey,
                              float scale,
                              int64_t stats,
-                             const BoundTokenNames& names)
+                             const BoundTokenNames& names,
+                             int64_t lookahead = 0)
 {
     BoundTokens bound;
     bound[std::string(names.q)] = attributes.q_tensor_uid();
@@ -688,6 +716,10 @@ inline BoundTokens bindGraph(const data_objects::SdpaAttributes& attributes,
     std::memcpy(&scaleBits, &scale, sizeof(scale));
     bound[std::string(names.scaleBits)] = static_cast<int64_t>(scaleBits);
     bound[std::string(names.stats)] = stats;
+    if(!names.lookahead.empty())
+    {
+        bound[std::string(names.lookahead)] = lookahead;
+    }
     return bound;
 }
 
@@ -703,6 +735,9 @@ struct UnifiedAttentionBinding
     float scale = 0.0F;
     /// The stats output's uid, or NO_STATS.
     int64_t stats = NO_STATS;
+    /// The graph's lookahead past the bottom-right diagonal; read only under a non-empty
+    /// BoundTokenNames::lookahead, else 0.
+    int64_t lookahead = 0;
 };
 
 /// Re-reads the bindings bindGraph() established. Throws if one is missing.
@@ -728,6 +763,10 @@ inline UnifiedAttentionBinding readBinding(const BoundTokens& bound, const Bound
     binding.maskType = read(names.maskType);
     binding.slidingWindow = read(names.slidingWindow);
     binding.stats = read(names.stats);
+    if(!names.lookahead.empty())
+    {
+        binding.lookahead = read(names.lookahead);
+    }
 
     const auto scaleBits = static_cast<int32_t>(read(names.scaleBits));
     std::memcpy(&binding.scale, &scaleBits, sizeof(binding.scale));

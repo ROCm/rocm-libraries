@@ -5,9 +5,9 @@
 tile, under i32 and i64 K/V addressing alike, and the loop carries the page ids
 of the current and next tile instead of reading one per copy.
 
-The structural checks run on the CPU. The numeric checks need a gfx942 GPU and
-run without torch, except the LSE case (the runner takes the LSE output as a
-torch tensor) and the cache past 2^31 bytes. They pin the selector's 2D spec
+The structural checks run on the CPU. The numeric checks need a gfx942 GPU;
+they launch on ``rocke.runtime`` device arrays and compare with an FP64 numpy
+paged reference. They pin the selector's 2D spec
 (with a few knobs set over it) through an explicit tuning spec, over decode and
 causal prefill, fp16 and bf16, page sizes 16 to 64, head sizes 64 to 256,
 sliding window, softcap, ALiBi, LSE, the two-phase causal loop, the 32x32 MFMA
@@ -24,12 +24,29 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
-
+from kernels.common.attention_unified import (
+    UnifiedAttentionProblem,
+    _tiled_spec_from_problem,
+)
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec,
     build_unified_attention_2d_tiled,
 )
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.runtime.device_array import DeviceArray
+from rocke.tests.gpu import current_device_arch_in, skip_without_device_memory
+
+from ._attention_paged_reference import (
+    PAGED_OUTPUT_ATOL,
+    PAGED_OUTPUT_RTOL,
+    alibi_score_bias,
+    decode_half,
+    encode_half,
+    paged_attention_reference,
+    paged_attention_reference_with_lse,
+    round_to_half,
+)
+from ._attention_tiled_launch import launch_unified
 
 # The selector's spec for bf16 D128 decode with 256 sequences of 4096 tokens,
 # GQA 32/8 and block size 16: each 64-token tile spans four pages.
@@ -121,6 +138,21 @@ def test_copies_share_one_resource_per_page(spec):
     assert i32["carried"] == pages
 
 
+@pytest.mark.parametrize("i64", [False, True], ids=["i32", "i64"])
+def test_page_pointers_are_plain_offsets(i64):
+    """A page's pointer is the cache pointer moved by ``page id * page stride``. A
+    corrupt or padding id moves it past the cache, so it is a plain getelementptr:
+    an inbounds one past the allocation is poison, and only the page's resource
+    may bound the reads."""
+    ir = _ir(replace(_DECODE, use_i64_kv_addr=i64))
+    cache = r"ptr addrspace\(1\) %(?:key|value)_cache_ptr"
+    plain = re.findall(rf"= getelementptr i8, {cache}", ir)
+    inbounds = re.findall(rf"= getelementptr inbounds i8, {cache}", ir)
+    # One pointer per page resource: every resource but the two whole-cache ones.
+    assert len(plain) == _counts(ir)["resources"] - 2 > 0
+    assert not inbounds
+
+
 def test_part_row_copies_put_their_offset_in_soffset():
     """Head size 256 with one warp: a copy is half a row, and its offset within
     the page goes to soffset; whole-row copies keep soffset zero."""
@@ -131,29 +163,22 @@ def test_part_row_copies_put_their_offset_in_soffset():
 
 
 @pytest.fixture(scope="module")
-def gfx942_torch():
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("requires a ROCm GPU")
-    from rocke.runtime.hip_module import get_device_arch
-
-    if get_device_arch() != "gfx942":
-        pytest.skip("requires a gfx942 GPU")
-    return torch
+def gfx942():
+    current_device_arch_in(("gfx942",), "the gfx942 K/V page tests")
 
 
 _BLOCK_SIZE = 16
 
 
-def _run_decode(torch, q, k, v, block_table, lengths, num_kv_blocks, i64):
-    """Launch bf16 decode on the 2D route and return the output; the spec must
-    take the K/V page copies with the expected addressing."""
-    from kernels.common.attention_unified import (
-        UnifiedAttentionProblem,
-        _tiled_spec_from_problem,
-        run_unified_attention_torch,
-    )
+def _bf16(rng, *shape):
+    """Random normal values as bf16 bits."""
+    return encode_half(rng.standard_normal(shape, dtype=np.float32), "bf16")
 
+
+def _run_decode(q, k, v, block_table, lengths, num_kv_blocks, i64):
+    """Launch bf16 decode on the 2D route and return the output; the spec must
+    take the K/V page copies with the expected addressing. ``q``, ``k`` and ``v``
+    are bf16 bit arrays, ``block_table`` a host table."""
     batch, num_query_heads, head_size = q.shape
     problem = UnifiedAttentionProblem(
         total_q=batch,
@@ -172,82 +197,70 @@ def _run_decode(torch, q, k, v, block_table, lengths, num_kv_blocks, i64):
     assert problem.select_path("gfx942") == "2d"
     spec = _tiled_spec_from_problem(problem, "gfx942")
     assert spec.use_i64_kv_addr == i64 and spec.n_blocks_per_tile > 1
-    out = torch.empty_like(q)
-    run_unified_attention_torch(
-        problem=problem,
-        q=q,
-        k=k,
-        v=v,
-        out=out,
-        cu_seqlens_q=torch.arange(batch + 1, dtype=torch.int32, device="cuda"),
-        seqused_k=torch.tensor(lengths, dtype=torch.int32, device="cuda"),
-        softmax_scale=head_size**-0.5,
-        block_table=block_table,
-        softcap=0.0,
+    return launch_unified(
+        problem,
+        DeviceArray(q, "bf16"),
+        DeviceArray(k, "bf16"),
+        DeviceArray(v, "bf16"),
+        block_table,
+        head_size**-0.5,
+        q_lens=[1] * batch,
+        kv_lens=lengths,
         backend="tiled",
     )
-    return out
 
 
-def _assert_matches_reference(torch, out, q, k, v, block_table, lengths):
-    num_kv_heads, head_size = k.shape[2], k.shape[3]
-    group = q.shape[1] // num_kv_heads
+def _assert_matches_reference(out, q, k, v, block_table, lengths):
+    """Each sequence against the FP64 paged reference. Only the pages the table
+    names are decoded, so a cache of several GiB costs no more than its use."""
+    pages = np.unique(block_table)
+    decoded_k, decoded_v = (decode_half(cache[pages], "bf16") for cache in (k, v))
+    compact_table = np.searchsorted(pages, block_table)
     for b, length in enumerate(lengths):
-        pages = block_table[b, : -(-length // _BLOCK_SIZE)].long()
-        keys = k[pages].reshape(-1, num_kv_heads, head_size)[:length].float()
-        values = v[pages].reshape(-1, num_kv_heads, head_size)[:length].float()
-        qb = q[b].view(num_kv_heads, group, head_size).float()
-        scores = torch.einsum("hgd,thd->hgt", qb, keys) * head_size**-0.5
-        ref = torch.einsum("hgt,thd->hgd", scores.softmax(-1), values).reshape(
-            -1, head_size
+        ref = paged_attention_reference(
+            decode_half(q[b : b + 1], "bf16"),
+            decoded_k,
+            decoded_v,
+            length,
+            compact_table[b],
+            q.shape[2] ** -0.5,
         )
-        # On long sequences the output's spread is about 0.05 (max |o| about
-        # 0.2), so a looser absolute bound could hide one misaddressed page.
-        # rtol covers the bf16 rounding of the output, which grows with |o| on
-        # short sequences (half an ulp is at most |o| / 256).
-        torch.testing.assert_close(out[b].float(), ref, atol=2e-3, rtol=2**-8)
+        np.testing.assert_allclose(
+            out[b], ref[0], atol=PAGED_OUTPUT_ATOL, rtol=PAGED_OUTPUT_RTOL
+        )
 
 
-def test_i64_decode_reads_past_2gib(gfx942_torch):
+# Its caches take most of a small device's memory, so it runs with no other
+# test process on the device (rocke.tests.ctest_workers).
+@pytest.mark.gpu
+@pytest.mark.rocke_run_alone
+def test_i64_decode_reads_past_2gib(gfx942):
     """A cache just over 2 GiB per tensor whose pages straddle the 2^31-byte
     offset, so the i64 page bases are exercised with real addresses."""
-    torch = gfx942_torch
     head_size = 128
     batch, seqlen, num_query_heads, num_kv_heads = 4, 1024, 32, 8
     block_bytes = _BLOCK_SIZE * num_kv_heads * head_size * 2
     first_past = 2**31 // block_bytes
     num_blocks = first_past + 128
     pages = seqlen // _BLOCK_SIZE
-    free, _ = torch.cuda.mem_get_info()
-    if free < 2 * num_blocks * block_bytes + (1 << 30):
-        pytest.skip("needs about 5 GiB of free device memory")
-    torch.manual_seed(2)
-    k = torch.empty(
-        num_blocks,
-        _BLOCK_SIZE,
-        num_kv_heads,
-        head_size,
-        dtype=torch.bfloat16,
-        device="cuda",
+    skip_without_device_memory(
+        2 * num_blocks * block_bytes, "the i64 decode past 2 GiB"
     )
-    v = torch.empty_like(k)
+    rng = np.random.default_rng(2)
+    shape = (num_blocks, _BLOCK_SIZE, num_kv_heads, head_size)
+    k, v = np.zeros(shape, np.uint16), np.zeros(shape, np.uint16)
     # Only the pages the sequences use are filled: half below 2^31 bytes, half
     # above.
-    used = torch.arange(num_blocks - batch * pages, num_blocks, device="cuda")
-    assert int(used[0]) < first_past <= int(used[-1])
-    k[used] = torch.randn_like(k[used])
-    v[used] = torch.randn_like(v[used])
-    q = torch.randn(
-        batch, num_query_heads, head_size, dtype=torch.bfloat16, device="cuda"
-    )
-    block_table = (
-        used[torch.randperm(batch * pages, device="cuda")]
-        .view(batch, pages)
-        .to(torch.int32)
-    )
+    used = np.arange(num_blocks - batch * pages, num_blocks)
+    assert used[0] < first_past <= used[-1]
+    k[used] = _bf16(rng, len(used), *shape[1:])
+    v[used] = _bf16(rng, len(used), *shape[1:])
+    q = _bf16(rng, batch, num_query_heads, head_size)
+    block_table = used[rng.permutation(batch * pages)].reshape(batch, pages)
+    block_table = block_table.astype(np.int32)
     lengths = [seqlen] * batch
-    out = _run_decode(torch, q, k, v, block_table, lengths, num_blocks, True)
-    _assert_matches_reference(torch, out, q, k, v, block_table, lengths)
+    out = _run_decode(q, k, v, block_table, lengths, num_blocks, True)
+    _assert_matches_reference(out, q, k, v, block_table, lengths)
 
 
 # ---------------------------------------------------------------------------
@@ -329,8 +342,6 @@ def _num_blocks(case):
 
 
 def _problem(case, i64):
-    from kernels.common.attention_unified import UnifiedAttentionProblem
-
     q_lens, kv_lens = case.lens
     return UnifiedAttentionProblem(
         total_q=sum(q_lens),
@@ -357,7 +368,6 @@ def _problem(case, i64):
 def _tuning_spec(case, i64):
     """The selector's tiled 2D spec for ``case`` with its overrides, pinned."""
     from dispatch.attention.common import AttentionTuningSpec
-    from kernels.common.attention_unified import _tiled_spec_from_problem
 
     problem = _problem(case, i64)
     assert problem.select_path("gfx942") == "2d"
@@ -388,37 +398,6 @@ def test_numeric_cases_take_page_copies(case_id, i64):
     assert counts["resources"] > 2
 
 
-@pytest.fixture(scope="module")
-def rt():
-    from rocke.runtime.hip_module import Runtime, get_device_arch
-
-    try:
-        arch = get_device_arch()
-    except Exception as exc:  # no HIP runtime or no device
-        pytest.skip(f"requires a gfx942 GPU ({exc})")
-    if arch != "gfx942":
-        pytest.skip(f"requires a gfx942 GPU, found {arch}")
-    return Runtime()
-
-
-def _encode(x, dtype):
-    """float32 values as the kernel's fp16 or bf16 (raw uint16) host array."""
-    from rocke.numeric.bf16 import f32_to_bf16
-
-    x = np.asarray(x, dtype=np.float32)
-    return x.astype(np.float16) if dtype == "fp16" else f32_to_bf16(x)
-
-
-def _decode(x, dtype):
-    from rocke.numeric.bf16 import bf16_to_f32
-
-    return x.astype(np.float32) if dtype == "fp16" else bf16_to_f32(x)
-
-
-def _rounded(rng, shape, dtype):
-    return _decode(_encode(rng.standard_normal(shape), dtype), dtype)
-
-
 def _alibi_slopes(num_heads):
     return np.array(
         [2.0 ** (-8.0 * (h + 1) / num_heads) for h in range(num_heads)],
@@ -427,35 +406,29 @@ def _alibi_slopes(num_heads):
 
 
 def _reference(case, q, k_cache, v_cache, block_table, scale):
-    """float64 O [total_q, Hq, D] and natural-log LSE [total_q, Hq]:
-    bottom-right causal, with the case's window, softcap and ALiBi."""
+    """float32 O [total_q, Hq, D] and natural-log LSE [total_q, Hq] from the
+    shared paged reference: bottom-right causal, with the case's window, softcap
+    and ALiBi."""
     q_lens, kv_lens = case.lens
-    hq, hkv = case.num_query_heads, case.num_kv_heads
     outs, lses, start = [], [], 0
     for b, (q_len, kv_len) in enumerate(zip(q_lens, kv_lens)):
-        pages = block_table[b, : -(-kv_len // case.block_size)]
-        keys = k_cache[pages].reshape(-1, hkv, case.head_size)[:kv_len]
-        values = v_cache[pages].reshape(-1, hkv, case.head_size)[:kv_len]
-        keys = np.repeat(keys.transpose(1, 0, 2), hq // hkv, axis=0).astype(np.float64)
-        values = np.repeat(values.transpose(1, 0, 2), hq // hkv, axis=0)
-        qs = q[start : start + q_len].transpose(1, 0, 2).astype(np.float64)
-        s = qs @ keys.transpose(0, 2, 1) * scale
-        if case.softcap:
-            s = case.softcap * np.tanh(s / case.softcap)
-        context = kv_len - q_len
-        key = np.arange(kv_len)[None, :]
-        if case.alibi:
-            s += _alibi_slopes(hq)[:, None, None] * (key - context)
-        diag = np.arange(q_len)[:, None] + context
-        visible = key <= diag
-        if case.sliding_window:
-            visible &= diag - key < case.sliding_window
-        s = np.where(visible, s, -np.inf)
-        m = s.max(-1, keepdims=True)
-        e = np.exp(s - m)
-        total = e.sum(-1, keepdims=True)
-        outs.append(((e / total) @ values).transpose(1, 0, 2))
-        lses.append((m + np.log(total))[..., 0].T)
+        out, lse = paged_attention_reference_with_lse(
+            q[start : start + q_len],
+            k_cache,
+            v_cache,
+            kv_len,
+            block_table[b],
+            scale,
+            sliding_window=case.sliding_window,
+            softcap=case.softcap,
+            score_bias=(
+                alibi_score_bias(_alibi_slopes(case.num_query_heads), q_len, kv_len)
+                if case.alibi
+                else None
+            ),
+        )
+        outs.append(out)
+        lses.append(lse)
         start += q_len
     return np.concatenate(outs), np.concatenate(lses)
 
@@ -463,7 +436,7 @@ def _reference(case, q, k_cache, v_cache, block_table, scale):
 _BAD_IDS = (-1, 0x7FFFFFFF)
 
 
-def _run_case(rt, case, i64, *, table_pad=0, bad_ids=False):
+def _run_case(case, i64, *, table_pad=0, bad_ids=False):
     """Launch ``case`` and check O (and LSE) against the reference.
 
     ``table_pad`` extra block-table rows past the last sequence hold an
@@ -472,10 +445,6 @@ def _run_case(rt, case, i64, *, table_pad=0, bad_ids=False):
 
     ``bad_ids`` puts out-of-range page ids inside two sequences and in padding
     columns past every row; the kernel must read those pages as zeros."""
-    from kernels.common.attention_unified import run_unified_attention_torch
-
-    from ._attention_device_array import DeviceArray
-
     problem, tuning = _tuning_spec(case, i64)
     q_lens, kv_lens = case.lens
     batch, hq, hkv, d = (
@@ -486,9 +455,13 @@ def _run_case(rt, case, i64, *, table_pad=0, bad_ids=False):
     )
     num_blocks = _num_blocks(case)
     rng = np.random.default_rng(0)
-    q = _rounded(rng, (sum(q_lens), hq, d), case.dtype)
-    k_cache = _rounded(rng, (num_blocks, case.block_size, hkv, d), case.dtype)
-    v_cache = _rounded(rng, (num_blocks, case.block_size, hkv, d), case.dtype)
+    q = round_to_half(rng.standard_normal((sum(q_lens), hq, d)), case.dtype)
+    k_cache = round_to_half(
+        rng.standard_normal((num_blocks, case.block_size, hkv, d)), case.dtype
+    )
+    v_cache = round_to_half(
+        rng.standard_normal((num_blocks, case.block_size, hkv, d)), case.dtype
+    )
     width = max(-(-k // case.block_size) for k in kv_lens)
     pad_cols = 3 if bad_ids else 0
     table = np.full((batch + table_pad, width + pad_cols), 0x7FFFFFFF, np.int32)
@@ -504,61 +477,28 @@ def _run_case(rt, case, i64, *, table_pad=0, bad_ids=False):
         ref_k, ref_v = np.concatenate([k_cache, zero]), np.concatenate([v_cache, zero])
         ref_table = np.where(np.isin(table, _BAD_IDS), num_blocks, table)
     scale = d**-0.5
-
-    # Every byte 0xFF is NaN in fp16 and bf16: a row the kernel skips fails.
-    out_host = np.full(q.shape, 0xFFFF, dtype=np.uint16)
-    if case.dtype == "fp16":
-        out_host = out_host.view(np.float16)
-    torch = None
-    if case.lse:
-        # The runner takes an LSE output only as a torch tensor, and then
-        # every other buffer as one too.
-        torch = pytest.importorskip("torch")
-
-    def dev(host, rows=None):
-        if torch is None:
-            return DeviceArray(
-                rt, host, shape=None if rows is None else (rows, *host.shape[1:])
-            )
-        t = torch.from_numpy(
-            np.ascontiguousarray(host).view(
-                np.int16 if host.dtype == np.uint16 else host.dtype
-            )
-        ).cuda()
-        t = t.view(torch.bfloat16) if host.dtype == np.uint16 else t
-        return t if rows is None else t[:rows]
-
-    def read(buf):
-        if torch is None:
-            return buf.read()
-        if buf.dtype == torch.bfloat16:
-            return buf.view(torch.int16).cpu().numpy().view(np.uint16)
-        return buf.cpu().numpy()
-
-    out = dev(out_host)
+    # NaN until the kernel writes it, so a row it skips fails.
     lse = (
-        torch.full((sum(q_lens), hq, 1), float("nan"), device="cuda")
+        DeviceArray(np.full((sum(q_lens), hq, 1), np.nan, np.float32))
         if case.lse
         else None
     )
-    run_unified_attention_torch(
-        problem=problem,
-        q=dev(_encode(q, case.dtype)),
-        k=dev(_encode(k_cache, case.dtype)),
-        v=dev(_encode(v_cache, case.dtype)),
-        out=out,
-        cu_seqlens_q=dev(np.cumsum([0, *q_lens], dtype=np.int32)),
-        seqused_k=dev(np.array(kv_lens, dtype=np.int32)),
-        softmax_scale=scale,
-        block_table=dev(table, rows=batch),
-        softcap=case.softcap,
-        alibi_slopes=dev(_alibi_slopes(hq)) if case.alibi else None,
+    got = launch_unified(
+        problem,
+        q,
+        k_cache,
+        v_cache,
+        DeviceArray(table, shape=(batch, table.shape[1])),
+        scale,
+        q_lens=list(q_lens),
+        kv_lens=list(kv_lens),
         backend="tiled",
         tuning_spec=tuning,
-        lse=lse,
+        softcap=case.softcap,
+        alibi_slopes=_alibi_slopes(hq) if case.alibi else None,
+        **({"lse": lse} if case.lse else {}),
     )
     o_ref, lse_ref = _reference(case, q, ref_k, ref_v, ref_table, scale)
-    got = _decode(read(out), case.dtype)
     # A misread page moves O by about its share of the row's softmax mass times
     # |V| (about 0.02 for one page of a 1000-token row), so the bound stays
     # under that; rtol covers the output rounding (half an ulp is |o| / 256 in
@@ -566,33 +506,33 @@ def _run_case(rt, case, i64, *, table_pad=0, bad_ids=False):
     atol, rtol = (4e-3, 2**-7) if case.dtype == "bf16" else (1e-3, 2**-9)
     np.testing.assert_allclose(got, o_ref, atol=atol, rtol=rtol)
     if case.lse:
-        np.testing.assert_allclose(read(lse)[..., 0], lse_ref, atol=1e-3, rtol=0)
+        np.testing.assert_allclose(lse.read()[..., 0], lse_ref, atol=1e-3, rtol=0)
 
 
 @pytest.mark.gpu
 @_ADDRESSING
 @_CASE_IDS
-def test_matches_reference(rt, case_id, i64):
-    _run_case(rt, _CASES[case_id], i64)
+def test_matches_reference(gfx942, case_id, i64):
+    _run_case(_CASES[case_id], i64)
 
 
 @pytest.mark.gpu
 @_ADDRESSING
-def test_block_table_tail_is_masked(rt, i64):
+def test_block_table_tail_is_masked(gfx942, i64):
     """Ragged decode whose last tile runs past the end of the block table."""
     case = _CASES["decode_d128"]
     # The last 64-token tile covers pages 60..63; page 63 is past every row.
     assert -(-max(case.lens[1]) // case.block_size) % 4 != 0
-    _run_case(rt, case, i64, table_pad=2)
+    _run_case(case, i64, table_pad=2)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("case_id", ["decode_d128", "prefill_d128"])
-def test_i32_out_of_range_page_ids_read_zeros(rt, case_id):
+def test_i32_out_of_range_page_ids_read_zeros(gfx942, case_id):
     """i32 addressing: a page id at or past the 32-bit buffer bound (or
     negative), inside a sequence or in padding past it, reads as zeros through
     the buffer copies, as it did through the whole-cache resource, instead of
     faulting. The cases use buffer K copies: the opt-in global_load_lds K path
     builds its address from the page id and is not bounded. i64 has no bound to
     check against."""
-    _run_case(rt, _CASES[case_id], False, bad_ids=True)
+    _run_case(_CASES[case_id], False, bad_ids=True)

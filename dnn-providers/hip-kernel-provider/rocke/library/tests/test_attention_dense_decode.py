@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -334,7 +335,10 @@ def _require_generator():
     tree); in a source checkout a missing generator is a failure, so moving it cannot
     turn its tests into skips."""
     if not (_PROVIDER / "src").is_dir():
-        pytest.skip("rocKE is not inside the hip-kernel-provider source tree")
+        skip_until(
+            SOURCE_TREE,
+            reason="rocKE is not inside the hip-kernel-provider source tree",
+        )
     assert _GENERATOR.is_file(), f"the census generator moved: {_GENERATOR}"
 
 
@@ -434,7 +438,7 @@ def test_build_driver_runs_the_census_generator_with_the_decode_count(tmp_path):
         [
             sys.executable,
             "-I",
-            str(_PACKS / "gen_gfx942_attention_unified_3d_table.py"),
+            str(_PACKS / "gen_rocke_table.py"),
             str(_GENERATOR),
             "--out",
             str(table),
@@ -507,11 +511,24 @@ _PERSIST_LAUNCHES = (
 )
 
 
+def _runtime_persist_cases(names):
+    """``(interleave, causal, window, name)`` for each persistent order: causal,
+    plain and windowed, and interleaved for qb_major, the one order interleave
+    applies to."""
+    return [
+        (interleave, causal, window, name)
+        for name in names
+        for causal, window in ((True, 0), (False, 0), (True, 1024))
+        for interleave in ((False, True) if name == "qb_major" else (False,))
+    ]
+
+
 @pytest.mark.parametrize(
-    "name", sorted(Gfx942AttentionDenseSpec.supported_persist_decodes() - {"auto"})
+    "interleave,causal,window,name",
+    _runtime_persist_cases(
+        sorted(Gfx942AttentionDenseSpec.supported_persist_decodes() - {"auto"})
+    ),
 )
-@pytest.mark.parametrize("causal,window", ((True, 0), (False, 0), (True, 1024)))
-@pytest.mark.parametrize("interleave", (False, True))
 def test_runtime_persist_decode_matches_the_launched_baked_decode(
     name, causal, window, interleave
 ):
@@ -539,9 +556,10 @@ _GFX950_RUNTIME_PERSIST_DECODES = sorted(
 )
 
 
-@pytest.mark.parametrize("name", _GFX950_RUNTIME_PERSIST_DECODES)
-@pytest.mark.parametrize("causal,window", ((True, 0), (False, 0), (True, 1024)))
-@pytest.mark.parametrize("interleave", (False, True))
+@pytest.mark.parametrize(
+    "interleave,causal,window,name",
+    _runtime_persist_cases(_GFX950_RUNTIME_PERSIST_DECODES),
+)
 def test_gfx950_runtime_persist_decode_matches_the_launched_baked_decode(
     name, causal, window, interleave
 ):
@@ -553,8 +571,6 @@ def test_gfx950_runtime_persist_decode_matches_the_launched_baked_decode(
 
 
 def _check_runtime_persist_decode(spec_cls, runtime_args, name, causal, window, il):
-    if il and name != "qb_major":
-        pytest.skip("interleave applies to qb_major only")
     decode = PERSIST_DECODES[name]
     built = None
     for Hq, Hkv, B, S in _PERSIST_LAUNCHES:

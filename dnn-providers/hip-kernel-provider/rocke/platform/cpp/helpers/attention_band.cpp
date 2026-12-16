@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 /*
  * helper_rocke.helpers.attention_band.cpp -- C port of
- * rocke.helpers.attention_band: AttnRuntimeBounds, RowBand, BandEmitter and the
- * forward TiledBand.
+ * rocke.helpers.attention_band: AttnRuntimeBounds, RowBand, BandEmitter, the
+ * forward TiledBand and DenseBand, and the band-bound check of the spec
+ * validators (its reason text matches the Python byte for byte).
  *
  * Each emitter reproduces the Python builder-call sequence in the same order so
  * the emitted IR (and its SSA numbering) stays byte-identical. Python evaluates
@@ -19,6 +20,7 @@
 #include <stdio.h>
 
 #include "rocke/error_boundary.hpp"
+#include "rocke/helper_rocke.helpers.spec.h" /* ROCKE_SPEC_FAIL */
 
 rocke_int_or_value_t rocke_iov_int(int64_t i)
 {
@@ -113,7 +115,7 @@ static rocke_value_t* far_const(rocke_band_emitter_t* self)
 {
     if(self->far_value == nullptr)
     {
-        self->far_value = rocke_b_const_i32(self->b, ROCKE_ATTN_I32_FAR);
+        self->far_value = rocke_b_const_i32(self->b, ROCKE_ATTENTION_I32_FAR);
     }
     return self->far_value;
 }
@@ -811,13 +813,18 @@ rocke_status_t rocke_dense_band_init(
 rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
                                             rocke_value_t* query_row,
                                             rocke_value_t* kv_length,
-                                            int diagonal)
+                                            int diagonal,
+                                            rocke_value_t* diagonal_value)
 {
     rocke_ir_builder_t* b = self->b;
     rocke_value_t* one = rocke_b_const_i32(b, 1);
     rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
     rocke_value_t* shifted_q = query_row;
-    if(diagonal)
+    if(diagonal_value)
+    {
+        shifted_q = rocke_b_add(b, query_row, diagonal_value);
+    }
+    else if(diagonal)
     {
         rocke_value_t* diag = rocke_b_const_i32(b, diagonal);
         shifted_q = rocke_b_add(b, query_row, diag);
@@ -882,4 +889,25 @@ rocke_value_t* rocke_dense_band_mask_score(const rocke_dense_band_t* self,
         score = rocke_b_select(b, rocke_b_cmp_gt(b, key, floor), score, fill);
     }
     return score;
+}
+
+bool rocke_is_band_bound_below_i32_far(
+    const char* name, int value, const char* unbounded_hint, char* reason, size_t cap)
+{
+    if(value < ROCKE_ATTENTION_I32_FAR)
+        return true;
+    ROCKE_SPEC_FAIL(reason,
+                    cap,
+                    "%s must be < %d (2**30): a larger bound is past every key and would "
+                    "overflow the i32 band arithmetic; use %s, got %d",
+                    name,
+                    ROCKE_ATTENTION_I32_FAR,
+                    unbounded_hint,
+                    value);
+}
+
+bool rocke_is_sliding_window_below_i32_far(int sliding_window, char* reason, size_t cap)
+{
+    return rocke_is_band_bound_below_i32_far(
+        "sliding_window", sliding_window, "0 for no window", reason, cap);
 }

@@ -1170,6 +1170,18 @@ namespace rocisa
             return regName->toString();
         }
 
+        // Move this register reference forward by `count` registers: a numeric register
+        // bumps its index, a named one its last offset (adding one if it has none).
+        void advanceBy(int count)
+        {
+            if(!regName)
+                regIdx += count;
+            else if(regName->offsets.empty())
+                regName->offsets.push_back(count);
+            else
+                regName->offsets.back() += count;
+        }
+
         std::pair<std::shared_ptr<RegisterContainer>, std::shared_ptr<RegisterContainer>>
             splitRegContainer() const
         {

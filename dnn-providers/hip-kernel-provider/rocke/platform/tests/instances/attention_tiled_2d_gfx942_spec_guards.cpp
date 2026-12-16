@@ -95,7 +95,7 @@ static void expect_2d_builds(const char* what, const rocke_attention_tiled_2d_sp
 
     err[0] = '\0';
     st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     if(st != ROCKE_OK || ll == NULL || ll[0] == '\0')
     {
         fail(what, err);
@@ -118,7 +118,7 @@ static void expect_2d_rejects(const char* what,
 
     err[0] = '\0';
     st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     free(ll);
     if(st == ROCKE_OK)
     {
@@ -181,12 +181,13 @@ static void test_2d_spec_guards(void)
     spec.use_transposed_mask_once = true;
     spec.use_transposed_mask_limit = true;
     spec.sliding_window = 64;
-    expect_2d_rejects("2d/mask_limit_sliding_window", &spec, ROCKE_ERR_VALUE, "no sliding window");
+    expect_2d_rejects(
+        "2d/mask_limit_sliding_window", &spec, ROCKE_ERR_VALUE, "do not support a sliding window");
 
-    /* 7. K from HBM is refused by the C++ engine; V from HBM still builds. */
+    /* 7. K and V read straight from HBM both build. */
     spec = spec_2d_x8_transposed();
     spec.use_k_hbm_direct = true;
-    expect_2d_rejects("2d/k_hbm_direct_not_ported", &spec, ROCKE_ERR_NOTIMPL, "not ported");
+    expect_2d_builds("2d/k_hbm_direct_builds", &spec);
 
     spec = spec_2d_x8_transposed();
     spec.use_v_hbm_direct = true;
@@ -260,23 +261,27 @@ static void test_2d_reject_messages(void)
                                "gfx942 tiled-2D attention does not support the fp8 K/V cache "
                                "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)");
 
-    /* Each band shape gets exactly one message. */
+    /* The whole band builds; only an out-of-range right bound, or one combined
+     * with ALiBi / qq_bias, is refused (Python's check_right_bound messages). */
     spec = spec_2d(64, 32, 32, 32, "bf16");
     spec.causal_top_left = true;
     spec.right_bound = -1;
-    expect_2d_validate_message(
-        "2d/band_top_left_unbounded",
-        &spec,
-        "gfx942 tiled attention does not implement top-left/unbounded masks");
-    /* causal_top_left has a C++ twin on gfx942; right_bound does not. */
+    expect_2d_builds("2d/band_top_left_unbounded", &spec);
     spec.right_bound = 0;
     expect_2d_builds("2d/band_top_left_causal", &spec);
     spec.causal_top_left = false;
     spec.right_bound = 5;
-    expect_2d_validate_message(
-        "2d/band_bottom_right_bounded",
-        &spec,
-        "gfx942 tiled attention does not implement bottom-right/right_bound=5 masks");
+    expect_2d_builds("2d/band_bottom_right_bounded", &spec);
+    spec.right_bound = -2;
+    expect_2d_validate_message("2d/band_right_bound_below_unbounded",
+                               &spec,
+                               "right_bound must be >= -1 (-1 = unbounded), got -2");
+    spec.right_bound = 3;
+    spec.use_alibi = true;
+    expect_2d_validate_message("2d/band_right_bound_with_alibi",
+                               &spec,
+                               "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
+                               "(their offsets are defined on the causal diagonal)");
 
     /* The HBM-direct readers have no 64-bit K/V offset path. */
     spec = spec_2d_x8_transposed();
@@ -285,13 +290,19 @@ static void test_2d_reject_messages(void)
     expect_2d_validate_message(
         "2d/v_hbm_direct_i64",
         &spec,
-        "use_v_hbm_direct reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr");
+        "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+        "use_v_hbm_direct=True, expected use_v_hbm_direct=False: the direct V read is an i32 "
+        "offset "
+        "into one V cache buffer resource, which cannot reach pages past 2 GiB");
     spec.use_v_hbm_direct = false;
     spec.use_k_hbm_direct = true;
     expect_2d_validate_message(
         "2d/k_hbm_direct_i64",
         &spec,
-        "use_k_hbm_direct reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr");
+        "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+        "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the direct K read is an i32 "
+        "offset "
+        "into one K cache buffer resource, which cannot reach pages past 2 GiB");
 
     spec = spec_2d(64, 0, 32, 32, "bf16");
     expect_2d_validate_message("2d/block_size_zero", &spec, "block_size must be positive, got 0");
@@ -391,7 +402,7 @@ static rocke_status_t
 
     err[0] = '\0';
     st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, err_cap);
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
     if(st == ROCKE_OK && (ll == NULL || ll[0] == '\0'))
     {
         st = ROCKE_ERR_VALUE;

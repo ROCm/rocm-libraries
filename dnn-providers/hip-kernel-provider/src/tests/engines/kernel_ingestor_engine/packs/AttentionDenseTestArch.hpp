@@ -69,9 +69,10 @@ struct AttentionDenseTestArch
     /// a field a completed record carries (a record without it reads as 0). A case on the
     /// bias is instantiated only for the arches that serve one (biasServingArches()).
     bool servesBias;
-    /// gfx942 binds a causal sliding window (its catalog ships windowed kernels); gfx950's
-    /// graph match declines every window.
-    bool servesSlidingWindow;
+    /// gfx942 binds the attention bands (causal and left-only windows, a causal right bound,
+    /// bottom-right causal at seqlen_q != seqlen_kv), which its catalog ships; gfx950's graph
+    /// match declines every one of them.
+    bool servesBands;
     std::string_view kernelMatchSymbol;
     /// The head of every decline line the graph match logs.
     std::string_view engineName;
