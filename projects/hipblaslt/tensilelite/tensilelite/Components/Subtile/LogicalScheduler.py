@@ -4560,8 +4560,7 @@ class LogicalScheduler:
         GR refilling the slot this slot's A LRs read can then issue once
         those are done, a fraction into the slot, instead of after the B LRs
         too.  Only ring tensors are staged, the rest stay behind every LR,
-        and only when the stages keep the _gr_sort_key order the vmcnt
-        counts were computed in.
+        and only when the stages keep the _gr_sort_key order (see _markIssueEarly).
         """
         cfg = self.config
         gated = [gr for gr in ordered_grs if not gr.issueEarly]
@@ -4597,9 +4596,7 @@ class LogicalScheduler:
         gated = [gr for gr in ordered_grs if not gr.issueEarly]
         firstLr = ordered_lrs[0]
         if early:
-            # As for a split slot: the LRs' wait gains an LDS-read wait under
-            # its barrier, which clears the early GRs to overwrite what
-            # earlier slots read.
+            # As for a split slot (group_lr_gr).
             if any(getattr(op, 'has_sync', False) for op in firstLr.preOps):
                 firstLr.preOps = [WaitLROp(has_sync=False)] + firstLr.preOps
             else:
