@@ -1166,7 +1166,9 @@ def build_direct_conv_nchw_fwd(
             r0 = b.mul(rg, b.const_i32(FRAG))
             if CT:
                 w_cin.append(r0)
-            pos = b.add(b.mul(k_base, b.const_i32(N_TAPS)), b.mul(v, b.const_i32(_ALIGN)))
+            pos = b.add(
+                b.mul(k_base, b.const_i32(N_TAPS)), b.mul(v, b.const_i32(_ALIGN))
+            )
             valid = b.cmp_lt(pos, b.mul(K, b.const_i32(N_TAPS)))
             in_tile = b.cmp_lt(u, b.const_i32(UNITS)) if UNITS % THREADS else None
             if in_tile is not None:
@@ -1607,10 +1609,30 @@ def build_direct_conv_nchw_fwd(
                     ok = b.land(ok, b.cmp_eq(rem, c0))
                 ok = b.land(ok, tail_in(b, b.sub(ho, T["i0"]), TI))
                 ok = b.land(ok, tail_in(b, b.sub(wo, T["j0"]), TJ))
-                w_el = b.add(
-                    b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), w_tap(tap)), C_W),
-                    b.sub(C, c1),
-                )
+                if WT_RAW:
+                    # [C'][K'][taps]: row C'-1 of the group, column (k, tap).
+                    c_last = b.sub(C, c1)
+                    if GR:
+                        c_last = b.add(b.mul(T["grp"], C), c_last)
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(c_last, K), k), b.const_i32(N_TAPS)),
+                        w_tap(tap),
+                    )
+                elif WK:
+                    # KCYX: row k, channel C-1, column tap.
+                    w_el = b.add(
+                        b.mul(
+                            b.add(b.mul(k_row, C), b.sub(C, c1)), b.const_i32(N_TAPS)
+                        ),
+                        tap,
+                    )
+                else:
+                    w_el = b.add(
+                        b.mul(
+                            b.add(b.mul(k_row, b.const_i32(N_TAPS)), w_tap(tap)), C_W
+                        ),
+                        b.sub(C, c1),
+                    )
                 y_el = b.add(
                     b.add(y_img, b.mul(k_row, y_k_stride)), b.add(b.mul(ho, p_Wo), wo)
                 )
