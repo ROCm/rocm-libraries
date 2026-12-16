@@ -124,9 +124,9 @@ def _spec(**kw) -> Gfx950AttentionDenseSpec:
 
 
 def _llvm(spec) -> str:
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    return _lower_kernel_to_llvm_python(
+    return lower_kernel_to_llvm(
         build_attention_dense(spec, arch="gfx950"),
         arch="gfx950",
         llvm_flavor="llvm22",
