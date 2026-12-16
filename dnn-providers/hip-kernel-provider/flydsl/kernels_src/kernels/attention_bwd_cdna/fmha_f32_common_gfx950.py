@@ -76,9 +76,9 @@ ARCHES = ("gfx950", "gfx942", "gfx90a")
 # Per arch: bytes of one buffer->LDS DMA lane (gfx950 moves 16 B; gfx90a / gfx942 only 4 B, so a 16 x 16 chunk is four DMAs) and the workgroup LDS cap.
 DMA_BYTES = {"gfx950": 16, "gfx942": 4, "gfx90a": 4}
 LDS_LIMIT_BYTES = {"gfx950": 163840, "gfx942": 65536, "gfx90a": 65536}
-# D-split tiles (block_q 16) whose q tile is staged in two halves of each wave's head-dim slice, per arch: only on the 64 KiB arches (t512 needs
-# 77,824 B whole, 43,008 B halved); gfx950 never halves.
-HALF_TILES = {"gfx950": (), "gfx942": (512,), "gfx90a": (512,)}
+# D-split tiles (block_q 16) whose q tile is staged in two halves of each wave's head-dim slice, per arch: on the 64 KiB arches
+# halving lifts occupancy on 128 (occ 2->3) and 256 (occ 1->2) and fits 512 (43,008 B vs 77,824 B); gfx950 never halves.
+HALF_TILES = {"gfx950": (), "gfx942": (128, 256, 512), "gfx90a": (128, 256, 512)}
 
 
 def dma_bytes(arch):
@@ -633,6 +633,23 @@ class DeviceOps:
             a if not isinstance(a, int) else fx.Int32(a),
             b if not isinstance(b, int) else fx.Int32(b),
         )
+
+    @staticmethod
+    def if_then(cond, fn):
+        op = _scf.IfOp(fx.as_ir_value(cond), results_=[], has_else=False)
+        with ir.InsertionPoint(op.then_block):
+            fn()
+            _scf.YieldOp([])
+
+    @staticmethod
+    def if_else(cond, then_fn, else_fn):
+        op = _scf.IfOp(fx.as_ir_value(cond), results_=[], has_else=True)
+        with ir.InsertionPoint(op.then_block):
+            then_fn()
+            _scf.YieldOp([])
+        with ir.InsertionPoint(op.else_block):
+            else_fn()
+            _scf.YieldOp([])
 
     # values
     @staticmethod

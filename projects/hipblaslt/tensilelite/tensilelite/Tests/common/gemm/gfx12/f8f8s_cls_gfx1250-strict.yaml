@@ -89,6 +89,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - CompactLoopStore: [False,True]
         - PreloadKernArgs: [False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -159,6 +160,7 @@ BenchmarkProblems:
         - StaggerUStride: [-1]
         - WavefrontSize: [32]
         - CompactLoopStore: [ False, True ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -229,6 +231,7 @@ BenchmarkProblems:
         - StaggerUStride: [-1]
         - WavefrontSize: [32]
         - CompactLoopStore: [ False, True ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -302,6 +305,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ConvertAfterDS: [ False ]
         - CompactLoopStore: [ False, True ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

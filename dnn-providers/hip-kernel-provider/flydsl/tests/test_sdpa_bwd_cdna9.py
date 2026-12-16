@@ -87,7 +87,7 @@ def test_the_instance_columns_agree_with_the_spec_grammar() -> None:
     from generators._sdpa_bwd_spec import KNOBS_CDNA9  # noqa: PLC0415
 
     assert _instances.SDPA_BWD_CDNA9_KNOBS == {
-        kernel: KNOBS_CDNA9[kernel] for kernel in GENERIC_KERNELS
+        kernel: KNOBS_CDNA9[kernel] for kernel in (*GENERIC_KERNELS, "merged")
     }
 
 
@@ -193,7 +193,11 @@ def test_a_smaller_rung_outranks_a_larger_one_in_both_families(
         for r in _instances.instances_for("sdpa_bwd_dkdv", arch)
         if r.dtype == "fp32"
     }
-    assert fp32[512] == _instances.PRIORITY_SPECIALIZED + 1 + (256 - 512) // 16 == 85
+    assert (
+        fp32[512]
+        == _instances.PRIORITY_SPECIALIZED + 1 + ((512 - 512) // 16) * 8 + 2
+        == 103
+    )
 
 
 def test_the_tool_refuses_a_knob_its_arch_has_no_column_for() -> None:
