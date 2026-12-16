@@ -260,6 +260,7 @@ namespace rocisa
         if(multiplier == 0)
         {
             module->addT<SMovB64>(product, 0, commentStr);
+            return module;
         }
 
         // TODO- to support non-pow2, need to use mul_32 and mul_hi_32 ?

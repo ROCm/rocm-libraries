@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <numeric>
 #include <optional>
 
 extern fft_params::fft_mp_lib mp_lib;
@@ -115,8 +116,15 @@ std::vector<fft_params> param_generator_multi_gpu(const std::optional<SplitType>
                 if(p.nbatch == 1 && p.placement == fft_placement_notinplace)
                     continue;
 
-                param_multi.multiGPU
-                    = p.nbatch > 1 ? std::min(p.nbatch, gpus_per_rank) : gpus_per_rank;
+                // default Xt layouts: split batches, or go from INPLACE to INPLACE_SHUFFLED for
+                // forward transforms and the other way for inverse ones
+                std::vector<int> devices(p.nbatch > 1 ? std::min(p.nbatch, gpus_per_rank)
+                                                      : gpus_per_rank);
+                std::iota(devices.begin(), devices.end(), 0);
+                const size_t isplit = p.nbatch > 1 ? 0 : p.is_forward() ? 1 : 2;
+                const size_t osplit = p.nbatch > 1 ? 0 : p.is_forward() ? 2 : 1;
+                param_multi.set_slab_field<fft_io::fft_io_in>(isplit, devices);
+                param_multi.set_slab_field<fft_io::fft_io_out>(osplit, devices);
                 all_params.emplace_back(std::move(param_multi));
             }
             else
@@ -242,3 +250,37 @@ INSTANTIATE_TEST_SUITE_P(various_multi_gpu,
                          ::testing::ValuesIn(param_generator_multi_gpu({},
                                                                        fft_auto_allocation_off)),
                          accuracy_test::TestName);
+
+// Legacy "_multigpu_N" tokens, e.g., from older logs or bug reports, must still reproduce their
+// cases: they parse into the fields and Xt sub-format hipFFT used for them, on devices 0 to N-1.
+TEST(legacy_multigpu_token, parses_into_fields)
+{
+    for(const auto& [legacy_token, iformat] :
+        std::vector<std::pair<std::string, hipfftXtSubFormat>>{
+            {"complex_forward_len_128_256_single_ip_batch_4_istride_256_1_CI_ostride_256_1_CI_"
+             "idist_32768_odist_32768_ioffset_0_0_ooffset_0_0_multigpu_2",
+             HIPFFT_XT_FORMAT_INPLACE},
+            {"real_forward_len_192_768_double_op_batch_3_istride_768_1_R_ostride_385_1_HI_idist_"
+             "147456_odist_73920_ioffset_0_0_ooffset_0_0_multigpu_4",
+             HIPFFT_XT_FORMAT_INPUT},
+            {"complex_forward_len_64_128_256_single_ip_batch_1_istride_32768_256_1_CI_ostride_"
+             "32768_256_1_CI_idist_2097152_odist_2097152_ioffset_0_0_ooffset_0_0_multigpu_2",
+             HIPFFT_XT_FORMAT_INPLACE},
+            {"real_inverse_len_96_160_192_single_ip_batch_1_istride_15520_97_1_HI_ostride_31040_"
+             "194_1_R_idist_1489920_odist_2979840_ioffset_0_0_ooffset_0_0_multigpu_4",
+             HIPFFT_XT_FORMAT_INPLACE_SHUFFLED}})
+    {
+        SCOPED_TRACE(legacy_token);
+        fft_params parsed;
+        ASSERT_NO_THROW(parsed.from_token(legacy_token));
+
+        const auto token = parsed.token();
+        EXPECT_EQ(token.find("_multigpu_"), std::string::npos) << token;
+        EXPECT_NE(token.find("_ifield_"), std::string::npos) << token;
+        EXPECT_NE(token.find("_ofield_"), std::string::npos) << token;
+
+        hipfft_params params(parsed);
+        EXPECT_NO_THROW(params.validate());
+        EXPECT_EQ(params.xt_subformat(fft_io::fft_io_in), iformat);
+    }
+}

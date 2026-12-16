@@ -11,10 +11,17 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Changed
 
 * Benchmarks now accept a `--sync` command-line option, which marks the benchmarked kernel as synchronous and disables stream blocking. It replaces `primbench::flags::sync`. In the JSON results, the `context.flags` object was removed, `sync` is now reported in `context.settings`, and `results_version` is now `5.0.0`.
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
 
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

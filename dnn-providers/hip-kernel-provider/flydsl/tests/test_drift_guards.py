@@ -46,8 +46,8 @@ sys.path.insert(0, str(PROVIDER / "descriptor-packaging" / "python"))
 from hkp_pack import provenance_sidecar  # noqa: E402
 
 MANIFEST_NAME = "manifest.json"
-# The companion roles that have no pin (``generators/gen_sdpa_bwd_tailzero.py`` is their provenance): the tail-zero object and its V-head variant.
-TAILZERO_ROLES = ("tailzero", "tailzero_hv")
+# The companion roles that have no pin (``generators/gen_sdpa_bwd_tailzero.py`` and ``generators/_sdpa_bwd_split_reduce.py``): the tail-zero objects and the split_q/split_kv reduce objects.
+UNPINNED_COMPANION_ROLES = ("tailzero", "tailzero_hv", "split_reduce")
 REFERENCE_CSV = Path(__file__).resolve().parent / "data" / "sdpa_bwd_reference.csv"
 # The split content directories whose objects are their S1 pins byte for byte, and each one's reference.
 PIN_REFERENCE_CSVS = {
@@ -340,14 +340,29 @@ def _pin_problems(
     return problems
 
 
-def test_merged_rows_are_the_reference_rows() -> None:
+@pytest.mark.parametrize(
+    ("arch", "reference_csv"),
+    [
+        ("gfx950", REFERENCE_CSV),
+        ("gfx942", PIN_REFERENCE_CSVS["gfx942"]),
+        ("gfx90a", PIN_REFERENCE_CSVS["gfx90a"]),
+    ],
+)
+def test_merged_rows_are_the_reference_rows(arch: str, reference_csv: Path) -> None:
     # A re-pinned sha256 under an unchanged Spec does not change the op's inputs digest,
     # so --check cannot stale the shipped descriptors; this compares the rows with the reference.
-    manifests = sorted(CONTENT.glob(f"sdpa_bwd_merged/gfx950/{MANIFEST_NAME}"))
+    manifests = sorted(CONTENT.glob(f"sdpa_bwd_merged/{arch}/{MANIFEST_NAME}"))
     if not manifests:
-        pytest.skip(f"no sdpa_bwd_merged content under {CONTENT}")
-    reference = _reference_rows(REFERENCE_CSV, "merged,")
-    problems = _pin_problems(manifests, reference, _exception_pins(EXCEPTIONS_CSV))
+        pytest.skip(f"no sdpa_bwd_merged {arch} content under {CONTENT}")
+    reference = _reference_rows(reference_csv, "merged,")
+    if arch == "gfx950":
+        problems = _pin_problems(manifests, reference, _exception_pins(EXCEPTIONS_CSV))
+    else:
+        problems = [
+            problem
+            for path in manifests
+            for problem in _arch_pin_problems(path, reference)
+        ]
     assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
 
 
@@ -365,13 +380,15 @@ def test_split_rows_are_the_reference_rows(op: str) -> None:
     assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
 
 
-def test_dsink_reduce_objects_are_the_reference_pins() -> None:
+@pytest.mark.parametrize("arch", ["gfx950", *PIN_REFERENCE_CSVS])
+def test_dsink_reduce_objects_are_the_reference_pins(arch: str) -> None:
     # The dSink reduce is no slot op: a sink-twin prep row names its object by path (``gen_descriptors.COMPANION_ONLY_OPS``), so
-    # its rows are checked here against the sweep's pins, row for row and byte for byte, as the gfx11 objects are.
-    path = CONTENT / "sdpa_bwd_dsink_reduce" / "gfx950" / MANIFEST_NAME
+    # its rows are checked here against the sweep's pins, row for row and byte for byte.
+    path = CONTENT / "sdpa_bwd_dsink_reduce" / arch / MANIFEST_NAME
     if not path.is_file():
-        pytest.skip(f"no sdpa_bwd_dsink_reduce gfx950 content under {CONTENT}")
-    reference = _reference_rows(REFERENCE_CSV, "dsink_reduce,")
+        pytest.skip(f"no sdpa_bwd_dsink_reduce {arch} content under {CONTENT}")
+    ref_csv = REFERENCE_CSV if arch == "gfx950" else PIN_REFERENCE_CSVS[arch]
+    reference = _reference_rows(ref_csv, "dsink_reduce,")
     problems = _pin_problems([path], reference, _exception_pins(EXCEPTIONS_CSV))
     for record in json.loads(path.read_text(encoding="utf-8"))["instances"]:
         if reference.get(record["spec"]) not in (None, record["sha256"]):
@@ -394,7 +411,7 @@ def _arch_pin_problems(manifest_path: Path, reference: dict[str, str]) -> list[s
     pinned_companions = [
         c
         for c in manifest.get("companions", [])
-        if c["spec"].split(",")[0] not in TAILZERO_ROLES
+        if c["spec"].split(",")[0] not in UNPINNED_COMPANION_ROLES
     ]
     for record in [*manifest["instances"], *pinned_companions]:
         spec = record["spec"]
@@ -419,6 +436,35 @@ def _arch_pin_problems(manifest_path: Path, reference: dict[str, str]) -> list[s
     for spec in sorted(set(reference) - shipped):
         problems.append(f"ships no row for {spec}")
     return problems
+
+
+def test_split_reduce_companion_is_unpinned_while_unknown_companion_fails(
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / MANIFEST_NAME
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "instances": [],
+                "companions": [
+                    {"spec": "split_reduce,f16,dkdv;arch=gfx942", "sha256": "0" * 64}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _arch_pin_problems(manifest_path, {}) == []
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "instances": [],
+                "companions": [{"spec": "unknown_companion,f16", "sha256": "0" * 64}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    problems = _arch_pin_problems(manifest_path, {})
+    assert problems == ["unknown_companion,f16: not a reference row"]
 
 
 @pytest.mark.parametrize("arch", PIN_REFERENCE_CSVS)

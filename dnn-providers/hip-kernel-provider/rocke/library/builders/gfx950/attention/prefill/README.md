@@ -38,14 +38,25 @@ The persistent body also takes a host-computed fast-division magic/shift pair pe
 work-decode divisor, so its grid-stride decode does no runtime division.
 Sub-modes that still bake the shape into the body — ragged, varlen, paged, moving
 bottom-right causal, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
-CTA count is a formula of the shape) — keep per-shape identity. Baked grid kernels
+workgroup count is a formula of the shape) — keep per-shape identity. Baked grid kernels
 still take batch and both seqlens as parameters; that ABI does not make a baked
 diagonal safe to reuse for a different sequence-length difference.
+
+Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits,
+through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
+owns the contract and the admission rules). On gfx950 the grid body, its KV-segment form,
+the persistent body in every order that reads the runtime shape, and the wide-DMA form read
+them; the `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs, and
+the additive-bias bodies launch packed tensors only.
 
 Tile/resource knobs are `block_n`, `waves_per_eu`, and `lds_k_group_pad`;
 persistent scheduling knobs are `num_persistent`, `interleave`, and `wide_lds_dma`;
 block-order knobs are `persist_decode`, `nonpersist_decode`, and
 `chiplet_num_xcds` (see `../ALGORITHM.md` §8.2).
+
+The measured cost of the launch-time strides against the baseline kernels and the
+strided-layout catalog sweep, for gfx942 and gfx950, are in
+[`dense_attention_launch_time_strides_case_study.md`](dense_attention_launch_time_strides_case_study.md).
 
 ## Persistent (grid-stride) mode
 
@@ -234,9 +245,18 @@ aligned packed inputs, sinks, and supported wide-load variants. Existing mode
 restrictions still apply. Enabled packed inputs require same-device int32
 cumulative offsets of length `B+1`, monotone from zero to each packed extent.
 Each nonempty Q length must be a `block_m` multiple and at most spec `seqlen_q`;
-each KV length must be a positive `block_n` multiple and at most spec `seqlen_kv`.
-Zero-Q sequences write no rows. These offset-content checks may synchronize;
-LSE buffer checks use metadata only.
+each KV length must be a `block_n` multiple and at most spec `seqlen_kv`, and
+positive unless the sequence has no queries. Zero-Q sequences write no rows and
+never read their keys. These offset-content checks may synchronize; LSE buffer
+checks use metadata only.
+
+The same offset checks run on every packed launch, with LSE or without
+(`validate_varlen_offsets`; without LSE, `validate_varlen=False` skips them,
+except for a launch with an additive bias). Two valid inputs are not implemented:
+a sequence with queries and no keys (`NotImplementedError` without LSE), and,
+without LSE or an additive bias, with a sliding window, a sequence whose last query
+rows see no key (`q_len - kv_len >= window`; `NotImplementedError`), because only
+the LSE and bias epilogues zero such a row.
 
 Through the dispatcher, set `emit_lse=True` on a pinned dense `AttentionRequest` and
 pass the buffer as `tensors["lse"]`; `dispatch_attention(req).bind_torch(tensors)`
@@ -246,6 +266,41 @@ kernel without the output. The prefill CLI, hipDNN, and the standalone split-KV
 decode kernels do not write LSE; unified attention writes it on its split-KV and
 tiled 2D paths on gfx942/gfx950 (see `dispatch/attention/README.md`). The gfx942
 dense kernel has the same opt-in.
+
+### Optional additive bias through the direct runner
+
+The [dense additive bias](../../../../../platform/dsl_docs/instances/attention.md#dense-additive-bias) (formula, arguments, layout, size
+limit, masking values, packed Q/K/V/O) is a compile-time opt-in on the gfx950 dense
+spec, `use_additive_bias=True`, served by the grid body only (the persistent body and
+paged K/V refuse it).
+
+```python
+spec = Gfx950AttentionDenseSpec(
+    batch=2, seqlen_q=512, seqlen_kv=512,
+    num_query_heads=32, num_kv_heads=8, head_size=128,
+    causal=True, dtype="bf16", use_additive_bias=True,
+)
+# One bias row per (batch, query head, query): [B, Hq, Sq, Skv]. Any leading axis may
+# be 1 to broadcast, e.g. a [1, 1, 1, 512] key-padding row shared by every query.
+bias = torch.zeros((2, 32, 512, 512), dtype=torch.float32, device=q.device)
+run_attention_dense_torch(
+    spec=spec, q=q, k=k, v=v, out=out, additive_bias=bias, scale=128**-0.5,
+)
+```
+
+- **Varlen.** `Sq`/`Skv` are the spec maxima and each sequence reads its bias rows by
+  in-sequence position, so the offsets are always checked (a device sync; see the
+  packed-offset rules above).
+- **Composes with** every mask (none, top-left and bottom-right causal, sliding window,
+  lookahead), fixed ragged, packed varlen, sinks and LSE, fp16/bf16, D64/D128.
+- **Strides.** The D128 bias body with LSE already sits at the 256-VGPR budget (it
+  keeps its bias loads scalar because the 4-wide ones spill), so the stride arithmetic
+  a strided bias body needs may not fit there.
+
+Through the dispatcher, set `use_attn_bias=True` (fp32 only: `attn_bias_dtype="f32"`) on
+an `AttentionRequest` pinned to `gfx950_dense_grid` and pass the bias as
+`tensors["attn_bias"]`. hipDNN ships the bias kernels at the 128/64 tile only (see the
+`gfx950_attention_dense` descriptor README).
 
 Through the dispatcher (opt-in: pin the candidate by `algorithm` and `spec_id`,
 and optionally a swept point by `tuning_id`):
@@ -321,8 +376,9 @@ and the sinks / softcap options compose; ALiBi and QQ-bias are only defined for
 causal masks. At `seqlen_q == 1` top-left attends only key 0, which is the
 definition of top-left, not a bug. A row whose band holds no key outputs zeros (the
 same in the unified and dense kernels, and what PyTorch SDPA returns for a fully
-masked row), except in packed varlen dense launches without LSE: the launcher rejects
-a keyless-window or empty-KV sequence on the host there instead of zeroing it.
+masked row), except in packed varlen dense launches without LSE or an additive bias:
+the launcher rejects a keyless-window sequence on the host there instead of zeroing
+it (a sequence with queries and no keys is rejected in every packed launch).
 
 The standalone dense kernel (`algorithm="attention_dense_grid"` / `"attention_dense_persist"`) implements the same band
 on the top-left diagonal -- full attention (including ragged cross-attention
@@ -422,8 +478,17 @@ original sweep result.
    `cu_seqlens_q/kv`) currently trails the dense/persistent path and flyDSL on
    ragged batches. Follow-ups: extend the hkv-major L2-locality decode and the
    persistent grid-stride mode to varlen (today persistent is uniform-batch only),
-   and improve per-sequence load balance across CTAs so short and long sequences
-   in a batch don't serialize.
+   and improve per-sequence load balance across workgroups so short and long
+   sequences in a batch don't serialize.
+3. **Launch-time strides: the open items.** Serve the strides in the bodies that
+   still ignore them: additive bias, fp8 K/V-cache, ragged, varlen and paged, and
+   `gqa_pair` orders;
+   port the scalar LDS-DMA destination to the non-wide persistent bodies; find what
+   the stride addressing costs in the persistent bodies (the D64 64/8-head shapes
+   fail the speed bar in the re-time after the per-row lazy-rescale change); re-time
+   the gfx950 bodies at more than one compiler (the re-time ran at one); and re-run
+   the gfx950 strided-layout catalog sweep on them. Details in
+   [the case study](dense_attention_launch_time_strides_case_study.md), section 7.
 
 ## Notes
 

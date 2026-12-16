@@ -6,10 +6,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
@@ -291,52 +289,6 @@ inline std::optional<UnifiedAttentionWorkspaceLayout>
     return layout;
 }
 
-/**
- * @brief The bytes launch() copies into the workspace: the identity paged-KV metadata.
- *
- *   block_tables[b][j] = b * blocksPerSeq + j        (the cache IS the K/V tensor)
- *   seq_lens[b]        = seqLenKv
- *   query_start_len[b] = b * seqLenQ                 (b = 0..batch)
- *
- * Padding between sections is zero. nullopt exactly when unifiedAttentionWorkspaceLayout()
- * is, and when `batch * seqLenQ` does not fit int32.
- */
-inline std::optional<std::vector<unsigned char>> unifiedAttentionWorkspaceImage(int64_t batch,
-                                                                                int64_t seqLenQ,
-                                                                                int64_t seqLenKv,
-                                                                                int64_t blockSize)
-{
-    const auto layout = unifiedAttentionWorkspaceLayout(batch, seqLenKv, blockSize);
-    int64_t totalQ = 0;
-    if(!layout.has_value() || seqLenQ <= 0 || __builtin_mul_overflow(batch, seqLenQ, &totalQ)
-       || totalQ > INT32_MAX)
-    {
-        return std::nullopt;
-    }
-
-    std::vector<unsigned char> image(layout->totalBytes, 0);
-    const auto put = [&image](std::size_t offset, std::size_t index, int64_t value) {
-        const auto narrow = static_cast<int32_t>(value);
-        std::memcpy(image.data() + offset + index * sizeof(int32_t), &narrow, sizeof(narrow));
-    };
-
-    for(int64_t b = 0; b < batch; ++b)
-    {
-        for(int64_t j = 0; j < layout->blocksPerSeq; ++j)
-        {
-            put(layout->blockTablesOffset,
-                static_cast<std::size_t>(b * layout->blocksPerSeq + j),
-                b * layout->blocksPerSeq + j);
-        }
-        put(layout->seqLensOffset, static_cast<std::size_t>(b), seqLenKv);
-    }
-    for(int64_t b = 0; b <= batch; ++b)
-    {
-        put(layout->queryStartLenOffset, static_cast<std::size_t>(b), b * seqLenQ);
-    }
-    return image;
-}
-
 /// Where the three f32 split-KV segment scratch sections sit, in bytes.
 struct UnifiedAttentionSegmentScratchLayout
 {
@@ -350,9 +302,12 @@ struct UnifiedAttentionSegmentScratchLayout
     std::size_t endOffset = 0;
 };
 
+/// One past the largest element offset a signed 32-bit index reaches (2^31).
+inline constexpr int64_t UNIFIED_ATTENTION_I32_INDEX_LIMIT = int64_t{1} << 31;
+
 /**
  * @brief The split-KV segment scratch every unified 3D (segment + reduce) pack lays out,
- *        starting at @p base.
+ *        starting at @p base, or nullopt when the kernels cannot address it.
  *
  * Restates `kernels/common/attention_unified.py::_attention_3d_workspace_specs`:
  *
@@ -360,22 +315,82 @@ struct UnifiedAttentionSegmentScratchLayout
  *     segm_max     f32 [total_q, Hq, num_segments]
  *     segm_expsum  f32 [total_q, Hq, num_segments]
  *
- * with @p rows = `total_q * Hq * num_segments`. Each section starts on a 256-byte boundary,
- * so @p base must be one. The caller validates the dimensions (positive, and `rows * D`
- * representable); this only places the sections.
+ * Each section starts on a 256-byte boundary, so @p base must be one.
+ *
+ * This is the one place the 32-bit bound lives. The kernels index these arrays with signed
+ * 32-bit element offsets, and a tensor of N elements reaches offset N - 1: exactly 2^31
+ * elements still addresses, one more wraps negative and the stores land before the buffer
+ * (the Python launch guard, `_check_3d_workspace_addr_width`, records the gfx942 check: 2^31
+ * elements completes, one more faults). The limit comes from the kernels' 32-bit indexing,
+ * not from the hardware, so wider offsets would lift it.
+ * The bound is on `segm_output`: it is the largest of the three, and Q and O
+ * `[total_q, Hq, D]` are no larger (equal when `num_segments` is 1), so bounding it bounds all of
+ * them. The dimensions come in raw, not as a row count, so a product that wraps is seen here.
+ *
+ * Blind spot: this assumes Q and O are dense `[total_q, Hq, D]` tensors, and it does not look
+ * at K and V, which the packs bound where they match (they use 64-bit bases).
+ *
+ * nullopt for a non-positive dimension, a product that overflows int64, or a `segm_output`
+ * past the bound. Total: never throws.
  */
-inline UnifiedAttentionSegmentScratchLayout
-    unifiedAttentionSegmentScratchLayout(std::size_t base, std::size_t rows, std::size_t headSize)
+inline std::optional<UnifiedAttentionSegmentScratchLayout> unifiedAttentionSegmentScratchLayout(
+    std::size_t base, int64_t totalQ, int64_t numQueryHeads, int64_t numSegments, int64_t headSize)
 {
+    if(totalQ <= 0 || numQueryHeads <= 0 || numSegments <= 0 || headSize <= 0)
+    {
+        return std::nullopt;
+    }
+    int64_t rows = 0;
+    int64_t outputElements = 0;
+    if(__builtin_mul_overflow(totalQ, numQueryHeads, &rows)
+       || __builtin_mul_overflow(rows, numSegments, &rows)
+       || __builtin_mul_overflow(rows, headSize, &outputElements)
+       || outputElements > UNIFIED_ATTENTION_I32_INDEX_LIMIT)
+    {
+        return std::nullopt;
+    }
+
+    const auto rowCount = static_cast<std::size_t>(rows);
     UnifiedAttentionSegmentScratchLayout s;
     s.segmOutputOffset = base;
-    s.segmOutputBytes = rows * headSize * UNIFIED_ATTENTION_SCRATCH_ELEMENT;
+    s.segmOutputBytes
+        = rowCount * static_cast<std::size_t>(headSize) * UNIFIED_ATTENTION_SCRATCH_ELEMENT;
     s.segmMaxOffset = s.segmOutputOffset + detail::alignWorkspaceSection(s.segmOutputBytes);
-    s.segmMaxBytes = rows * UNIFIED_ATTENTION_SCRATCH_ELEMENT;
+    s.segmMaxBytes = rowCount * UNIFIED_ATTENTION_SCRATCH_ELEMENT;
     s.segmExpsumOffset = s.segmMaxOffset + detail::alignWorkspaceSection(s.segmMaxBytes);
     s.segmExpsumBytes = s.segmMaxBytes;
     s.endOffset = s.segmExpsumOffset + detail::alignWorkspaceSection(s.segmExpsumBytes);
     return s;
+}
+
+/// Whether unifiedAttentionSegmentScratchLayout() can lay the scratch out: the same rule, for
+/// a matcher that has nothing to place.
+inline bool unifiedAttentionSegmentScratchFitsI32(int64_t totalQ,
+                                                  int64_t numQueryHeads,
+                                                  int64_t numSegments,
+                                                  int64_t headSize)
+{
+    return unifiedAttentionSegmentScratchLayout(0, totalQ, numQueryHeads, numSegments, headSize)
+        .has_value();
+}
+
+/// The most segments, a power of two no greater than @p maxSegments, whose segment scratch
+/// fits (unifiedAttentionSegmentScratchFitsI32), and at least 1: rocKE's
+/// `kernels/common/attention_dense_kv_split.py::max_segments_for_extent(total_q,
+/// num_query_heads, head_size, max_segments, 2**31)`, the cap `_num_segments` applies. One
+/// segment that does not fit is the caller's to refuse; there is no smaller split.
+inline int64_t unifiedAttentionMaxSegmentsFittingI32(int64_t totalQ,
+                                                     int64_t numQueryHeads,
+                                                     int64_t headSize,
+                                                     int64_t maxSegments)
+{
+    int64_t segments = 1;
+    while(segments * 2 <= maxSegments
+          && unifiedAttentionSegmentScratchFitsI32(totalQ, numQueryHeads, segments * 2, headSize))
+    {
+        segments *= 2;
+    }
+    return segments;
 }
 
 /// Where each workspace section sits, in bytes: the identity paged-KV metadata (exactly
@@ -414,9 +429,9 @@ struct UnifiedAttention3DWorkspaceLayout
  *     segm_expsum      f32   [total_q, Hq, num_segments]
  *
  * The reduce kernel's descriptors index the scratch exactly so
- * (`build_unified_attention_reduce_tiled`). Only the identity prefix is host-written; the
- * segment kernel writes every scratch element the reduce reads, including a neutral entry
- * for a segment past the sequence's end, so the scratch needs no initialisation.
+ * (`build_unified_attention_reduce_tiled`). Only the identity prefix is written by the fill
+ * kernel; the segment kernel writes every scratch element the reduce reads, including a neutral
+ * entry for a segment past the sequence's end, so the scratch needs no initialisation.
  *
  * nullopt whenever unifiedAttentionWorkspaceLayout() is, for a non-positive scratch
  * dimension, and for a scratch the kernels' 32-bit element indexing cannot address.
@@ -431,33 +446,27 @@ inline std::optional<UnifiedAttention3DWorkspaceLayout>
                                       int64_t numSegments)
 {
     const auto identity = unifiedAttentionWorkspaceLayout(batch, seqLenKv, blockSize);
-    if(!identity.has_value() || seqLenQ <= 0 || numQueryHeads <= 0 || headSize <= 0
-       || numSegments <= 0)
-    {
-        return std::nullopt;
-    }
-
-    int64_t rows = 0;
-    int64_t outputElements = 0;
-    if(__builtin_mul_overflow(batch, seqLenQ, &rows)
-       || __builtin_mul_overflow(rows, numQueryHeads, &rows)
-       || __builtin_mul_overflow(rows, numSegments, &rows)
-       || __builtin_mul_overflow(rows, headSize, &outputElements) || outputElements > INT32_MAX)
+    int64_t totalQ = 0;
+    if(!identity.has_value() || seqLenQ <= 0 || __builtin_mul_overflow(batch, seqLenQ, &totalQ))
     {
         return std::nullopt;
     }
 
     const auto scratch = unifiedAttentionSegmentScratchLayout(
-        identity->totalBytes, static_cast<std::size_t>(rows), static_cast<std::size_t>(headSize));
+        identity->totalBytes, totalQ, numQueryHeads, numSegments, headSize);
+    if(!scratch.has_value())
+    {
+        return std::nullopt;
+    }
     UnifiedAttention3DWorkspaceLayout layout;
     layout.identity = *identity;
-    layout.segmOutputOffset = scratch.segmOutputOffset;
-    layout.segmOutputBytes = scratch.segmOutputBytes;
-    layout.segmMaxOffset = scratch.segmMaxOffset;
-    layout.segmMaxBytes = scratch.segmMaxBytes;
-    layout.segmExpsumOffset = scratch.segmExpsumOffset;
-    layout.segmExpsumBytes = scratch.segmExpsumBytes;
-    layout.totalBytes = scratch.endOffset;
+    layout.segmOutputOffset = scratch->segmOutputOffset;
+    layout.segmOutputBytes = scratch->segmOutputBytes;
+    layout.segmMaxOffset = scratch->segmMaxOffset;
+    layout.segmMaxBytes = scratch->segmMaxBytes;
+    layout.segmExpsumOffset = scratch->segmExpsumOffset;
+    layout.segmExpsumBytes = scratch->segmExpsumBytes;
+    layout.totalBytes = scratch->endOffset;
     return layout;
 }
 
