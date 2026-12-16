@@ -1298,7 +1298,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // IssueMxScalesToLds issues raw async loads without an asyncmark, so s_wait_asynccnt
         // (a wait_asyncmark when the compiler has it) would not wait for them: use the counter.
         if constexpr(kMx)
+        {
+#if defined(__gfx125__)
             __builtin_amdgcn_s_wait_asynccnt(0);
+#endif
+        }
         s_wait_tensorcnt_barrier<kTdmIssuedAfterK0, 0>();
         if constexpr(kMx)
         {
@@ -2025,7 +2029,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             auto load_next_k = [&]() {
                 // Fixed boundary: the next K TDM transfer follows softmax.
                 if constexpr(kMx) // raw async scale loads, as above
+                {
+#if defined(__gfx125__)
                     __builtin_amdgcn_s_wait_asynccnt(0);
+#endif
+                }
                 block_sync_lds<v_lds_insts>();
                 if constexpr(kMx)
                 {
