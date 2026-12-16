@@ -61,6 +61,10 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandl
                                                                   const uint32_t    numEntries);
 
 //! @brief Writes the plan cache of a hipTensor handle to a file.
+//! @details The file starts with a header holding a format version, the platform (operating
+//! system and C++ standard library) hipTensor was built for, and the architecture and compute
+//! unit count of the handle's device. hiptensorHandleReadPlanCacheFromFile() reads the file back
+//! only for the same format version, platform, and device architecture and compute unit count.
 //! @param[in] handle The hipTensor handle whose plan cache will be written.
 //! @param[in] fileName The name of the file to write the cache to.
 //! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
@@ -72,6 +76,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle, const char fileName[]);
 
 //! @brief Reads a plan cache from a file into a hipTensor handle.
+//! @details The file must have been written by hiptensorHandleWritePlanCacheToFile() with the same
+//! file format version, on the same platform (operating system and C++ standard library), and for
+//! a device with the same architecture and compute unit count as the handle's device. Files
+//! written by hipTensor versions before the file had a header are refused. The lines read replace
+//! the plan cache lines of the handle, and the plan cache takes the maximum number of lines of the
+//! written cache. If the file is refused or cannot be read, the plan cache is left unchanged.
 //! @param[in] handle The hipTensor handle to populate with the plan cache.
 //! @param[in] fileName The name of the file to read the cache from.
 //! @param[out] numCachelinesRead On exit, this variable will hold the number of successfully-read cachelines.
@@ -79,8 +89,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! disabled, nothing is read, `numCachelinesRead` is set to 0 and `HIPTENSOR_STATUS_SUCCESS` is
 //! returned.
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`.
-//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`, or if the
+//! file is not a plan cache file, including a file written by a hipTensor version before the file
+//! had a header.
+//! @retval HIPTENSOR_STATUS_NOT_SUPPORTED if the file was written with another file format version,
+//! on another platform, or for a device with another architecture or compute unit count.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened or read, or is damaged (for
+//! instance truncated, or with data after its last line).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(
     hiptensorHandle_t handle, const char fileName[], uint32_t* numCachelinesRead);
 
@@ -646,6 +661,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
                                        hipStream_t             stream);
 
 //! @brief Creates a hiptensorOperatorDescriptor_t object that encodes a tensor reduction of the form \f$ D = alpha * opReduce(opA(A)) + beta * opC(C) \f$.
+//!
+//! @details The modes of A that C doesn't carry are reduced. The following restrictions apply:
+//!   - \f$C\f$ must carry a subset of \f$A\f$'s modes, in any order; a mode of \f$C\f$ missing from \f$A\f$ is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - A mode shared by \f$A\f$ and \f$C\f$ must have the same extent in both, otherwise the operation is rejected with `HIPTENSOR_STATUS_INVALID_VALUE`.
+//!   - Each mode can appear at most once in each tensor, otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - `descD` and `modeD` must match `descC` and `modeC` (data type, extents, strides and modes), otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
 //!
 //! @param[in] handle Opaque handle holding hipTensor's library context.
 //! @param[out] desc This opaque struct gets allocated and filled with the information that encodes the requested tensor reduction operation.

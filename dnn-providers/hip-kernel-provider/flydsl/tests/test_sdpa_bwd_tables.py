@@ -52,6 +52,9 @@ DOMAIN = {
     "role_order": {"auto", "concat", "lpt"},
     "bias_f32": {-1, 1},
     "u2": {"auto", "dk", "dv", "dq"},
+    "split_q": {-1, 1},
+    "split_kv": {-1, 1},
+    "schedule": {"auto", "pw", "ds"},
 }
 
 
@@ -109,7 +112,7 @@ def test_merged_rows_name_the_reduce_kernel_of_their_class(tables) -> None:
         assert to_spec(stripped, "gfx950") == to_spec(instance, "gfx950")
     assert sum(bool(i.knobs["reduce_symbol"]) for i in rows) == 60
     assert sum(bool(i.knobs["has_bias"]) for i in rows) == 136
-    assert len(rows) == 325
+    assert len(rows) == 334
 
 
 def test_dq_rows_name_the_reduce_kernel_of_their_dtype(tables) -> None:
@@ -130,7 +133,7 @@ def test_dq_rows_name_the_reduce_kernel_of_their_dtype(tables) -> None:
         i.knobs["reduce_symbol"].startswith("fmha_bwd_dbias_reduce_f32")
         for i in fp32_bias
     )
-    assert sum(bool(i.knobs["reduce_symbol"]) for i in rows) == 301
+    assert sum(bool(i.knobs["reduce_symbol"]) for i in rows) == 297
 
 
 def test_only_the_merged_and_dq_rows_may_carry_a_reduce_symbol(tables) -> None:
@@ -169,17 +172,17 @@ def test_the_superseded_pins_are_replaced_in_the_tables_and_the_reference(
 ) -> None:
     """Asserted against literals, not against the generator's own filter: a regression there would feed both sides."""
     in_tables = {to_spec(i, "gfx950").hash() for rows in tables.values() for i in rows}
-    assert sum(len(rows) for rows in tables.values()) == 2707
+    assert sum(len(rows) for rows in tables.values()) == 2753
     assert {op: len(rows) for op, rows in tables.items()} == {
-        "sdpa_bwd_prep": 86,
-        "sdpa_bwd_dkdv": 1329,
-        "sdpa_bwd_dq": 962,
-        "sdpa_bwd_merged": 325,
+        "sdpa_bwd_prep": 108,
+        "sdpa_bwd_dkdv": 1351,
+        "sdpa_bwd_dq": 954,
+        "sdpa_bwd_merged": 334,
         "sdpa_bwd_dbias_reduce": 3,
-        "sdpa_bwd_dsink_reduce": 2,
+        "sdpa_bwd_dsink_reduce": 3,
     }
     for held in (in_tables, _reference().keys()):
-        assert len(held) == 2707
+        assert len(held) == 2753
         assert not held & SUPERSEDED.keys()
         assert set(SUPERSEDED.values()) <= held
 
@@ -249,13 +252,13 @@ def _engine_constants() -> tuple[tuple[int, ...], range, int]:
     cpp = MERGED_NATIVE.read_text(encoding="utf-8")
     ladder = re.search(r"\bLADDER\{([\d, ]+)\}", NATIVE_SHARED.read_text("utf-8"))
     exact = re.search(
-        r"largest >= (\d+) && largest <= (\d+)\s*&& largest % (\d+) == 0", cpp
+        r"largest > (\d+) && largest <= (\d+)\s*&& largest % (\d+) == 0", cpp
     )
     assert ladder and exact, "the engine's constants moved; update this reader"
-    low, high, step = (int(g) for g in exact.groups())
+    low_exclusive, high, step = (int(g) for g in exact.groups())
     return (
         tuple(int(x) for x in ladder.group(1).split(",")),
-        range(low, high + 1, step),
+        range(low_exclusive + step, high + 1, step),
         _pack_max_block_q(),
     )
 
@@ -270,9 +273,10 @@ def test_the_engines_restated_ladder_and_exact_tiles_match_the_tables(tables) ->
     ladder, exact_tiles, _ = _engine_constants()
     assert ladder == LADDER
     rows = tables["sdpa_bwd_merged"]
-    assert {to_spec(r, "gfx950").tile for r in rows} == {32, *exact_tiles}
+    assert {to_spec(r, "gfx950").tile for r in rows} == {32, 64, 96, 128, *exact_tiles}
     assert {to_spec(r, "gfx950").tile for r in rows if to_spec(r, "gfx950").padded} == {
-        32
+        32,
+        96,
     }
 
 
@@ -298,8 +302,8 @@ def test_the_engines_pack_bound_covers_every_packed_row(tables, monkeypatch) -> 
 GFX11 = "gfx11-generic"
 GFX12 = "gfx12-generic"
 GENERIC_ARCHES = {
-    GFX11: ("sdpa_bwd_gfx11_reference.csv", [33, 238, 230, 3], 82),
-    GFX12: ("sdpa_bwd_gfx12_reference.csv", [42, 328, 296, 3], 104),
+    GFX11: ("sdpa_bwd_gfx11_reference.csv", [66, 274, 244, 3, 3], 86),
+    GFX12: ("sdpa_bwd_gfx12_reference.csv", [84, 356, 298, 3, 3], 104),
 }
 GFX11_SPLIT_OPS = [f"sdpa_bwd_{k}" for k in ("prep", "dkdv", "dq")]
 generic_arches = pytest.mark.parametrize("arch", GENERIC_ARCHES)
@@ -340,6 +344,7 @@ def test_generic_table_columns_agree_with_the_spec_grammar(arch: str) -> None:
 @generic_arches
 def test_generic_rows_are_the_s1_reference_set(arch: str) -> None:
     """Every table row's Spec is a pin of the arch's reference CSV and none is lost; the dBias reduce rows are the dQ companions."""
+    from generators import _sdpa_bwd_cdna_build as cdna  # noqa: PLC0415
     from generators import _sdpa_bwd_rdna_build as build  # noqa: PLC0415
 
     reference_csv, counts, _ = GENERIC_ARCHES[arch]
@@ -350,9 +355,17 @@ def test_generic_rows_are_the_s1_reference_set(arch: str) -> None:
         for spec in build.specs_for(kind, arch):
             assert spec.hash() not in built
             built[spec.hash()] = spec.key()
+    dsink_specs = cdna.rows_of("sdpa_bwd_dsink_reduce", arch)[1]
+    for spec in dsink_specs:
+        assert spec.hash() not in built
+        built[spec.hash()] = spec.key()
     assert built == reference
     assert [
-        len(build.specs_for(k, arch)) for k in ("prep", "dkdv", "dq", "dbias_reduce")
+        *(
+            len(build.specs_for(k, arch))
+            for k in ("prep", "dkdv", "dq", "dbias_reduce")
+        ),
+        len(dsink_specs),
     ] == counts
 
 
@@ -362,9 +375,15 @@ def test_generic_rows_have_the_field_set_of_the_gfx950_rows_of_their_op(
 ) -> None:
     """The KMD of an op is one for every arch: same fields, same order."""
     for op in GFX11_SPLIT_OPS:
-        gfx950 = list(_instances.instances_for(op, TARGET)[0].knobs)
+        gfx950 = [
+            k
+            for k in _instances.instances_for(op, TARGET)[0].knobs
+            if k not in ABSENT_WHEN_UNSET
+        ]
         for instance in _instances.instances_for(op, arch):
-            assert list(instance.knobs) == gfx950, instance.name
+            assert [
+                k for k in instance.knobs if k not in ABSENT_WHEN_UNSET
+            ] == gfx950, instance.name
 
 
 @generic_arches
@@ -373,8 +392,8 @@ def test_generic_row_values_follow_the_kmd_contract(arch: str) -> None:
     for instance in _instances.instances_for("sdpa_bwd_prep", arch):
         k = instance.knobs
         below = max([r for r in (0, *ladders[instance.dtype]) if r < k["head_dim"]])
-        assert (k["sink"], k["padded"], k["dform"], k["floor"]) == (
-            0,
+        assert k["sink"] in (0, 1)
+        assert (k["padded"], k["dform"], k["floor"]) == (
             1,
             "bk",
             str(below),
@@ -504,13 +523,28 @@ def test_a_feature_row_spells_its_feature_columns_and_the_others_stop_before_the
     f32 = tool.table_row(
         Spec.parse("dkdv,f16,64,bias,bk,0,0,tail,0,1;bias_f32=1"), columns
     )
-    assert plain.count(",") == 9 + len(columns) - 2
+    assert plain.count(",") == 9 + len(columns) - 4
     assert dk.endswith('-1, "dk"),')
     assert f32.endswith(", 1),")  # u2 is unset and the row stops after bias_f32
     row = tuple(
         eval(dk.strip().rstrip(","), {})
     )  # noqa: S307 - a literal row of the tool's own output
     assert _instances.sdpa_bwd_perf_knobs(columns, row[9:])["u2"] == "dk"
+
+
+def test_cdna_fp32_dkdv_schedule_table_matches_tuning_module() -> None:
+    pytest.importorskip("flydsl")
+    sys.path.insert(0, str(FLYDSL / "tools"))
+    sys.path.insert(0, str(FLYDSL / "kernels_src"))
+    import sdpa_bwd_model as model  # noqa: E402
+    from kernels.attention_bwd_cdna import (  # noqa: E402
+        fmha_tuning_bwd_dkdv_f32_gfx950 as tuning,
+    )
+
+    assert model._CDNA_FP32_DEFAULT_BLOCK_Q == tuning.DEFAULT_BLOCK_Q
+    assert {
+        k: (v.final, v.pw_waves, v.ds_waves) for k, v in tuning.SCHEDULE_TABLE.items()
+    } == model._CDNA_FP32_DKDV_SCHEDULE
 
 
 def test_every_gfx950_pin_records_its_rmir_scan() -> None:
@@ -542,12 +576,7 @@ def test_every_cdna9_pin_records_a_clean_rmir_scan(arch: str) -> None:
 
 
 def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> None:
-    """The merged engine's `UNCLAMPED_BIAS_OBJECTS` are the objects of the biased dK/dV or merged pinned exceptions.
-
-    A pinned exception ships the pin, which predates the biased dK/dV exponent clamp (a rebuild with the clamp fails the R-MIR
-    scan), so every such row is unclamped. The data does not say which pin has the clamp; the exception rows are all the unclamped
-    ones, so the check is list equality, and it needs revisiting if an exception row ever ships a clamped pin.
-    """
+    """Any biased dK/dV or merged pinned exception matches `UNCLAMPED_BIAS_OBJECTS`; with none, the list is absent."""
     with (DATA / "sdpa_bwd_pinned_exceptions.csv").open(
         newline="", encoding="utf-8"
     ) as fh:
@@ -557,6 +586,13 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if row["spec"].split(",")[0] in ("dkdv", "merged")
             and "bias" in row["spec"].split(",")
         }
+    source = MERGED_NATIVE.read_text("utf-8")
+    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
+    if not biased:
+        assert (
+            listed is None
+        ), "UNCLAMPED_BIAS_OBJECTS must be removed when no biased exceptions exist"
+        return
     descriptors = (
         FLYDSL.parent / "src/engines/kernel_ingestor_engine/descriptors/FlyDSL"
     )
@@ -569,8 +605,6 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if record["spec_hash"] in biased:
                 objects[record["spec_hash"]] = Path(record["file"]).stem
     assert set(objects) == biased, "an exception row has no shipped object"
-    source = MERGED_NATIVE.read_text("utf-8")
-    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
     assert listed, "UNCLAMPED_BIAS_OBJECTS is not defined"
     assert set(re.findall(r'"([^"]+)"', listed.group(1))) == set(objects.values())
 
@@ -670,7 +704,7 @@ def test_the_tables_tool_installs_a_tree_built_pin_in_the_table_the_reference_an
     assert text[text.index(begin) : text.index(end) + len(end)] == tool.render_tables(
         "gfx950", installed
     )
-    assert "# 326 rows" in text
+    assert "# 335 rows" in text
 
 
 @pytest.mark.parametrize(
@@ -758,8 +792,8 @@ def test_a_tree_built_pin_supersedes_the_installed_floor_twin_it_strictly_contai
         assert block == tool.render_tables(
             "gfx950", {r["hash"]: r for r in csv.DictReader(fh)}
         )
-    assert '("bf16", 256, "plain", "bk", 0, 1, "g1", 0, 1, -1),' in block
-    assert '("bf16", 256, "plain", "bk", 0, 1, "tail", 0, 1, -1),' not in block
+    assert '("bf16", 256, "plain", "bk", 0, 1, "g1", 0, 1),' in block
+    assert '("bf16", 256, "plain", "bk", 0, 1, "tail", 0, 1),' not in block
 
 
 @pytest.mark.parametrize(

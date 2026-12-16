@@ -16,9 +16,9 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # bundle also sits in descriptor-packaging/examples/descriptors, where the superbuild CI
     # lane points the production source root. Gfx950AttentionDense, Gfx950AttentionUnified2D,
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
-    # Gfx950ConvFwdAot, Gfx950ConvDgradAot and Gfx1250ConvDgradAot ship from descriptors/; the
-    # two dense attention engines share AttentionDenseNative.cpp, the two dgrad engines
-    # ConvDgradAotNative.cpp.
+    # Gfx950ConvFwdAot, Gfx950ConvDgradAot, Gfx1250ConvDgradAot and AttentionGeneralBwd ship
+    # from descriptors/; the two dense attention engines share AttentionDenseNative.cpp, the
+    # two dgrad engines ConvDgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/BatchnormInferencePointwiseNative.cpp
@@ -26,6 +26,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified3dNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionGeneralBwdNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified2DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified3DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified2DNative.cpp
@@ -35,6 +36,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp
 )
 
 # serialization/ingestor_plan_generated.h is committed, and the build compiles against it.
@@ -251,6 +253,7 @@ endif()
 set(HKP_HIP_MLOPS_INGESTOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/descriptors/HipMlops")
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/HipMlopsNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/PreluNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/ApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleFwdKernel.cpp
@@ -272,6 +275,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
 add_kernels_for_embedding(
     TARGET hip_kernel_provider_impl
     FILES "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_fwd/kernels/ResampleFwd.cpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/prelu/kernels/Prelu.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_bwd/kernels/ResampleBwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_fwd/kernels/LayernormFwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -286,9 +290,12 @@ add_kernels_for_embedding(
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/batchnorm/ReductionFunctions.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/batchnorm/StaticUnroll.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/types/VectorTypes.hpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/FixedWidthTypes.hpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/TypeTraits.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelActivation.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelMath.hpp"
     KEYS kernels/ResampleFwd.cpp
+         kernels/Prelu.cpp
          kernels/ResampleBwd.cpp
          kernels/LayernormFwd.cpp
          kernels/LayernormBwd.cpp
@@ -303,6 +310,8 @@ add_kernels_for_embedding(
          ReductionFunctions.hpp
          StaticUnroll.hpp
          VectorTypes.hpp
+         FixedWidthTypes.hpp
+         TypeTraits.hpp
          HipKernelActivation.hpp
          HipKernelMath.hpp
 )

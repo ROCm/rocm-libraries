@@ -2787,10 +2787,13 @@ void host_bsrmm(rocsparse_handle     handle,
         return;
     }
 
-    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose)
+    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose
+       && transB != rocsparse_operation_conjugate_transpose)
     {
         return;
     }
+
+    const bool conj_B = (transB == rocsparse_operation_conjugate_transpose);
 
     J M = Mb * block_dim;
 
@@ -2833,7 +2836,7 @@ void host_bsrmm(rocsparse_handle     handle,
                     }
 
                     sum = std::fma(static_cast<T>(bsr_val_A[idx_A]),
-                                   static_cast<T>(dense_B[idx_B]),
+                                   static_cast<T>(conj_val(dense_B[idx_B], conj_B)),
                                    static_cast<T>(sum));
                 }
             }
@@ -9564,7 +9567,9 @@ void host_bsrpad_value(rocsparse_int m,
             // then we pad.
             for(rocsparse_int i = start_local_index; i < block_dim; ++i)
             {
-                bsr_val[(end - 1) * block_dim * block_dim + i * block_dim + i] = value;
+                bsr_val[static_cast<int64_t>(end - 1) * block_dim * block_dim
+                        + static_cast<int64_t>(i) * block_dim + i]
+                    = value;
             }
         }
         else
@@ -9577,7 +9582,9 @@ void host_bsrpad_value(rocsparse_int m,
                     // then we pad.
                     for(int i = start_local_index; i < block_dim; ++i)
                     {
-                        bsr_val[index * block_dim * block_dim + i * block_dim + i] = value;
+                        bsr_val[static_cast<int64_t>(index) * block_dim * block_dim
+                                + static_cast<int64_t>(i) * block_dim + i]
+                            = value;
                     }
 
                     break;

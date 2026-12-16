@@ -22,13 +22,6 @@ from rocisa.instruction import SAddU32, SLShiftRightB32, SMulI32
 MXS_LDS_ALIGN_2D = 64
 
 
-def mxReadVectorWidth(kernel: Mapping, tc: str) -> int:
-    """Scale tiles per LDS read group, without changing the configured width."""
-    if tc == "MXSA" and kernel.get("_WaveTileContiguousA"):
-        return 1
-    return kernel["VectorWidth" + tc]
-
-
 def mxSegmentSplit(kernel: Mapping, tc: str) -> bool:
     """MXSA's two TDM pieces contain M halves in separate LDS segments."""
     return (tc == "MXSA" and kernel.get("LDSSegmentInterleave") == 1
@@ -80,11 +73,38 @@ def mxFreePhase(kernel: Mapping, tc: str) -> bool:
     return mt % mxTile != 0 and mxTile % mt != 0
 
 
+def mxsbRotateGroups(kernel: Mapping) -> int:
+    """LDSSegmentBRotate on a TileSpan MXSB tile (MatrixInstN == wave/2): number of TileSpan
+    groups G. Group g holds vectors g (lower half-wave) and g + G (upper half-wave), so the
+    rotation by G vectors swaps the half-waves. 0 when this pairing does not apply."""
+    if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
+        return 0
+    if kernel["MatrixInstN"] != kernel["WavefrontSize"] // 2:
+        return 0
+    vw = kernel.get("VectorWidthMXSB") or kernel["VectorWidthB"]
+    if (kernel["MIWaveTile"][1] // vw) % 2:
+        return 0
+    return kernel["MIWaveTile"][1] // vw // 2
+
+
+def mxsbRotateMidGroup(kernel: Mapping) -> int:
+    if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
+        return 0
+    if list(kernel["MIWaveGroup"]) != [2, 2]:
+        return 0
+    vw, wt = kernel["VectorWidthB"], kernel["MIWaveTile"][1]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nV = wt // vw
+    return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+
+
 def mxsbRotateSplit(kernel: Mapping) -> bool:
-    """LDSSegmentBRotate on a full-wave MXSB tile (no TileSpan): one ds_load per vIdx,
-    and two MXSB read addresses that each SIMD pair orders by its rotation."""
+    """LDSSegmentBRotate on a non-TileSpan MXSB tile (full-wave tile, or an odd vIdx count):
+    one ds_load per vIdx, and two MXSB read addresses that each SIMD pair orders by its
+    rotation (three with an odd vIdx count, see mxsbRotateMidGroup)."""
     return (bool(kernel.get("LDSSegmentBRotate")) and bool(kernel["ProblemType"].get("MXBlockB"))
-            and kernel["MatrixInstN"] == kernel["WavefrontSize"])
+            and (kernel["MatrixInstN"] == kernel["WavefrontSize"] or mxsbRotateMidGroup(kernel) > 0))
 
 
 def mxTdmMSplitStride(mt: int, mxTile: int, numComp: int) -> int:

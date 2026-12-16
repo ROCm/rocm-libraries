@@ -169,6 +169,7 @@ miopenGetSolutionWorkspaceSize
 miopenGetSolverIdConvAlgorithm
 miopenGetStream
 miopenGetT5LayerNormBackwardWorkspaceSize
+miopenGetTensorCastType
 miopenGetTensorDescriptor
 miopenGetTensorDescriptorSize
 miopenGetTensorNumBytes

@@ -20,12 +20,12 @@ instance list is untouched.
 
 | Component | Version |
 | --- | --- |
-| flydsl_version | `0.3.4` |
+| flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `7.13.0` |
-| inputs_sha256 | `43b9eb5193dac44e43118df305d7b796908dbc70aa0225092b373892c1a83e84` |
+| rocm_version | `10.3.0` |
+| inputs_sha256 | `ac4dc778be4d98c328008e55c431d3c08f1d712cea1ddde2a5a4c96aec31760a` |
 
 ## Instances
 
@@ -34,4 +34,4 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_head_pad_f16_bt256` | 100 | 33 | 0 | `204b244c6237e319` |
+| `sdpa_head_pad_f16_bt256` | 100 | 28 | 0 | `cbc00b3efdd543df` |

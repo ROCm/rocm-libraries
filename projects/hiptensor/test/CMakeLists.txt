@@ -509,7 +509,10 @@ set(_HIPTENSOR_HOST_TESTS
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
+  contraction_runnable_selection_test
+  contraction_workspace_estimate_test
   contraction_mode_test
+  contraction_mode_validation_test
   elementwise_cpu_test
   elementwise_instance_selection_test
   elementwise_mode_test
@@ -519,10 +522,12 @@ set(_HIPTENSOR_HOST_TESTS
   logger_test
   plan_cache_api_test
   operator_validation_test
+  plan_cache_file_test
   plan_cache_key_test
   reduction_cpu_impl_test
   tensor_descriptor_test
   reduction_mode_test
+  reduction_plan_check_test
   tensor_size_limit_test
   util_test
   yaml_test
@@ -559,6 +564,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
   "backend_seam_test|NONE"
   "scalar_alignment_test|NONE"
@@ -568,8 +574,10 @@ set(_HIPTENSOR_DEVICE_TESTS
   "bilinear_contraction_with_unary_ops_test|NONE"
   "scale_contraction_with_unary_ops_test|NONE"
   "contraction_padded_strides_test|NONE"
+  "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"
@@ -713,6 +721,12 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
         foreach(_hiptensor_host IN LISTS _HIPTENSOR_HOST_TESTS)
             _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
         endforeach()
+        # The cases of contraction_runnable_selection_test that need the actor-critic tables for
+        # row-major strides, which are selected when the process starts.
+        set(_hiptensor_row_major_tables "contraction_runnable_selection_test_row_major_tables ${_hiptensor_suffix}")
+        _hiptensor_emit_test("${_hiptensor_row_major_tables}"
+            "\"../contraction_runnable_selection_test\" --gtest_filter=ActorCriticRowMajorTablesTest.*")
+        file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${_hiptensor_row_major_tables}\" PROPERTIES ENVIRONMENT \"HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF\" FAIL_REGULAR_EXPRESSION \"Needs the row-major actor-critic tables\")\n")
         # --help of the shared test main() lists the Google Test flags after the hipTensor options.
         file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"test_help ${_hiptensor_suffix}\" \"../util_test\" --help)\n")
         file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"test_help ${_hiptensor_suffix}\" PROPERTIES PASS_REGULAR_EXPRESSION \"--gtest_filter\")\n")

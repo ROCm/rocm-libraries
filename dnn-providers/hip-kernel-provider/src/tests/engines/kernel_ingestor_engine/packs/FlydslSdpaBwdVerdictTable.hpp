@@ -197,7 +197,6 @@ inline const std::map<std::string, std::string>& ruleCauses()
                                                              {"MW-3", "mask"},
                                                              {"MW-9", "mask"},
                                                              {"MW-10", "mask"},
-                                                             {"MW-13", "mask"},
                                                              {"PV-3", "varlen"},
                                                              {"PV-10", "varlen"},
                                                              {"BI-4", "dbias"},
@@ -375,7 +374,8 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
                 "num_stream_buffers",
                 "gqa_pack",
                 "block_threads",
-                "block_kv"};
+                "block_kv",
+                "split_q"};
     }
     return {"head_dim",
             "padded",
@@ -389,7 +389,8 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
             "waves_per_eu",
             "store_db",
             "bias_stage",
-            "block_threads"};
+            "block_threads",
+            "split_kv"};
 }
 
 /// The first pair of @p kernels (a slot's catalog for one graph) whose enrolled knob tuples

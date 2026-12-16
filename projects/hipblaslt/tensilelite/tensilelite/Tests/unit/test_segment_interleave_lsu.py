@@ -12,7 +12,8 @@ import re
 import pytest
 
 from tensilelite.SolutionStructs.segment_interleave import (
-    evaluate, num_components, paired_buffer_reason, read_immediate_component_reach)
+    _footprint, _tensor_footprint, evaluate, num_components, paired_buffer_layout_reason,
+    paired_buffer_reason, read_immediate_component_reach)
 from test_segment_interleave import _vw8_state
 from test_segment_interleave_policy import derive  # noqa: F401
 from test_halfplr_streamk_rejects import _gp_gfx1250  # noqa: F401
@@ -69,7 +70,6 @@ def test_lsu_needs_four_waves(wg, lsu):
 
 @pytest.mark.parametrize("ovr,reason", [
     (dict(TDMSplit=1), "TDMSplit"),
-    (dict(ProblemType={"MXBlockA": 32, "MXBlockB": 32}), "MX scales"),
     (dict(TileProcessingStrategy="StreamK"), "persistent"),
     (dict(TileProcessingStrategy="DataParallel"), "persistent"),
 ])
@@ -103,6 +103,7 @@ def test_paired_buffers_allow_lsu():
 # ---- real gfx1250 Solution derivation ----
 
 _BF16 = {"DataType": "B", "DestDataType": "B", "ComputeDataType": "s"}
+_MXF8 = {"DataType": "F8", "DestDataType": "s", "MXBlockA": 32, "MXBlockB": 32}
 _NO_PAD = dict(LdsPadA=0, LdsPadB=0, LdsBlockSizePerPadA=0, LdsBlockSizePerPadB=0,
                TDMIterateMode=0)
 
@@ -121,11 +122,23 @@ _LSU_CONFIGS = {
                             VectorWidthA=4, VectorWidthB=4, DepthU=256, **_NO_PAD),
     "1x1_lsu4_paired": dict(mi=[16, 16, 32, 1, 1, 4, 4, 1, 1], WorkGroup=[16, 16, 4],
                             VectorWidthA=2, VectorWidthB=2, DepthU=512, **_NO_PAD),
+    "mx_1x2_lsu2": dict(mi=[16, 16, 128, 1, 1, 8, 4, 1, 2], WorkGroup=[16, 16, 2],
+                        VectorWidthA=8, VectorWidthB=4, DepthU=256, ProblemType=_MXF8),
+    "mx_2x1_lsu2": dict(mi=[16, 16, 128, 1, 1, 4, 8, 2, 1], WorkGroup=[16, 16, 2],
+                        VectorWidthA=4, VectorWidthB=8, DepthU=256, ProblemType=_MXF8),
+    "mx_1x2_lsu2_paired": dict(mi=[16, 16, 128, 1, 1, 8, 4, 1, 2], WorkGroup=[16, 16, 2],
+                               VectorWidthA=8, VectorWidthB=4, DepthU=512, ProblemType=_MXF8),
+    "mx_2x1_lsu2_paired": dict(mi=[16, 16, 128, 1, 1, 4, 8, 2, 1], WorkGroup=[16, 16, 2],
+                               VectorWidthA=4, VectorWidthB=8, DepthU=512, ProblemType=_MXF8),
+    "mx_1x1_lsu4": dict(mi=[16, 16, 128, 1, 1, 4, 4, 1, 1], WorkGroup=[16, 16, 4],
+                        VectorWidthA=2, VectorWidthB=2, DepthU=512, ProblemType=_MXF8),
 }
+_MX_CONFIGS = sorted(name for name in _LSU_CONFIGS if name.startswith("mx_"))
 
 
 def _derive_lsu(derive, mode, name):
-    return derive(mode, HalfPLR=0, ProblemType=_BF16, **_LSU_CONFIGS[name])
+    params = dict(_LSU_CONFIGS[name])
+    return derive(mode, HalfPLR=0, ProblemType=params.pop("ProblemType", _BF16), **params)
 
 
 @pytest.mark.parametrize("name", sorted(_LSU_CONFIGS))
@@ -135,6 +148,41 @@ def test_lsu_solution_resolves_interleave(derive, name):
     assert sol["LocalSplitU"] > 1 and sol["NumWaves"] == 4
     assert sol["LDSSegmentInterleave"] == 1 and sol["LDSSegmentBRotate"] == 0
     assert bool(sol["LDSSegInterleaveOffsets"].get("pairedBuffers")) is name.endswith("_paired")
+
+
+@pytest.mark.parametrize("name", ["1x2_lsu2", "1x1_lsu4"])
+def test_lsu_waves_reach_stinkytofu(derive, assembler, monkeypatch, name):
+    # sol["NumWaves"] is NumThreads // WavefrontSize and counts the LSU slices whatever the
+    # KernelWriter sends. StinkyTofu derives its own wave count from the module options as
+    # WaveGroup0 * WaveGroup1 * LocalSplitU, so that is what has to reach it: with
+    # MIWaveGroup [1,1] and LSU=4 the wave group alone reads as one wave.
+    import rocisa
+    from codegen_harness import emit_one_kernel
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    sol, out = _derive_lsu(derive, 1, name)
+    assert sol["Valid"] and sol["NumWaves"] == 4, out
+
+    sent = []
+    convert = rocisa.toStinkyTofuModule
+
+    def record(*args, **kwargs):
+        sent.append(dict(kwargs["options"]))
+        return convert(*args, **kwargs)
+    monkeypatch.setattr(rocisa, "toStinkyTofuModule", record)
+
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    writer = KernelWriterAssembly(assembler, DebugConfig())
+    emitted, _, error = emit_one_kernel(writer, kernel, canonical=False)
+    assert error == 0, emitted
+
+    assert len(sent) == 1
+    options = sent[0]
+    assert options["LocalSplitU"] == sol["LocalSplitU"]
+    waves = options["WaveGroup0"] * options["WaveGroup1"] * max(1, options["LocalSplitU"])
+    assert waves == sol["NumWaves"] == 4
 
 
 @pytest.mark.parametrize("mi,lsu", [([16, 16, 32, 1, 1, 4, 4, 2, 2], 2),
@@ -214,8 +262,8 @@ def _run_lanes(source, lanes=128):
     return regs, normalized
 
 
-def _emit_read_addresses(sol, assembler, monkeypatch):
-    """Per A/B ds_load (in emit order): destination and the LDS byte address of every lane."""
+def _emit_read_addresses(sol, assembler, monkeypatch, tensors=("A", "B")):
+    """Per ds_load of `tensors` (in emit order): destination and the LDS byte address of every lane."""
     from codegen_harness import emit_one_kernel
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.Components.LocalRead import LocalReadMFMA
@@ -231,7 +279,7 @@ def _emit_read_addresses(sol, assembler, monkeypatch):
         def wrapped(self, *args, _original=original, **kwargs):
             result = _original(self, *args, **kwargs)
             tp = next((a for a in args if isinstance(a, dict) and "tensorChar" in a), {})
-            if tp.get("tensorChar") in ("A", "B"):
+            if tp.get("tensorChar") in tensors:
                 record(tp["tensorChar"], result)
             return result
         monkeypatch.setattr(cls, method, wrapped)
@@ -249,7 +297,7 @@ def _emit_read_addresses(sol, assembler, monkeypatch):
     assert error == 0, name
 
     reads = []
-    for tc in ("A", "B"):
+    for tc in tensors:
         source = "\n".join(init[(tc, order)] for order in range(3))
         regs, normalized = _run_lanes(source)
         for loadTc, module in loads:
@@ -327,3 +375,55 @@ def test_lsu_local_reads_hit_the_interleaved_element(derive, assembler, monkeypa
     tc, _, lanes = baseReads[0]
     first, other = (_unpadded(base, tc, lanes[w * 32] - base["LdsOffset%s" % tc]) for w in (0, waves))
     assert other - first == kSlice
+
+
+# ---- MX scales: whole scale blocks after the interleaved A/B components ----
+
+def _buffer_regions(sol):
+    """(start, end, name) of every A/B component and scale block in one LDS buffer."""
+    state, o = dict(sol._state), sol["LDSSegInterleaveOffsets"]
+    regions = []
+    for tc in ("A", "B"):
+        whole = o.get("aBaseline" if tc == "A" else "bBaseline", False)
+        size = _tensor_footprint(state, tc) if whole else _footprint(state, tc)
+        for comp in range(1 if whole else 2):
+            start = o.get("ldsBase" + tc, sol["LdsOffsetA"]) + comp * o["writeStrideBytes"]
+            regions.append((start, start + size, "%s%d" % (tc, comp)))
+    for tc in ("MXSA", "MXSB"):
+        start = o["ldsBase" + tc]
+        regions.append((start, start + int(sol["LdsNumElementsAligned" + tc]), tc))
+    return sorted(regions)
+
+
+@pytest.mark.parametrize("name", _MX_CONFIGS)
+def test_lsu_mx_scales_follow_the_interleaved_operands(derive, name):
+    sol, out = _derive_lsu(derive, 1, name)
+    assert sol["Valid"] and sol["LDSSegmentInterleave"] == 1, out
+    o = sol["LDSSegInterleaveOffsets"]
+    if o.get("pairedBuffers"):
+        assert paired_buffer_layout_reason(dict(sol._state), o) is None
+        return
+    regions = _buffer_regions(sol)
+    for left, right in zip(regions, regions[1:]):
+        assert left[1] <= right[0], (left, right)
+    assert [name for _, _, name in regions[-2:]] == ["MXSA", "MXSB"]
+
+
+@pytest.mark.parametrize("name", _MX_CONFIGS)
+def test_lsu_mx_scale_reads_keep_their_offset_from_the_scale_base(derive, assembler, monkeypatch,
+                                                                  name):
+    base, out = _derive_lsu(derive, 0, name)
+    assert base["Valid"] and base["LDSSegmentInterleave"] == 0, out
+    sol, out = _derive_lsu(derive, 1, name)
+    assert sol["Valid"] and sol["LDSSegmentInterleave"] == 1, out
+
+    scales = ("MXSA", "MXSB")
+    baseReads = _emit_read_addresses(base, assembler, monkeypatch, scales)
+    monkeypatch.undo()
+    reads = _emit_read_addresses(sol, assembler, monkeypatch, scales)
+    assert {tc for tc, _, _ in reads} == set(scales) and len(reads) == len(baseReads)
+    o = sol["LDSSegInterleaveOffsets"]
+    for (tc, dest, lanes), (baseTc, baseDest, baseLanes) in zip(reads, baseReads):
+        assert (tc, dest) == (baseTc, baseDest)
+        assert ([a - o["ldsBase" + tc] for a in lanes]
+                == [a - base["LdsOffset" + tc] for a in baseLanes]), (tc, dest)

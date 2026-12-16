@@ -1,8 +1,8 @@
 {
   "version": "1.1",
-  "id": "cbb5415b-5d0d-5ee0-997c-f7b13ab7898f",
+  "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
   "name": "hipkernel:flydsl_sdpa_bwd_split",
-  "sdk_version": "1.4.0",
+  "sdk_version": "1.7.0",
   "graph_match": {
     "native": "hipkernel.flydsl_sdpa_bwd_split.graph_match"
   },
@@ -61,7 +61,8 @@
         "num_stream_buffers",
         "gqa_pack",
         "block_threads",
-        "block_kv"
+        "block_kv",
+        "split_q"
       ]
     },
     {
@@ -80,7 +81,8 @@
         "waves_per_eu",
         "store_db",
         "bias_stage",
-        "block_threads"
+        "block_threads",
+        "split_kv"
       ]
     }
   ],
