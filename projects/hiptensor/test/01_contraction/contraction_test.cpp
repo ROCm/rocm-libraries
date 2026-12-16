@@ -26,6 +26,7 @@
 #include <hiptensor/hiptensor.h>
 
 #include <algorithm>
+#include <memory>
 
 #include "ck_tensor_limits.hpp"
 #include "data_types.hpp"
@@ -897,29 +898,6 @@ namespace hiptensor
 
             auto resource = getResource();
 
-            auto& opts = HiptensorOptions::instance();
-            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
-            // between two events.
-            mBenchReport.timing = test::timeLaunches(
-                [&]() {
-                    CHECK_HIPTENSOR_ERROR(hiptensorContract(handle,
-                                                            plan,
-                                                            (void*)&alphaBuf,
-                                                            resource->deviceA().get(),
-                                                            resource->deviceB().get(),
-                                                            (void*)&betaBuf,
-                                                            resource->deviceC().get(),
-                                                            resource->deviceD().get(),
-                                                            workspace,
-                                                            worksize,
-                                                            0 /* stream */));
-                },
-                opts->coldRuns(),
-                opts->hotRuns(),
-                test::minBenchMs());
-            // Read after the calls: a backend may select the kernel at the first execution.
-            mBenchReport.kernel = test::planKernelInfo(plan);
-
             auto toOperand = [](hiptensorTensorDescriptor_t t,
                                 std::vector<int32_t> const& modes,
                                 hiptensorDataType_t         type) {
@@ -946,6 +924,62 @@ namespace hiptensor
 
             mBenchReport.footprintBytes = perf.footprintBytes;
             mBenchReport.problemClass   = perf.problemClass;
+
+            // Operand copies the timing loop cycles through when flushing caches. Copy 0 is
+            // the resource's tensors, which the first call uses and validation reads.
+            // Each copy holds the elements up to the last one the strides reach.
+            auto spanBytes = [](test::ContractionOperand const& t) {
+                size_t span = 1;
+                for(size_t i = 0; i < t.lengths.size(); ++i)
+                {
+                    size_t stride = i < t.strides.size() ? t.strides[i] : 0;
+                    span += (t.lengths[i] - 1) * stride;
+                }
+                return std::max(span, test::detail::elementCount(t)) * t.elementBytes;
+            };
+            bool                                  hasC = CDataType != NONE_TYPE;
+            std::vector<std::pair<void*, size_t>> operands
+                = {{resource->deviceA().get(), spanBytes(opA)},
+                   {resource->deviceB().get(), spanBytes(opB)},
+                   {resource->deviceD().get(), spanBytes(opD)}};
+            if(hasC)
+            {
+                operands.push_back({resource->deviceC().get(), spanBytes(opC)});
+            }
+            std::vector<size_t> operandBytes;
+            for(auto const& operand : operands)
+            {
+                operandBytes.push_back(operand.second);
+            }
+            auto rotating = std::make_unique<test::RotatingBuffers>(
+                operands, test::flushCopyCount(operandBytes));
+            mBenchReport.operandCopies = rotating->copies();
+
+            auto& opts = HiptensorOptions::instance();
+            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
+            // between two events.
+            mBenchReport.timing = test::timeLaunches(
+                [&](int32_t call) {
+                    CHECK_HIPTENSOR_ERROR(
+                        hiptensorContract(handle,
+                                          plan,
+                                          (void*)&alphaBuf,
+                                          rotating->get(0, call),
+                                          rotating->get(1, call),
+                                          (void*)&betaBuf,
+                                          hasC ? rotating->get(3, call) : resource->deviceC().get(),
+                                          rotating->get(2, call),
+                                          workspace,
+                                          worksize,
+                                          0 /* stream */));
+                },
+                opts->coldRuns(),
+                opts->hotRuns(),
+                test::minBenchMs());
+            // Free the copies before validation, which allocates a reference output.
+            rotating.reset();
+            // Read after the calls: a backend may select the kernel at the first execution.
+            mBenchReport.kernel = test::planKernelInfo(plan);
 
             mElapsedTimeMs        = mBenchReport.timing.meanMs;
             mTotalGFlops          = perf.flops * 1e-9;

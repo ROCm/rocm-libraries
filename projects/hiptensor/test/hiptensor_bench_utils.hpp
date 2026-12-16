@@ -32,11 +32,14 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/internal/hiptensor_utility.hpp>
+
+#include <data_types.hpp>
 
 #include "common.hpp"
 
@@ -66,7 +69,8 @@ namespace hiptensor
 
         // Runs `launch` coldRuns times untimed, then at least hotRuns times with an event
         // before and after every call, until the timed calls add up to minMs. Returns the
-        // statistics of the per-call times. `launch` enqueues one call on `stream`.
+        // statistics of the per-call times. `launch(call)` enqueues call number `call` (0 for
+        // the first cold call) on `stream`; with cache flushing it selects the operand copy.
         template <typename Launch>
         TimingStats timeLaunches(Launch&&    launch,
                                  int32_t     coldRuns,
@@ -112,6 +116,76 @@ namespace hiptensor
                                    std::vector<int> const& outModes,
                                    bool                    rowMajor = false);
 
+        // Cache flushing (--flush_batch_count, --flush_memory_size), as in rocblas-bench and
+        // hipblas-bench. With operands that fit in the caches, back-to-back calls measure cache
+        // rather than memory bandwidth. The timing loop then cycles through copies of the
+        // operands, a different copy on each call, so each copy is evicted before it is used
+        // again (Whaley and Castaldo, "Achieving accurate and context-sensitive timing for code
+        // optimization").
+
+        // Bytes each copy of an operand starts on
+        constexpr size_t kFlushAlignBytes = 256;
+
+        inline size_t flushAlign(size_t bytes)
+        {
+            return (bytes + kFlushAlignBytes - 1) / kFlushAlignBytes * kFlushAlignBytes;
+        }
+
+        // Bytes of a packed tensor
+        inline size_t packedBytes(std::vector<int64_t> const& extents, hiptensorDataType_t type)
+        {
+            size_t elements = 1;
+            for(auto extent : extents)
+            {
+                elements *= static_cast<size_t>(extent);
+            }
+            return elements * hiptensorDataTypeSize(type);
+        }
+
+        // Number of operand copies for operands of `bytes` per call (each aligned to
+        // kFlushAlignBytes): --flush_batch_count, or --flush_memory_size over `bytes` rounded
+        // up, capped to the copies that fit in nine tenths of the free device memory (with a
+        // warning). 1 when cache flushing is off.
+        size_t flushCopyCount(std::vector<size_t> const& bytes);
+
+        // flushCopyCount() for the given options and free device memory (0: unknown, no cap)
+        size_t flushCopyCount(std::vector<size_t> const& bytes,
+                              uint64_t                   batchCount,
+                              uint64_t                   memorySize,
+                              size_t                     freeBytes);
+
+        // `copies` copies of the operands of a call, which a timing loop cycles through. Copy 0
+        // is the operands themselves; copies 1 to copies - 1 are new device memory holding the
+        // operands' contents at construction, each operand starting on a kFlushAlignBytes
+        // boundary. Outputs are copied too, so that every copy is a valid set of operands.
+        // When the copies cannot be allocated, a warning is printed and only copy 0 is used.
+        class RotatingBuffers
+        {
+        public:
+            // operands: device pointer and bytes of each operand of one call
+            RotatingBuffers(std::vector<std::pair<void*, size_t>> const& operands, size_t copies);
+            ~RotatingBuffers();
+
+            RotatingBuffers(RotatingBuffers const&)            = delete;
+            RotatingBuffers& operator=(RotatingBuffers const&) = delete;
+
+            size_t copies() const
+            {
+                return mCopies;
+            }
+
+            // Operand `operand` of copy `call` modulo copies(), so a loop's call number selects
+            // the copy directly
+            void* get(size_t operand, size_t call) const;
+
+        private:
+            std::vector<std::pair<void*, size_t>> mOperands;
+            std::vector<size_t>                   mOffsets; // of each operand within a copy
+            size_t                                mStride = 0; // bytes of one copy
+            size_t                                mCopies = 1;
+            char*                                 mData   = nullptr; // copies 1 to mCopies - 1
+        };
+
         // Benchmark columns shared by every test: header names and values, appended after the
         // existing columns of each test's CSV row.
         struct BenchReport
@@ -120,6 +194,7 @@ namespace hiptensor
             double         planMs = 0.0;
             TimingStats    timing;
             uint64_t       footprintBytes = 0; // device bytes of all operands of one call
+            size_t         operandCopies  = 1; // copies the timing loop cycles through
             std::string    problemClass   = "n/a";
         };
 
@@ -134,9 +209,10 @@ namespace hiptensor
         TimingStats timeLaunches(
             Launch&& launch, int32_t coldRuns, int32_t hotRuns, double minMs, hipStream_t stream)
         {
+            int32_t call = 0;
             for(int32_t i = 0; i < coldRuns; ++i)
             {
-                launch();
+                launch(call++);
             }
 
             // events[i] is recorded before call i and events[i + 1] after it, so the calls
@@ -157,7 +233,7 @@ namespace hiptensor
             {
                 for(; done < target; ++done)
                 {
-                    launch();
+                    launch(call++);
                     recordEvent();
                 }
                 CHECK_HIP_ERROR(hipEventSynchronize(events.back()));
