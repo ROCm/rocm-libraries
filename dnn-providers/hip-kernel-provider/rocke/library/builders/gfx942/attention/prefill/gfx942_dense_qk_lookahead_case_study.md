@@ -218,7 +218,8 @@ with four deltas: scores are pre-scaled in fp32 by
 pipelined one tile ahead, and `l` is split across the two 32-lane halves until
 the epilogue. In registers, the kernel holds transposed score tiles
 `Sᵀ = K · Qᵀ` and output accumulators as `C[dim, query]` (logical shapes below
-unchanged), so `alpha` and the row sums act along the query axis.
+unchanged), so `alpha` rescales each query row while `m` and `l` reduce over
+the key axis.
 
 | Symbol | Shape / type | Domain / log base | Meaning |
 |---|---|---|---|

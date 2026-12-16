@@ -499,6 +499,8 @@ def combine(
     ref_hashes: dict[str, str] | None = None
     ref_dirty_allowed: bool | None = None
     ref_frozen_meta: tuple[str | None, str | None] | None = None
+    ref_method: dict | None = None
+    seen_seeds: dict[object, Path] = {}
     for d in dirs:
         prov = json.loads((d / "provenance.json").read_text())
         git_info = prov.get("git") or {}
@@ -536,10 +538,23 @@ def combine(
                 f"refusing to combine {d}: working_tree_dirty={working_tree_dirty!r} "
                 "is not a clean Git checkout"
             )
+        method = prov.get("method")
+        if not isinstance(method, dict) or "seed" not in method:
+            raise SystemExit(
+                f"refusing to combine {d}: provenance.json lacks method or method.seed"
+            )
+        seed = method["seed"]
+        if seed in seen_seeds:
+            raise SystemExit(
+                f"refusing to combine duplicate seed {seed!r}: {seen_seeds[seed]} vs {d}"
+            )
+        seen_seeds[seed] = d
+        method_no_seed = {k: v for k, v in method.items() if k != "seed"}
         frozen_meta = (head_sha_source, snapshot_digest)
         if ref_dir is None:
             ref_dir, ref_head, ref_hashes = d, head, hashes
             ref_dirty_allowed, ref_frozen_meta = dirty_allowed, frozen_meta
+            ref_method = method_no_seed
         else:
             if head != ref_head:
                 raise SystemExit(
@@ -565,6 +580,16 @@ def combine(
                 )
                 raise SystemExit(
                     f"refusing to combine runs with differing source_sha256 "
+                    f"({ref_dir} vs {d}): {', '.join(changed)}"
+                )
+            if method_no_seed != ref_method:
+                changed = sorted(
+                    k
+                    for k in set(ref_method) | set(method_no_seed)
+                    if ref_method.get(k) != method_no_seed.get(k)
+                )
+                raise SystemExit(
+                    f"refusing to combine runs with differing method "
                     f"({ref_dir} vs {d}): {', '.join(changed)}"
                 )
         if dirty_allowed:
