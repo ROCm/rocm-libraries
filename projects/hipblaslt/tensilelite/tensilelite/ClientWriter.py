@@ -466,6 +466,15 @@ def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, tar
   if globalParameters["KeepBuildTmp"]:
     args.append("--keep-build-tmp")
 
+  if globalParameters.get("OutputLoopIR", False):
+    args.append("--output-loop-ir")
+
+  if globalParameters.get("GIRScheduleDumpPath"):
+    args.append("--dump-gir-schedule=" + globalParameters["GIRScheduleDumpPath"])
+
+  if globalParameters.get("GIRScheduleLoadPath"):
+    args.append("--load-gir-schedule=" + globalParameters["GIRScheduleLoadPath"])
+
   if globalParameters["DisableAsmComments"]:
     args.append("--disable-asm-comments")
 

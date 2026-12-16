@@ -92,8 +92,6 @@ const CdnaEngine DUALWAVE{"hipkernel:flydsl_sdpa_cdna_dualwave",
                           "hipkernel.flydsl_sdpa_cdna_dualwave.graph_match",
                           true,
                           {{"kv_align", 0},
-                           {"qk_mask", 0},
-                           {"has_sink", 0},
                            {"dv_split", 1},
                            {"split_kv", 0},
                            {"pack_gqa", 0},
@@ -275,7 +273,7 @@ void expectEveryKernelDeclaresItsFamilysSignature(const CdnaEngine& engine)
     if(engine.dualwave)
     {
         tensors(12);
-        scalars(22);
+        scalars(28);
     }
     else
     {
@@ -326,13 +324,13 @@ void expectAnExplicitEmptyNumericalNoteList(const CdnaEngine& engine)
     EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
-/// The matchers of the generic and dual-wave engines, restated rather than shared with the pack
-/// so a rename on either side fails here. The census calls only the graph and kernel matchers.
+/// The matchers and scorer of the generic engine, restated rather than shared with the pack
+/// so a rename on either side fails here.
 constexpr PackSymbols GENERIC_MATCHERS{"hipkernel:flydsl_sdpa_cdna",
                                        "hipkernel.flydsl_sdpa_cdna.graph_match",
                                        "",
                                        "hipkernel.flydsl_sdpa_cdna.kernel_match",
-                                       "",
+                                       "hipkernel.flydsl_sdpa_cdna.score",
                                        "",
                                        "",
                                        "",
@@ -383,13 +381,13 @@ const CdnaSweepAxes GENERIC_AXES{
     {false, true}};
 
 const CdnaSweepAxes DUALWAVE_AXES{
-    // Dual-wave declines f32, sink and dropout; distinguishes any_diagonal (diagOffset == 0 vs != 0).
+    // Dual-wave declines f32 and dropout; distinguishes any_diagonal (diagOffset == 0 vs != 0) and sink.
     {{"f16", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF},
      {"bf16", hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16}},
     {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL, SdpaMask::BOTTOM_RIGHT_CAUSAL},
     {{256, 256}, {128, 256}},
     {0, 1},
-    {false},
+    {false, true},
     {false}};
 
 const CdnaSweepAxes DECODE_AXES{
@@ -576,7 +574,7 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsUniqueObjectsAndOneTopServeAllPerClass)
 TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
 {
     const auto& set = loadedSet(GENERIC.name);
-    using Class = std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
+    using Class = std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
     std::map<std::string, std::multiset<Class>> classes;
     for(const auto& pack : set.packs)
     {
@@ -593,7 +591,6 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
                 return field == nullptr ? int64_t{-1} : *field;
             };
             EXPECT_EQ(value("has_sink"), 0) << kernel.name;
-            EXPECT_EQ(value("has_bias"), value("bias_kstrided")) << kernel.name;
             EXPECT_EQ(value("head_dim_v"), value("head_dim")) << kernel.name;
             const auto& arches = kernel.arch.empty() ? pack.arch : kernel.arch;
             for(const auto& arch : arches)
@@ -603,6 +600,7 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
                                       value("v_mask"),
                                       value("causal"),
                                       value("has_dropout"),
+                                      value("has_bias"),
                                       value("bias_kstrided"));
             }
         }
@@ -618,16 +616,25 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
                 for(const auto& [dropout, kstrided] :
                     {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {0, 1}, {1, 1}})
                 {
-                    expected.emplace(bucket, 1, 0, causal, dropout, kstrided);
+                    expected.emplace(bucket, 1, 0, causal, dropout, kstrided, kstrided);
                 }
             }
             for(const int64_t bucket : {64, 128})
             {
-                expected.emplace(bucket, 1, 1, causal, 0, 0);
+                expected.emplace(bucket, 1, 1, causal, 0, 0, 0);
+            }
+            for(const auto& [hasBias, kstrided] :
+                {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {1, 1}})
+            {
+                expected.emplace(32, 0, 0, causal, 0, hasBias, kstrided);
+            }
+            for(const auto& [hasBias, kstrided] : {std::pair<int64_t, int64_t>{0, 0}, {1, 0}})
+            {
+                expected.emplace(64, 0, 0, causal, 0, hasBias, kstrided);
             }
             if(arch != "gfx950")
             {
-                expected.emplace(256, 0, 0, causal, 0, 0);
+                expected.emplace(256, 0, 0, causal, 0, 0, 0);
             }
         }
         EXPECT_EQ(shipped, expected) << arch;
@@ -694,6 +701,114 @@ TEST(TestFlydslSdpaCdnaPacks, RanksTheNarrowerBucketFirst)
     }
 }
 
+/// Short-query companions (bm=32, prefer seq_q < 33) win at Sq = 16, while each class's
+/// non-bm=32 default outranks bm=32 and all other admitted candidates at long sequences
+/// (Sq = 512, rows >= 100000).
+TEST(TestFlydslSdpaCdnaPacks, RanksDefaultTilesAboveShortQueryCompanionsAtLongSeq)
+{
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    ASSERT_FALSE(arch.empty()) << "HIPDNN_TEST_EXPECTED_ARCH is unset";
+    const auto& set = loadedSet(GENERIC.name);
+
+    const auto intField = [](const KernelDefinition& k, const char* name) -> int64_t {
+        const auto* v = tryGetMetadataField<int64_t>(k.metadata, name);
+        return v == nullptr ? -1 : *v;
+    };
+
+    std::vector<KernelDefinition> definitions;
+    for(const auto& pack : set.packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            definitions.emplace_back(definitionOf(pack, kernel));
+        }
+    }
+    ASSERT_FALSE(definitions.empty());
+
+    auto properties = testDeviceProperties();
+    properties.gcnArchName = arch;
+    properties.multiProcessorCount = 64;
+    const auto graphMatch = graphMatcher(GENERIC_MATCHERS);
+    const auto kernelMatch = kernelMatcher(GENERIC_MATCHERS);
+
+    const auto rankCandidates = [&](const std::string& dtype,
+                                    int64_t headDim,
+                                    int64_t causal,
+                                    int64_t batch,
+                                    int64_t seqLenQ,
+                                    int64_t seqLenKv) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 16;
+        spec.kvHeads = 4;
+        spec.headDim = headDim;
+        spec.seqLenQ = seqLenQ;
+        spec.seqLenKv = seqLenKv;
+        spec.dataType = dtype == "bf16" ? hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16
+                                        : hipdnn_flatbuffers_sdk::data_objects::DataType::HALF;
+        spec.mask = causal != 0 ? SdpaMask::TOP_LEFT_CAUSAL : SdpaMask::NONE;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), properties);
+        const auto bound = graphMatch(fixture.context());
+        std::vector<std::pair<double, const KernelDefinition*>> ranked;
+        if(!bound.has_value())
+        {
+            ADD_FAILURE() << "graphMatch failed";
+            return ranked;
+        }
+        for(const auto& def : definitions)
+        {
+            if(kernelMatch(fixture.context(), *bound, def))
+            {
+                ranked.emplace_back(scoreKernel(GENERIC_MATCHERS, fixture.context(), def, *bound),
+                                    &def);
+            }
+        }
+        std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+            return a.first > b.first;
+        });
+        return ranked;
+    };
+
+    for(const std::string& dtype : {"bf16", "f16"})
+    {
+        for(const int64_t headDim : {64, 128, 256, 512})
+        {
+            for(const int64_t causal : {0, 1})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << arch << " " << dtype << " d" << headDim << " causal" << causal);
+                const auto shortRanked = rankCandidates(dtype, headDim, causal, 1, 16, 256);
+                ASSERT_GE(shortRanked.size(), 2U);
+                EXPECT_GT(shortRanked[0].first, shortRanked[1].first)
+                    << "tie at top for Sq=16: " << shortRanked[0].second->name << " vs "
+                    << shortRanked[1].second->name;
+                EXPECT_EQ(intField(*shortRanked[0].second, "block_m"), 32)
+                    << shortRanked[0].second->name;
+
+                // B=16, Hq=16, Sq=512 -> rows = 131072 (>= 100000); Skv=500 avoids kva64.
+                const auto longRanked = rankCandidates(dtype, headDim, causal, 16, 512, 500);
+                ASSERT_GE(longRanked.size(), 2U);
+                EXPECT_GT(longRanked[0].first, longRanked[1].first)
+                    << "tie at top for Sq=512: " << longRanked[0].second->name << " vs "
+                    << longRanked[1].second->name;
+                EXPECT_GT(intField(*longRanked[0].second, "block_m"), 32)
+                    << longRanked[0].second->name;
+                if(arch == "gfx950" && (headDim == 64 || headDim == 128))
+                {
+                    EXPECT_EQ(intField(*longRanked[0].second, "block_m"), 64)
+                        << longRanked[0].second->name;
+                }
+                const auto bm32It
+                    = std::find_if(longRanked.begin(), longRanked.end(), [&](const auto& entry) {
+                          return intField(*entry.second, "block_m") == 32;
+                      });
+                ASSERT_NE(bm32It, longRanked.end());
+                EXPECT_GT(longRanked[0].first, bm32It->first);
+            }
+        }
+    }
+}
+
 /// The buckets past 256 and the pair buckets, per arch and 16-bit dtype, causal and not: the
 /// 512 bucket whose V follows Q/K with O split four ways (vendored-kernel modification 39), and
 /// the pair buckets 64, 128, 256 and 512 whose V has a width of its own (modification 40), as
@@ -733,7 +848,7 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheWideAndPairBuckets)
             EXPECT_EQ(value("head_dim_v"), headDim) << kernel.name;
             EXPECT_EQ(value("has_sink"), 0) << kernel.name;
             EXPECT_EQ(value("has_dropout"), 0) << kernel.name;
-            EXPECT_EQ(value("dv_split"), headDim == 512 ? 4 : 1) << kernel.name;
+            EXPECT_EQ(value("dv_split"), headDim == 512 ? 2 : 1) << kernel.name;
             const auto& arches = kernel.arch.empty() ? pack.arch : kernel.arch;
             for(const auto& arch : arches)
             {
@@ -834,10 +949,12 @@ TEST(TestFlydslSdpaCdnaPacks, StagesTheHeadDim256KeysInChunksOn64KiBParts)
             for(const auto& arch : arches)
             {
                 const bool smallLds = arch == "gfx942" || arch == "gfx90a";
-                EXPECT_EQ(value("k_chunk"), smallLds ? 128 : 0) << arch << " " << kernel.name;
+                const bool bn32 = value("block_n") == 32;
+                EXPECT_EQ(value("k_chunk"), (smallLds && !bn32) ? 128 : 0)
+                    << arch << " " << kernel.name;
                 if(smallLds)
                 {
-                    EXPECT_EQ(value("kv_gpfetch"), 0) << arch << " " << kernel.name;
+                    EXPECT_EQ(value("kv_gpfetch"), bn32 ? 1 : 0) << arch << " " << kernel.name;
                     classes[arch].emplace(*dtype, value("causal"), value("kv_align"));
                 }
             }
@@ -900,15 +1017,22 @@ TEST(TestFlydslSdpaCdnaDualwavePacks, ServesHeadDim256OnFourWaves)
             };
             const auto* dtype = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
             ASSERT_NE(dtype, nullptr) << kernel.name;
-            if(value("head_dim") != 256)
+            if(value("head_dim") == 192 || value("head_dim") == 256)
             {
-                EXPECT_EQ(value("block_m"), 256) << kernel.name;
+                EXPECT_EQ(value("block_m"), 128) << kernel.name;
+                EXPECT_EQ(value("waves_per_eu"), 1) << kernel.name;
+                EXPECT_EQ(value("has_bias"), 0) << kernel.name;
+                if(value("head_dim") == 256)
+                {
+                    wide.emplace(*dtype, value("causal"));
+                }
                 continue;
             }
-            EXPECT_EQ(value("block_m"), 128) << kernel.name;
-            EXPECT_EQ(value("waves_per_eu"), 1) << kernel.name;
-            EXPECT_EQ(value("has_bias"), 0) << kernel.name;
-            wide.emplace(*dtype, value("causal"));
+            EXPECT_TRUE(value("block_m") == 128 || value("block_m") == 256) << kernel.name;
+            if(value("qk_mask") == 1)
+            {
+                EXPECT_EQ(value("waves_per_eu"), value("causal") == 0 ? 2 : 1) << kernel.name;
+            }
         }
     }
     const std::set<std::pair<std::string, int64_t>> every

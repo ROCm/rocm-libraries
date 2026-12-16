@@ -158,6 +158,8 @@ add_hipdnn_sample(hipdnn_sample_conv_fprop_deterministic convolution/ConvFpropDe
 if(HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample(hipdnn_sample_sdpa_fprop sdpa/SdpaFprop.cpp)
     add_hipdnn_sample(hipdnn_sample_sdpa_ragged_fprop sdpa/SdpaRaggedFprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_bprop sdpa/SdpaBprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_ragged_bprop sdpa/SdpaRaggedBprop.cpp)
 endif()
 
 add_hipdnn_sample(hipdnn_sample_serialization_roundtrip serialization/SerializationRoundTrip.cpp)
@@ -349,6 +351,8 @@ add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_variance_activ)
 # check properly gates on architecture, data type, and head dimension.
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_fprop)
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_fprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_bprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_bprop)
 
 # Register serialization samples as tests
 add_hipdnn_sample_test(hipdnn_sample_serialization_roundtrip)
