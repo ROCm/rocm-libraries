@@ -1019,6 +1019,44 @@ public:
         const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
+        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
+        // replicas, the cast and dW's transpose as one launch. A ws-store plan's Stage 1 writes
+        // exactly plan->wsStoreSlabs slabs per group whole, so its tail folds only those (slab
+        // stride and group stride unchanged) and the workspace needs no zero fill.
+        std::optional<conv_nchw::PreparedTail> tail;
+        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
+           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
+           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
+        {
+            const auto& values = steps.back().step.values;
+            const int64_t wgM = values[0];
+            const int64_t wgN = values[1];
+            const int64_t groups = values[4];
+            const auto* dwStaged = staged->staging.find(2);
+            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
+               && dwStaged->transpose.batch == wgM * groups
+               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
+            {
+                const int64_t slabs = plan->wsStoreSlabs > 0 ? plan->wsStoreSlabs
+                                                             : reduceWsReplicas;
+                tail = conv_nchw::prepareTail(_loader,
+                                              context,
+                                              ENGINE_NAME,
+                                              archiveOf(kernel),
+                                              staged->staging,
+                                              {slabs,
+                                               wgM * wgN,
+                                               wgM,
+                                               reduceWsReplicas * wgM * wgN,
+                                               wgN,
+                                               prepared.instance->dtype == "bf16"});
+            }
+        }
+        const bool wsStoreTail = tail.has_value() && plan->wsStoreSlabs > 0;
+        if(wsStoreTail)
+        {
+            plan->zeroWs = false;
+        }
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.
         int64_t zeroBytes = plan->zeroDw ? bytes[2] : 0;
@@ -1034,35 +1072,6 @@ public:
         }
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
-        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
-        // replicas, the cast and dW's transpose as one launch.
-        std::optional<conv_nchw::PreparedTail> tail;
-        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
-           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
-           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
-        {
-            const auto& values = steps.back().step.values;
-            const int64_t wgM = values[0];
-            const int64_t wgN = values[1];
-            const int64_t groups = values[4];
-            const auto* dwStaged = staged->staging.find(2);
-            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
-               && dwStaged->transpose.batch == wgM * groups
-               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
-            {
-                tail = conv_nchw::prepareTail(_loader,
-                                              context,
-                                              ENGINE_NAME,
-                                              archiveOf(kernel),
-                                              staged->staging,
-                                              {reduceWsReplicas,
-                                               wgM * wgN,
-                                               wgM,
-                                               reduceWsReplicas * wgM * wgN,
-                                               wgN,
-                                               prepared.instance->dtype == "bf16"});
-            }
-        }
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,
                                                                  bytes,
                                                                  std::move(steps),

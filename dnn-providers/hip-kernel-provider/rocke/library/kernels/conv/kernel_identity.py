@@ -133,6 +133,9 @@ class KernelIdentity:
     # binary's identity rather than a default the two could drift apart on.
     # 0 = no scratch (not two-stage).
     ws_replicas: int = 0
+    # Two-stage per-split plain stores (WgradConvSpec.ws_store). Left out of
+    # the hash while False, like ws_replicas.
+    ws_store: bool = False
     # wgrad stream-K (WgradConvSpec.streamk / streamk_reduction): the launch
     # mode ("dp_sk" or "persistent") and the partial-sum reduction are baked
     # into the ISA; the CTA pool is a kernarg, so it is not here. "off" / ""
@@ -268,6 +271,8 @@ class KernelIdentity:
         # field keep their hash (and their cache entries).
         if not fields["ws_replicas"]:
             del fields["ws_replicas"]
+        if not fields["ws_store"]:
+            del fields["ws_store"]
         if not fields["prefetch_addr"]:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
