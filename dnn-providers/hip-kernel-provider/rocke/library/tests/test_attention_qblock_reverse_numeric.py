@@ -17,6 +17,7 @@ No torch: runs on the CI GPU lane through the runtime's device arrays.
 
 import dataclasses
 import math
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -260,3 +261,143 @@ def test_order_knob_is_bitwise_identical(cdna3_or_4, route_name, dtype, case):
             data, 1.0 / math.sqrt(route.d), 0.0, sliding_window=window
         )
         assert_within_tolerance(control, o_ref, attention_tolerance(dtype), context="O")
+
+
+# Rows the launch carries past ``cu_seqlens_q[-1]`` (a padded or over-allocated
+# grid): a multiple of every route's q-block size. Both orders must leave them
+# unwritten and write the real rows identically; the longest-first remap keeps a
+# grid row past the real q-blocks at its own index, where the padding check
+# returns early.
+_GRID_PAD_ROWS = 512
+_PADDED_GRID_CASES = (
+    ("gfx942_narrow", "bf16", "causal"),
+    ("gfx942_narrow", "bf16", "ragged_65"),
+    ("gfx942_transposed_x8", "fp16", "causal"),
+    ("gfx942_gqa_d256", "bf16", "causal"),
+    ("gfx942_gqa_non_fold", "fp16", "causal"),
+    ("gfx942_gqa_fold", "bf16", "window_4096"),
+    ("gfx950_narrow", "bf16", "causal"),
+    ("gfx950_narrow", "fp16", "ragged_65"),
+    ("gfx950_d256", "bf16", "causal"),
+)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "route_name,dtype,case",
+    [pytest.param(*c, id="-".join(c)) for c in _PADDED_GRID_CASES],
+)
+def test_over_launched_grid_leaves_the_padding_rows_alone(
+    cdna3_or_4, route_name, dtype, case
+):
+    route = _ROUTES[route_name]
+    if route.arch != _arch():
+        pytest.skip(f"{route_name} needs {route.arch}")
+    q_lens, kv_lens, window, _top_left = _CASES[case]
+    problem, data = _case(
+        q_lens,
+        kv_lens,
+        hq=route.hq,
+        hkv=route.hkv,
+        d=route.d,
+        dtype=dtype,
+        sliding_window=window,
+    )
+    real_rows = data.q.shape[0]
+    data.q = np.concatenate(
+        [data.q, np.zeros((_GRID_PAD_ROWS, *data.q.shape[1:]), np.float32)]
+    )
+    problem = dataclasses.replace(
+        problem, emit_lse=False, total_q=real_rows + _GRID_PAD_ROWS
+    )
+
+    control_spec = _arm(problem, route, order_on=route.control_on)
+    treatment_spec = _arm(problem, route, order_on=not route.control_on)
+    # Both orders launch the same larger grid.
+    assert control_spec.launch_grid(problem) == treatment_spec.launch_grid(problem)
+
+    control, control_binary = _launch(problem, data, control_spec)
+    treatment, treatment_binary = _launch(problem, data, treatment_spec)
+
+    assert control_binary != treatment_binary, "both arms launched one cache entry"
+    for name, out in (("control", control), ("treatment", treatment)):
+        assert not np.isnan(out[:real_rows]).any(), f"{name}: a real row is unwritten"
+        assert np.isnan(out[real_rows:]).all(), f"{name} wrote a padding row"
+    assert np.array_equal(
+        control[:real_rows].view(np.uint32), treatment[:real_rows].view(np.uint32)
+    ), "the q-block order changed the output bytes"
+
+
+# One shape per cohort whose production default is the longest-first order
+# (``_enable_qblock_reverse``), each past the one-resident-wave bound:
+# (arch, dtype, hq, hkv, d, seqlen).
+_PRODUCTION_COHORTS = (
+    ("gfx942", "bf16", 32, 8, 128, 1280),
+    ("gfx942", "fp16", 32, 8, 128, 3072),
+    ("gfx942", "bf16", 16, 2, 256, 6144),
+    ("gfx950", "bf16", 32, 8, 128, 2048),
+    ("gfx950", "fp16", 32, 8, 128, 2048),
+)
+
+
+def _sampled_rows(seqlen):
+    """Query rows that expose the causal bound: both ends, every 128-token block
+    boundary at both sides in the last blocks, and a seeded random spread."""
+    rng = np.random.default_rng(1)
+    rows = {0, 1, 15, 16, 31, 32, 127, 128, seqlen // 2, seqlen - 129, seqlen - 128}
+    rows.update({seqlen - 17, seqlen - 16, seqlen - 2, seqlen - 1})
+    rows.update(int(r) for r in rng.integers(0, seqlen, 24))
+    return sorted(r for r in rows if 0 <= r < seqlen)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "arch,dtype,hq,hkv,d,seqlen",
+    [pytest.param(*c, id="-".join(map(str, c))) for c in _PRODUCTION_COHORTS],
+)
+def test_production_default_runs_the_order_and_stays_bitwise_equal(
+    cdna3_or_4, arch, dtype, hq, hkv, d, seqlen
+):
+    """End to end through the production selection (no tuning spec): the default
+    launches the ``qrev`` kernel, the order switched off launches another one, the
+    two write the same bytes, and sampled rows match the fp64 oracle."""
+    if arch != _arch():
+        pytest.skip(f"needs {arch}")
+    problem, data = _case([seqlen], [seqlen], hq=hq, hkv=hkv, d=d, dtype=dtype)
+    problem = dataclasses.replace(problem, emit_lse=False)
+    assert au._enable_qblock_reverse(problem, arch), "not a production cohort"
+
+    on, on_binary = _launch(problem, data, None)
+    with mock.patch.object(au, "_enable_qblock_reverse", return_value=False):
+        off, off_binary = _launch(problem, data, None)
+
+    assert "qrev" in on_binary[1] and "qrev" not in off_binary[1], (
+        on_binary[1],
+        off_binary[1],
+    )
+    assert on_binary != off_binary
+    assert not np.isnan(on).any() and not np.isnan(off).any()
+    assert np.array_equal(on.view(np.uint32), off.view(np.uint32))
+
+    rows = _sampled_rows(seqlen)
+    scale = 1.0 / math.sqrt(d)
+    ref = np.concatenate(
+        [
+            # One query row against its causal prefix: kv_len = row + 1 puts the
+            # bottom-right diagonal on the row itself.
+            _paged_reference(
+                SimpleNamespace(
+                    **{
+                        **vars(data),
+                        "q": data.q[r : r + 1],
+                        "q_lens": [1],
+                        "kv_lens": [r + 1],
+                    }
+                ),
+                scale,
+                0.0,
+            )[0]
+            for r in rows
+        ]
+    )
+    assert_within_tolerance(on[rows], ref, attention_tolerance(dtype), context="O")
