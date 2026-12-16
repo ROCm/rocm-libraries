@@ -87,6 +87,9 @@ struct Operand
     int64_t channels;
     int64_t spatial;
     int64_t bytes;
+    /// A dgrad filter whose NHWC copy is the filter of the forward problem over dY (taps
+    /// reversed, channels swapped: prep::Kind::FLIP_SWAP) instead of the plain transpose.
+    bool flipFilter = false;
 
     /// The transpose between the graph's NCHW tensor and its NHWC copy: NCHW to NHWC for
     /// an input, NHWC to NCHW for an output.
@@ -105,6 +108,9 @@ struct StagedOperand
     Transpose transpose;
     int64_t offset;
     int64_t bytes;
+    /// The copy is the flipped, channel-swapped filter (Operand::flipFilter); only the
+    /// merged ConvNchwPrep launch makes it.
+    bool flip = false;
 };
 
 /// The NHWC copies of a convolution's NCHW operands. The convolution's own workspace keeps
@@ -146,7 +152,8 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
             continue;
         }
         const auto offset = alignStaging(end);
-        staging.operands.push_back({i, operand.input, operand.transpose(), offset, operand.bytes});
+        staging.operands.push_back(
+            {i, operand.input, operand.transpose(), offset, operand.bytes, operand.flipFilter});
         end = offset + operand.bytes;
     }
     staging.workspaceBytes = end;
@@ -548,6 +555,12 @@ inline std::optional<std::vector<Variant>>
     std::vector<Variant> chosen;
     for(const auto& operand : staging.operands)
     {
+        if(operand.flip)
+        {
+            // No transpose kernel: ConvNchwPrep makes the copy (placeholder, never launched).
+            chosen.push_back(Variant{Shape::TILE, 1});
+            continue;
+        }
         const auto variant = selectVariant(operand.transpose, available);
         if(!variant)
         {
@@ -598,6 +611,10 @@ inline std::vector<PreparedTranspose>
     for(size_t i = 0; i < staging.operands.size(); ++i)
     {
         const auto& operand = staging.operands[i];
+        if(operand.flip)
+        {
+            continue;
+        }
         const auto& variant = (*variants)[i];
         const auto kernel
             = transposeRegistry().find(TransposeKey{std::string(engine), archive, variant});
@@ -677,6 +694,28 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             continue;
         }
+        if(operand.flip)
+        {
+            const auto& f = operand.transpose;
+            constexpr int64_t PER_BLOCK = int64_t{prep::BLOCK_THREADS} * 8;
+            const auto total = f.batch * f.rows * f.cols;
+            if(total < 1 || total > I32_MAX || f.batch > I32_MAX || f.rows > I32_MAX
+               || f.cols > I32_MAX)
+            {
+                return std::nullopt;
+            }
+            auto* task = add(prep::Kind::FLIP_SWAP,
+                             std::clamp<int64_t>((total + PER_BLOCK - 1) / PER_BLOCK, 1, 4096));
+            if(task == nullptr)
+            {
+                return std::nullopt;
+            }
+            task->batch = static_cast<int32_t>(f.batch);
+            task->rows = static_cast<int32_t>(f.rows);
+            task->cols = static_cast<int32_t>(f.cols);
+            plan.transposes.push_back(operand);
+            continue;
+        }
         // The tall 16-byte tile is no task shape of ConvNchwPrep: the square one instead.
         const auto variant = variants[i].shape == SHAPE_TILE_U_TALL ? Variant{SHAPE_TILE_U, 8}
                                                                      : variants[i];
@@ -744,6 +783,13 @@ struct PreparedPrep
     IngestorKernelCode code;
     PrepPlan plan;
 };
+
+/// Whether @p engine can make a flipped filter copy in @p archive: it ships ConvNchwPrep
+/// there and the merged launch is on (the copy has no separate launch).
+inline bool flipFilterServed(std::string_view engine, const std::string& archive)
+{
+    return prepEnabled() && prepRegistry().find(PrepKey{std::string(engine), archive}).has_value();
+}
 
 /// The prepared ConvNchwPrep launch of @p staging's inputs, a zero fill of @p zeroBytes
 /// and @p table, when @p engine ships ConvNchwPrep in @p archive and planPrep merges them;

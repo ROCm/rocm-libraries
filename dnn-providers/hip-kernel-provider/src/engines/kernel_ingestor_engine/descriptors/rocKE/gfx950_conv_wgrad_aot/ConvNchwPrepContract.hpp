@@ -26,8 +26,8 @@
 /// ConvNchwPrep runs up to MAX_TASKS independent tasks of a convolution's preparation in
 /// one launch, each on its own range of workgroups (no workgroup waits for another): an
 /// NCHW transpose of any shipped shape and width, a zero fill, or the copy of up to
-/// TABLE_WORDS words carried in the argument block (a dgrad record table). Its only
-/// argument is Args by value.
+/// TABLE_WORDS words carried in the argument block (a dgrad record table), or the flipped,
+/// channel-swapped copy of a filter (FLIP_SWAP). Its only argument is Args by value.
 namespace hkp_conv_nchw_prep
 {
 
@@ -59,6 +59,11 @@ enum class Kind : int32_t
     ZERO = 2,
     /// dst[0, rows) = Args::words[0, rows).
     TABLE = 3,
+    /// A dgrad filter as the filter of the forward problem over dY: the graph's KCYX
+    /// (batch = K, rows = C, cols = Y*X, 16-bit elements) into [C][Y*X][K] with the taps
+    /// reversed, dst[(c * cols + t) * batch + k] = src[(k * rows + c) * cols + cols - 1 - t],
+    /// on blocksX workgroups (blockEnd - begin).
+    FLIP_SWAP = 4,
 };
 
 struct Task
