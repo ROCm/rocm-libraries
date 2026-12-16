@@ -92,10 +92,13 @@ struct VRegInFlight {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
 };
 
+/// A part of a virtual register an instruction reads, writes, or both.
 struct VRegUse {
     VRegSpan span;
     bool reads = false;
     bool writes = false;
+
+    bool operator==(const VRegUse&) const = default;
 };
 
 /// The next `instructions` instructions of the entry function, in the order the producer built
@@ -107,13 +110,28 @@ struct VRegPoint {
     /// Index of the producer's block.
     uint32_t block = 0;
     uint32_t instructions = 0;
+    /// The register parts the instruction reads and writes, as the producer normalized them (a
+    /// part two operands name appears once).
     std::vector<VRegUse> uses;
-    /// The register operands as written, for the registers that must coexist at the instruction.
-    std::vector<VRegSpan> operandSpans;
+    /// The register operands as written, one per operand in operand order, each with the access
+    /// the instruction has to that operand; for the registers that must coexist at the
+    /// instruction.
+    std::vector<VRegUse> operandSpans;
+};
+
+/// One block of the producer's control flow, in layout order; a VRegPoint's `block` indexes
+/// VRegTable::blocks.
+struct VRegBlock {
+    /// The label the block starts with in the function.
+    std::string label;
+    /// The blocks control may enter next.
+    std::vector<uint32_t> successors;
 };
 
 struct VRegTable {
     std::vector<VRegEntry> entries;  // in declaration order; a span's `vreg` indexes it
+    /// Empty when the producer states no control flow; block 0 is the entry otherwise.
+    std::vector<VRegBlock> blocks;
     std::vector<VRegRequirement> requirements;
     std::vector<VRegInFlight> inFlight;
     std::vector<VRegPoint> points;

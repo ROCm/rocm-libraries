@@ -34,8 +34,9 @@ class Pass;
 ///
 /// Every entry must have a fixed start: this pass places nothing yet, and reads none of the
 /// table's requirements, in-flight spans or effects. An entry without a fixed start or with one
-/// outside the table's budget, a virtual operand outside every entry, or points that do not
-/// cover the function's instructions are fatal errors. After the pass no operand of the
+/// outside the table's budget, a virtual operand outside every entry, points that do not
+/// cover the function's instructions, or (when the table lists blocks) a branch that disagrees
+/// with them (firstVRegControlFlowMismatch) are fatal errors. After the pass no operand of the
 /// function is virtual.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createVRegPlacementPass();
 

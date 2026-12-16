@@ -32,6 +32,7 @@
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/VRegTable.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
+#include "stinkytofu/transforms/asm/VRegAnalysis.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -61,6 +62,11 @@ class VRegPlacementPassImpl : public Pass {
                 report_fatal_error("VRegPlacementPass: the fixed start of '" + entry.name +
                                    "' places it outside the budget of " + std::to_string(budget));
         }
+        // The function is still as the producer built it here, so its branches can be checked
+        // against the blocks the table states.
+        if (!table->blocks.empty())
+            if (const auto mismatch = firstVRegControlFlowMismatch(func, *table))
+                report_fatal_error("VRegPlacementPass: " + *mismatch);
         size_t expected = 0;
         for (const VRegPoint& point : table->points) expected += point.instructions;
         size_t found = 0;
