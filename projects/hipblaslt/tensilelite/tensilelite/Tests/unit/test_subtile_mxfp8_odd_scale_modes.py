@@ -431,11 +431,21 @@ def test_perm_both_dimensions(gp_gfx950, gfx950_iim, assembler):
 
 
 def test_perm_partitioned_dimension_dual_period(gp_gfx950, gfx950_iim, assembler):
-    """Nine tiles are computed in two partitions; the epoch's reads still come as one event."""
+    """Nine tiles are computed in two partitions (5 + 4).  The registers of
+    partition 0's tiles and the one behind them (pairs 0..3) are read in the
+    tail of C1 for the next epoch, the last pair at the epoch start in C0, and
+    C0 fixes all five once, in ascending order, each from the next as read."""
     src = _emit(gfx950_iim, assembler, _ODD_M9_1W, **_DU128)
     regions = _regions(src)
-    assert _check_region(regions["MAINLOOP_C0"], "MXSA", 9)[0] == 1
-    pairReg = {g: dst for g, dst, _, _, _ in _fixups(regions["MAINLOOP_C0"], "MXSA")}
+    sc, _ = _scale_path(src, "MXSA")
+    readIn = {name: {i: dst for _, dst, _addr, i in sc.reads(regions[name])} for name in ("MAINLOOP_C0", "MAINLOOP_C1")}
+    assert sorted(readIn["MAINLOOP_C1"]) == [0, 1, 2, 3] and sorted(readIn["MAINLOOP_C0"]) == [4]
+    regs = {**readIn["MAINLOOP_C1"], **readIn["MAINLOOP_C0"]}
+    fixes = _fixups(regions["MAINLOOP_C0"], "MXSA")
+    assert [f[0] for f in fixes] == [0, 1, 2, 3, 4] and not _fixups(regions["MAINLOOP_C1"], "MXSA")
+    for g, dst, src0, src1, _sel in fixes:
+        assert dst == src1 == regs[g] and src0 == regs[min(g + 1, 4)]
+    pairReg = {g: dst for g, dst, _, _, _ in fixes}
     sc, _ = _scale_path(src, "MXSA")
     used = set()
     for m in sc.mfmas(regions["MAINLOOP_C0"]):

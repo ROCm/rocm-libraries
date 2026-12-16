@@ -153,46 +153,75 @@ def _scale_read_count(text):
     return sum(line.startswith("ds_read_b32 ") for line in _code(text))
 
 
-def test_modtile_kernel_prefetches_its_entry_scales_and_a_perm_kernel_does_not(odd_kernel):
+# "perm" on a dimension of 7 tiles or more: it keeps a register for the epoch-start read.
+_PERM_PREFETCH_KERNELS = ("13x4",)
+
+
+def test_which_odd_kernels_prefetch_their_entry_scales(odd_kernel):
     """The pair registers of a "modtile" dimension take no fix-up, so the ones
     partition 0 consumes are read in the tail of C1 for the next epoch, as in
     an even kernel, and C0 opens with an MFMA.  A "perm" dimension fixes every
-    pair register in front of its first consumer, an order the scale order
-    check holds within one region only: its reads stay in C0, ahead of the
-    first MFMA."""
+    pair register in front of its first consumer: with 7 tiles or more the
+    registers of partition 0's tiles, and the one behind them that the last
+    of those fix-ups takes its bytes from, are read in the tail of C1 as
+    well, and C0 opens with their fix-ups and an MFMA.  With 3 or 5 tiles
+    every register would be one of those, and the reads stay in C0, ahead of
+    the first MFMA."""
     name, src, seen = odd_kernel
     regions = _loop_regions(src)
     c0, c1 = _code(regions["MAINLOOP_C0"]), regions["MAINLOOP_C1"]
     firstMfma = next(i for i, line in enumerate(c0) if line.startswith("v_mfma"))
     readsAhead = sum(line.startswith("ds_read_b32 ") for line in c0[:firstMfma])
+    fixesAhead = sum(line.startswith("v_perm_b32 ") for line in c0[:firstMfma])
     assert seen["entryScales"]
-    if name in _MODTILE_KERNELS:
+    if name in _MODTILE_KERNELS + _PERM_PREFETCH_KERNELS:
         assert all(seen["entryScales"])
         assert _scale_read_count(c1) > 0 and readsAhead == 0
         assert not any(line.startswith("s_barrier") for line in c0[:firstMfma])
+        assert (fixesAhead > 0) == (name in _PERM_PREFETCH_KERNELS)
+        if name in _PERM_PREFETCH_KERNELS:
+            # the fix-ups follow the wait that covers C1's reads, and the other registers are still read in C0
+            wait = next(i for i, line in enumerate(c0) if line.startswith("s_waitcnt") and "lgkmcnt(0)" in line)
+            assert wait < next(i for i, line in enumerate(c0) if line.startswith("v_perm_b32 "))
+            assert _scale_read_count(regions["MAINLOOP_C0"]) > 0
+            # one more register than fix-ups: the last fix-up's source
+            assert sum("// SA " in line for line in c1.splitlines() if line.strip().startswith("ds_read_b32 ")) == fixesAhead + 1
     else:
         assert not any(seen["entryScales"])
-        assert _scale_read_count(c1) == 0 and readsAhead > 0
+        assert _scale_read_count(c1) == 0 and readsAhead > 0 and fixesAhead > 0
 
 
-def _prefetch_rule(perm=(), mod=(), mnA=2, mnB=2, firstA=(0, 4), firstB=(0, 2)):
+def _prefetch_rule(perm=(), mod=(), mnA=2, mnB=2, firstA=(0, 4), firstB=(0, 2), tilesM=8, tilesN=4):
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
         config=types.SimpleNamespace(
-            scalePermTensors=perm, scaleModTensors=mod, dualPeriodScale=True, scaleReuse=2, pgr=2,
+            scalePermTensors=perm, scaleModTensors=mod, scaleGroupReadTensors=tuple(perm) + tuple(mod),
+            scalePieceEndTiles=lambda tensor: frozenset(), dualPeriodScale=True, scaleReuse=2, pgr=2,
             prefetchNextPartition=True, uniformPgrEpoch=True, numSubIterK=1,
-            numPartitionsM=2, numPartitionsN=2,
+            numPartitionsM=2, numPartitionsN=2, numMFMATilesM=tilesM, numMFMATilesN=tilesN,
             lrSA=types.SimpleNamespace(mn=mnA), lrSB=types.SimpleNamespace(mn=mnB)),
         _partition_tile_range=lambda index: {"A": firstA, "B": firstB})
+    for method in ("_reg_tile", "_perm_entry_end"):
+        setattr(scheduler, method, types.MethodType(getattr(LogicalScheduler, method), scheduler))
     return LogicalScheduler._entry_scales_qualify(scheduler)
 
 
 def test_entry_scale_prefetch_rule_for_odd_scale_dimensions():
     """The rule itself, on a geometry that otherwise qualifies."""
     assert _prefetch_rule() is True
-    # "perm": every pair register is fixed in front of its first consumer, so the reads stay with the fix-ups
-    assert _prefetch_rule(perm=("SA",)) is False
-    assert _prefetch_rule(perm=("SA",), mod=("SB",), mnB=1) is False
+    # "perm": the registers of partition 0's tiles and the one behind them are the entry scales; the tensor
+    # has to keep a register for the epoch-start read
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=13, firstA=(0, 6)) is True     # registers 0..3 of 7
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=9, firstA=(0, 5)) is True      # registers 0..3 of 5
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=7, firstA=(0, 4)) is True      # registers 0..2 of 4
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=7, firstA=(0, 3)) is True      # registers 0..2 of 4
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=5, firstA=(0, 3)) is False     # registers 0..2 of 3: all of them
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=5, firstA=(0, 2)) is True      # registers 0..1 of 3 (5 tiles are computed 3 + 2)
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=3, firstA=(0, 2)) is False
+    assert _prefetch_rule(perm=("SA",), mod=("SB",), mnA=1, mnB=1, tilesM=9, firstA=(0, 5), tilesN=5, firstB=(0, 3)) is True
+    assert _prefetch_rule(perm=("SA", "SB"), mnA=1, mnB=1, tilesM=7, firstA=(0, 4), tilesN=7, firstB=(0, 4)) is True
+    assert _prefetch_rule(perm=("SA", "SB"), mnA=1, mnB=1, tilesM=7, firstA=(0, 4), tilesN=5, firstB=(0, 3)) is False
+    assert _prefetch_rule(perm=("SA",), mnA=1, tilesM=9, firstA=(2, 5)) is False
     # "modtile": reads placed per tile, one register per pair, partition 0 may end inside a pair
     assert _prefetch_rule(mod=("SA",), mnA=1, firstA=(0, 5)) is True
     assert _prefetch_rule(mod=("SA", "SB"), mnA=1, mnB=1, firstA=(0, 3), firstB=(0, 3)) is True

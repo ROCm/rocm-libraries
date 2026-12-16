@@ -3,18 +3,22 @@
 """LogicalScheduler.checkScalePrefetchPaths: a scale register read in one body and used in another.
 
 A dual-period MXFP8 kernel that prefetches its entry scales (even tiles, and
-odd tiles on "modtile") reads them in the tail of C1 for the next C0, seeds
-them in the preloop, and loads the next epoch in an exit body for its NLL.
-The check follows every scale read over the control-flow graph of the
-preloop, the loop and the exits to its first consumer.
+odd tiles on "modtile" or on "perm" with 7 tiles or more) reads them in the
+tail of C1 for the next C0, seeds them in the preloop, and loads the next
+epoch in an exit body for its NLL.  The check follows every scale read over
+the control-flow graph of the preloop, the loop and the exits to its first
+consumer, and a register that a fix-up names on to its next read.
 
 These tests pin, on instruction lists built by hand and on the final order of
 real kernels:
   * completion before use on the back edge and on the exits, with the
     in-order rule for a partial wait and a full drain once a scalar load can
     be in flight;
-  * that a read for the next epoch has no consumer left in its own region,
-    and that a register read in one region is not fixed up in another;
+  * that a read for the next epoch has no consumer left in its own region;
+  * the fix-up order of a register read in one region and fixed in another
+    ("perm"): one fix-up between two reads and ahead of every MFMA, the
+    source register as read and used once, both registers of a fix-up from
+    one state of the scale buffer, and a read on every path into a fix-up;
   * that a path may not leave the module with a read in flight;
   * that the check runs for every kernel that prefetches, even tiles
     included, and refuses mutations of a real kernel with the path named;
@@ -35,6 +39,7 @@ pytestmark = pytest.mark.unit
 
 _ODD_9X8 = [16, 16, 128, 1, 1, 9, 8, 2, 2]      # MT288x256, "modtile" on M: entry scales prefetched in C1
 _EVEN_8X4 = [16, 16, 128, 1, 1, 8, 4, 2, 4]     # MT256x256: an even kernel that prefetches
+_PERM_13X4 = [16, 16, 128, 1, 1, 13, 4, 1, 4]   # MT208x256, "perm" on M: entry scales prefetched in C1, fixed in C0
 _SELECTOR = 9
 
 
@@ -52,8 +57,9 @@ def _builders():
     from rocisa.enum import InstType
     from rocisa.instruction import (
         DSLoadB32, DSLoadB128, MXMFMAInstruction, SBranch, SCBranchSCC0, SLoadB32, SSetPCB64, SWaitCnt, VMovB32,
-        VPermB32)
-    read = lambda dst: DSLoadB32(dst=vgpr(dst), src=vgpr(20), ds=DSModifiers(offset=0), comment="")
+        VPermB32, VXorB32)
+    read = lambda dst, address=20: DSLoadB32(dst=vgpr(dst), src=vgpr(address), ds=DSModifiers(offset=0), comment="")
+    fix = lambda dst, source: VPermB32(dst=vgpr(dst), src0=vgpr(source), src1=vgpr(dst), src2=vgpr(_SELECTOR), comment="")
     wait = lambda count: SWaitCnt(dscnt=count, vlcnt=-1, vscnt=-1, comment="")
     mfma = lambda sa: MXMFMAInstruction(
         instType=InstType.INST_F8, accType=InstType.INST_F32, variant=[16, 16, 128, 1],
@@ -64,7 +70,12 @@ def _builders():
         "data": lambda: DSLoadB128(dst=vgpr(30, 4), src=vgpr(21), ds=DSModifiers(offset=0), comment=""),
         "wait0": lambda: wait(0), "wait1": lambda: wait(1), "wait2": lambda: wait(2), "wait15": lambda: wait(15),
         "mfma3": lambda: mfma(3), "mfma5": lambda: mfma(5),
-        "fix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(3), src1=vgpr(3), src2=vgpr(_SELECTOR), comment=""),
+        "fix3": lambda: fix(3, 3),
+        # "perm": v3 takes its upper bytes from v4 as read, v4 (the last register) from itself; v20 is the
+        # address register of the scale reads, swapped once per epoch
+        "read4": lambda: read(4), "next4": lambda: read(4), "read4other": lambda: read(4, 22), "mfma4": lambda: mfma(4),
+        "fix34": lambda: fix(3, 4), "fix4": lambda: fix(4, 4), "fix54": lambda: fix(5, 4),
+        "swap": lambda: VXorB32(dst=vgpr(20), src0=vgpr(20), src1=vgpr(23), comment=""),
         "valu3": lambda: VMovB32(dst=vgpr(70), src=vgpr(3), comment=""),
         "sload": lambda: SLoadB32(dst=sgpr(40), base=sgpr(42), soffset=0, comment=""),
         "top": lambda: Label("LoopBeginL", ""), "exit": lambda: Label("ExitC0", ""), "end": lambda: Label("SkipToEnd", ""),
@@ -196,12 +207,89 @@ def test_read_between_two_consumers_of_one_region_is_refused():
     _refused("-: top | MAINLOOP_C0: wait0 mfma3 read3 wait0 mfma3 | -: back wait0 outside", r"v3 is consumed on both sides of its read")
 
 
-def test_register_read_in_another_region_takes_no_fix_up():
-    _refused(_loop(c0="wait0 fix3 data data mfma3 mfma5"),
-             r"the first consumer of v3, read in another region \(ds_read_b32 v3, v20 offset:0 in MAINLOOP_C1\), is a scale fix-up")
-    _refused(_loop(c0="wait0 mfma3 mfma5 fix3"), r"v3, read in another region .*, is used ahead of its fix-up")
-    # read and fixed in one region: checkScaleFixOrder's business
+# ---------------------------------------------------------------------------
+# A register read in one region and fixed in another ("perm" entry scales)
+# ---------------------------------------------------------------------------
+# v3 and v4 are the registers of a "perm" tensor.  The preloop seeds them, C1's tail reads them for the next
+# epoch, and every body that starts an epoch (C0, and the NGLL behind C1) fixes them in front of its MFMAs.
+_FIXED = "wait0 fix34 fix4 data data mfma3 mfma4"
+_PERM_C1 = "wait0 mfma3 mfma4 next3 next4 data"
+
+
+def _perm_loop(pre="read3 read4", c0=_FIXED, c1=_PERM_C1, afterC1=_FIXED, afterC0="wait0 mfma3 mfma4"):
+    return ("PRELOOP: %s | -: top | MAINLOOP_C0: %s | -: toexit | MAINLOOP_C1: %s | -: back | NGLL_C1: %s | -: toend exit "
+            "| NGLL_C0: %s | -: end" % (pre, c0, c1, afterC1, afterC0))
+
+
+def test_fix_up_of_a_register_read_in_another_region_passes_when_every_epoch_fixes_it_once():
+    counts = _check(_perm_loop())
+    assert counts["reads"] == 4 and counts["nextEpochReads"] == 2 and counts["crossRegionReads"] == 4
+    assert counts["fixUps"] == 4 and counts["crossRegionFixUps"] == 4
+    assert counts["consumerRegions"] == {"MAINLOOP_C0": 4, "NGLL_C1": 2}
+    # one register, fixed from itself
+    _check(_perm_loop(pre="read3", c0="wait0 fix3 data data mfma3", c1="wait0 mfma3 next3 data",
+                      afterC1="wait0 fix3 data data mfma3", afterC0="wait0 mfma3"))
+    # read and fixed in one region is still fine
     _check("-: top | MAINLOOP_C0: read3 wait0 fix3 data data mfma3 | -: back wait0 outside")
+
+
+def test_register_used_ahead_of_its_fix_up_on_some_path_is_refused():
+    # the body the exit from C1 runs starts the epoch C1's tail read, without the fix-ups
+    _refused(_perm_loop(afterC1="wait0 mfma3 mfma4"),
+             r"v3 \(ds_read_b32 v3, v20 offset:0 in MAINLOOP_C1\) is used ahead of its fix-up: v_mfma\S+ .*\[NGLL_C1\] "
+             r"\(path: MAINLOOP_C1 -> .*NGLL_C1\)")
+    _refused(_perm_loop(c0="wait0 fix34 data data mfma3 mfma4 fix4"), r"v4 .* is used ahead of its fix-up: .*\[MAINLOOP_C0\]")
+
+
+def test_fix_up_ahead_of_the_wait_that_covers_its_registers_is_refused():
+    _refused(_perm_loop(c0="fix34 wait0 fix4 data data mfma3 mfma4"),
+             r"v3 is read before its read \(ds_read_b32 v3, v20 offset:0 in (PRELOOP|MAINLOOP_C1)\) has been waited for: v_perm_b32 ")
+
+
+def test_register_fixed_twice_in_one_epoch_is_refused():
+    _refused(_perm_loop(c0="wait0 fix34 fix4 fix4 data data mfma3 mfma4"), r"v4 is fixed twice without a read in between")
+    # C1 fixes again what C0 fixed
+    _refused(_perm_loop(c1="wait0 fix4 data data mfma3 mfma4 next3 next4 data"), r"v4 is fixed twice without a read in between")
+
+
+def test_fix_up_that_takes_its_bytes_from_a_fixed_register_is_refused():
+    _refused(_perm_loop(c0="wait0 fix4 fix34 data data mfma3 mfma4"),
+             r"a scale fix-up takes its upper bytes from v4, which is already fixed since its read "
+             r"\(ds_read_b32 v4, v20 offset:0 in (PRELOOP|MAINLOOP_C1)\): v_perm_b32 v3, v4, v3, v9")
+
+
+def test_source_register_serves_one_fix_up():
+    found = []
+    _check(_perm_loop(c0="wait0 fix34 fix54 fix4 data data mfma3 mfma4 mfma5", c1="wait0 mfma3 mfma4 mfma5 next3 next4 next5 data",
+                      pre="read3 read4 next5", afterC1="wait0 fix34 fix4 data data mfma3 mfma4", afterC0="wait0 mfma3 mfma4"),
+           failures=found)
+    assert any(re.search(r"v4 .* gives its upper bytes to a second scale fix-up without a newer read", message) for message in found), found
+
+
+# Only v3 is prefetched; v4 is read at the epoch start, ahead of the swap of the address register, as the
+# registers behind the entry scales of a "perm" tensor are.
+_PARTLY = dict(pre="read3", c0="read4 swap wait0 fix34 fix4 data data mfma3 mfma4", c1="wait0 mfma3 mfma4 next3 data",
+               afterC1="read4 swap wait0 fix34 fix4 data data mfma3 mfma4")
+
+
+def test_both_registers_of_a_fix_up_are_read_from_one_state_of_the_scale_buffer():
+    _check(_perm_loop(**_PARTLY))
+    # the swap ahead of the epoch-start read: v4 would come from the buffer half of the epoch after v3's
+    _refused(_perm_loop(**dict(_PARTLY, c0="swap read4 wait0 fix34 fix4 data data mfma3 mfma4")),
+             r"a scale fix-up joins v3 \(ds_read_b32 v3, v20 offset:0 in (PRELOOP|MAINLOOP_C1)\) and v4, read behind it from another state "
+             r"of the scale buffer .*: v_perm_b32 v3, v4, v3, v9 \[MAINLOOP_C0\]")
+    # another address register
+    _refused(_perm_loop(**dict(_PARTLY, c0="read4other swap wait0 fix34 fix4 data data mfma3 mfma4")),
+             r"a scale fix-up joins v3 .* and v4, read behind it from another state of the scale buffer")
+
+
+def test_fix_up_reached_without_a_read_of_its_registers_is_refused():
+    """The first epoch: no body precedes it, so the preloop has to seed what C1's tail reads later."""
+    found = []
+    _check(_perm_loop(pre="read3"), failures=found)
+    assert any(re.search(r"a scale fix-up is reached on a path with no read of v4: v_perm_b32 v3, v4, v3, v9 \[MAINLOOP_C0\]", message)
+               for message in found), found
+    assert not any("no read of v3" in message for message in found), found
 
 
 def test_any_instruction_that_reads_the_register_counts_as_a_consumer():
@@ -404,6 +492,141 @@ def test_prefetch_read_missing_from_the_final_order_is_an_error(gp_gfx950, gfx95
                    check(module, selectors, where, regions, set(), failures))
         with pytest.raises(OddScaleSchemeError, match=r"scale prefetch \(final order\): 0 of the \d+ scale reads placed for the next epoch"):
             _emit(gfx950_iim, assembler, _ODD_9X8, **_DU128)
+
+
+# ---------------------------------------------------------------------------
+# A real "perm" kernel: its entry scales are read in C1 (and seeded in the preloop) and fixed in C0
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def perm_kernel(gp_gfx950, gfx950_iim, assembler):
+    return _emit_checked(gfx950_iim, assembler, _PERM_13X4)
+
+
+def _fix_ups(args, label):
+    """The scale fix-ups of a region, in order."""
+    return [x for x in _leaves(args[0], args[3], label) if str(x[2]).startswith("v_perm_b32")]
+
+
+def _remove(leaf):
+    container, index, _ = leaf
+    items = list(container.items())
+    del items[index]
+    container.setItems(items)
+
+
+def _insert(leaf, inst, behind=False):
+    container, index, _ = leaf
+    items = list(container.items())
+    items.insert(index + behind, inst)
+    container.setItems(items)
+
+
+def _mutated(args, mutate, pattern):
+    saved = _snapshot(args[0])
+    try:
+        mutate()
+        return _refuses(args, pattern)
+    finally:
+        _restore(saved)
+        _run(args)
+
+
+def test_perm_kernel_fixes_in_c0_what_c1_and_the_preloop_read(perm_kernel):
+    args, counts = perm_kernel
+    assert len(args[1]) == 1, "one selector register: M is the odd dimension"
+    assert counts["nextEpochReads"] == len(args[4]) > 0
+    # 13 tiles are computed 6 + 7: of the 7 registers, C1 reads the three of tiles 0..5 and the one behind them,
+    # which the third fix-up takes its upper bytes from
+    c1 = [str(x[2]) for x in _leaves(args[0], args[3], "MAINLOOP_C1") if id(x[2]) in args[4] and "// SA " in str(x[2])]
+    assert len(c1) == 4, c1
+    fixes = _fix_ups(args, "MAINLOOP_C0")
+    c0 = [x[2] for x in _leaves(args[0], args[3], "MAINLOOP_C0")]
+    firstMfma = next(i for i, inst in enumerate(c0) if str(inst).startswith("v_mfma"))
+    assert sum(str(inst).startswith("v_perm_b32") for inst in c0[:firstMfma]) == 3
+    assert not any(str(inst).startswith(("ds_read", "s_barrier")) for inst in c0[:firstMfma])
+    assert len(fixes) == 7 and counts["crossRegionFixUps"] > 0 and counts["fixUps"] >= counts["crossRegionFixUps"]
+    for label in ("MAINLOOP_C0", "NGLL_C1", "NLL_C0"):
+        assert counts["consumerRegions"].get(label), label
+    assert _run(args) == counts
+
+
+def test_perm_kernel_without_one_fix_up_is_refused(perm_kernel):
+    args, _counts = perm_kernel
+    first = _fix_ups(args, "MAINLOOP_C0")[0]
+    _mutated(args, lambda: _remove(first),
+             r"in MAINLOOP_C1\) is used ahead of its fix-up: v_mfma.*\[MAINLOOP_C0\] " + _BACK_EDGE)
+
+
+def test_perm_kernel_with_a_fix_up_twice_is_refused(perm_kernel):
+    import copy
+    args, _counts = perm_kernel
+    first = _fix_ups(args, "MAINLOOP_C0")[0]
+    found = _mutated(args, lambda: _insert(first, copy.deepcopy(first[2])), r"is fixed twice without a read in between")
+    assert any("[MAINLOOP_C0]" in message for message in found), found
+
+
+def test_perm_kernel_with_two_fix_ups_in_the_other_order_is_refused(perm_kernel):
+    """Each register takes its upper bytes from the next one as read, so the fix-ups run in ascending order."""
+    args, _counts = perm_kernel
+    first, second = _fix_ups(args, "MAINLOOP_C0")[:2]
+
+    def swap():
+        _remove(second)
+        _insert(first, second[2])
+
+    _mutated(args, swap, r"a scale fix-up takes its upper bytes from v\d+, which is already fixed since its read "
+                         r"\(ds_read_b32 .* in MAINLOOP_C1\): .*\[MAINLOOP_C0\] " + _BACK_EDGE)
+
+
+def test_perm_kernel_with_a_fix_up_ahead_of_the_covering_wait_is_refused(perm_kernel):
+    args, _counts = perm_kernel
+    first = _fix_ups(args, "MAINLOOP_C0")[0]
+
+    def hoist():
+        _remove(first)
+        _insert(_full_drain(args, "MAINLOOP_C0"), first[2])
+
+    # C1's tail reads are covered by a wait of C1 itself; the preloop's seeds are not
+    _mutated(args, hoist, r"is read before its read \(ds_read_b32 .* in PRELOOP\) has been waited for: v_perm_b32 .*\[MAINLOOP_C0\]")
+
+
+def test_perm_kernel_without_a_preloop_seed_is_refused(perm_kernel):
+    """The seeds are the reads of the first epoch's entry scales; without one a fix-up of C0 has nothing to fix."""
+    args, _counts = perm_kernel
+    from tensilelite.Components.Subtile.InstructionPredicates import _isCodeModule
+    fixed = str(_fix_ups(args, "MAINLOOP_C0")[0][2]).split()[1].rstrip(",")
+
+    def reads(container):
+        """Every read of the register, in the order of the module."""
+        out = []
+        for index, item in enumerate(container.items()):
+            if _isCodeModule(item):
+                out += reads(item)
+            elif str(item).startswith("ds_read_b32 %s," % fixed):
+                out.append((container, index, item))
+        return out
+
+    found = reads(args[0])
+    assert id(found[0][2]) not in args[4] and found[0][0] is not _leaves(args[0], args[3], "MAINLOOP_C0")[0][0], "the preloop's comes first"
+    _mutated(args, lambda: _remove(found[0]), r"a scale fix-up is reached on a path with no read of %s: v_perm_b32 %s," % (fixed, fixed))
+
+
+def test_perm_kernel_whose_epoch_start_read_follows_the_address_swap_is_refused(perm_kernel):
+    """The registers behind the entry scales are read in C0, from the buffer half C1's tail read the entry scales
+    from: the swap of the address register comes behind them."""
+    args, _counts = perm_kernel
+    leaves = _leaves(args[0], args[3], "MAINLOOP_C0")
+    read = next(x for x in leaves if str(x[2]).startswith("ds_read_b32") and "// SA " in str(x[2]))
+    address = str(read[2]).split()[2].rstrip(",")
+    swap = next(x for x in leaves if str(x[2]).startswith("v_xor_b32 %s," % address))
+    assert leaves.index(read) < leaves.index(swap)
+
+    def hoist():
+        _remove(swap)
+        _insert(next(x for x in _leaves(args[0], args[3], "MAINLOOP_C0") if x[2] is read[2]), swap[2])
+
+    _mutated(args, hoist, r"a scale fix-up joins v\d+ \(ds_read_b32 .* in MAINLOOP_C1\) and v\d+, read behind it from another state "
+                          r"of the scale buffer")
 
 
 # ---------------------------------------------------------------------------
