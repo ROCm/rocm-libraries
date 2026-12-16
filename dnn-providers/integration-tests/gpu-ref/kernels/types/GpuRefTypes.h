@@ -152,8 +152,6 @@ __device__ constexpr inline unsigned char fp8FromFloat(float x)
     constexpr bool FNUZ = FORMAT == GPU_REF_FP8_E4M3_FNUZ || FORMAT == GPU_REF_FP8_E5M2_FNUZ;
     // Largest finite code: E4M3 0x7E (0x7F is NaN), E5M2 0x7B (0x7C up are inf / NaN).
     constexpr unsigned MAX_CODE = FNUZ ? 0x7Fu : (FORMAT == GPU_REF_FP8_E5M2 ? 0x7Bu : 0x7Eu);
-    const auto decode
-        = [](unsigned code) { return fp8ToFloat(static_cast<unsigned char>(code), FORMAT); };
     const bool negative = __builtin_signbit(x) != 0;
     if(__builtin_isnan(x))
     {
@@ -161,14 +159,15 @@ __device__ constexpr inline unsigned char fp8FromFloat(float x)
     }
     const float a = __builtin_fabsf(x);
     unsigned code = MAX_CODE;
-    if(a < decode(MAX_CODE))
+    if(a < fp8ToFloat(static_cast<unsigned char>(MAX_CODE), FORMAT))
     {
         unsigned lo = 0;
-        unsigned hi = MAX_CODE; // decode(lo) <= a < decode(hi)
+        unsigned hi
+            = MAX_CODE; // fp8ToFloat(static_cast<unsigned char>(lo), FORMAT) <= a < fp8ToFloat(static_cast<unsigned char>(hi), FORMAT)
         while(hi - lo > 1)
         {
             const unsigned mid = (lo + hi) / 2;
-            if(decode(mid) <= a)
+            if(fp8ToFloat(static_cast<unsigned char>(mid), FORMAT) <= a)
             {
                 lo = mid;
             }
@@ -177,8 +176,8 @@ __device__ constexpr inline unsigned char fp8FromFloat(float x)
                 hi = mid;
             }
         }
-        const float below = a - decode(lo);
-        const float above = decode(hi) - a;
+        const float below = a - fp8ToFloat(static_cast<unsigned char>(lo), FORMAT);
+        const float above = fp8ToFloat(static_cast<unsigned char>(hi), FORMAT) - a;
         code = below < above ? lo : (above < below ? hi : ((lo & 1u) == 0 ? lo : hi));
     }
     if(FNUZ && code == 0)
