@@ -315,3 +315,8 @@ def test_the_contract_applies_to_supported_kernels_on_three_buffers():
     assert not girFrameApplies(dict(kernel, TDMPlusLdsBuf=0), numLdsBlk=3, dcpTokenGate=False)
     assert not girFrameApplies(kernel, numLdsBlk=2, dcpTokenGate=False)
     assert not girFrameApplies(dict(kernel, HalfPLR=True), numLdsBlk=3, dcpTokenGate=False)
+
+
+def test_loop_model_kernels_keep_their_own_contract():
+    kernel = _supported(TDMPlusLdsBuf=1, UseLoopModel=True)
+    assert not girFrameApplies(kernel, numLdsBlk=3, dcpTokenGate=False)

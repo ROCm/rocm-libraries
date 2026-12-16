@@ -61,8 +61,13 @@ def girFrameSupports(state, decoupled) -> bool:
 
 
 def girFrameApplies(kernel, numLdsBlk, dcpTokenGate) -> bool:
-  """Whether this kernel's main-loop LDS ordering comes from the frame contract."""
+  """Whether this kernel's main-loop LDS ordering comes from the frame contract planted here.
+
+  UseLoopModel exports its own contract (Components/LoopModel attachFrameContract), so its
+  kernels never take this one.
+  """
   return kernel["TDMPlusLdsBuf"] == 1 and numLdsBlk == 3 \
+    and not kernel.get("UseLoopModel", False) \
     and girFrameSupports(kernel, dcpTokenGate)
 
 
