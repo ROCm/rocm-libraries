@@ -136,7 +136,8 @@ namespace rocsparse
 
         if(tid == 0)
         {
-            if(nrm0_ != nullptr)
+            // inf / inf would be NaN: an infinite maximum stays infinite.
+            if(nrm0_ != nullptr && !std::isinf(shared[0]))
             {
                 rocsparse::atomic_max(nrm_, shared[0] / nrm0_[0]);
             }

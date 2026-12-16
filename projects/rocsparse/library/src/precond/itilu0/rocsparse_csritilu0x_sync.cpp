@@ -159,7 +159,8 @@ namespace rocsparse
         rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
         if(hipThreadIdx_x == 0)
         {
-            rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            // inf / inf would be NaN: an infinite maximum stays infinite.
+            rocsparse::atomic_max(nrm_, std::isinf(sdata[0]) ? sdata[0] : sdata[0] / nrm0_[0]);
         }
     }
 
