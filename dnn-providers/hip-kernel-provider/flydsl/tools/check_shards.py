@@ -79,6 +79,7 @@ TAILZERO_ROLE = "tailzero"
 # The V-head tail-zero object, the ``tailzero`` launch of a ``u2=dq`` row; the dV-only object, the second launch of a ``u2=dk`` row.
 TAILZERO_HV_ROLE = "tailzero_hv"
 DVONLY_ROLE = "dvonly"
+SPLIT_REDUCE_ROLE = "split_reduce"
 # The dSink reduce, the second launch of a sink-twin prep row (``sink=1``). Its objects are the content op ``sdpa_bwd_dsink_reduce``'s,
 # which no shard holds a UKD of: a prep row names the object of its dtype in that op's folder.
 DSINK_REDUCE_ROLE = "dsink_reduce"
@@ -142,10 +143,16 @@ def _launches_reduce(companions: list[dict], record: dict) -> bool:
     )
 
 
+def _launches_split_reduce(record: dict) -> bool:
+    return record["knobs"].get("split_q") == 1 or record["knobs"].get("split_kv") == 1
+
+
 def _launches_companions(companions: list[dict], record: dict) -> bool:
-    """Whether the manifest gives the row @p record a companion launch (a reduce it names, or a tail-zero of its dtype)."""
-    return _launches_reduce(companions, record) or bool(
-        _companion_of(companions, _tailzero_role(record), record["dtype"])
+    """Whether the manifest gives the row @p record a companion launch (a reduce it names, a split_reduce, or a tail-zero of its dtype)."""
+    return (
+        _launches_reduce(companions, record)
+        or _launches_split_reduce(record)
+        or bool(_companion_of(companions, _tailzero_role(record), record["dtype"]))
     )
 
 
@@ -185,6 +192,13 @@ def _launch_problems(
                 f"{where}: {name} has no {DSINK_REDUCE_ROLE} object of dtype {record['dtype']} in {COMPANION_ONLY_OPS[0]}"
             ]
         wanted[DSINK_REDUCE_ROLE] = (dsink["file"], dsink["sha256"], dsink["symbol"])
+    if _launches_split_reduce(record):
+        sr = _companion_of(companions, SPLIT_REDUCE_ROLE, record["dtype"])
+        if sr is None:
+            return [
+                f"{where}: {name} has no {SPLIT_REDUCE_ROLE} companion for dtype {record['dtype']!r}"
+            ]
+        wanted[SPLIT_REDUCE_ROLE] = (sr["file"], sr["sha256"], sr["symbol"])
     tailzero = _companion_of(companions, _tailzero_role(record), record["dtype"])
     if tailzero is not None:
         wanted[TAILZERO_ROLE] = (
