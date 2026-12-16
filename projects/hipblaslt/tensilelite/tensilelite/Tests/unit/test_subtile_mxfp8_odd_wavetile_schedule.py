@@ -191,6 +191,20 @@ def test_which_odd_kernels_prefetch_their_entry_scales(odd_kernel):
         assert _scale_read_count(c1) == 0 and readsAhead > 0 and fixesAhead > 0
 
 
+def test_perm_cell_issues_no_data_read_of_the_next_cell_ahead_of_its_first_mfma(odd_kernel):
+    """A cell with a scale fix-up keeps its scale reads, the barrier and the
+    waits ahead of its first MFMA; the A and B reads the chain orders ahead
+    of them feed the next cell and take MFMA gaps."""
+    name, src, _seen = odd_kernel
+    c0 = _code(_loop_regions(src)["MAINLOOP_C0"])
+    firstMfma = next(i for i, line in enumerate(c0) if line.startswith("v_mfma"))
+    # (a kernel that prefetches its entry scales has neither kind of read there)
+    assert any(line.startswith("ds_read_b32 ") for line in c0[:firstMfma]) == (
+        name not in _MODTILE_KERNELS + _PERM_PREFETCH_KERNELS)
+    assert not any(line.startswith("ds_read_b128 ") for line in c0[:firstMfma])
+    assert any(line.startswith("ds_read_b128 ") for line in c0[firstMfma:])
+
+
 def _prefetch_rule(perm=(), mod=(), mnA=2, mnB=2, firstA=(0, 4), firstB=(0, 2), tilesM=8, tilesN=4):
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
@@ -412,6 +426,52 @@ def test_half_disjoint_cell_without_a_fix_keeps_only_what_its_mfmas_read():
         emitted, [], [list(range(len(emitted)))], [mfma])
     assert _names(prefix, insts) == ["read3", "wait"]
     assert _names(reads, insts) == ["read5", "read11", "data"]
+
+
+def _cell_with_data_reads(withFix):
+    """A chain as the epoch start of an unprefetched kernel has it: the A and B
+    reads of the next cell (v30, v31) and one this cell's MFMA consumes (v50)
+    ordered ahead of the cell's scale reads."""
+    from rocisa.container import DSModifiers, vgpr
+    from rocisa.instruction import DSLoadB128
+    build = _instructions()
+    data = lambda dst: DSLoadB128(dst=vgpr(dst, 4), src=vgpr(21), ds=DSModifiers(offset=0), comment="")
+    insts = {name: build[name]() for name in ("read3", "read5", "read11", "wait", "fix3")}
+    insts.update(nextA=data(30), nextB=data(34), ownA=data(50))
+    A, B, S = (types.SimpleNamespace(tensor=t) for t in ("A", "B", "SA"))
+    chain = [("lr", ["nextA"], A), ("lr", ["ownA"], A), ("lr", ["nextB"], B), ("lr", ["read11"], S), ("lr", ["read3"], S),
+             ("lr", ["read5"], S), ("wait_lr", ["wait"], None)]
+    if withFix:
+        chain.append(("scale_fix", ["fix3"], None))
+    emitted = [types.SimpleNamespace(opType=op, instructions=[insts[name] for name in names], source=source)
+               for op, names, source in chain]
+    return emitted, insts, build["mfma3"]()
+
+
+def test_half_disjoint_cell_with_a_scale_fix_sends_the_next_cells_data_reads_to_the_gaps():
+    """In a cell with a fix-up, an A or B read the chain orders ahead of the
+    cell's own scale reads, and that feeds a later cell, goes with the cell's
+    other reads into the MFMA gaps.  A data read the cell's MFMAs consume
+    stays, and so does a scale read of a later cell: the swap of its address
+    register is an op of the same chain."""
+    from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    emitted, insts, mfma = _cell_with_data_reads(withFix=True)
+    _sync, prefix, reads, _requests, _others = _splitHalfDisjointCell(
+        emitted, [], [list(range(len(emitted)))], [mfma])
+    assert _names(prefix, insts) == ["ownA", "read11", "read3", "read5", "wait", "fix3"]
+    assert _names(reads, insts) == ["nextA", "nextB"]
+
+
+def test_half_disjoint_cell_without_a_scale_fix_keeps_the_chain_ahead_of_its_scale_read():
+    """The control, and the limit of the rule: a cell without a fix-up (an
+    even kernel whose scale reads stay in C0, or a "modtile" one) is split as
+    before, the chain kept up to the last read the cell consumes."""
+    from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    emitted, insts, mfma = _cell_with_data_reads(withFix=False)
+    _sync, prefix, reads, _requests, _others = _splitHalfDisjointCell(
+        emitted, [], [list(range(len(emitted)))], [mfma])
+    assert _names(prefix, insts) == ["nextA", "ownA", "nextB", "read11", "read3", "wait"]
+    assert _names(reads, insts) == ["read5"]
 
 
 def test_half_disjoint_cell_refuses_a_scale_fix_outside_the_pre_mfma_chain():
