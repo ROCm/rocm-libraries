@@ -333,14 +333,20 @@ namespace rocalution
 
         while(true)
         {
+            // The dot products can underflow even when the infinity norm is nonzero.
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: rho is zero");
+                break;
+            }
+
             // q=Ap
             op->Apply(*p, q);
 
-            // The dot products can underflow even when the infinity norm is nonzero.
             const ValueType pq = p->DotNonConj(*q);
-            if(pq == static_cast<ValueType>(0) || rho == static_cast<ValueType>(0))
+            if(pq == static_cast<ValueType>(0))
             {
-                LOG_INFO("CG breakdown: (p,q) or rho is zero");
+                LOG_INFO("CG breakdown: (p,q) is zero");
                 break;
             }
             alpha = rho / pq;
@@ -353,7 +359,8 @@ namespace rocalution
 
             // Check convergence
             res_norm = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_)
+               || res_norm == static_cast<ValueType>(0))
             {
                 break;
             }
@@ -419,13 +426,19 @@ namespace rocalution
 
         while(true)
         {
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: rho is zero");
+                break;
+            }
+
             // q=Ap
             op->Apply(*p, q);
 
             const ValueType pq = p->DotNonConj(*q);
-            if(pq == static_cast<ValueType>(0) || rho == static_cast<ValueType>(0))
+            if(pq == static_cast<ValueType>(0))
             {
-                LOG_INFO("CG breakdown: (p,q) or rho is zero");
+                LOG_INFO("CG breakdown: (p,q) is zero");
                 break;
             }
             alpha = rho / pq;
@@ -438,7 +451,8 @@ namespace rocalution
 
             // Check convergence
             res_norm = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_)
+               || res_norm == static_cast<ValueType>(0))
             {
                 break;
             }

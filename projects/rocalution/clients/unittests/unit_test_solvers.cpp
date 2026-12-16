@@ -1779,7 +1779,9 @@ TYPED_TEST(solvers, an_exact_step_below_the_minimum_iteration_count_stops_the_so
     using T = typename TypeParam::value_type;
     auto A  = this->make(diagonal(Vec<T>(4, 2)));
 
-    for(const Method<T>& m : {with_basis<GMRES<T>>("GMRES", 1),
+    for(const Method<T>& m : {method<CG<T>>("CG"),
+                              method<FCG<T>>("FCG"),
+                              with_basis<GMRES<T>>("GMRES", 1),
                               with_basis<GMRES<T>>("GMRES", 2),
                               with_basis<FGMRES<T>>("FGMRES", 1),
                               with_basis<FGMRES<T>>("FGMRES", 2),
@@ -2402,6 +2404,7 @@ TYPED_TEST(solvers, a_search_direction_in_the_null_space_does_not_update_the_sol
     auto A  = this->make(from_dense(2, 2, Vec<T>{0, 1, 0, 1}));
     for(const Method<T>& m : {method<CR<T>>("CR"),
                               method<FCG<T>>("FCG"),
+                              method<BiCGStab<T>>("BiCGStab"),
                               with_basis<GMRES<T>>("GMRES", 2),
                               with_basis<FGMRES<T>>("FGMRES", 2)})
     {
@@ -2427,6 +2430,7 @@ TYPED_TEST(solvers, a_zero_step_inner_cg_is_not_a_solution_or_a_search_direction
     for(const Method<T>& m : {method<CG<T>>("CG"),
                               method<CR<T>>("CR"),
                               method<FCG<T>>("FCG"),
+                              method<BiCGStab<T>>("BiCGStab"),
                               with_basis<GMRES<T>>("GMRES", 2),
                               with_basis<FGMRES<T>>("FGMRES", 2),
                               bicgstabl<T>(2)})
@@ -2449,6 +2453,37 @@ TYPED_TEST(solvers, a_zero_step_inner_cg_is_not_a_solution_or_a_search_direction
         EXPECT_EQ(exact.x, b);
         EXPECT_EQ(exact.status, 1);
         EXPECT_EQ(exact.residual, 0);
+    }
+}
+
+TYPED_TEST(solvers, an_exact_cg_step_does_not_consume_the_next_preconditioner)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>(2, 1)));
+    for(const Method<T>& m : {method<CG<T>>("CG"), method<FCG<T>>("FCG")})
+    {
+        SCOPED_TRACE(m.name);
+        Jacobi<T> jacobi;
+        CG<T>     inner;
+        inner.Verbose(0);
+        inner.InitMaxIter(0);
+        rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+        Solver<T>*                                                  sequence[] = {&jacobi, &inner};
+        variable.SetPreconditioner(2, sequence);
+        auto solver = m.make();
+        solver->Init(0.5, 0, 1e8, 2, 5);
+        set_up(*solver, m, *A, &variable);
+
+        const Vec<T>     b   = {T(0.25), 0};
+        const Outcome<T> out = solve(*solver, *A, b, Vec<T>(2, 0));
+        EXPECT_EQ(out.x, b);
+        EXPECT_EQ(out.iterations, 1);
+        EXPECT_EQ(out.status, 0);
+
+        // The second solve must start with the zero-step CG, not Jacobi again.
+        const Outcome<T> next = solve_reporting(*solver, *A, b, "breakdown");
+        EXPECT_EQ(next.x, Vec<T>(2, 0));
+        EXPECT_EQ(next.iterations, 0);
     }
 }
 
@@ -2482,13 +2517,24 @@ TYPED_TEST(solvers, gmres_keeps_the_last_valid_step_when_a_later_correction_vani
 {
     using T = typename TypeParam::value_type;
     auto A  = this->make(from_dense(2, 2, Vec<T>{1, 0, 1, 1}));
-    for(bool flexible : {false, true})
+    // The third application vanishes at restart for GMRES(1) and in the second
+    // Arnoldi column for GMRES(2). FGMRES skips the initial application.
+    struct Case
     {
-        // GMRES(1) applies M^-1 to b, A v_0 and then the restart residual.
-        // FGMRES(2) applies it to v_0 and v_1. Only the last application vanishes.
-        const Method<T> m = flexible ? with_basis<FGMRES<T>>("FGMRES", 2)
-                                     : with_basis<GMRES<T>>("GMRES", 1);
-        SCOPED_TRACE(m.name);
+        Method<T> method;
+        int       applications;
+        double    abs_tol;
+        int       max_iter;
+        int       status;
+    };
+    const Case cases[] = {{with_basis<GMRES<T>>("GMRES", 1), 3, 0, 5, 0},
+                          {with_basis<GMRES<T>>("GMRES", 1), 3, 0, 1, 4},
+                          {with_basis<GMRES<T>>("GMRES", 1), 3, 0.8, 5, 1},
+                          {with_basis<GMRES<T>>("GMRES", 2), 3, 0, 5, 0},
+                          {with_basis<FGMRES<T>>("FGMRES", 2), 2, 0, 5, 0}};
+    for(const Case& c : cases)
+    {
+        SCOPED_TRACE(c.method.name + ", status " + std::to_string(c.status));
         Jacobi<T> first, second;
         CG<T>     inner;
         inner.Verbose(0);
@@ -2496,15 +2542,25 @@ TYPED_TEST(solvers, gmres_keeps_the_last_valid_step_when_a_later_correction_vani
         rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
 
         Solver<T>* sequence[] = {&first, &second, &inner};
-        variable.SetPreconditioner(flexible ? 2 : 3, flexible ? sequence + 1 : sequence);
-        auto solver = m.make();
-        solver->Init(0, 1e-6, 1e8, 5);
-        set_up(*solver, m, *A, &variable);
+        variable.SetPreconditioner(c.applications, sequence + (3 - c.applications));
+        auto solver = c.method.make();
+        solver->Init(c.abs_tol, 1e-6, 1e8, c.max_iter);
+        set_up(*solver, c.method, *A, &variable);
+        solver->Verbose(1);
 
-        const Outcome<T> out = solve_reporting(*solver, *A, {1, 0}, "breakdown");
+        Outcome<T>        out;
+        const std::string log = logged([&] { out = solve(*solver, *A, {1, 0}, {0, 0}); });
+        if(c.status == 0)
+        {
+            EXPECT_NE(log.find("breakdown"), std::string::npos);
+        }
+        if(c.method.name == "GMRES(1)")
+        {
+            EXPECT_EQ(log.find("rel val="), std::string::npos);
+        }
         expect_near(out.x, Vec<T>{T(0.5), 0}, tol<T>());
         EXPECT_EQ(out.iterations, 1);
-        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.status, c.status);
         EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
     }
 }
@@ -2578,13 +2634,15 @@ TYPED_TEST(solvers, qmrcgstab_reports_the_index_of_the_recomputed_residual)
 }
 
 // Jacobi is the identity on these unit diagonals
-TYPED_TEST(solvers, qmrcgstab_stops_at_a_breakdown_of_its_second_iteration)
+TYPED_TEST(solvers, qmrcgstab_keeps_the_last_valid_step_at_breakdown)
 {
     using T = typename TypeParam::value_type;
     // (r0, A p) = 0 at the start of the second iteration
     const Vec<T> shadow_breakdown = {1, 0, 0, 0, 1, -2, 0, -1, 1};
     // Singular: A s = 0 for the second half step residual s
     const Vec<T> step_breakdown = {1, 1, -1, 1, 1, -1, -1, 0, 1};
+    // s = (0,-1,-1) is orthogonal to A s = (-2,0,0), so omega is zero.
+    const Vec<T> orthogonal = {1, 1, 1, 1, 1, -1, 1, -1, 1};
 
     struct Case
     {
@@ -2605,7 +2663,8 @@ TYPED_TEST(solvers, qmrcgstab_stops_at_a_breakdown_of_its_second_iteration)
             step_breakdown,
             {2, 0, -2},
             qmrcgstab_iterate(step_breakdown, {2, 0, -2}, Vec<T>(3, 0), 2, identity<T>, true),
-            2}};
+            2},
+           {"omega == 0", orthogonal, {1, 0, 0}, {T(1) / 3, 0, 0}, 1}};
 
     for(const Case& c : cases)
     {

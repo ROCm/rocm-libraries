@@ -301,7 +301,8 @@ namespace rocalution
             r->AddScale(*q, -alpha);
 
             res = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_)
+               || res == static_cast<ValueType>(0))
             {
                 break;
             }
@@ -402,7 +403,8 @@ namespace rocalution
             r->AddScale(*q, -alpha);
 
             res = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_)
+               || res == static_cast<ValueType>(0))
             {
                 break;
             }

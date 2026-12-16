@@ -609,14 +609,13 @@ namespace rocalution
             if(r[0] == static_cast<ValueType>(0))
             {
                 const double residual = std::abs(this->Norm_(*z));
-                if(residual != 0.0)
-                {
-                    LOG_INFO("GMRES breakdown: zero preconditioned residual");
-                    this->iter_ctrl_.UpdateResidual(residual, -1);
-                }
-                else
+                if(residual == 0.0)
                 {
                     this->iter_ctrl_.CheckResidualNoCount(0.0);
+                }
+                else if(!this->iter_ctrl_.FinalizeAbsoluteResidual(residual))
+                {
+                    LOG_INFO("GMRES breakdown: zero preconditioned residual");
                 }
                 break;
             }

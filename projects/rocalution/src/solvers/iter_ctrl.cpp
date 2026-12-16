@@ -45,9 +45,9 @@ namespace rocalution
         this->verb_     = 1;
         this->reached_  = 0;
 
-        this->initial_residual_ = 0.0;
-        this->current_res_      = 0.0;
-        this->current_index_    = -1;
+        this->relative_baseline_ = 0.0;
+        this->current_res_       = 0.0;
+        this->current_index_     = -1;
 
         this->absolute_tol_   = 1e-15;
         this->relative_tol_   = 1e-6;
@@ -96,9 +96,9 @@ namespace rocalution
 
     bool IterationControl::InitResidual(double res, int64_t index)
     {
-        this->init_res_         = true;
-        this->initial_residual_ = res;
-        this->iteration_        = 0;
+        this->init_res_          = true;
+        this->relative_baseline_ = res;
+        this->iteration_         = 0;
         this->UpdateResidual(res, index);
 
         if(this->verb_ > 0)
@@ -236,6 +236,12 @@ namespace rocalution
         return this->CheckResidualNoCount(res, -1);
     }
 
+    bool IterationControl::FinalizeAbsoluteResidual(double res)
+    {
+        this->relative_baseline_ = 0.0;
+        return this->CheckResidualNoCount(res);
+    }
+
     void IterationControl::UpdateResidual(double res, int64_t index)
     {
         assert(this->init_res_ == true);
@@ -257,6 +263,7 @@ namespace rocalution
             return true;
         }
 
+        const double baseline = this->relative_baseline_;
         if(this->iteration_ >= this->minimum_iter_)
         {
             if(std::abs(res) <= this->absolute_tol_)
@@ -265,7 +272,7 @@ namespace rocalution
                 return true;
             }
 
-            if(res / this->initial_residual_ <= this->relative_tol_)
+            if(baseline != 0.0 && res / baseline <= this->relative_tol_)
             {
                 this->reached_ = 2;
                 return true;
@@ -278,7 +285,7 @@ namespace rocalution
             }
         }
 
-        if(res / this->initial_residual_ >= this->divergence_tol_)
+        if(baseline != 0.0 && res / baseline >= this->divergence_tol_)
         {
             this->reached_ = 3;
             return true;
@@ -384,7 +391,7 @@ namespace rocalution
             break;
         }
 
-        if(this->initial_residual_ == 0.0)
+        if(this->relative_baseline_ == 0.0)
         {
             LOG_INFO("IterationControl " << criterion << " criteria has been reached: res norm="
                                          << std::abs(this->current_res_) << "; iter="
@@ -394,7 +401,7 @@ namespace rocalution
         {
             LOG_INFO("IterationControl " << criterion << " criteria has been reached: res norm="
                                          << std::abs(this->current_res_) << "; rel val="
-                                         << this->current_res_ / this->initial_residual_
+                                         << this->current_res_ / this->relative_baseline_
                                          << "; iter=" << this->iteration_);
         }
     }

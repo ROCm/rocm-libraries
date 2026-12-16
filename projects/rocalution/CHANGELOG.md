@@ -5,9 +5,9 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Changed
-* `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now require distinct input and output vectors. Using the same vector could produce incorrect results.
-* `LocalMatrix::ExtractSubMatrix()` now requires non-negative offsets and sizes that keep the entire sub-matrix within the matrix. Previously, an invalid range could read past the end of the matrix.
-* `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now reject both tall and wide matrices. The same check applies when pairwise aggregation uses these orderings. A matrix with more columns than rows could corrupt memory.
+* `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now assert that the input and output vectors are distinct.
+* `LocalMatrix::ExtractSubMatrix()` now asserts that offsets and sizes are non-negative and the entire sub-matrix lies within the matrix.
+* `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now assert that the matrix is square. The same check applies when pairwise aggregation uses these orderings.
 
 ### Resolved issues
 * Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
@@ -16,7 +16,8 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `FixedPoint::SolveZeroSol()` and `VariablePreconditioner::SolveZeroSol()` passing the previous contents of the output vector to an iterative preconditioner as its initial guess.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
 * Fixed Krylov solvers, Chebyshev, `MixedPrecisionDC` and multigrid solvers performing an iteration and changing the initial guess when the maximum number of iterations was zero. Krylov and Chebyshev smoothers now also skip smoothing when configured for zero steps.
-* Fixed `CG`, `CR`, `FCG`, `GMRES`, `FGMRES` and `BiCGStab(l)` reporting false convergence or producing nonfinite solutions when a preconditioner returns a zero correction. `CG` also stops before dividing by a dot product that underflows to zero.
+* Fixed `CG`, `CR`, `FCG`, `GMRES`, `FGMRES`, `BiCGStab` and `BiCGStab(l)` reporting false convergence or producing nonfinite solutions when a preconditioner returns a zero correction. `CG` also stops before dividing by a dot product that underflows to zero.
+* Fixed `QMRCGStab` discarding a valid half-step when the stabilization coefficient is zero.
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum. A nonzero initial residual within absolute tolerance no longer bypasses a positive minimum.

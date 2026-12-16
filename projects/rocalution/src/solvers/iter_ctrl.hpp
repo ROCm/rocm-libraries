@@ -82,9 +82,8 @@ namespace rocalution
         ROCALUTION_EXPORT
         bool InitResidual(double res, int64_t index);
 
-        // Replace a provisional residual and its stopping status without testing tolerances.
-        ROCALUTION_EXPORT
-        void UpdateResidual(double res, int64_t index);
+        // Finish with a norm that cannot be compared to the initial residual.
+        bool FinalizeAbsoluteResidual(double res);
 
         // Clear (reset)
         ROCALUTION_EXPORT
@@ -147,6 +146,8 @@ namespace rocalution
         int64_t GetAmaxResidualIndex(void) const;
 
     private:
+        void UpdateResidual(double res, int64_t index);
+
         // Verbose flag
         // verb == 0 no output
         // verb == 1 print info about the solver (start,end);
@@ -159,8 +160,8 @@ namespace rocalution
         // Flag == true after calling InitResidual()
         bool init_res_;
 
-        // Initial residual
-        double initial_residual_;
+        // Initial residual norm, or zero when no relative comparison is possible.
+        double relative_baseline_;
 
         // Absolute tolerance
         double absolute_tol_;
