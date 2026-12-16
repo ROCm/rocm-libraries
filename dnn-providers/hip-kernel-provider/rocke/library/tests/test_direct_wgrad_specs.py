@@ -204,7 +204,7 @@ def test_lds_dma_kernels_need_wave64_and_16_byte_dma(spec, valid, arch):
     gfx942 DMAs one dword per lane, the RDNA targets are wave32."""
     assert valid(spec, "gfx950")[0]
     ok, why = valid(spec, arch)
-    assert not ok and arch in why
+    assert not ok and (arch in why or "wave64" in why)
 
 
 @pytest.mark.parametrize("spec,valid", _LDS_DMA_SPECS)
@@ -396,3 +396,90 @@ def test_dilated_problem_is_refused_with_the_shared_text(spec, valid):
     ``dilation_reason``'s text; the host ctest ``conv_direct_dw_dgrad_host``
     pins the C++ validators to the same literal."""
     assert valid(spec) == (False, "this direct conv kernel has no dilation (got 2x1)")
+
+
+def test_dw_mfma_launch_extents_must_match_the_grid():
+    """The depthwise MFMA wgrad rebuilds its grid from the N, C, Hi and Wo
+    kernargs (its unit loop and the xcd_pair re-key): a launch whose kernargs
+    come from another problem is refused on the host, one extent at a time."""
+    from dataclasses import replace
+
+    spec = DwWgradMfmaSpec(problem=_dw(72, N=2, H=17, W=23, stride=2), xcd_pair=True)
+    spec.check_launch_extents(spec.problem)
+    for over in (dict(N=3), dict(groups=136), dict(H=19), dict(W=27)):
+        with pytest.raises(ValueError, match=r"kernargs \(N, C, Hi, Wo\)"):
+            spec.check_launch_extents(replace(spec.problem, **over))
+
+
+def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    spec = DirectWgradTiledSpec(problem=_p(N=4, H=40), slab=True, target_blocks=8)
+    parts = spec.n_splits()
+    assert parts >= 2
+    p = spec.problem
+    n_el = p.groups * p.kpg * p.KH * p.KW * p.cpg
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el)
+    # More scratch than the slabs is fine: the fold masks slab indices >= parts.
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el + 64)
+    for bad in (parts - 1, parts + 1):
+        with pytest.raises(ValueError, match="slabs"):
+            check_wgrad_slab_fold_launch(parts, bad, n_el, 4 * bad * n_el)
+    with pytest.raises(ValueError, match="A_bytes"):
+        check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)
+
+
+def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    # a 1x1 conv with K = C = 3 has 9 dW elements: the fold's last quad would
+    # store past dW and read past the scratch
+    for n_el in (9, 10, 11):
+        with pytest.raises(ValueError, match="multiple of 4"):
+            check_wgrad_slab_fold_launch(2, 2, n_el, 4 * 2 * n_el)
+    check_wgrad_slab_fold_launch(2, 2, 12, 4 * 2 * 12)
+    # the scratch size is an i32 kernarg
+    n_el = 1 << 20
+    with pytest.raises(ValueError, match="2 GiB"):
+        check_wgrad_slab_fold_launch(512, 512, n_el, 4 * 512 * n_el)
+    check_wgrad_slab_fold_launch(511, 511, n_el, 4 * 511 * n_el)
+    # a caller's scratch past the i32 range cannot wrap the A_bytes kernarg
+    with pytest.raises(ValueError, match="A_bytes=2147483648"):
+        check_wgrad_slab_fold_launch(2, 2, 12, 1 << 31)
+    check_wgrad_slab_fold_launch(2, 2, 12, (1 << 31) - 4)
+
+
+def test_reserved_parity_indices_are_refusals(monkeypatch):
+    """Parity configs 433..449, 464..496 and 506..526 of conv_direct_grouped_emit.py are
+    held for sibling changes: the emitter refuses them with ValueError (a builder-style
+    refusal the gates accept), not the "unknown config" exit that ends the
+    family, so the fold block shapes from 450 stay reachable."""
+    import importlib.util
+    from pathlib import Path
+
+    parity = Path(__file__).resolve().parent / "parity"
+    monkeypatch.syspath_prepend(str(parity))
+    path = parity / "conv_direct_grouped_emit.py"
+    spec = importlib.util.spec_from_file_location("_grouped_emit_reserved", path)
+    emit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(emit)
+
+    assert emit._RESERVED_CFG_BASE == 433
+    assert emit._FOLD_KNOB_CFG_BASE == 450
+    assert emit._spec(426)[0] == "dw_dgrad_stream"
+    assert emit._spec(427)[0] == "wgrad"
+    for idx in (433, 436, 449):
+        with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
+            emit._spec(idx)
+    assert emit._spec(450)[0] == "dw_wgrad_fold"
+    assert emit._DW_ADIR_CFG_BASE == 461
+    assert emit._spec(461)[0] == "dw_wgrad_mfma"
+    # 464..496 and 506..526 belong to other open changes to the emitter: refused
+    # too, so this change's pp_sched block (497..505) and the flex helper block
+    # from 527 stay reachable.
+    assert emit._WGRAD_PPS_CFG_BASE == 497
+    assert emit._spec(497)[0] == "wgrad_tiled"
+    for idx in (464, 496, 506, 526):
+        with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
+            emit._spec(idx)
+    assert emit._spec(527) is not None

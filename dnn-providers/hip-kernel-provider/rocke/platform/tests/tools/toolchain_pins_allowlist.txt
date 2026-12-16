@@ -13,7 +13,6 @@ library/benchmarks/gfx1151/attention/benchmark_sdpa.py: private_import=1  # AICK
 library/benchmarks/gfx942/attention/prefill/bench_rocke_7way_specs.py: private_import=5  # AICK-3514
 library/benchmarks/gfx950/gdn/decode_table_sweep.py: private_import=1 rocm_version=1  # AICK-3514
 library/builders/common/convolution_backward_data.py: private_import=1  # AICK-3514
-library/builders/common/convolution_forward.py: flavor_pin=1  # AICK-3514
 library/dispatch/grouped_convolution.py: flavor_pin=1  # AICK-3514
 library/kernels/common/attention_unified.py: private_import=1  # AICK-3514
 library/kernels/common/conv_winograd_gemm_wmma.py: flavor_pin=1  # AICK-3514

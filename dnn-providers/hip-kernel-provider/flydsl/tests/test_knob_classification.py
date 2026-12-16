@@ -260,6 +260,7 @@ CAPTURE_SAFE = {
     "sdpa_bwd_split",
     "gfx950_attention_dense",
     "gfx1151_wmma_attention",
+    "gfx942_conv_dgrad_aot",
     "gfx1151_wmma_attention_decode",
 }
 

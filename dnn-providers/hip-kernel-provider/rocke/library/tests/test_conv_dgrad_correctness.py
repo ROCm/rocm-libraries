@@ -2002,6 +2002,192 @@ class TestConvDgradSplitKCshuffle(unittest.TestCase):
         self._check("fp16", split_k=16, vec_c=8, C=72, tile_m=64, tile_n=64)
 
 
+@unittest.skipUnless(ARCH in _MFMA_ARCHES, f"needs one of {_MFMA_ARCHES}")
+class TestConvDgradRegKnobs(unittest.TestCase):
+    """``lds_frag_window`` and ``stage_ab_sequential`` register-reduction knobs.
+
+    Neither knob changes the MFMA reduction order, so each knob-on kernel must
+    match the knob-off baseline bit for bit and match the float64 reference on
+    a NaN-poisoned dX buffer.
+    """
+
+    def _check(
+        self,
+        dtype: str,
+        *,
+        Hi: int = 16,
+        Wi: int = 16,
+        C: int = 64,
+        K: int = 64,
+        stride: int = 1,
+        tile_m: int = 64,
+        tile_n: int = 64,
+        tile_k: int = 64,
+        warp_m: int = 2,
+        warp_n: int = 2,
+        pipeline: str = "compv3",
+        lds_k_outer: bool = True,
+        uniform_k_decode: bool = False,
+        tap_outer_k: bool = False,
+        lds_frag_window: int = 1,
+        stage_ab_sequential: bool = True,
+    ) -> None:
+        from rocke.core.arch import ArchTarget
+
+        from kernels.common._conv_implicit_gemm_common import (
+            ConvDataSpec,
+            ConvProblem,
+        )
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            is_valid_dgrad_spec,
+        )
+
+        problem = ConvProblem(
+            N=2,
+            Hi=Hi,
+            Wi=Wi,
+            C=C,
+            K=K,
+            Y=3,
+            X=3,
+            sH=stride,
+            sW=stride,
+            pH=1,
+            pW=1,
+            dH=1,
+            dW=1,
+            groups=1,
+        )
+        atom = ArchTarget.from_gfx(ARCH).mma.select_largest_k(
+            family="mma",
+            a_dtype=dtype,
+            b_dtype=dtype,
+            c_dtype="fp32",
+            m=32,
+            n=32,
+            k_max=tile_k,
+        )
+        self.assertIsNotNone(atom, f"no 32x32 MMA atom for {dtype} on {ARCH}")
+        common = dict(
+            problem=problem,
+            name="rocke_test_dgrad_reg_knobs",
+            data=ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype),
+            tile_m=tile_m,
+            tile_n=tile_n,
+            tile_k=tile_k,
+            warp_m=warp_m,
+            warp_n=warp_n,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=atom.k,
+            wave_size=64,
+            pipeline=pipeline,
+            epilogue="cshuffle",
+            lds_k_outer=lds_k_outer and ARCH == "gfx950",
+            vector_size_a=8,
+            vector_size_b=8,
+            vector_size_c=8,
+            uniform_k_decode=uniform_k_decode,
+            tap_outer_k=tap_outer_k,
+        )
+        base_spec = DgradConvSpec(**common)
+        knob_spec = DgradConvSpec(
+            **common,
+            lds_frag_window=lds_frag_window,
+            stage_ab_sequential=stage_ab_sequential,
+        )
+        for spec in (base_spec, knob_spec):
+            ok, reason = is_valid_dgrad_spec(spec, ARCH)
+            self.assertTrue(ok, reason)
+            spec.validate()
+
+        base_out = _dgrad_run_inprocess(base_spec, dtype, poison=True)
+        knob_out = _dgrad_run_inprocess(knob_spec, dtype, poison=True)
+        ref = _dgrad_reference(problem, dtype)
+        self.assertFalse(np.isnan(knob_out).any(), "dX contains NaN")
+        self.assertTrue(
+            np.array_equal(base_out, knob_out),
+            "lds_frag_window / stage_ab_sequential must match knob-off baseline "
+            f"bit for bit; max |diff| = {float(np.abs(base_out - knob_out).max())}",
+        )
+        delta = float(np.abs(knob_out - ref).max())
+        scale = float(np.abs(ref).max())
+        self.assertLess(delta / max(scale, 1e-6), 2e-2)
+
+    def test_compv3_bf16_stride2_lfw1_seqab(self):
+        # Motivating 128x128x64 compv3 stride-2 stem tile on gfx950 (64x64x64 on
+        # smaller-LDS MFMA arches).
+        if ARCH == "gfx950":
+            tile_kw = dict(tile_m=128, tile_n=128, warp_m=1, warp_n=4)
+        else:
+            tile_kw = dict(tile_m=64, tile_n=64, warp_m=2, warp_n=2)
+        self._check(
+            "bf16",
+            Hi=16,
+            Wi=16,
+            C=32,
+            K=64,
+            stride=2,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=True,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+            **tile_kw,
+        )
+
+    def test_compv3_fp16_stride1_lfw1_seqab(self):
+        # Plain K loop (uniform_k_decode=False) with non-aligned Hi/Wi/K.
+        self._check(
+            "fp16",
+            Hi=13,
+            Wi=15,
+            C=64,
+            K=48,
+            stride=1,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=False,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+
+    def test_mem_bf16_mouter_lfw1_seqab(self):
+        # mem pipeline + M-outer LDS layout + stride-2 tilde sub-GEMMs.
+        self._check(
+            "bf16",
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=64,
+            stride=2,
+            pipeline="mem",
+            lds_k_outer=False,
+            uniform_k_decode=False,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+
+    def test_tap_outer_k_lfw1(self):
+        # lds_frag_window=1 on the tap_outer_k K-loop path (stage_ab_sequential
+        # is refused with tap_outer_k).
+        self._check(
+            "bf16",
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=64,
+            stride=1,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=False,
+            tap_outer_k=True,
+            lds_frag_window=1,
+            stage_ab_sequential=False,
+        )
+
+
 def test_the_pinned_sample_is_the_sweeps_draw():
     """``SWEEP_SAMPLE_TILINGS`` is what the dgrad sweep's ``--sample`` draws
     from its grid today, in order, so a change to the sweep's axes or its

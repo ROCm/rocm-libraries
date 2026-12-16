@@ -25,8 +25,9 @@
 /// @file ConvDgradMatcherTestSupport.hpp
 /// What the dgrad AOT engines' matcher tests build their graphs and kernels from: a
 /// backward-data problem as hipDNN graph tensors and a node, and a catalog instance as
-/// the kpack kernel the descriptor loader delivers. Shared by the gfx950 and gfx1250
-/// suites; the arch-specific device properties and symbols stay in each.
+/// the kpack kernel the descriptor loader delivers, and the problems and catalog instances
+/// the suites pick. Shared by the gfx950, gfx942 and
+/// gfx1250 suites; the arch-specific device properties and symbols stay in each.
 namespace hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test
 {
 
@@ -50,6 +51,12 @@ struct TensorSpec
 inline TensorSpec nhwc(int64_t n, int64_t c, int64_t h, int64_t w)
 {
     return TensorSpec{{n, c, h, w}, {h * w * c, 1, w * c, c}};
+}
+
+/// dims [N, C, H, W] with packed NCHW strides (a filter as KCYX).
+inline TensorSpec nchw(int64_t n, int64_t c, int64_t h, int64_t w)
+{
+    return TensorSpec{{n, c, h, w}, {c * h * w, h * w, w, 1}};
 }
 
 /// A complete backward-data problem: groups divides c and k; the filter holds c / groups
@@ -301,6 +308,28 @@ inline KernelDefinition tableUploadKernelOf(const conv_dgrad_aot::Target& target
     return kernel;
 }
 
+/// The tile-shaped NCHW transpose kernel of vector width @p width in pack @p pack, with the metadata
+/// its bundle's <bundle>_nchw_transpose.kdp.json gives it (omitted fields completed from
+/// the KMD defaults). Its code is read from @p archive, the archive the engine looks its
+/// transposes up in: the conv kernels a test serves NCHW graphs with name the same one.
+inline KernelDefinition nchwTransposeKernelOf(const conv_dgrad_aot::Target& target,
+                                              uint8_t pack,
+                                              int64_t width,
+                                              const std::string& archive)
+{
+    auto kernel = tableUploadKernelOf(target, pack);
+    kernel.kernelId = idOf(0xFFFFFF00U + static_cast<uint32_t>(width), pack);
+    kernel.name
+        = std::string(target.arch) + "_conv_dgrad_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.source.library = archive;
+    kernel.metadata["vector_size_a"] = width;
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = std::string("tile");
+    return kernel;
+}
+
 /// Runs the KernelPrepareFn registered as @p kernelMatcher over @p kernels as the engine's
 /// shared state does at load: each carries its prepared payload (and a gfx950 helper is
 /// filed for the MFMA pipelines of its own pack).
@@ -332,6 +361,67 @@ inline std::vector<KernelDefinition> catalogPack(const std::string& dtype,
     }
     prepareKernels(kernels, kernelMatcher);
     return kernels;
+}
+
+/// The first @p dtype instance of @p target's catalog of variant @p variant that @p pick
+/// accepts.
+inline const catalog::Entry& variantEntry(
+    const conv_dgrad_aot::Target& target,
+    const std::string& variant,
+    const std::function<bool(const catalog::Entry&)>& pick
+    = [](const catalog::Entry&) { return true; },
+    const std::string& dtype = "fp16")
+{
+    return catalog::firstEntry(
+        dtype,
+        [&](const catalog::Entry& e) { return e.text("direct_variant") == variant && pick(e); },
+        target);
+}
+
+/// The MFMA weight-transform helpers of @p target's @p dtype catalog, in catalog order.
+inline std::vector<const catalog::Entry*> helperEntries(const conv_dgrad_aot::Target& target,
+                                                        const std::string& dtype = "fp16")
+{
+    std::vector<const catalog::Entry*> helpers;
+    for(const auto& entry : catalog::catalog(dtype, target))
+    {
+        if(entry.isHelper())
+        {
+            helpers.push_back(&entry);
+        }
+    }
+    return helpers;
+}
+
+/// A depthwise problem of @p channels channels.
+inline DgradShape depthwiseShape(int64_t channels = 96)
+{
+    DgradShape shape;
+    shape.c = shape.k = shape.groups = channels;
+    return shape;
+}
+
+/// A grouped problem tall enough for every fused row: an xcd_tiles row needs eight image
+/// row bands.
+inline DgradShape groupedShape(int64_t cpg, int64_t groups)
+{
+    DgradShape shape;
+    shape.n = 16;
+    shape.h = shape.w = 28;
+    shape.c = shape.k = cpg * groups;
+    shape.groups = groups;
+    return shape;
+}
+
+/// The dense c4k320 problem the MFMA rows serve.
+inline DgradShape mfmaShape()
+{
+    DgradShape shape;
+    shape.n = 1;
+    shape.c = 4;
+    shape.k = 320;
+    shape.h = shape.w = 32;
+    return shape;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test

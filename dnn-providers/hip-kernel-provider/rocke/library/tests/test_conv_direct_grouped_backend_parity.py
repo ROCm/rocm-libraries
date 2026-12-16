@@ -51,6 +51,10 @@ from kernels.common.conv_direct_grouped_wgrad_mfma import (
     GroupedWgradMfmaSpec,
     is_valid_grouped_wgrad_mfma_spec,
 )
+from kernels.common.conv_direct_grouped_wgrad_wmma import (
+    GroupedWgradWmmaSpec,
+    is_valid_grouped_wgrad_wmma_spec,
+)
 from kernels.common.conv_direct_nongrouped import (
     DirectNongroupedConvSpec,
     build_direct_conv_nongrouped,
@@ -234,6 +238,7 @@ class TestChannelTotals(unittest.TestCase):
                 2,
             ),
             (GroupedWgradMfmaSpec, is_valid_grouped_wgrad_mfma_spec, 1 << 28, 8),
+            (GroupedWgradWmmaSpec, is_valid_grouped_wgrad_wmma_spec, 1 << 28, 8),
         ]
         for cls, valid, groups, ch in cases:
             with self.subTest(spec=cls.__name__):
@@ -242,6 +247,48 @@ class TestChannelTotals(unittest.TestCase):
                 # One channel fewer per group fits.
                 ok, why = valid(cls(problem=p(groups, ch - 1)), "gfx950")
                 self.assertNotEqual(why, _TOTALS_2_31)
+
+
+class TestDepthwiseSpatialRowTile(unittest.TestCase):
+    """The spatial depthwise validator refuses a negative block_h and a row
+    tile whose launch grid, ``N * ceil(Ho / block_h)`` along z, passes the
+    65535 cap; the host ctest ``conv_direct_dw_dgrad_host`` pins the C++
+    validator to the same reasons."""
+
+    def _spec(self, N, block_h):
+        p = _pg("fp16", N=N, H=64, W=64, groups=8, cpg=1, kpg=1)
+        return G.DirectDepthwiseSpatialSpec(problem=p, block_h=block_h)
+
+    def test_negative_block_h_refused(self):
+        spec = self._spec(2, -1)
+        self.assertEqual(
+            G.is_valid_depthwise_spatial_spec(spec, "gfx950"),
+            (False, "block_h must be >= 0 (got -1)"),
+        )
+        with self.assertRaisesRegex(ValueError, "block_h must be >= 0"):
+            spec.validate()
+
+    def test_grid_z_cap(self):
+        # Ho = 64: N=4096 with block_h 4 gives 65536 z blocks, block_h 8 32768.
+        for N, block_h, reason in (
+            (4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"),
+            (4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"),
+            (65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"),
+        ):
+            with self.subTest(N=N, block_h=block_h):
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(self._spec(N, block_h), "gfx950"),
+                    (False, reason),
+                )
+        for N, block_h in ((4096, 8), (65535, 0), (1023, 64)):
+            with self.subTest(N=N, block_h=block_h):
+                spec = self._spec(N, block_h)
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(spec, "gfx950"), (True, "ok")
+                )
+                self.assertLessEqual(
+                    G.direct_launch_geometry(spec)[0][2], G.DIRECT_MAX_GRID_DIM
+                )
 
 
 class TestSpecToDict(unittest.TestCase):

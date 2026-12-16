@@ -37,6 +37,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import os
 import struct
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -71,6 +72,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     DGRAD_WAVES,
     DIRECT_CAPABILITIES,
     DIRECT_COMPILE_DTYPES,
+    direct_capabilities,
     DIRECT_DIRECTIONS,
     DIRECT_DTYPE,
     DIRECT_DTYPES,
@@ -98,7 +100,9 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     _dgrad_fused_rule_block_groups,
     _helper_identity,
     _split_reduce_identity,
+    rr_wfmt_identity,
     count_direct_jobs,
+    direct_grid_variants,
     dgrad_rtc_k_atoms,
     dgrad_rtc_spills,
     dgrad_rtc_vgprs,
@@ -111,16 +115,21 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     tf32_is_emulated,
     tf32_narrow_reason,
     wgrad_reduce_identity,
+    wgrad_slab_fold_identity,
     wgrad_waves,
 )
 from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_spec re-exported)
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_REORGANIZE as _REORGANIZE,
     DIRECT_DGRAD_REORGANIZE_RTC as _REORGANIZE_RTC,
     DIRECT_DGRAD_TRANSPOSE as _TRANSPOSE,
     DIRECT_DGRAD_TRANSPOSE_RTC as _TRANSPOSE_RTC,
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
+    DIRECT_NCHW_FWD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
+    DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
+    DIRECT_FWD_RR_WFMT as _RR_WFMT,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
     direct_dgrad_kernarg_direction,
@@ -134,6 +143,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     direct_wgrad_workspaces,
     make_direct_spec as make_spec,
     validate_direct_spec as validate_spec,
+    variant_layout,
 )
 
 # --verify bound on the peak-normalised error max|out-ref| / max(max|ref|, 1)
@@ -172,11 +182,21 @@ def enumerate_direct_jobs(
     jobs: int = 1,
     log=None,
     log_every_s: float = 5.0,
+    python_only: bool = False,
+    layout: str = "NHWC",
 ) -> List[BuildJob]:
     """Every direct kernel worth caching for ``arch``, pre-validated.
 
+    ``python_only`` adds the families with no C++ mirror
+    (``PYTHON_ONLY_DIRECT_VARIANTS``): the benchmark sweep builds them, the
+    shipped grid does not.
+
     ``directions`` takes the benchmark's names, ``fwd``, ``dgrad`` and
     ``wgrad``. The MFMA dgrad entries pull in their weight-transform helpers.
+    ``layout`` picks the capability table
+    (:func:`kernels.conv.direct_aot_jobs.direct_capabilities`): ``"NHWC"``, the
+    default, is :data:`DIRECT_CAPABILITIES`; ``"NCHW"`` is the separate
+    native-NCHW table, which no NHWC reader walks.
 
     The grid is walked one (variant, capability) cell at a time; with
     ``jobs > 1`` the cells run in a process pool. Cells are merged in order,
@@ -191,18 +211,20 @@ def enumerate_direct_jobs(
             )
     if dtype not in DIRECT_DTYPES:
         raise ValueError(f"direct conv builds {DIRECT_DTYPES}, not {dtype!r}")
+    table = direct_capabilities(layout)
     wave_size = target.wave_size
     jobs = max(1, int(jobs))
     payloads = [
         (arch, wave_size, variant, direction, caps, dtype)
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant in direct_grid_variants(python_only, layout)
+        for direction, caps_list in (table[variant],)
         if direction in directions
         for caps in caps_list
     ]
 
     total = 0
     if log is not None:
-        total = count_direct_jobs(directions, arch, dtype)
+        total = count_direct_jobs(directions, arch, dtype, python_only, layout=layout)
         log(f"  {total} candidates to check with {jobs} process(es)")
 
     n_raw = n_valid = 0
@@ -276,7 +298,8 @@ def compile_all_direct(
     dtype: str = DIRECT_DTYPE,
 ) -> int:
     """Populate ``cache`` with every direct kernel in :data:`DIRECT_CAPABILITIES`
-    for operand dtype ``dtype``."""
+    for operand dtype ``dtype``, the Python-only families included (the
+    benchmark sweep measures them)."""
     log(
         f"AOT compile-all: enumerating direct variants for {arch}/{dtype} "
         f"({', '.join(directions)})"
@@ -288,6 +311,7 @@ def compile_all_direct(
         dtype=dtype,
         jobs=jobs,
         log=log,
+        python_only=True,
     )
     rc = compile_jobs(
         cache=cache,
@@ -466,13 +490,65 @@ class DirectPlan:
         return self.identity.label()
 
 
+def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
+    """WIP: tiled wgrad ``slab``: the kernel stores one fp32 slab per split into
+    the scratch ``ws`` (every element of every slab, so no zeroing) and the
+    slab fold sums them into the 16-bit dW."""
+    from kernels.common.conv_direct_wgrad_tiled import (
+        WGRAD_SLAB_FOLD_ARGS,
+        WgradSlabFoldSpec,
+        check_wgrad_slab_fold_launch,
+        wgrad_slab_fold_signature,
+    )
+
+    parts = spec.n_splits()
+    if parts < 2:
+        return None, "one split: no slabs to fold"
+    n_el = problem.groups * problem.kpg * problem.KH * problem.KW * problem.cpg
+    if n_el % 4:
+        # the fold stores dW in quads and guards only a quad's first element
+        return None, "slab fold needs dW elements in quads (a multiple of 4)"
+    ws_bytes = 4 * parts * n_el
+    if ws_bytes >= 1 << 31:
+        return None, "slab scratch past 2 GiB"
+    dt = identity.dtype_a
+    slices = 8 if parts > 8 else 2
+    fold_id = wgrad_slab_fold_identity(
+        identity.arch, identity.wave_size, dt, slices, dt
+    )
+    entry = cache.entry_meta(fold_id)
+    if entry is None:
+        return None, "missing cached wgrad slab fold (rebuild the cache)"
+    fspec = WgradSlabFoldSpec(out=dt, slices=slices)
+    check_wgrad_slab_fold_launch(spec.n_splits(), parts, n_el, ws_bytes)
+    grid, block = fspec.launch_geometry(n_el)
+    main = _conv_step(
+        identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", "ws")
+    )
+    fold = DirectStep(
+        kernel_name=entry["kernel_name"],
+        hsaco_path=cache.hsaco_path(fold_id),
+        signature=wgrad_slab_fold_signature(fspec),
+        grid=grid,
+        block=block,
+        buffers=("ws", None, "dw16"),
+        scalars=tuple(zip(WGRAD_SLAB_FOLD_ARGS, (parts, n_el))),
+    )
+    return DirectPlan(identity, (main, fold), {"ws": ws_bytes}), "ok"
+
+
 def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_direct_grouped import direct_launch_geometry
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
     from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
 
-    if isinstance(spec, DirectNongroupedConvSpec):
+    if hasattr(spec, "check_launch_extents"):
+        # A kernel that rebuilds its grid from the kernargs (the depthwise
+        # MFMA wgrad's xcd_pair re-key) must get the extents it was sized for.
+        spec.check_launch_extents(problem)
+    if isinstance(spec, (DirectNongroupedConvSpec, DirectNchwFwdSpec)):
         grid, block = spec.grid(), (spec.threads_per_block, 1, 1)
     elif hasattr(spec, "launch_geometry"):
         grid, block = spec.launch_geometry()
@@ -483,7 +559,9 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
         hsaco_path=hsaco_path,
         # The ABI takes the storage type: a tf32 kernel's tensors are fp32.
         signature=conv_direct_args_signature(
-            direct_storage_dtype(identity.dtype_a), direction=direction
+            direct_storage_dtype(identity.dtype_a),
+            direction=direction,
+            dw16="dw16" in buffers,
         ),
         grid=grid,
         block=block,
@@ -577,21 +655,62 @@ def plan_for(
         entry = cache.entry_meta(reduce_id)
         if entry is None:
             return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
-        reduce_spec = make_spec(_SPLIT_REDUCE, problem, {"split_c": spec.split_c})
+        fold_problem = problem
+        if variant == DIRECT_NCHW_FWD:
+            # The slab is a flat fp32 array, so the fold runs over one
+            # "pixel" per output element rather than the conv's own extents.
+            fold_problem = spec.fold_problem()
+        reduce_spec = make_spec(_SPLIT_REDUCE, fold_problem, {"split_c": spec.split_c})
         conv = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "ws_split")
         )
+        if variant == DIRECT_NCHW_FWD:
+            spec.check_split_c_workspace(problem, spec.workspace_bytes)
         fold = DirectStep(
             kernel_name=entry["kernel_name"],
             hsaco_path=cache.hsaco_path(reduce_id),
             signature=conv.signature,
-            grid=reduce_spec.grid(problem),
+            grid=reduce_spec.grid(fold_problem),
             block=(reduce_spec.threads, 1, 1),
             buffers=("ws_split", "w", "y"),
-            conv_args=ConvArgs.from_problem(problem, direction="fwd"),
+            conv_args=ConvArgs.from_problem(fold_problem, direction="fwd"),
         )
         return (
             DirectPlan(identity, (conv, fold), {"ws_split": spec.workspace_bytes}),
+            "ok",
+        )
+    if variant == _FWD_RR_MFMA:
+        # The weight-format pass (KRSC -> MFMA operand tiles in ws_wf), then
+        # the conv reading ws_wf as its weights.
+        kw16 = spec.kw16
+        fw = problem.KW
+        nwk = spec.nwk
+        wfmt_id = rr_wfmt_identity(
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
+        )
+        entry = cache.entry_meta(wfmt_id)
+        if entry is None:
+            return None, f"missing cached {_RR_WFMT} helper (rebuild the cache)"
+        wfmt_knobs = {} if kw16 == 4 else {"kw16": kw16}
+        if fw != 3:
+            wfmt_knobs["fw"] = fw
+        if nwk != 2:
+            wfmt_knobs["nwk"] = nwk
+        grid, block = make_spec(_RR_WFMT, problem, wfmt_knobs).launch_geometry()
+        fmt = DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(wfmt_id),
+            signature=conv_direct_transform_signature(identity.dtype_a, True),
+            grid=grid,
+            block=block,
+            buffers=("w", None, "ws_wf"),
+            scalars=(("p_cpg", problem.cpg), ("p_kpg", problem.kpg)),
+        )
+        conv = _conv_step(
+            identity, hsaco_path, meta, spec, problem, "fwd", ("x", "ws_wf", "y")
+        )
+        return (
+            DirectPlan(identity, (fmt, conv), {"ws_wf": spec.workspace_bytes()}),
             "ok",
         )
     if identity.direction == "direct_fwd":
@@ -620,6 +739,29 @@ def plan_for(
         entry = cache.entry_meta(fold_id)
         if entry is None:
             return None, "missing cached wgrad fold (rebuild the cache)"
+        out = "dw"
+        if os.environ.get("ROCKE_WGRAD_HONEST") == "1" and identity.dtype_a in (
+            "fp16",
+            "bf16",
+        ):
+            # WIP: the fold writes the 16-bit dW itself when the cache has it
+            fold16_knobs = dict(fold_knobs, out=identity.dtype_a)
+            fold16_id = _helper_identity(
+                identity.arch,
+                identity.wave_size,
+                _WGRAD_FOLD,
+                caps,
+                fold16_knobs,
+                identity.dtype_a,
+            )
+            entry16 = cache.entry_meta(fold16_id)
+            if entry16 is not None:
+                fold_knobs, fold_id, entry, out = (
+                    fold16_knobs,
+                    fold16_id,
+                    entry16,
+                    "dw16",
+                )
         fold_spec = make_spec(_WGRAD_FOLD, problem, fold_knobs)
         channels = (
             spec.fold_channels() if hasattr(spec, "fold_channels") else problem.groups
@@ -634,10 +776,12 @@ def plan_for(
             signature=dw_wgrad_fold_signature(fold_spec),
             grid=grid,
             block=block,
-            buffers=("ws", None, "dw"),
+            buffers=("ws", None, out),
             scalars=tuple(zip(DW_WGRAD_FOLD_ARGS, (spec.n_partitions(), channels))),
         )
         return DirectPlan(identity, (main, fold), {"ws": spec.workspace_bytes()}), "ok"
+    if identity.direction == "direct_wgrad" and getattr(spec, "slab", False):
+        return _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem)
     if identity.direction == "direct_wgrad":
         # dY rides A, X rides B, and D is the fp32 dW the kernel accumulates
         # into atomically (the caller zeroes it) -- or, for a two-stage
@@ -645,8 +789,12 @@ def plan_for(
         # into dW.
         replicas = direct_wgrad_replicas(spec)
         if replicas == 1:
+            # WIP: a dw16 kernel stores the 16-bit dW whole, a pk16 one adds
+            # packed pairs into it
+            d16 = getattr(spec, "dw16", False) or getattr(spec, "pk16", False)
+            out = "dw16" if d16 else "dw"
             step = _conv_step(
-                identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", "dw")
+                identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", out)
             )
             return DirectPlan(identity, (step,)), "ok"
         from kernels.common.conv_wgrad_workspace_reduce import (
@@ -692,6 +840,8 @@ def plan_for(
             identity, hsaco_path, meta, spec, spec.problem, "fwd", ("dy", "w", "dx")
         )
         return DirectPlan(identity, (step,)), "ok"
+    if variant == DIRECT_DGRAD_FLEX_MFMA:
+        return _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem)
     if variant not in _MFMA_DGRAD:
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", "w", "dx")
@@ -777,8 +927,101 @@ def _batch_split_plan(
     return DirectPlan(identity, tuple(steps)), "ok"
 
 
+def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
+    """WIP: a strided dgrad on direct_dgrad_flex_mfma: [the runtime-channel
+    filter transpose into ws_t (wt off)], the phase kernel (dgrad ABI) into dx
+    or, with split_c > 1, into fp32 slabs [split_c, N, H, W, C] that the
+    forward split-C fold sums over a 1x1 problem of dX's extents."""
+    from kernels.common import conv_direct_grouped as dc
+    from kernels.common.conv_abi import conv_direct_args_signature
+    from kernels.common.conv_args import ConvArgs
+
+    steps, ws = [], {}
+    weights = "w"
+    if not spec.wt:
+        dtype = identity.dtype_a
+        tkn = {"tiled": True}
+        hid = _helper_identity(
+            identity.arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+        )
+        entry = cache.entry_meta(hid)
+        if entry is None:
+            return None, "missing cached filter transpose (rebuild the cache)"
+        grid, block = dc.direct_launch_geometry(make_spec(_TRANSPOSE_RTC, problem, tkn))
+        steps.append(
+            DirectStep(
+                kernel_name=entry["kernel_name"],
+                hsaco_path=cache.hsaco_path(hid),
+                signature=conv_direct_transform_signature(dtype, True),
+                grid=grid,
+                block=block,
+                buffers=("w", None, "ws_t"),
+                scalars=tuple(
+                    zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+                ),
+            )
+        )
+        ws["ws_t"] = dc.direct_dgrad_workspace_bytes(problem)
+        weights = "ws_t"
+    if spec.split_c == 1:
+        steps.append(
+            _conv_step(
+                identity,
+                hsaco_path,
+                meta,
+                spec,
+                problem,
+                "dgrad",
+                ("dy", weights, "dx"),
+            )
+        )
+        return DirectPlan(identity, tuple(steps), ws), "ok"
+    reduce_id = _split_reduce_identity(
+        identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+    )
+    entry = cache.entry_meta(reduce_id)
+    if entry is None:
+        return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
+    fp = replace(problem, kpg=problem.cpg, KH=1, KW=1, PAD=0, stride=1, pad_w=-1)
+    reduce_spec = make_spec(_SPLIT_REDUCE, fp, {"split_c": spec.split_c})
+    steps.append(
+        _conv_step(
+            identity,
+            hsaco_path,
+            meta,
+            spec,
+            problem,
+            "dgrad",
+            ("dy", weights, "ws_split"),
+        )
+    )
+    steps.append(
+        DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(reduce_id),
+            signature=conv_direct_args_signature(
+                direct_storage_dtype(identity.dtype_a), direction="fwd"
+            ),
+            grid=reduce_spec.grid(fp),
+            block=(reduce_spec.threads, 1, 1),
+            buffers=("ws_split", "w", "dx"),
+            conv_args=ConvArgs.from_problem(fp, direction="fwd"),
+        )
+    )
+    ws["ws_split"] = spec.workspace_bytes
+    return DirectPlan(identity, tuple(steps), ws), "ok"
+
+
+def _reads_krsc_dgrad_filter(identity) -> bool:
+    """WIP: a forward kernel that takes a dgrad's own filter (flex ``wt``):
+    only a dgrad via forward may run it."""
+    return identity.algorithm == "direct_fwd_flex_mfma" and bool(
+        json.loads(identity.knobs).get("wt") if identity.knobs else False
+    )
+
+
 def direct_plans(
-    cache: KernelCache, problem, direction: str, arch: str
+    cache: KernelCache, problem, direction: str, arch: str, dgrad_filter: bool = False
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
     """Launch plans for every cached kernel that can run ``problem``.
 
@@ -794,6 +1037,10 @@ def direct_plans(
         # A binary only serves the operand dtype it was built for.
         if identity.dtype_a != getattr(problem, "dtype", DIRECT_DTYPE):
             continue
+        # The plans below are NHWC launches; a native-NCHW binary (only cached
+        # by an explicit layout="NCHW" sweep) has no NHWC launch geometry.
+        if variant_layout(identity.algorithm) != "NHWC":
+            continue
         # The non-grouped family only exists for one group; offering it to a
         # grouped problem would bury the grouped kernels' reasons in noise.
         if identity.algorithm == "direct_nongrouped" and problem.groups != 1:
@@ -802,12 +1049,258 @@ def direct_plans(
         # dense problem it is the non-grouped kernel with extra divides.
         if identity.algorithm == "direct_grouped_halo" and problem.groups == 1:
             continue
+        if _reads_krsc_dgrad_filter(identity) != dgrad_filter:
+            continue
         plan, why = plan_for(cache, identity, hsaco_path, meta, problem, arch)
         if plan is None:
             rejected.append((identity, why))
         else:
             plans.append(plan)
+    if direction == "dgrad" and DGRAD_VIA_FWD and arch == "gfx950":
+        via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
+        plans += via
+        rejected += via_rejected
+    if direction == "fwd" and FOLD_1D:
+        fp = folded_1d_problem(problem)
+        if fp is not None:
+            fplans, _ = direct_plans(cache, fp, "fwd", arch)
+            plans += [p for p in fplans if p.identity.algorithm in FOLD_1D_FAMILIES]
+    xp = exchanged_hw_problem(problem) if WGRAD_EXCHANGE_HW else None
+    if direction == "wgrad" and xp is not None:
+        via, via_rejected = direct_plans(cache, xp, "wgrad", arch)
+        plans += via
+        rejected += via_rejected
+    fn = folded_n_wgrad_problem(problem) if WGRAD_FOLD_N else None
+    if direction == "wgrad" and fn is not None:
+        via, via_rejected = direct_plans(cache, fn, "wgrad", arch)
+        plans += via
+        rejected += via_rejected
     return plans, rejected
+
+
+#: WIP (python only): also serve a 1xN wgrad (no row padding, stride 1) as one
+#: image of N*H rows (ROCKE_WGRAD_FOLD_N=0 turns it off).
+WGRAD_FOLD_N = os.environ.get("ROCKE_WGRAD_FOLD_N", "1") != "0"
+
+
+def folded_n_wgrad_problem(problem):
+    """``problem`` with the batch folded into the rows, when that is the same
+    bytes and the same dW: a one-row filter with no row padding, stride and
+    dilation 1 never mixes rows, so [N, H, W, C] is [1, N*H, W, C]. None
+    otherwise (or for a single image)."""
+    p = problem
+    # One-row images only: the folded plan keeps the kernel's label, so on a
+    # taller image it would shadow the unfolded plan of the same binary.
+    if (
+        p.N < 2
+        or p.H != 1
+        or p.KH != 1
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+        or getattr(p, "is_3d", False)
+        or p.N * p.H > 2**31 - 64
+    ):
+        return None
+    return replace(p, N=1, H=p.N * p.H)
+
+
+#: WIP (python only): run a 1xS stride-1 forward with no
+#: row padding as the Sx1 forward over [N*H, W, 1, C] (the same bytes), on the
+#: width-1 (unfolded) tiles (ROCKE_FOLD_1D=0 turns it off).
+FOLD_1D = os.environ.get("ROCKE_FOLD_1D", "1") != "0"
+FOLD_1D_FAMILIES = ("direct_fwd_rr_mfma",)
+
+
+def folded_1d_problem(problem):
+    """The Sx1 layer over ``[N*H, W, 1, C]`` equal to the 1xS ``problem``, or None."""
+    from dataclasses import replace as dc_replace
+
+    p = problem
+    if (
+        p.KH != 1
+        or p.KW < 2
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+        or p.groups != 1
+        or getattr(p, "is_3d", False)
+        or p.N * p.H > 2**31 - 64
+    ):
+        return None
+    pw = p.PAD_W
+    return dc_replace(
+        p, N=p.N * p.H, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0
+    )
+
+
+#: WIP (python only): also serve a 1xN wgrad on a one-row image with the
+#: cached Nx1 kernels (ROCKE_WGRAD_EXCHANGE_HW=0 turns it off).
+WGRAD_EXCHANGE_HW = os.environ.get("ROCKE_WGRAD_EXCHANGE_HW", "1") != "0"
+
+
+def exchanged_hw_problem(problem):
+    """``problem`` with H and W (and the filter's and padding's axes) swapped,
+    when that is the same bytes: one input row (H = 1) under a 1xN filter
+    without row padding, stride and dilation 1. Packed NHWC [N, 1, W, C] is
+    [N, W, 1, C], and the [K, 1, N, C] filter is [K, N, 1, C]. None otherwise."""
+    p = problem
+    if (
+        p.H != 1
+        or p.KH != 1
+        or p.KW < 2
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+    ):
+        return None
+    pw = p.PAD_W
+    return replace(p, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
+
+
+#: WIP (python only): serve a dense stride-1 dgrad with
+#: every cached forward kernel as well, on gfx950 only, where it is validated
+#: (ROCKE_DGRAD_VIA_FWD=0 turns it off).
+DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
+
+
+#: WIP: dgrad via forward runs the tiled filter transpose where it is cached
+#: (ROCKE_TILED_TRANSPOSE=0 turns it off).
+TILED_TRANSPOSE = os.environ.get("ROCKE_TILED_TRANSPOSE", "1") != "0"
+
+
+def transpose_rtc_caps(problem) -> DirectCaps:
+    """The caps the runtime-channel weight transpose of ``problem``'s filter
+    is cached under (it bakes the filter alone; the flip ignores dilation)."""
+    from kernels.conv.direct_aot_jobs import dgrad_transpose_rtc_caps
+
+    return dgrad_transpose_rtc_caps(problem)
+
+
+def dgrad_via_fwd_plans(
+    cache: KernelCache, problem, arch: str
+) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
+    """A stride-1 dgrad (dense, grouped or depthwise) as a forward over dY: the runtime-channel
+    transpose writes the flipped, C/K-swapped filter into ``ws_t``, then any
+    cached forward plan of the transposed problem
+    (``dgrad_4c_transposed_problem``) runs with ``dy`` / ``ws_t`` / ``dx`` as
+    its ``x`` / ``w`` / ``y``. The plans keep the forward kernel's identity
+    (and label)."""
+    from kernels.common import conv_direct_grouped as dc
+
+    if problem.stride != 1:
+        return [], []
+    tp = dc.dgrad_4c_transposed_problem(problem)
+    if tp.PAD < 0 or tp.pad_w < -1:
+        return [], []
+    dtype = getattr(problem, "dtype", DIRECT_DTYPE)
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    out = []
+    # WIP: forward kernels that read the dgrad's own filter need no transpose
+    # (served also when no filter transpose is cached)
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    for fp in wplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        rw = {"x": "dy", "y": "dx"}
+        steps = tuple(
+            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
+    # WIP: the tiled (LDS, 16-byte) transpose where it is cached and the
+    # channel counts take it, else the per-element one
+    tkn = (
+        {"tiled": True}
+        if TILED_TRANSPOSE
+        and problem.cpg % 8 == 0
+        and problem.kpg % 8 == 0
+        and dtype in ("fp16", "bf16")
+        else {}
+    )
+    hid = _helper_identity(
+        arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+    )
+    entry = cache.entry_meta(hid)
+    if entry is None and tkn:
+        tkn = {}
+        hid = _helper_identity(
+            arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+        )
+        entry = cache.entry_meta(hid)
+    tstep = None
+    if entry is not None:
+        tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
+        grid, block = dc.direct_launch_geometry(tspec)
+        tstep = DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(hid),
+            signature=conv_direct_transform_signature(dtype, True),
+            grid=grid,
+            block=block,
+            buffers=("w", None, "ws_t"),
+            scalars=tuple(
+                zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+            ),
+        )
+    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
+    for fp in fplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        dgp = _rr_dg_plan(cache, fp, tp)
+        if dgp is not None:
+            out.append(dgp)
+            continue
+        if tstep is None:
+            continue  # no filter transpose cached
+        steps = (tstep,) + tuple(
+            replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        ws = dict(fp.workspaces, ws_t=dc.direct_dgrad_workspace_bytes(problem))
+        out.append(DirectPlan(fp.identity, steps, ws, fp.zeroed))
+    return out, rejected
+
+
+def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
+    """WIP: an rr forward plan of the dgrad-transposed problem ``tp`` with its
+    weight format swapped for the ``dg`` form, which reads the dgrad's own
+    filter: two launches, no filter transpose. None when that is not cached."""
+    if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG or tp.groups != 1:
+        return None  # (the dg format reads a dense filter)
+    fmt, conv = fp.steps
+    kn = json.loads(fp.identity.knobs or "{}")
+    did = rr_wfmt_identity(
+        fp.identity.arch,
+        fp.identity.wave_size,
+        fp.identity.dtype_a,
+        kn.get("kw16", 4),
+        # a 1xS ``tp`` runs folded to Sx1 (``folded_1d_problem``): one column
+        tp.KW if tp.KH > 1 else 1,
+        4 if kn.get("k4w") else 2,
+        True,
+    )
+    entry = cache.entry_meta(did)
+    if entry is None:
+        return None
+    fmt = replace(
+        fmt, kernel_name=entry["kernel_name"], hsaco_path=cache.hsaco_path(did)
+    )
+    conv = replace(
+        conv,
+        buffers=tuple(
+            {"x": "dy", "y": "dx"}.get(n, n) if n else n for n in conv.buffers
+        ),
+    )
+    return DirectPlan(fp.identity, (fmt, conv), dict(fp.workspaces), fp.zeroed)
+
+
+#: WIP: rr dgrad via forward formats the dgrad's own filter (no transpose)
+#: where that helper is cached (ROCKE_RR_WFMT_DG=0 turns it off).
+RR_WFMT_DG = os.environ.get("ROCKE_RR_WFMT_DG", "1") != "0"
 
 
 def launch_values(

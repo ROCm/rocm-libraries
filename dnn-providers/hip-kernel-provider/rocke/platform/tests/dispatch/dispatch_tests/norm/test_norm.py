@@ -10,6 +10,8 @@ from rocke.dispatch.families.norm import (
     NormRequest,
     dispatch_norm,
     dispatch_norm_all,
+    dynamic_norm_candidates,
+    dynamic_norm_candidates_for,
     norm_candidates,
     norm_sweep_space,
 )
@@ -124,6 +126,94 @@ class TestNormDispatch(unittest.TestCase):
                 self.assertGreater(len(specs), 1)
                 self.assertEqual(len(results), len(specs))
                 self.assertEqual(results[0].candidate.name, winner.candidate.name)
+
+
+class TestDynamicLayerNormCandidates(unittest.TestCase):
+    """layernorm2d's dynamic (AOT-generic) candidates live in NORM_REGISTRY as
+    opt_in: one binary per (block_size, vec) admits any runtime ``cols``,
+    ``auto`` never selects one, and an algorithm + spec_id pin does."""
+
+    def test_registered_opt_in_layernorm_only(self):
+        dyn = dynamic_norm_candidates()
+        self.assertEqual(len(dyn), 15)  # 5 block sizes x 3 vecs
+        for c in dyn:
+            with self.subTest(candidate=c.name):
+                self.assertTrue(c.opt_in)
+                self.assertEqual(c.algorithm, "layernorm")
+                self.assertIn(c, norm_candidates())
+
+    def test_admits_any_cols_including_below_one_chunk(self):
+        for cols in (100, 4096, 5000):
+            with self.subTest(cols=cols):
+                admitted = dynamic_norm_candidates_for(_ln(8, cols, "gfx950"))
+                self.assertEqual(len(admitted), 15)
+                for c in admitted:
+                    self.assertTrue(c.select_spec(_ln(8, cols, "gfx950")).dynamic)
+
+    def test_refuses_rmsnorm_and_bad_requests(self):
+        self.assertEqual(dynamic_norm_candidates_for(_rms(8, 4096, "gfx950")), ())
+        self.assertEqual(dynamic_norm_candidates_for(_ln(0, 4096, "gfx950")), ())
+        c = dynamic_norm_candidates()[0]
+        ok, why = c.admits(_rms(8, 4096, "gfx950"))
+        self.assertFalse(ok)
+        self.assertIn("kind", why)
+
+    def test_refuses_more_than_int32_elements(self):
+        """Every address is i32, so rows*cols past 2**31-1 would wrap: no
+        candidate (static or dynamic, either kind) admits it, and the largest
+        legal element count is still admitted."""
+        cols = 4096
+        too_many = (2**31 - 1) // cols + 1  # rows*cols > 2**31-1
+        largest = (2**31 - 1) // cols  # rows*cols <= 2**31-1
+        for make in (_ln, _rms):
+            with self.subTest(kind=make.__name__):
+                big = make(too_many, cols, "gfx950")
+                self.assertEqual(dynamic_norm_candidates_for(big), ())
+                self.assertEqual(norm_sweep_space(big), ())
+                with self.assertRaises(ValueError):
+                    dispatch_norm(big)
+                self.assertTrue(dispatch_norm(make(largest, cols, "gfx950")).spec)
+        c = dynamic_norm_candidates()[0]
+        ok, why = c.admits(_ln(too_many, cols, "gfx950"))
+        self.assertFalse(ok)
+        self.assertIn("2**31-1", why)
+
+    def test_auto_never_selects_dynamic(self):
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                r = dispatch_norm(_ln(8, 4096, arch))
+                self.assertFalse(r.candidate.opt_in)
+                self.assertFalse(getattr(r.spec, "dynamic", False))
+                # No static candidate serves cols=100, and auto must not fall
+                # back to an opt_in dynamic one.
+                with self.assertRaises(ValueError):
+                    dispatch_norm(_ln(8, 100, arch))
+
+    def test_algorithm_and_spec_id_pin_selects_dynamic(self):
+        req = NormRequest(
+            rows=8,
+            cols=5000,
+            kind="layernorm",
+            arch="gfx950",
+            algorithm="layernorm",
+            spec_id="layernorm_dyn_b256_v4",
+        )
+        r = dispatch_norm(req)
+        self.assertEqual(r.candidate.spec_id, "layernorm_dyn_b256_v4")
+        self.assertTrue(r.spec.dynamic)
+        self.assertEqual(r.grid, (8, 1, 1))
+
+    def test_dynamic_build_ignores_the_placeholder_width(self):
+        # One binary per (block_size, vec): the placeholder n_per_block does
+        # not reach the kernel, so two requests share one kernel name.
+        from rocke.dispatch.families.norm import _build
+
+        c = next(
+            x for x in dynamic_norm_candidates() if x.spec_id == "layernorm_dyn_b256_v4"
+        )
+        a = _build(c.select_spec(_ln(8, 100, "gfx950")), "gfx950")
+        b = _build(c.select_spec(_ln(8, 5000, "gfx950")), "gfx950")
+        self.assertEqual(a.name, b.name)
 
 
 if __name__ == "__main__":

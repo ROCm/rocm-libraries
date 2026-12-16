@@ -65,7 +65,10 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
+#include "rocke/arch_target.h"
+#include "rocke/helper_rocke.helpers.grid.h" /* ROCKE_NUM_XCDS_GFX950 */
 #include "rocke/ir.h"
 #include "rocke/lower_llvm.h"
 
@@ -164,6 +167,22 @@ bool rocke_direct_channel_totals_reason(const rocke_direct_conv_problem_t* p,
 bool rocke_direct_problem_dims_reason(const rocke_direct_conv_problem_t* p,
                                       char* why,
                                       size_t why_cap);
+
+/* direct_lds_dma_mfma_caps_reason: the one capability gate of the LDS-DMA MFMA
+ * direct kernels (fwd pp / flex, dgrad pp, tiled and gather wgrad); twin of Python's
+ * direct_lds_dma_mfma_caps_reason. Returns true (and writes the reason) when
+ * `target` is not wave64 or `wave_size` != 64 ("<family> is a wave64 MFMA
+ * kernel"), lacks the transposing LDS read while `needs_ds_read_tr`, lacks the
+ * 16-byte LDS DMA, or lacks mfma_f32_16x16x32 for the operand dtype (`bf16`
+ * picks bf16, else f16), in that order. The caller has checked the dtype. */
+bool rocke_direct_lds_dma_mfma_caps_reason(const rocke_arch_target_t* target,
+                                           const char* arch,
+                                           const char* family,
+                                           int wave_size,
+                                           bool needs_ds_read_tr,
+                                           bool bf16,
+                                           char* why,
+                                           size_t why_cap);
 
 /* The problem's dtype, NULL read as "fp16" (see the dtype field). */
 const char* rocke_direct_conv_problem_dtype(const rocke_direct_conv_problem_t* p);
@@ -525,6 +544,10 @@ typedef struct rocke_direct_depthwise_spatial_spec
     const char* name; /* default "direct_depthwise_spatial" */
     int block_waves; /* default 1  */
     int wave_size; /* default 64 */
+    int block_h; /* output rows per block; default 0 = the whole image */
+    /* dot2: pack 16-bit weight & input tap pairs onto arith.fdot2 (gfx950).
+     * Appended last so existing aggregate initialisers keep their layout. */
+    bool dot2; /* default false */
 } rocke_direct_depthwise_spatial_spec_t;
 
 rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_default(void);
@@ -585,6 +608,21 @@ typedef struct rocke_direct_depthwise_tiled_spec
  * _DW_TILED_UNROLL_MAX_FMAS). */
 #define ROCKE_DCONV_DW_TILED_REG_BUDGET 256
 #define ROCKE_DCONV_DW_TILED_UNROLL_MAX_FMAS 6144
+
+/* Blocks a persistent direct-conv kernel is launched with: one XCD count of
+ * the platform grid helper (ROCKE_NUM_XCDS_GFX950) x 32 workgroups, the
+ * constants the generic kernel decodes its cells against. Twins of Python's
+ * DIRECT_PERSISTENT_{NUM_XCD,BLOCKS_PER_XCD,BLOCKS}. */
+#define ROCKE_DIRECT_PERSISTENT_NUM_XCD ROCKE_NUM_XCDS_GFX950
+#define ROCKE_DIRECT_PERSISTENT_BLOCKS_PER_XCD 32
+#define ROCKE_DIRECT_PERSISTENT_BLOCKS \
+    (ROCKE_DIRECT_PERSISTENT_NUM_XCD * ROCKE_DIRECT_PERSISTENT_BLOCKS_PER_XCD)
+/* The XCD count the xcd_tiles remap is built for (Python: _XCD_TILES_ARCHES);
+ * 0 when the target has none. */
+static inline int rocke_direct_conv_xcd_tiles_count(const char* arch)
+{
+    return (arch != NULL && strcmp(arch, "gfx950") == 0) ? ROCKE_NUM_XCDS_GFX950 : 0;
+}
 /* Largest filter extent the dgrad mode takes (Python: _DW_TILED_DGRAD_MAX_K). */
 #define ROCKE_DCONV_DW_TILED_DGRAD_MAX_K 64
 
@@ -704,8 +742,19 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *      wave_size: int = 64
  *      fwd: bool = False         # rotated filter: the forward pass (mfma only);
  *                                # a forward problem may be grouped, cpg = kpg
- *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH
+ *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH,
+ *                                # or 2 / 4 (block-diagonal 8-channel chunks)
  *      out_stride: int = 1       # fwd: 2 keeps every 2nd row/col of the grid
+ *      dense: bool = False       # dense channel form (grouped, cpg % 32 == 0)
+ *      lds_swz: bool = False     # swizzled LDS staging (wave64 MFMA)
+ *      xcd_tiles: bool = False   # XCD-contiguous tile order (gfx950)
+ *      dma: bool = False         # dense lds_swz: dY rows by 16-byte LDS DMA
+ *      wdma: bool = False        # dma: the dense weights by LDS DMA too
+ *
+ *  The dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
+ *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
+ *  MFMA, an even block_h). Both are numerically checked against an fp32
+ *  reference on gfx950 by library/tests/test_conv_gfx950_wip_cells_numeric.py.
  *
  *  AOT: with fwd=False, takes the direct dgrad kernarg block (N, H, W, Ho, Wo,
  *  groups and the dY/dX strides are runtime); with fwd=True, the rotated
@@ -721,12 +770,15 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
 #define ROCKE_DW_DGRAD_WIN_MAX_TENSOR_BYTES ((1 << 30) - 1)
 #define ROCKE_DW_DGRAD_MFMA_CH 8
 #define ROCKE_DW_DGRAD_MFMA_MAX_UNROLL 512
-#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 8
+#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 16
 #define ROCKE_DW_DGRAD_MFMA_MAX_FRAG_VGPRS 224
 #define ROCKE_DW_DGRAD_MFMA_MAX_PREFETCH_ROWS 4
 #define ROCKE_DW_DGRAD_MFMA_LDS_BUDGET (64 * 1024)
 /* Widest group (cpg = kpg) the grouped forward form contracts per wave. */
 #define ROCKE_DW_WIN_MAX_GROUP_CH 64
+/* The dense channel form (dense): 16 channels per wave, 32-channel K. */
+#define ROCKE_DW_WIN_DENSE_CH 16
+#define ROCKE_DW_WIN_DENSE_K 32
 
 typedef struct rocke_direct_depthwise_dgrad_win_spec
 {
@@ -743,6 +795,16 @@ typedef struct rocke_direct_depthwise_dgrad_win_spec
     int wave_size; /* default 64 */
     bool fwd; /* default false */
     int out_stride; /* default 1; 2 with fwd */
+    bool dense; /* default false; wave64 grouped form, cpg % 32 == 0 */
+    bool lds_swz; /* default false; swizzled LDS staging (wave64 MFMA) */
+    bool xcd_tiles; /* default false; XCD-contiguous tile order (gfx950) */
+    /* default false; dense lds_swz form (wave64, stride-1 window): the dY
+     * window rows reach LDS by 16-byte LDS-DMA copies into prefetch_rows + 1
+     * ring buffers. Name flag dma. */
+    bool dma;
+    /* default false; dma form: the dense weights reach LDS by the same
+     * copies, one filter row per window row. Name flag wd. */
+    bool wdma;
 } rocke_direct_depthwise_dgrad_win_spec_t;
 
 rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_default(void);
@@ -865,6 +927,15 @@ typedef struct rocke_direct_conv_wgrad_spec
     int vec_x;
     /* default 0 -- small_c: readfirstlane the wave index. Name flag uw. */
     int uniform_wave;
+    /* Appended after uniform_wave. Mirrors DirectConvWgradSpec.small_k.
+     * default 0 -- nonzero (needs small_c, stride 1, a square filter): the
+     * small_c GEMM on the swapped problem for layers whose kpg is the small
+     * side. X (cpg channels) is the 8-channel vector operand, dY (kpg
+     * channels) the im2col operand at padding KH - 1 - PAD, and the epilogue
+     * writes GEMM element [c][(r', s', k)] to dW[k][KH-1-r'][KW-1-s'][c]. The
+     * kernargs, the scratch and its fold stay those of the real problem.
+     * Name flag sk. */
+    int small_k;
 } rocke_direct_conv_wgrad_spec_t;
 
 /* ===================================================================== *
@@ -940,12 +1011,23 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_wgrad_new(
 #define ROCKE_DCONV_DW_MAX_KH 32
 #define ROCKE_DCONV_DW_MAX_KW 32
 
+/* Hardware cap on gridDim.y and gridDim.z (Python: DIRECT_MAX_GRID_DIM). The
+ * scalar depthwise forward and the depthwise dgrad validators (scalar,
+ * streaming, windowed) refuse a problem whose grid Z exceeds it. */
+#define ROCKE_DCONV_MAX_GRID_DIM 65535
+
 rocke_direct_conv_wgrad_spec_t rocke_direct_conv_wgrad_spec_default(void);
 
 /* DirectConvWgradSpec.small_c_run / small_c_n: one filter row's (s, c) run
  * padded to the vec_x unit, and KH of them (the small_c GEMM N). */
 int rocke_direct_conv_wgrad_small_c_run(const rocke_direct_conv_wgrad_spec_t* spec);
 int rocke_direct_conv_wgrad_small_c_n(const rocke_direct_conv_wgrad_spec_t* spec);
+/* DirectConvWgradSpec.sc_cpg / sc_kpg / sc_pad: the small_c GEMM's im2col
+ * channels, vector channels and im2col padding (kpg, cpg and KH - 1 - PAD
+ * with small_k; cpg, kpg and PAD without). */
+int rocke_direct_conv_wgrad_sc_cpg(const rocke_direct_conv_wgrad_spec_t* spec);
+int rocke_direct_conv_wgrad_sc_kpg(const rocke_direct_conv_wgrad_spec_t* spec);
+int rocke_direct_conv_wgrad_sc_pad(const rocke_direct_conv_wgrad_spec_t* spec);
 
 /* @property block_k -> waves_k * wave_tile_k * wave_tiles_k. */
 int rocke_direct_conv_wgrad_block_k(const rocke_direct_conv_wgrad_spec_t* spec);
@@ -1241,11 +1323,16 @@ rocke_kernel_def_t* rocke_build_direct_conv_new(rocke_ir_builder_t* b,
  *  Both take A, D, A_bytes, D_bytes; with runtime_channels two more i32
  *  kernargs follow, p_cpg and p_kpg (the original problem's per-group channel
  *  counts), and the kernel names gain "_rtc".
+ *
+ *  WIP: DirectTransposeWeightsDgradSpec(tiled=True) moves 64 x 64 (k, c)
+ *  tiles through LDS with 16-byte loads and stores (runtime channels, cpg and
+ *  kpg multiples of 8; fp16 / bf16): kernel name ..._rtc_t64, block 256.
  * ===================================================================== */
 typedef struct rocke_direct_transpose_weights_dgrad_spec
 {
     rocke_direct_conv_problem_t problem;
     bool runtime_channels; /* default false */
+    bool tiled; /* default false (WIP) */
 } rocke_direct_transpose_weights_dgrad_spec_t;
 
 typedef struct rocke_direct_reorganize_weights_spec

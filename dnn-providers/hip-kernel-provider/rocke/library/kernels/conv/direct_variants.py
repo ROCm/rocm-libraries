@@ -18,6 +18,7 @@ from dataclasses import replace
 
 __all__ = [
     "DIRECT_WGRAD_FOLD",
+    "DIRECT_WGRAD_SLAB_FOLD",
     "DIRECT_WGRAD_FOLDED",
     "DIRECT_DGRAD_REORGANIZE",
     "DIRECT_DGRAD_REORGANIZE_RTC",
@@ -32,20 +33,31 @@ __all__ = [
     "DIRECT_FWD_SMALLC_MFMA",
     "DIRECT_FWD_SMALLK_MFMA",
     "DIRECT_FWD_FLEX_MFMA",
+    "DIRECT_DGRAD_FLEX_MFMA",
     "DIRECT_FWD_PP_MFMA",
     "DIRECT_FWD_SMALLK_WMMA",
     "DIRECT_FWD_WMMA",
     "DIRECT_DW_FWD_WMMA",
     "DIRECT_FWD_GSTREAM_WMMA",
     "DIRECT_FWD_TAPOUTER_WMMA",
+    "DIRECT_NCHW_FWD",
+    "DIRECT_NCHW_DGRAD",
+    "DIRECT_NCHW_WGRAD",
+    "DIRECT_LAYOUTS",
+    "DIRECT_NCHW_VARIANTS",
     "DIRECT_GROUPED_HALO",
     "DIRECT_HALO_VARIANTS",
     "DIRECT_MFMA_DGRAD",
     "DIRECT_MFMA_HELPERS",
     "DIRECT_SPLIT_REDUCE",
+    "DIRECT_FWD_RR_MFMA",
+    "DIRECT_FWD_RR_WFMT",
+    "DIRECT_FWD_TAP1D_MFMA",
+    "DIRECT_FWD_ROWSTREAM_MFMA",
     "DIRECT_WGRAD_REDUCE",
     "DIRECT_WGRAD_TWO_STAGE",
     "PER_AXIS_PAD_VARIANTS",
+    "per_axis_pad_variants",
     "direct_dgrad_kernarg_direction",
     "direct_dgrad_weight_transforms",
     "direct_dgrad_workspaces",
@@ -59,6 +71,8 @@ __all__ = [
     "make_direct_spec",
     "select_direct_kernel_builder",
     "validate_direct_spec",
+    "check_direct_layout",
+    "variant_layout",
 ]
 
 # Weight-transform kernels of the MFMA dgrad pipeline, cached as their own
@@ -139,6 +153,21 @@ DIRECT_FWD_GSTREAM_WMMA = "direct_fwd_gstream_wmma"
 # Wave32 WMMA forward of large dilations: the taps as shifted 1x1 GEMMs over
 # TDM windows, the taps whose window lies in the padding skipped.
 DIRECT_FWD_TAPOUTER_WMMA = "direct_fwd_tapouter_wmma"
+# gfx950 native-NCHW direct forward (X NCHW -> Y NKHW, no host transpose);
+# stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_FWD = "direct_nchw_fwd"
+# gfx950 native-NCHW direct dgrad (dY NKHW -> dX NCHW, no host transpose);
+# stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
+# gfx950 native-NCHW direct wgrad (X NCHW + dY NKHW -> dW KCYX, no host
+# transpose); stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet
+# dispatch-wired.
+DIRECT_NCHW_WGRAD = "direct_nchw_wgrad"
+# Every variant whose binary reads and writes NCHW activations; every other
+# variant is NHWC (variant_layout).
+DIRECT_NCHW_VARIANTS = (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
+# The activation layouts a direct conv variant can have.
+DIRECT_LAYOUTS = ("NHWC", "NCHW")
 # Grouped forward through the non-grouped kernel's LDS-halo pipeline (runtime
 # groups/channels, small cpg merged into one MFMA problem).
 DIRECT_GROUPED_HALO = "direct_grouped_halo"
@@ -152,22 +181,128 @@ DIRECT_SPLIT_REDUCE = "direct_split_reduce"
 # of any filter / stride / dilation / padding (conv_direct_fwd_flex_mfma);
 # split_c > 1 writes the direct_split_reduce workspace.
 DIRECT_FWD_FLEX_MFMA = "direct_fwd_flex_mfma"
+# WIP: the same kernel running a strided dense dgrad in one launch over the
+# stride's output phases, on the dgrad's own filter (FwdFlexMfmaSpec ds + wt);
+# dgrad ABI, split_c > 1 folds through direct_split_reduce.
+DIRECT_DGRAD_FLEX_MFMA = "direct_dgrad_flex_mfma"
+# Wave64 MFMA (gfx950) dense 3x3 stride-1 forward that keeps input rows in
+# registers across the filter rows and reads pre-formatted weights straight
+# into VGPRs (conv_direct_fwd_rr_mfma) ...
+DIRECT_FWD_RR_MFMA = "direct_fwd_rr_mfma"
+# ... and its weight-format pass (KRSC -> MFMA operand tiles), a forward
+# helper like the split-C reduction: shape-independent (C and K are
+# kernargs), one binary per dtype, found by exact identity.
+DIRECT_FWD_RR_WFMT = "direct_fwd_rr_wfmt"
+# Wave64 MFMA (gfx950) 1-D tap-reuse forward for dense 1 x S filters, stride 1,
+# any width dilation and padding (conv_direct_fwd_tap1d_mfma); workspace always 0.
+DIRECT_FWD_TAP1D_MFMA = "direct_fwd_tap1d_mfma"
+# Wave64 MFMA (gfx950) row-streaming forward for dense 3x3 stride-1 pad-1
+# layers with K 32/64 and C <= 192 (conv_direct_fwd_rowstream_mfma); C and K
+# are baked (weights live in VGPRs); workspace always 0.
+DIRECT_FWD_ROWSTREAM_MFMA = "direct_fwd_rowstream_mfma"
 # Stride-1 depthwise dgrad through the output-stationary forward kernel with
 # the filter rotated by 180 degrees (DirectDepthwiseTiledSpec(dgrad=True)).
 DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # The variants that offset columns by a column padding of their own
 # (problem.PAD_W != problem.PAD) and the only ones with a non-square filter:
-# the rotated-filter depthwise dgrad and the direct (1 x R, rectangular,
-# poly_view) and small-K WMMA forwards. Every other variant takes one padding
+# the rotated-filter depthwise dgrad, the stride-1 WMMA dgrad (1x3 / 3x1
+# "same") and the direct (1 x R, rectangular, poly_view) and small-K WMMA
+# forwards. Every other variant takes one padding
 # for both axes. The cache selection (direct_spec_for_problem) and the AOT
 # identity lookup (direct_aot_jobs.direct_job_for_identity) both read it.
 PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
+    "direct_wgrad_tiled",
     DIRECT_FWD_FLEX_MFMA,
+    DIRECT_DGRAD_FLEX_MFMA,
+    DIRECT_FWD_RR_MFMA,
+    DIRECT_FWD_TAP1D_MFMA,
     DIRECT_FWD_SMALLK_WMMA,
     DIRECT_FWD_SMALLK_MFMA,
     DIRECT_FWD_WMMA,
+    "direct_depthwise_wgrad_wmma",
+    DIRECT_DGRAD_WMMA,
 )
+
+
+def per_axis_pad_variants(
+    direction: str,
+    *,
+    groups: int,
+    cpg: int,
+    kpg: int,
+    stride: int,
+    KH: int,
+    PAD: int,
+    dil_h: int,
+    dil_w: int,
+    one_d: bool = False,
+) -> tuple[str, ...]:
+    """The PER_AXIS_PAD_VARIANTS whose kernel computes a ``direction``
+    (``"fwd"``, ``"dgrad"`` or ``"wgrad"``) problem of this shape with a column
+    padding of its own; empty when every direct kernel needs one padding for
+    both axes. For a front end that decides before a variant is picked (the
+    MIOpen-command parser); the cache selection still checks each variant.
+    ``one_d``: H = 1, a 1 x R filter and no row padding, whose column stride
+    is ``stride``. A variant added to PER_AXIS_PAD_VARIANTS must state its
+    shape here (a KeyError otherwise)."""
+    dilated = dil_h != 1 or dil_w != 1
+    depthwise_s1 = cpg == 1 and kpg == 1 and stride == 1
+    dense = groups == 1
+    shapes = {
+        # The rotated-filter tiled depthwise dgrad.
+        DIRECT_DEPTHWISE_TILED_DGRAD: direction == "dgrad" and depthwise_s1,
+        # The gfx1250 WMMA dgrad: a column padding of its own at stride 1.
+        DIRECT_DGRAD_WMMA: direction == "dgrad" and stride == 1,
+        # The Toeplitz WMMA depthwise wgrad.
+        "direct_depthwise_wgrad_wmma": direction == "wgrad" and depthwise_s1,
+        # The gfx950 flattened-pixel forward: any ungrouped forward (filter,
+        # stride, dilation and column padding are all its own); a stride-1
+        # dgrad runs through it as a forward (dilated when ungrouped).
+        DIRECT_FWD_FLEX_MFMA: (direction == "fwd" and dense)
+        or (direction == "dgrad" and stride == 1 and (dense or not dilated)),
+        # Its strided dgrad in one launch (ds): ungrouped, not dilated.
+        DIRECT_DGRAD_FLEX_MFMA: (
+            direction == "dgrad" and dense and stride >= 2 and not dilated
+        ),
+        # The tiled wgrad: an ungrouped stride-1 wgrad.
+        "direct_wgrad_tiled": (
+            direction == "wgrad" and dense and stride == 1 and not dilated
+        ),
+        # The register-resident 3 x 3 / 3 x 1 forward: ungrouped, stride 1,
+        # no dilation.
+        DIRECT_FWD_RR_MFMA: (
+            direction == "fwd" and dense and stride == 1 and KH == 3 and not dilated
+        ),
+        # The 1 x S forward: ungrouped, stride 1, no row padding.
+        DIRECT_FWD_TAP1D_MFMA: (
+            direction == "fwd" and dense and stride == 1 and KH == 1 and PAD == 0
+        ),
+        # An ungrouped stride-1 forward; the MFMA small-K form validates its
+        # shape through the same rule as the WMMA one (_common_shape_reason).
+        DIRECT_FWD_SMALLK_WMMA: (
+            direction == "fwd" and dense and stride == 1 and not dilated
+        ),
+        DIRECT_FWD_SMALLK_MFMA: (
+            direction == "fwd" and dense and stride == 1 and not dilated
+        ),
+        # An ungrouped 1-D strided forward (poly_view), and an ungrouped
+        # stride-1 1 x R forward, dilated along the columns or not.
+        DIRECT_FWD_WMMA: (
+            direction == "fwd"
+            and dense
+            and (
+                (one_d and not dilated)
+                or (stride == 1 and KH == 1 and PAD == 0 and dil_h == 1)
+            )
+        ),
+    }
+    missing = [v for v in PER_AXIS_PAD_VARIANTS if v not in shapes]
+    if missing:
+        raise KeyError(f"per_axis_pad_variants states no shape for {missing}")
+    return tuple(v for v in PER_AXIS_PAD_VARIANTS if shapes[v])
+
+
 # variant -> (transpose helper, reorganize helper)
 DIRECT_MFMA_HELPERS = {
     "direct_grouped_dgrad_mfma": (DIRECT_DGRAD_TRANSPOSE, DIRECT_DGRAD_REORGANIZE),
@@ -183,13 +318,18 @@ DIRECT_WGRAD_FOLDED = (
     "direct_wgrad_dw_mfma",
     "direct_wgrad_gather",
     "direct_wgrad_grouped_mfma",
+    "direct_wgrad_grouped_wmma",
 )
+# WIP: the fold of the tiled wgrad's ``slab`` scratch into the 16-bit dW;
+# shape-generic, keyed by its output dtype and slice count.
+DIRECT_WGRAD_SLAB_FOLD = "direct_wgrad_slab_fold"
 _HELPERS = (
     DIRECT_DGRAD_TRANSPOSE,
     DIRECT_DGRAD_REORGANIZE,
     DIRECT_DGRAD_TRANSPOSE_RTC,
     DIRECT_DGRAD_REORGANIZE_RTC,
     DIRECT_WGRAD_FOLD,
+    DIRECT_WGRAD_SLAB_FOLD,
 )
 # Stage 2 of the two-stage direct wgrad kernels: folds the ws_replicas fp32
 # scratch slabs into dW. Cached as its own entry (one per replica count) and
@@ -201,7 +341,9 @@ DIRECT_WGRAD_REDUCE = "direct_wgrad_reduce"
 DIRECT_WGRAD_TWO_STAGE = (
     "direct_wgrad",
     "direct_wgrad_small_c",
+    "direct_wgrad_small_k",
     "direct_depthwise_wgrad",
+    "direct_depthwise_wgrad_wmma",
 )
 # Register budget for the MFMA dgrad fprop pass's preloaded weights and
 # accumulators (see direct_mfma_knobs_reason): three quarters of the 512-VGPR
@@ -252,6 +394,22 @@ def direct_spec_takes_target_wave(variant: str, knobs: dict) -> bool:
     if variant in DIRECT_WAVE_PARAMETRIC:
         return True
     return variant == "direct_depthwise_dgrad_win" and bool(knobs.get("mfma"))
+
+
+def check_direct_layout(layout) -> str:
+    """``layout`` if it is one of :data:`DIRECT_LAYOUTS`, else ``ValueError``.
+
+    The shared guard of every ``layout=`` argument of the AOT sweep, so a typo
+    (``"nchw"``, say) fails loudly instead of selecting nothing."""
+    if not isinstance(layout, str) or layout not in DIRECT_LAYOUTS:
+        raise ValueError(f"layout must be one of {DIRECT_LAYOUTS}, not {layout!r}")
+    return layout
+
+
+def variant_layout(variant: str) -> str:
+    """Activation layout ``variant``'s binary reads and writes: ``"NCHW"`` for
+    :data:`DIRECT_NCHW_VARIANTS`, ``"NHWC"`` for every other variant."""
+    return "NCHW" if variant in DIRECT_NCHW_VARIANTS else "NHWC"
 
 
 def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
@@ -344,6 +502,22 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
 
         return DirectFwdTapOuterSpec(
             problem=problem, name="rocke_direct_fwd_tapouter_wmma", **knobs
+        )
+    if variant == DIRECT_NCHW_FWD:
+        from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+        return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
+    if variant == DIRECT_NCHW_DGRAD:
+        from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+
+        return DirectNchwDgradSpec(
+            problem=problem, name="conv_direct_nchw_dgrad", **knobs
+        )
+    if variant == DIRECT_NCHW_WGRAD:
+        from kernels.common.conv_direct_nchw_wgrad import DirectNchwWgradSpec
+
+        return DirectNchwWgradSpec(
+            problem=problem, name="conv_direct_nchw_wgrad", **knobs
         )
     if variant == "direct_nongrouped":
         return dn.DirectNongroupedConvSpec(
@@ -487,6 +661,24 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return GroupedWgradMfmaSpec(
             problem=problem, name="rocke_direct_wgrad_grouped_mfma", **knobs
         )
+    if variant == "direct_wgrad_wmma":
+        from kernels.common.conv_direct_wgrad_wmma import DirectWgradWmmaSpec
+
+        return DirectWgradWmmaSpec(
+            problem=problem, name="rocke_direct_wgrad_wmma", **knobs
+        )
+    if variant == "direct_wgrad_grouped_wmma":
+        from kernels.common.conv_direct_grouped_wgrad_wmma import (
+            GroupedWgradWmmaSpec,
+        )
+
+        return GroupedWgradWmmaSpec(
+            problem=problem, name="rocke_direct_wgrad_grouped_wmma", **knobs
+        )
+    if variant == DIRECT_WGRAD_SLAB_FOLD:
+        from kernels.common.conv_direct_wgrad_tiled import WgradSlabFoldSpec
+
+        return WgradSlabFoldSpec(name="rocke_direct_wgrad_slab_fold", **knobs)
     if variant == DIRECT_WGRAD_FOLD:
         from kernels.common.conv_direct_dw_wgrad import DwWgradFoldSpec
 
@@ -497,6 +689,30 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
 
         return FwdFlexMfmaSpec(problem=problem, name="rocke_fwd_flex_mfma", **knobs)
+    if variant == DIRECT_DGRAD_FLEX_MFMA:
+        from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
+
+        return FwdFlexMfmaSpec(
+            problem=problem, name="rocke_dgrad_flex_mfma", ds=True, **knobs
+        )
+    if variant == DIRECT_FWD_RR_MFMA:
+        from kernels.common.conv_direct_fwd_rr_mfma import FwdRrMfmaSpec
+
+        return FwdRrMfmaSpec(problem=problem, name="rocke_fwd_rr_mfma", **knobs)
+    if variant == DIRECT_FWD_RR_WFMT:
+        from kernels.common.conv_direct_fwd_rr_mfma import FwdRrWfmtSpec
+
+        return FwdRrWfmtSpec(problem=problem, name="rocke_fwd_rr_wfmt", **knobs)
+    if variant == DIRECT_FWD_TAP1D_MFMA:
+        from kernels.common.conv_direct_fwd_tap1d_mfma import FwdTap1dMfmaSpec
+
+        return FwdTap1dMfmaSpec(problem=problem, name="rocke_fwd_tap1d_mfma", **knobs)
+    if variant == DIRECT_FWD_ROWSTREAM_MFMA:
+        from kernels.common.conv_direct_fwd_rowstream_mfma import FwdRowstreamMfmaSpec
+
+        return FwdRowstreamMfmaSpec(
+            problem=problem, name="rocke_fwd_rowstream_mfma", **knobs
+        )
     if variant == "direct_wgrad_small_c":
         # Bakes its channel counts: the im2col decode walks the (s, c) run.
         return dc.DirectConvWgradSpec(
@@ -507,9 +723,26 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             small_c=True,
             **knobs,
         )
+    if variant == "direct_wgrad_small_k":
+        # small_c on the swapped problem (see DirectConvWgradSpec.small_k).
+        return dc.DirectConvWgradSpec(
+            problem=problem,
+            name="rocke_direct_conv_wgrad_sk",
+            wave_size=32,
+            mfma_k=32,
+            small_c=True,
+            small_k=True,
+            **knobs,
+        )
     if variant == "direct_depthwise_wgrad":
         return dc.DirectDepthwiseWgradSpec(
             problem=problem, name="rocke_direct_dw_wgrad", **knobs
+        )
+    if variant == "direct_depthwise_wgrad_wmma":
+        from kernels.common.conv_direct_dw_wgrad_wmma import DwWgradWmmaSpec
+
+        return DwWgradWmmaSpec(
+            problem=problem, name="rocke_direct_dw_wgrad_wmma", **knobs
         )
     if variant == DIRECT_WGRAD_REDUCE:
         return direct_wgrad_reduce_spec("direct_wgrad", problem, knobs["ws_replicas"])
@@ -519,7 +752,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return dc.DirectReorganizeWeightsSpec(problem=problem, **knobs)
     if variant == DIRECT_DGRAD_TRANSPOSE_RTC:
         return dc.DirectTransposeWeightsDgradSpec(
-            problem=problem, runtime_channels=True
+            problem=problem, runtime_channels=True, **knobs
         )
     if variant == DIRECT_DGRAD_REORGANIZE_RTC:
         return dc.DirectReorganizeWeightsSpec(
@@ -710,7 +943,7 @@ def direct_wgrad_reduce_dims(variant: str, problem) -> tuple[int, int, int]:
     ``KH * KW * cpg`` per group, or ``C`` by ``KH * KW`` for the depthwise
     kernels, which index the channel as the row of a single group.
     """
-    if variant == "direct_depthwise_wgrad":
+    if variant in ("direct_depthwise_wgrad", "direct_depthwise_wgrad_wmma"):
         return problem.groups, problem.KH * problem.KW, 1
     return problem.kpg, problem.KH * problem.KW * problem.cpg, problem.groups
 
@@ -845,7 +1078,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             from kernels.common.conv_direct_fwd_wmma import is_valid_fwd_wmma_spec
 
             return is_valid_fwd_wmma_spec(spec, arch=arch)
-        if variant in ("direct_wgrad", "direct_wgrad_small_c"):
+        if variant in ("direct_wgrad", "direct_wgrad_small_c", "direct_wgrad_small_k"):
             spec.validate()
             return dc.is_valid_wgrad_spec(spec, arch=arch)
         if variant == "direct_wgrad_tiled":
@@ -878,19 +1111,77 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             )
 
             return is_valid_grouped_wgrad_mfma_spec(spec, arch=arch)
+        if variant == "direct_wgrad_wmma":
+            from kernels.common.conv_direct_wgrad_wmma import (
+                is_valid_direct_wgrad_wmma_spec,
+            )
+
+            return is_valid_direct_wgrad_wmma_spec(spec, arch=arch)
+        if variant == "direct_wgrad_grouped_wmma":
+            from kernels.common.conv_direct_grouped_wgrad_wmma import (
+                is_valid_grouped_wgrad_wmma_spec,
+            )
+
+            return is_valid_grouped_wgrad_wmma_spec(spec, arch=arch)
         if variant == "direct_depthwise_wgrad":
             spec.validate()
             return dc.is_valid_depthwise_wgrad_spec(spec, arch=arch)
+        if variant == "direct_depthwise_wgrad_wmma":
+            from kernels.common.conv_direct_dw_wgrad_wmma import (
+                is_valid_dw_wgrad_wmma_spec,
+            )
+
+            return is_valid_dw_wgrad_wmma_spec(spec, arch=arch)
         if variant in _HELPERS or variant == DIRECT_WGRAD_REDUCE:
             return True, "ok"
         if variant == DIRECT_SPLIT_REDUCE:
             spec.validate()
             return True, "ok"
-        if variant == DIRECT_FWD_FLEX_MFMA:
+        if variant in (DIRECT_FWD_FLEX_MFMA, DIRECT_DGRAD_FLEX_MFMA):
             from kernels.common.conv_direct_fwd_flex_mfma import fwd_flex_mfma_reason
 
             why = fwd_flex_mfma_reason(spec, arch)
             return why is None, why or "ok"
+        if variant == DIRECT_FWD_RR_MFMA:
+            from kernels.common.conv_direct_fwd_rr_mfma import fwd_rr_mfma_reason
+
+            why = fwd_rr_mfma_reason(spec, arch)
+            return why is None, why or "ok"
+        if variant == DIRECT_FWD_RR_WFMT:
+            from kernels.common.conv_direct_fwd_rr_mfma import fwd_rr_wfmt_reason
+
+            why = fwd_rr_wfmt_reason(spec, arch)
+            return why is None, why or "ok"
+        if variant == DIRECT_FWD_TAP1D_MFMA:
+            from kernels.common.conv_direct_fwd_tap1d_mfma import fwd_tap1d_mfma_reason
+
+            why = fwd_tap1d_mfma_reason(spec, arch)
+            return why is None, why or "ok"
+        if variant == DIRECT_FWD_ROWSTREAM_MFMA:
+            from kernels.common.conv_direct_fwd_rowstream_mfma import (
+                fwd_rowstream_mfma_reason,
+            )
+
+            why = fwd_rowstream_mfma_reason(spec, arch)
+            return why is None, why or "ok"
+        if variant == DIRECT_NCHW_FWD:
+            from kernels.common.conv_direct_nchw_fwd import (
+                is_valid_direct_nchw_fwd_spec,
+            )
+
+            return is_valid_direct_nchw_fwd_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_DGRAD:
+            from kernels.common.conv_direct_nchw_dgrad import (
+                is_valid_direct_nchw_dgrad_spec,
+            )
+
+            return is_valid_direct_nchw_dgrad_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_WGRAD:
+            from kernels.common.conv_direct_nchw_wgrad import (
+                is_valid_direct_nchw_wgrad_spec,
+            )
+
+            return is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     except ValueError as e:
         return False, str(e)
     raise ValueError(f"unknown direct conv variant {variant!r}")
@@ -911,14 +1202,23 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_direct_dgrad_wmma as dwm
     from kernels.common import conv_direct_dw_fwd_wmma as dfw
     from kernels.common import conv_direct_fwd_flex_mfma as ffx
+    from kernels.common import conv_direct_fwd_tap1d_mfma as ft1d
+    from kernels.common import conv_direct_fwd_rowstream_mfma as frs
     from kernels.common import conv_direct_fwd_gstream_wmma as fgs
     from kernels.common import conv_direct_fwd_pp_mfma as fpp
+    from kernels.common import conv_direct_fwd_rr_mfma as frr
     from kernels.common import conv_direct_fwd_tapouter_wmma as ft
+    from kernels.common import conv_direct_nchw_fwd as dnf
+    from kernels.common import conv_direct_nchw_dgrad as dnd
+    from kernels.common import conv_direct_nchw_wgrad as dnw
     from kernels.common import conv_direct_dw_wgrad as dw
     from kernels.common import conv_direct_dw_wgrad_mfma as dwmf
     from kernels.common import conv_direct_fwd_wmma as fw
     from kernels.common import conv_direct_grouped as dc
     from kernels.common import conv_direct_grouped_wgrad_mfma as gwm
+    from kernels.common import conv_direct_grouped_wgrad_wmma as gww
+    from kernels.common import conv_direct_wgrad_wmma as dww
+    from kernels.common import conv_direct_dw_wgrad_wmma as dww_dw
     from kernels.common import conv_direct_nongrouped as dn
     from kernels.common import conv_direct_wgrad_gather as wg
     from kernels.common import conv_direct_wgrad_tiled as wt
@@ -942,13 +1242,19 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DW_FWD_WMMA: dfw.build_dw_fwd_wmma,
         DIRECT_FWD_GSTREAM_WMMA: fgs.build_fwd_gstream_wmma,
         DIRECT_FWD_TAPOUTER_WMMA: ft.build_direct_fwd_tapouter_wmma,
+        DIRECT_NCHW_FWD: dnf.build_direct_conv_nchw_fwd,
+        DIRECT_NCHW_DGRAD: dnd.build_direct_conv_nchw_dgrad,
+        DIRECT_NCHW_WGRAD: dnw.build_direct_conv_nchw_wgrad,
         "direct_wgrad_tiled": wt.build_direct_wgrad_tiled,
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
         "direct_wgrad_gather": wg.build_wgrad_gather,
         "direct_wgrad_dw_mfma": dwmf.build_dw_wgrad_mfma,
         "direct_wgrad_grouped_mfma": gwm.build_grouped_wgrad_mfma,
+        "direct_wgrad_grouped_wmma": gww.build_grouped_wgrad_wmma,
+        "direct_wgrad_wmma": dww.build_direct_wgrad_wmma,
         DIRECT_WGRAD_FOLD: dw.build_dw_wgrad_fold,
+        DIRECT_WGRAD_SLAB_FOLD: wt.build_wgrad_slab_fold,
         "direct_grouped": dc.build_direct_conv,
         "direct_nongrouped": dn.build_direct_conv_nongrouped,
         DIRECT_GROUPED_HALO: dn.build_direct_conv_nongrouped,
@@ -967,7 +1273,9 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         "direct_grouped_dgrad_fused": dc.build_direct_conv,
         "direct_wgrad": dc.build_direct_conv_wgrad,
         "direct_wgrad_small_c": dc.build_direct_conv_wgrad,
+        "direct_wgrad_small_k": dc.build_direct_conv_wgrad,
         "direct_depthwise_wgrad": dc.build_direct_depthwise_wgrad,
+        "direct_depthwise_wgrad_wmma": dww_dw.build_dw_wgrad_wmma,
         DIRECT_WGRAD_REDUCE: build_conv_wgrad_workspace_reduce,
         DIRECT_DGRAD_TRANSPOSE: dc.build_direct_transpose_weights_dgrad,
         DIRECT_DGRAD_REORGANIZE: dc.build_direct_reorganize_weights,
@@ -975,6 +1283,11 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DGRAD_REORGANIZE_RTC: dc.build_direct_reorganize_weights,
         DIRECT_SPLIT_REDUCE: dn.build_direct_conv_split_reduce,
         DIRECT_FWD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
+        DIRECT_DGRAD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
+        DIRECT_FWD_RR_MFMA: frr.build_fwd_rr_mfma,
+        DIRECT_FWD_RR_WFMT: frr.build_fwd_rr_wfmt,
+        DIRECT_FWD_TAP1D_MFMA: ft1d.build_fwd_tap1d_mfma,
+        DIRECT_FWD_ROWSTREAM_MFMA: frs.build_fwd_rowstream_mfma,
     }
     return builders[variant](spec, arch=arch)
 
@@ -1174,6 +1487,13 @@ def direct_wgrad_fold_knobs(variant: str, KH: int, KW: int, cpg: int) -> dict:
     """
     if variant not in DIRECT_WGRAD_FOLDED:
         raise ValueError(f"{variant!r} does not fold partial slots")
-    per_channel = variant in ("direct_wgrad_gather", "direct_wgrad_grouped_mfma")
+    per_channel = variant in (
+        "direct_wgrad_gather",
+        "direct_wgrad_grouped_mfma",
+        "direct_wgrad_grouped_wmma",
+    )
     taps = KH * KW * (cpg if per_channel else 1)
+    if variant == "direct_wgrad_grouped_wmma":
+        # Few outputs over hundreds of partitions: narrower, deeper blocks.
+        return {"taps": taps, "cols": 32, "slices": 32, "unroll": 8}
     return {"taps": taps}

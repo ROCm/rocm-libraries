@@ -47,30 +47,35 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 
 | File | Spec | Doc |
 |-----------------------------------|-------------------------------------------------------------------|------------------------------|
-| `conv_implicit_gemm.py` | `ConvProblem`, `ImplicitGemmConvSpec` (incl. split-K forward: `split_k`, `split_k_cluster`) | `library/kernels/conv/docs/convolution.md` |
+| `conv_implicit_gemm.py` | `ConvProblem`, `ImplicitGemmConvSpec` (incl. split-K forward: `split_k`, `split_k_cluster`; the register-prefetch K loop `prefetch_global_regs`; the patch-embedding GEMM `patch` / `dtl`) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_split_k_reduce.py` | `FwdSplitKReduceSpec` (split-K forward Stage 2) | `library/kernels/conv/docs/convolution.md` |
-| `conv_implicit_gemm_dgrad.py` | `DgradConvSpec` (backward data; tilde and stride-1 binaries, `tap_outer_k`, `dy_halo`) | `library/kernels/conv/docs/convolution.md`, [`README_conv_implicit_gemm_dgrad.md`](../../../library/kernels/common/README_conv_implicit_gemm_dgrad.md) |
-| `conv_direct_grouped.py` | `DirectConvProblem`, `DirectConv16cSpec`, `DirectConv4cSpec` (incl. 4c dgrad), `DirectConvSpec` (incl. fused-weight dgrad), `DirectDepthwiseDgradWindowedSpec`, `DirectDepthwiseDgradStreamSpec` (incl. channel-packed `cpl`), `DirectDepthwiseTiledSpec` (incl. the rotated-filter `dgrad` mode), `DirectConvWgradSpec` (incl. the gfx1250 image-per-block and small-C wgrad), `DirectDepthwiseWgradSpec` (VALU depthwise wgrad, cached for the wave32 targets) | `library/kernels/conv/docs/convolution.md`, [`README_conv_direct_grouped.md`](../../../library/kernels/common/README_conv_direct_grouped.md) |
+| `conv_implicit_gemm_dgrad.py` | `DgradConvSpec` (backward data; tilde and stride-1 binaries, `tap_outer_k`, `dy_halo`, `patch` / `dtl`, `prefetch_global_regs`) | `library/kernels/conv/docs/convolution.md`, [`README_conv_implicit_gemm_dgrad.md`](../../../library/kernels/common/README_conv_implicit_gemm_dgrad.md) |
+| `conv_direct_grouped.py` | `DirectConvProblem`, `DirectConv16cSpec`, `DirectConv4cSpec` (incl. 4c dgrad), `DirectConvSpec` (incl. fused-weight dgrad), `DirectDepthwiseDgradWindowedSpec`, `DirectDepthwiseDgradStreamSpec` (incl. channel-packed `cpl`), `DirectDepthwiseTiledSpec` (incl. the rotated-filter `dgrad` mode), `DirectConvWgradSpec` (incl. the gfx1250 image-per-block and small-C wgrad), `DirectDepthwiseWgradSpec` (VALU depthwise wgrad, cached for the wave32 targets); the gfx950 windowed-Toeplitz knobs (`dense`, `lds_swz`, `xcd_tiles`, `dma`, `wdma`) on `DirectDepthwiseDgradWindowedSpec` and `block_h` on `DirectDepthwiseSpatialSpec` | `library/kernels/conv/docs/convolution.md`, [`README_conv_direct_grouped.md`](../../../library/kernels/common/README_conv_direct_grouped.md) |
 | `conv_direct_nongrouped.py` | `DirectNongroupedConvSpec` (`groups == 1`) | `library/kernels/conv/docs/convolution.md` |
 | `conv_dgrad_patch_wmma.py` | `DgradPatchWmmaSpec` (gfx1250 patch-embedding dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_dgrad_smallc_wmma.py` | `DgradSmallcWmmaSpec` (gfx1250 small-C stem dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dgrad_wmma.py` | `DirectDgradWmmaSpec` (gfx1250 dgrad) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_dgrad_pp_mfma.py` | `DgradPpMfmaSpec` (gfx950 LDS-DMA ping-pong dgrad) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_dgrad_pp_mfma.py` | `DgradPpMfmaSpec` (gfx950 LDS-DMA ping-pong dgrad, dense and grouped) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_wmma.py` | `DirectFwdWmmaSpec` (gfx1250 forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_wmma.py` | `FwdSmallcWmmaSpec`, `FwdSmallkWmmaSpec` (gfx1250 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_mfma.py` | `FwdSmallcMfmaSpec`, `FwdSmallkMfmaSpec` (gfx950 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_fwd_pp_mfma.py` | `FwdPpMfmaSpec` (gfx950 LDS-DMA ping-pong forward) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_pp_mfma.py` | `FwdPpMfmaSpec` (gfx950 LDS-DMA ping-pong forward, "same" or valid padding) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_pp_mfma.py` | `PpMfmaSpec` (the ping-pong pipeline the two specs above share) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_fwd_flex_mfma.py` | `FwdFlexMfmaSpec` (gfx950 flattened-pixel implicit-GEMM forward, any filter/stride/dilation/padding) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_flex_mfma.py` | `FwdFlexMfmaSpec` (gfx950 flattened-pixel implicit-GEMM forward, any filter/stride/dilation/padding; also serves dgrad: stride 1 via the forward of the transposed problem, strided in one launch) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_rr_mfma.py` | `FwdRrMfmaSpec`, `FwdRrWfmtSpec` (gfx950 rows-in-registers 3x3 / 3x1 forward and its weight-format helper) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_tap1d_mfma.py` | `FwdTap1dMfmaSpec` (gfx950 1-D tap-reuse `1 x S` forward, any width dilation) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dw_fwd_wmma.py` | `DwFwdWmmaSpec` (gfx1250 Toeplitz WMMA depthwise forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_gstream_wmma.py` | `FwdGstreamWmmaSpec` (gfx1250 small-group forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_tapouter_wmma.py` | `DirectFwdTapOuterSpec` (gfx1250 forward of large dilations) | `library/kernels/conv/docs/convolution.md` |
 | `conv_winograd_fwd.py`, `conv_winograd_fwd_rt.py`, `conv_winograd_gemm_wmma.py`, `conv_winograd_gen.py`, `conv_winograd_fused_1d_wmma.py`, `conv_winograd_select.py` | `WinogradFwdSpec`, `WinogradMergedSpec`, `RtFilterSpec` / `RtPrescaleSpec` / `RtInputSpec` / `RtOutputSpec` (shape-generic, AOT), `WinogradGemmWmmaSpec`, `WinogradGemmReduceSpec`, `WinogradGenSpec`, `FusedWino1DSpec`; plan selector `select_winograd` (gfx1250 Winograd forward) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_wgrad_tiled.py` | `DirectWgradTiledSpec` (direct wgrad, atomics) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_dw_wgrad.py` | `DwWgradLdsSpec`, `DwWgradColsSpec`, `DwWgradFoldSpec` (depthwise wgrad) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_wgrad_gather.py` | `WgradGatherSpec` (dense small-C wgrad) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_dw_wgrad_mfma.py` | `DwWgradMfmaSpec` (depthwise wgrad, 4x4x4 MFMA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_wgrad_tiled.py` | `DirectWgradTiledSpec` (direct wgrad, atomics; 16-bit dW `dw16` / `pk16` / `slab`, `WgradSlabFoldSpec`, `l64`) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_dw_wgrad.py` | `DwWgradLdsSpec` (incl. `lane_ch`, `xcd_pair`), `DwWgradColsSpec`, `DwWgradFoldSpec` (depthwise wgrad) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_wgrad_gather.py` | `WgradGatherSpec` (dense small-C wgrad; `grouped` mode) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_dw_wgrad_mfma.py` | `DwWgradMfmaSpec` (depthwise wgrad, 4x4x4 MFMA; stride 2, `xcd_pair`, `swz`, `adir`) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_grouped_wgrad_mfma.py` | `GroupedWgradMfmaSpec` (4/8-channel grouped wgrad, 4x4x4 MFMA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_wgrad_wmma.py` | `DirectWgradWmmaSpec` (gfx1250 dense wgrad, WMMA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_grouped_wgrad_wmma.py` | `GroupedWgradWmmaSpec` (gfx1250 4/8-channel grouped wgrad, WMMA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_dw_wgrad_wmma.py` | `DwWgradWmmaSpec` (gfx1250 Toeplitz WMMA depthwise wgrad) | `library/kernels/conv/docs/convolution.md` |
 | `img2col.py` | `Img2ColSpec` | `library/kernels/conv/docs/convolution.md` |
 | `pooling.py` | `PoolingProblem`, `Pooling2DSpec`, `PoolOp` | `instances/small_ops.md` |
 
@@ -181,6 +186,7 @@ the natural grid starves, and costs redundant tile reads once it does not.
 | `reduce.py` | `Reduce2DSpec`, `ReduceOp` | `instances/small_ops.md` |
 | `layernorm2d.py` | `LayerNorm2DSpec` | `instances/small_ops.md` |
 | `rmsnorm2d.py` | `RMSNorm2DSpec` | `instances/small_ops.md` |
+| `batchnorm2d.py` | `BatchNorm2DSpec` | `instances/small_ops.md` |
 | `transpose.py` | `Transpose2DSpec` | `instances/small_ops.md` |
 
 ## MoE Family
@@ -207,6 +213,7 @@ Elementwise binary: (A, B, C, N)
 Reduce2D: (X, Y, M, N)
 LayerNorm2D: (X, Gamma, Beta, Y[, mean, invstd], M, N, eps)
 RMSNorm2D: (X, Gamma, Y[, inv_rms], M, N, eps)
+BatchNorm2D: (X, Gamma, Beta, Y, RunningMean, RunningVar[, mean, invstd], N, C, H, W, eps, momentum)
 Transpose2D: (X, Y, M, N)
 ```
 
@@ -245,6 +252,7 @@ From `helpers/README.md`:
 | elementwise | yes | - | - | yes | - | yes | - | - |
 | layernorm2d | yes | - | yes | yes | yes | yes | - | - |
 | rmsnorm2d | yes | - | yes | yes | yes | yes | - | - |
+| batchnorm2d | yes | - | yes | yes | yes | yes | - | - |
 | reduce | yes | - | yes | yes | yes | yes | - | - |
 | transpose | yes | - | - | yes | - | yes | - | - |
 | gemm_universal | yes | partial (view strides) | - | - | - | yes | - | `MfmaAtom`, `WarpGrid`, `LdsLayout`, `CoalescedTileLoader`, `AsyncTileLoader`, `CShuffleEpilogue`, `DirectEpilogue`, `SchedulePolicy`, `SoftwarePipeline` |
@@ -262,7 +270,12 @@ From `helpers/README.md`:
 | conv_fwd_small_mfma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
 | conv_direct_fwd_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_fwd_flex_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `permlane32_swap`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
+| conv_direct_fwd_rr_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `permlane32_swap`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
+| conv_direct_fwd_tap1d_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_dw_fwd_wmma | - | - | - | - | - | yes | - | the windowed depthwise Toeplitz builder of `conv_direct_grouped` (wave32 `fwd` form): `emit_direct_params` (AOT kernargs), buffer loads / stores with sentinel offsets |
+| conv_direct_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds`, `global_load_async_to_lds`, `ds_read_tr16_b128` |
+| conv_direct_grouped_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `global_load_async_to_lds`, `ds_read_tr16_b128` |
+| conv_direct_dw_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
 | conv_direct_fwd_gstream_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` halo ring, `s_setprio` |
 | conv_direct_fwd_tapouter_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `s_setprio` |
 | conv_winograd (fwd / fwd_rt / gemm_wmma / gen / fused_1d_wmma) | yes (buffer) | - | - | - | - | yes | - | TDM `tensor_load_to_lds` / `tensor_store_from_lds` (K3), `chiplet_transform_chunked_runtime` (`helpers.grid`), `global_load_async_to_lds`, `ds_read_tr16_b128` (fused 1-D) |

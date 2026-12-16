@@ -179,8 +179,10 @@ int pp_threads_per_block(const PpSpec& s)
 void pp_grid(const PpSpec& s, int grid[3])
 {
     const rocke_direct_conv_problem_t* p = s.problem;
-    long long n = (long long)p->N * cdiv(problem_ho(p), kTH) * cdiv(problem_wo(p), kTW)
-                  * cdiv((int)rocke_direct_conv_problem_total_k(p), s.block_k);
+    /* Grouped: the output-channel tiles of every group (one group per block,
+     * ceil(kpg / block_k) tiles each); dense: kpg == total_k. */
+    long long n = (long long)p->N * cdiv(problem_ho(p), kTH) * cdiv(problem_wo(p), kTW) * p->groups
+                  * cdiv(p->kpg, s.block_k);
     grid[0] = (int)n;
     grid[1] = 1;
     grid[2] = 1;
@@ -193,13 +195,20 @@ rocke_status_t pp_kernel_name(const PpSpec& s, char* out, size_t out_cap)
         return ROCKE_ERR_VALUE;
     }
     const rocke_direct_conv_problem_t* p = s.problem;
-    char f_buf[48], p_buf[24], bk_buf[24];
+    char f_buf[48], p_buf[24], bk_buf[24], ck_buf[48];
     snprintf(f_buf, sizeof f_buf, "f%dx%d", p->KH, p->KW);
     snprintf(p_buf, sizeof p_buf, "p%d", p->PAD);
     snprintf(bk_buf, sizeof bk_buf, "bk%d", s.block_k);
-    const char* parts[3] = {f_buf, p_buf, bk_buf};
+    /* The baked per-group channel counts: grouped problems that differ only
+     * in cpg/kpg are different binaries. Dense names are unchanged. */
+    ck_buf[0] = '\0';
+    if(p->groups > 1)
+    {
+        snprintf(ck_buf, sizeof ck_buf, "c%dk%d", p->cpg, p->kpg);
+    }
+    const char* parts[4] = {f_buf, p_buf, bk_buf, ck_buf};
     int on[1] = {problem_is_bf16(p) ? 1 : 0};
-    return rocke_kernel_name_join(s.name, parts, 3, bf16_flag, on, 1, out, out_cap, NULL);
+    return rocke_kernel_name_join(s.name, parts, 4, bf16_flag, on, 1, out, out_cap, NULL);
 }
 
 bool pp_is_valid_spec(
@@ -219,45 +228,32 @@ bool pp_is_valid_spec(
     }
     const rocke_direct_conv_problem_t* p = s.problem;
     long lds = pp_lds_bytes(s);
-    const char* ab = problem_is_bf16(p) ? "bf16" : "f16";
     const char* why = NULL;
     bool bk_ok = false;
     for(int i = 0; i < f.n_block_ks; ++i)
     {
         bk_ok = bk_ok || s.block_k == f.block_ks[i];
     }
-    if(target->wave_size != 64 || s.wave_size != 64)
-    {
-        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "%s is a wave64 MFMA kernel", f.family);
-        why = msg;
-    }
-    else if(f.needs_ds_read_tr && !target->memory.has_ds_read_tr)
-    {
-        ROCKE_ERR_SNPRINTF(
-            msg, sizeof msg, "%s needs ds_read_b64_tr_b16 (absent on %s)", f.family, arch);
-        why = msg;
-    }
-    else if(rocke_archtarget_async_lds_max_dwords(target) < 4)
-    {
-        ROCKE_ERR_SNPRINTF(
-            msg, sizeof msg, "%s needs the 16-byte LDS DMA (absent on %s)", f.family, arch);
-        why = msg;
-    }
-    else if(!problem_dtype_ok(p))
+    if(!problem_dtype_ok(p))
     {
         why = "fp16/bf16 only";
     }
-    else if(!rocke_mma_catalog_has_shape(
-                rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
+    else if(rocke_direct_lds_dma_mfma_caps_reason(target,
+                                                  arch,
+                                                  f.family,
+                                                  s.wave_size,
+                                                  f.needs_ds_read_tr,
+                                                  problem_is_bf16(p),
+                                                  msg,
+                                                  sizeof msg))
     {
-        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
         why = msg;
     }
     else if(rocke_direct_problem_dims_reason(p, msg, sizeof msg))
     {
         why = msg;
     }
-    else if(p->groups != 1)
+    else if(p->groups != 1 && !f.groups_ok)
     {
         why = "groups must be 1";
     }
@@ -273,7 +269,7 @@ bool pp_is_valid_spec(
     {
         why = "square odd filters >= 3 only";
     }
-    else if(p->PAD != (p->KH - 1) / 2)
+    else if(p->PAD != (p->KH - 1) / 2 && !(f.valid_ok && p->PAD == 0))
     {
         ROCKE_ERR_SNPRINTF(msg,
                            sizeof msg,
@@ -361,6 +357,16 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
     V p_Hi = P.p_Hi, p_Wi = P.p_Wi;
     V p_Ho = P.p_Ho, p_Wo = P.p_Wo;
     V C = P.p_total_c, K = P.p_total_k;
+    /* Grouped: one group per block, per-group channel counts baked; the group
+     * count is the runtime total over the baked kpg. */
+    const bool grouped = p.groups > 1;
+    V n_groups = NULL;
+    if(grouped)
+    {
+        n_groups = e.divi(K, p.kpg);
+        C = e.ci(p.cpg);
+        K = e.ci(p.kpg);
+    }
     V sa_n = P.p_A_stride_n, sa_h = P.p_A_stride_hi, sa_w = P.p_A_stride_wi;
     V sd_n = P.p_D_stride_n, sd_h = P.p_D_stride_ho, sd_w = P.p_D_stride_wo;
 
@@ -381,6 +387,14 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
     V rest = e.div(blk, n_kt);
     V w_tile = e.mod(rest, n_wt);
     rest = e.div(rest, n_wt);
+    V g_c = NULL, g_k = NULL;
+    if(grouped)
+    {
+        V grp = e.mod(rest, n_groups);
+        rest = e.div(rest, n_groups);
+        g_c = e.muli(grp, p.cpg);
+        g_k = e.muli(grp, p.kpg);
+    }
     V h_tile = e.mod(rest, n_ht);
     V n_img = e.div(rest, n_ht);
     V oh0 = e.muli(h_tile, kTH);
@@ -439,7 +453,7 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
               {w_bufs[0], w_bufs[1]},
               {w_addr[0], w_addr[1]},
               lds_at,
-              {}};
+              g_c};
 
     /* ---- rank 0: weight DMA geometry (the family's) ---- */
     weights.dma_geometry(ctx);
@@ -450,17 +464,17 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
 
     /* ---- rank 1: input DMA geometry ---- */
     V l_row, l_gran;
-    if(ctx.shared.count("l_row"))
+    if(ctx.l_row != NULL && ctx.l_gran != NULL)
     {
-        l_row = ctx.shared["l_row"];
-        l_gran = ctx.shared["l_gran"];
+        l_row = ctx.l_row;
+        l_gran = ctx.l_gran;
     }
     else
     {
         l_row = e.divi(lane, 8);
         l_gran = e.bxor(e.modi(lane, 8), l_row);
     }
-    V lane_c = ctx.shared.count("lane_c") ? ctx.shared["lane_c"] : NULL;
+    V lane_c = ctx.lane_c;
     V ih0 = e.subi(oh0, PAD);
     V iw0 = e.subi(ow0, PAD);
     std::set<std::pair<int, int>> kinds;
@@ -512,6 +526,10 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
         V c_ok = e.lt(e.add(c_base, g.ch), C);
         V g_off = e.add(g.off, e.mul(ih, sa_h));
         g_off = e.add(g_off, c_base);
+        if(g_c != NULL)
+        {
+            g_off = e.add(g_off, g_c);
+        }
         V all = e.land(e.land(g.ok, row_ok), c_ok);
         V voff = e.mul(g_off, c2);
         voff = e.select(all, voff, oob);
@@ -522,13 +540,12 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
     };
 
     /* ---- fragment reads ---- */
-    weights.a_geometry(ctx);
-    if(!rocke_ir_builder_ok(b) || !ctx.shared.count("lane_hi"))
+    V lane_hi = weights.a_geometry(ctx);
+    if(!rocke_ir_builder_ok(b) || lane_hi == NULL)
     {
         return NULL;
     }
-    V lane_hi = ctx.shared["lane_hi"];
-    V l16 = ctx.shared.count("l16") ? ctx.shared["l16"] : e.modi(lane, 16);
+    V l16 = ctx.l16 != NULL ? ctx.l16 : e.modi(lane, 16);
     std::map<std::pair<int, int>, V> b_lane;
     for(int s = 0; s < KW; ++s)
     {
@@ -711,6 +728,10 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
         V hw_ok = e.land(w_ok, e.lt(oh, p_Ho));
         V m1 = e.mul(oh, sd_h);
         V pix = e.add(m1, e.mul(ow, sd_w));
+        if(g_k != NULL)
+        {
+            pix = e.add(pix, g_k);
+        }
         for(int kf = 0; kf < KF; ++kf)
         {
             V k = e.addi(k_lane, kf * kAtom);

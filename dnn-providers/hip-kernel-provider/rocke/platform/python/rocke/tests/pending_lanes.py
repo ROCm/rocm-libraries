@@ -987,6 +987,13 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_gfx950_wip_cells_numeric.py",
+        "it builds about 900 conv kernels and needs gfx950: it runs only in "
+        "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
@@ -1226,6 +1233,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attn_tiled_2d_gfx950_k_lds_read.py",
         "library/tests/test_conv_engine_bridge_sched.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_implicit_gemm_vector_width.py",
         "library/tests/test_conv_wgrad_prefetch_global_regs.py",
         "library/tests/test_conv_wgrad_streamk.py",
@@ -1233,7 +1241,9 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_winograd_gen_cpu.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
         "library/tests/test_strided_kv_decode.py",
     ),
     *_waiting(
@@ -1458,7 +1468,11 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_convolution_forward_aot_numeric.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
+        "library/tests/test_direct_grouped_dw_gfx950.py",
+        "library/tests/test_direct_wgrad_tiled_gather.py",
         "library/tests/test_dsa_indexer_numeric.py",
         "library/tests/test_extended_parity_attention.py",
         "library/tests/test_fwd_small_mfma.py",
@@ -1478,6 +1492,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_dgrad_correctness.py",
         "library/tests/test_conv_dgrad_depthwise_windowed.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_wgrad_correctness.py",
         "library/tests/test_direct_conv_correctness.py",
     ),
