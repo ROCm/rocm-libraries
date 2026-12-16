@@ -670,12 +670,12 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @group
     def dtl_usfgro_group(self, ctx: SizeContext) -> GroupDimension:
+        # TensileLite normalises DirectToLds to 1 for gfx950 subtile, so 0 would repeat the same kernel.
         return [
             {
-                "DirectToLds": self._make_param("DirectToLds", [direct_to_lds]),
+                "DirectToLds": self._make_param("DirectToLds", [1]),
                 "UseSgprForGRO": self._make_param("UseSgprForGRO", [0]),
             }
-            for direct_to_lds in (0, 1)
         ]
 
     @group

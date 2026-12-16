@@ -166,3 +166,11 @@ def test_skinny_depthu_1024_lsu1_mt16x16_group(tmp_path: Path, monkeypatch) -> N
 def test_prefetch_local_read_searches_one_to_three(large_space: Dict[str, Any]) -> None:
     """PrefetchLocalRead 0 is not searched (it repeats 1); 2 and 3 are."""
     assert _searched_values(large_space, "PrefetchLocalRead") == {1, 2, 3}
+
+
+@pytest.mark.cg_components
+def test_direct_to_lds_is_not_a_search_dimension(large_space: Dict[str, Any]) -> None:
+    """TensileLite normalises DirectToLds to 1 for subtile, so only 1 is emitted (no duplicate kernels)."""
+    entries = [entry for dimension in large_space["Groups"].values for entry in dimension if "DirectToLds" in entry]
+    assert len(entries) == 1
+    assert entries[0]["DirectToLds"].values == [1]
