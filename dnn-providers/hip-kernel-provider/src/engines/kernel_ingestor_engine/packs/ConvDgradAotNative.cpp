@@ -794,11 +794,14 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
     const auto* dtype = KernelMetadata{kernel}.stringField("dtype");
     if(isFlexKernel(kernel))
     {
+        auto flex = flexInstance(kernel, target);
+        // onchw: a forward flex kernel (the stride-1 dgrad over dY) that stores dX NCHW
+        const int64_t outNchw = flex && flex->onchw && !flex->ds ? 1 : 0;
         return AotPrepared{dtype == nullptr ? std::string() : *dtype,
                            std::nullopt,
                            std::nullopt,
-                           0,
-                           flexInstance(kernel, target)};
+                           outNchw,
+                           std::move(flex)};
     }
     if(isWinoKernel(kernel))
     {
@@ -1103,7 +1106,15 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // An NCHW-output instance serves an NCHW dX at stride 1 (GEMM-M is then (n, hi, wi)
     // itself) whose H*W its store width divides, as an implicit-GEMM launch only.
     const auto outNchw = prepared.outNchw;
-    if(outNchw > 0
+    if(prepared.flex && prepared.flex->onchw
+       && (outNchw == 0 || prepared.flex->splitC != 1
+           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
+           || matched.problem.strideW != 1))
+    {
+        // an NCHW-store flex kernel serves an NCHW dX only (its plan is the forward over dY)
+        return std::nullopt;
+    }
+    if(outNchw > 0 && !prepared.flex
        && (prepared.instance->family != dgrad::KernelFamily::IMPLICIT_GEMM
            || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
            || matched.problem.strideW != 1
