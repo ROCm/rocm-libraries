@@ -121,7 +121,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
-from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtileC0C1Tensor
+from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtilePreShuffledFp6Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common import GroupedNativeArgs
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
@@ -6837,7 +6837,7 @@ class KernelWriterAssembly(KernelWriter):
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
     # Pre-shuffled fp6 is panel major: the SRD starts at the macro
     # tile's first 16-row panel, and panels are a runtime stride (12 * K) apart.
-    isC0C1 = tc in ("A", "B") and isSubtileC0C1Tensor(kernel, tc)
+    isPreShuffledFp6 = tc in ("A", "B") and isSubtilePreShuffledFp6Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
       tcab = "A" if tc == "MXSA" else "B"
@@ -6878,7 +6878,7 @@ class KernelWriterAssembly(KernelWriter):
         #tP['ia'][1]
 
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
-        if isC0C1:
+        if isPreShuffledFp6:
           module.add(SMulI32(dst=sgpr(tileStart+0), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
           module.add(SMovB32(dst=sgpr(tileStart+1), src=0, comment="tileStart hi"))
         elif useFixedSrd2:
@@ -6915,7 +6915,7 @@ class KernelWriterAssembly(KernelWriter):
         # formula.  TLU=0 already resolves to the same register.
         if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
           strideF = sgpr("Strides%s"%tc)
-        if isC0C1:
+        if isPreShuffledFp6:
           freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
           kSteps = kernel["DepthU"] // TILE16_K
           assert kernel["DepthU"] % TILE16_K == 0
@@ -7769,7 +7769,7 @@ class KernelWriterAssembly(KernelWriter):
       # not the per-wave swizzleK block.  They differ whenever swizzleK > one
       # operand -- 32 against 8 for gfx942 f16 -- so the classic path keeps
       # swizzleK, which is the granularity its own host layout pads to.
-      if isSubtileC0C1Tensor(kernel, tc):
+      if isSubtilePreShuffledFp6Tensor(kernel, tc):
         alignK = TILE16_K
       else:
         alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]

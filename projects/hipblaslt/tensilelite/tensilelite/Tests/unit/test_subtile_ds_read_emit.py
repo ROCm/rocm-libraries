@@ -29,18 +29,18 @@ def _tile(firstVgpr, numRegs):
 
 
 def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
-              subtileSize=64, gridX=2, numTiles=8, isFp6=False, isC0C1=False):
+              subtileSize=64, gridX=2, numTiles=8, isFp6=False, isPreShuffledFp6=False):
     """A tile geometry with ``subtileShapeK`` K slices per subtile.
 
     Tile i lives at VGPR 100 + 10*i so each read's destination identifies the
     tile it came from, and offset j addresses register 200 + j likewise.  fp6
     LDS images are packed at 3/4 of the subtileSize footprint.
     """
-    ldsSubtileSize = subtileSize * 3 // 4 if (isFp6 or isC0C1) else subtileSize
+    ldsSubtileSize = subtileSize * 3 // 4 if (isFp6 or isPreShuffledFp6) else subtileSize
     return SimpleNamespace(
         tc=tc,
-        isFp6=isFp6 or isC0C1,
-        isC0C1=isC0C1,
+        isFp6=isFp6 or isPreShuffledFp6,
+        isPreShuffledFp6=isPreShuffledFp6,
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         ldsSubtileOffset=lambda s0, s1: (s0 + s1 * gridX) * ldsSubtileSize,
@@ -112,10 +112,10 @@ class TestEmitSubtileDsRead:
             expected += [('ds_read_b64', dst + 2 * i, addr, 1536 + 8 * i) for i in range(3)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
-    def test_fp6_c0c1_reads_both_planes(self):
-        """A c0c1 operand is its 16 B plane (b128 into dwords 0-3) and its 8 B
+    def test_pre_shuffled_fp6_reads_both_planes(self):
+        """A pre-shuffled fp6 operand is its 16 B plane (b128 into dwords 0-3) and its 8 B
         plane (b64 into dwords 4-5), each through its own address register."""
-        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isC0C1=True)
+        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isPreShuffledFp6=True)
         readRe = re.compile(r'(ds_read_b\d+) v\[(\d+):\d+\], v(\d+) offset:(\d+)')
         got = [readRe.match(str(i)).groups()
                for i in emitSubtileDsRead(None, {}, info, [0, 1]).flatitems()]

@@ -110,7 +110,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import TILE16_ROWS, isSubtileC0C1Tensor
+from ..Common.Utilities import TILE16_ROWS, isSubtilePreShuffledFp6Tensor
 from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
@@ -7179,7 +7179,7 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "GRVWA=-2 is set for skinny MT")
           elif state["GlobalReadVectorWidthA"] == -1:
-            if state["ProblemType"]["SwizzleTensorA"] and not swizzleAIsTDM and not isSubtileC0C1Tensor(state, "A"):
+            if state["ProblemType"]["SwizzleTensorA"] and not swizzleAIsTDM and not isSubtilePreShuffledFp6Tensor(state, "A"):
               state["GlobalReadVectorWidthA"] = swizzleGeometry(state, "A")["laneSize"]
             elif state["ProblemType"]["DataTypeA"].is6bitFloat():
               state["GlobalReadVectorWidthA"] = 32	  
@@ -7226,7 +7226,7 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "GRVWB=-2 is set for skinny MT")
           elif state["GlobalReadVectorWidthB"] == -1:
-            if state["ProblemType"]["SwizzleTensorB"] and not swizzleBIsTDM and not isSubtileC0C1Tensor(state, "B"):
+            if state["ProblemType"]["SwizzleTensorB"] and not swizzleBIsTDM and not isSubtilePreShuffledFp6Tensor(state, "B"):
               state["GlobalReadVectorWidthB"] = swizzleGeometry(state, "B")["laneSize"]
             elif state["ProblemType"]["DataTypeB"].is6bitFloat():
               state["GlobalReadVectorWidthB"] = 32
@@ -7289,8 +7289,8 @@ class Solution(collections.abc.Mapping):
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
         if state["ProblemType"][f"SwizzleTensor{tc}"] and not swizzleTcIsTDM:
-          # c0c1 has its own layout; the 16-row interleave rules below do not apply.
-          if isSubtileC0C1Tensor(state, tc):
+          # A pre-shuffled fp6 operand has its own layout; the 16-row interleave rules below do not apply.
+          if isSubtilePreShuffledFp6Tensor(state, tc):
             continue
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")
