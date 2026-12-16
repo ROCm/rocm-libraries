@@ -534,27 +534,39 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwrite
 
 // The provider's only 16-bit atomic opt-out is an engine-config pin of atomic_16bit_split_k=0.
 // Through the SDK's knob filter it leaves no single-stage split-K instance: a pin that asks
-// for one as well finds no plan.
+// for one as well finds no plan. Positive control first: the same request pinning the knob
+// to 1 builds a plan, so the refusal is the knob's value, not a misspelt knob or a request
+// the engine refuses anyway.
 TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinLeavesNoSingleStageSplitKInstance)
 {
-    const auto graph = buildWgradGraph(dtype(), longReductionProblem());
-    auto result = graph->build_operation_graph(_handle);
-    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-    result
-        = graph->create_execution_plan_ext(engineId(),
-                                           {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                                            KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-                                            KnobSetting(SPLIT_K_KNOB, int64_t{2}),
-                                            KnobSetting(ATOMIC_16BIT_KNOB, int64_t{0})});
-    if(result.code == ErrorCode::OK)
-    {
-        result = graph->check_support();
-    }
-    if(result.code == ErrorCode::OK)
-    {
-        result = graph->build_plans();
-    }
-    EXPECT_NE(result.code, ErrorCode::OK)
+    const auto plan = [&](int64_t atomic16Bit) {
+        const auto graph = buildWgradGraph(dtype(), longReductionProblem());
+        auto result = graph->build_operation_graph(_handle);
+        if(result.code != ErrorCode::OK)
+        {
+            return result;
+        }
+        result = graph->create_execution_plan_ext(
+            engineId(),
+            {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+             KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+             KnobSetting(SPLIT_K_KNOB, int64_t{2}),
+             KnobSetting(ATOMIC_16BIT_KNOB, atomic16Bit)});
+        if(result.code == ErrorCode::OK)
+        {
+            result = graph->check_support();
+        }
+        if(result.code == ErrorCode::OK)
+        {
+            result = graph->build_plans();
+        }
+        return result;
+    };
+    const auto allowed = plan(1);
+    ASSERT_EQ(allowed.code, ErrorCode::OK)
+        << "control: no single-stage split-K plan even with atomic_16bit_split_k=1: "
+        << allowed.err_msg;
+    EXPECT_NE(plan(0).code, ErrorCode::OK)
         << "a single-stage split-K instance survived atomic_16bit_split_k=0";
 }
 
