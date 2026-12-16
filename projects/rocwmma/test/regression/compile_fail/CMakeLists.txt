@@ -50,6 +50,10 @@ add_rocwmma_compile_fail_test(wmma_ops_overlap_fails
                               ${CMAKE_CURRENT_SOURCE_DIR}/wmma_ops_overlap.cpp
                               "${ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE}")
 
+add_rocwmma_compile_fail_test(register_layout_transform_unsupported_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/register_layout_transform_unsupported.cpp
+                              "Register layout transform is not supported")
+
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")
     add_rocwmma_compile_fail_test(wmma_builtin_unavailable_fails

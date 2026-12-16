@@ -576,13 +576,16 @@ namespace rocwmma
                                                      ? RegisterLayout::Format::WMMA_ACC_GFX11
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
-        // Fragments will keep mma register layout.
-        // Cooperative fragments only hold a part of the block in each wave and are not valid
-        // mma operands (see MmaConfig), so they keep the storage register layout instead.
-        using FragmentLayout = conditional_t<
-            SchedulerTraits::is_cooperative,
-            StorageLayout,
-            RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>>;
+        // Fragments will keep mma register layout, unless they can't be mma operands:
+        // - Cooperative fragments only hold a part of the block in each wave (see MmaConfig).
+        // - Small block sizes have no valid mma register layout (e.g., MmaDim < 16).
+        // These keep the storage register layout instead.
+        using MmaFragmentLayout
+            = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
+        using FragmentLayout = conditional_t<SchedulerTraits::is_cooperative
+                                                 || !layout_traits<MmaFragmentLayout>::is_valid,
+                                             StorageLayout,
+                                             MmaFragmentLayout>;
 
         // Vector size properties derived from the matrix layout
         constexpr static uint32_t MaxVW = layout_traits<MatrixLayout>::MaxVectorWidth;
@@ -609,14 +612,16 @@ namespace rocwmma
                                                      ? RegisterLayout::Format::WMMA_ACC_GFX11
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
-        // Fragments will keep mma interleaved layout.
-        // Cooperative fragments are not valid mma operands. They are loaded and stored through
-        // row_major or col_major fragments, so they adopt the row_major storage register layout.
+        // Fragments will keep mma interleaved layout, unless they can't be mma operands
+        // (see above). These are loaded and stored through row_major or col_major fragments,
+        // so they adopt the row_major storage register layout.
+        using MmaFragmentLayout
+            = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
         using FragmentLayout = conditional_t<
-            SchedulerTraits::is_cooperative,
+            SchedulerTraits::is_cooperative || !layout_traits<MmaFragmentLayout>::is_valid,
             typename IOLayoutInt<accumulator, BlockDim, BlockK, DataT, row_major, Scheduler>::
                 StorageLayout,
-            RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>>;
+            MmaFragmentLayout>;
     };
 
 } // namespace rocwmma
