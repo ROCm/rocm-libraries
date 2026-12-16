@@ -273,8 +273,13 @@ template <index_t NDimSpatial,
           typename BComputeDataType = AComputeDataType,
           index_t NumGroupsToMerge  = 1,
           bool DirectLoad           = false,
-          bool UseTdm               = false,
-          bool UseNamedBarrier      = false>
+          bool UseTdmB              = false, // matrix B (weights) is loaded with TDM
+          bool UseNamedBarrier      = false,
+          bool UseTdmA              = false, // matrix A (im2col) is loaded with TDM gather
+          bool MergeLoadWaves =
+              false> // no wave specialization, one loop for all the waves: the first TileLoad
+                     // threads of the TileMath threads also issue the loads (block = TileMath
+                     // threads)
 struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
     : public DeviceGroupedConvFwdMultipleABD<NDimSpatial,
                                              ALayout,
@@ -294,8 +299,12 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
     static_assert(is_same_v<AElementwiseOperation, element_wise::PassThrough>);
     static_assert(is_same_v<BElementwiseOperation, element_wise::PassThrough>);
     static_assert(is_same_v<CDEElementwiseOperation, element_wise::PassThrough>);
-    static_assert(!((UseTdm || UseNamedBarrier) && !DirectLoad),
+    static_assert(!((UseTdmB || UseNamedBarrier) && !DirectLoad),
                   "Tdm and NamedBarriers are part of direct load pipeline");
+    static_assert(!UseTdmA || (UseTdmB && DirectLoad),
+                  "TDM for matrix A (im2col gather) requires DirectLoad and UseTdmB");
+    static_assert(!MergeLoadWaves || DirectLoad,
+                  "Merging the load and the math waves is part of the direct load pipeline");
 
     static constexpr GemmSpecialization GemmSpec =
         DirectLoad ? GemmSpecialization::MNKPadding : GemmSpecialization::Default;
@@ -364,12 +373,17 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
     static constexpr auto I4 = Number<4>{};
     static constexpr auto I5 = Number<5>{};
 
+    static constexpr bool UseCustomTransform = DirectLoad;
+
     using ConvToGemmFwdTransformer = TransformConvFwdToGemm<NDimSpatial,
                                                             ConvForwardSpecialization,
                                                             true /*SplitN*/,
                                                             ADataType,
                                                             EDataType,
-                                                            NumGroupsToMerge>;
+                                                            NumGroupsToMerge,
+                                                            index_t,
+                                                            false, // CTranspose
+                                                            UseCustomTransform>;
 
     using ComputePtrOffset = ComputePtrOffsetOfStridedBatch<I1, I1, NumDTensor>;
 
@@ -380,7 +394,9 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
         CDEBlockTransferClusterLengths_MBlock_MPerBlock_NBlock_NPerBlock::At(3);
 
     // Launch block size = load + math thread groups
-    static constexpr index_t LaunchBlockSize = TileLoadThreadGroupSize + TileMathThreadGroupSize;
+    static constexpr index_t LaunchBlockSize =
+        MergeLoadWaves ? TileMathThreadGroupSize
+                       : TileLoadThreadGroupSize + TileMathThreadGroupSize;
 
     static constexpr auto conv_ngchw_to_nhwgc_transformer =
         TransformConvNGCHWToNHWGC<ALayout,
@@ -403,22 +419,43 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
                                 ctc::NDHWGC,
                                 ALay>>;
 
-        const auto in_gemmmraw_gemmkraw_desc =
-            conv_to_gemm_transformer.template MakeADescriptor_M_K<Layout>();
+        const auto in_gemmm_gemmk_desc = [&]() {
+            if constexpr(ConvToGemmFwdTransformer::UseCustomTransformA)
+            {
+                // The custom transform pads to MPerBlock x KPerBlock and reports the padding
+                // rows / columns as invalid itself, so the GEMM padder must not be applied.
+                static_assert(GemmSpec == GemmSpecialization::MNKPadding);
+                return conv_to_gemm_transformer.MakeADescriptorWithCustomTransform_M_K(MPerBlock,
+                                                                                       KPerBlock);
+            }
+            else
+            {
+                return matrix_padder.PadADescriptor_M_K(
+                    conv_to_gemm_transformer.template MakeADescriptor_M_K<Layout>());
+            }
+        }();
 
-        const auto in_gemmm_gemmk_desc =
-            matrix_padder.PadADescriptor_M_K(in_gemmmraw_gemmkraw_desc);
+        // with TDM transfer the vector width is handled by the instruction, so A is kept as [M, K]
+        // (M and K are padded by the custom transform or by the GEMM padder, both report the
+        // padding as invalid)
+        if constexpr(UseTdmA)
+        {
+            return in_gemmm_gemmk_desc;
+        }
+        else
+        {
+            const auto M = in_gemmm_gemmk_desc.GetLength(I0);
+            const auto K = in_gemmm_gemmk_desc.GetLength(I1);
 
-        const auto M = in_gemmm_gemmk_desc.GetLength(I0);
-        const auto K = in_gemmm_gemmk_desc.GetLength(I1);
+            const auto AK0 = K / K1;
 
-        const auto AK0 = K / K1;
-
-        return transform_tensor_descriptor(
-            in_gemmm_gemmk_desc,
-            make_tuple(make_unmerge_transform(make_tuple(AK0, K1)), make_pass_through_transform(M)),
-            make_tuple(Sequence<1>{}, Sequence<0>{}),
-            make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+            return transform_tensor_descriptor(
+                in_gemmm_gemmk_desc,
+                make_tuple(make_unmerge_transform(make_tuple(AK0, K1)),
+                           make_pass_through_transform(M)),
+                make_tuple(Sequence<1>{}, Sequence<0>{}),
+                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+        }
     }
 
     template <typename BLay>
@@ -437,7 +474,7 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
         // real dimensions of the tensor. This means that matrix padder is not applied. We also
         // don't need to split K into K0-K1 because the vector width for loading from VMEM is
         // handled by the HW
-        if constexpr(UseTdm)
+        if constexpr(UseTdmB)
         {
             return conv_to_gemm_transformer.template MakeBDescriptor_N_K<Layout>();
         }
@@ -504,6 +541,24 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
     using DsGridDesc_M_N =
         remove_cvref_t<decltype(MakeDsGridDescriptor_M_N(dummy_conv_to_gemm_transformer))>;
 
+    // GEMM M and K of the A descriptor: [AK0, M, AK1] or, with TDM for A, [M, K]
+    template <typename Desc>
+    static index_t GetAGemmM(const Desc& desc)
+    {
+        if constexpr(UseTdmA)
+            return desc.GetLength(I0);
+        else
+            return desc.GetLength(I1);
+    }
+    template <typename Desc>
+    static index_t GetAGemmK(const Desc& desc)
+    {
+        if constexpr(UseTdmA)
+            return desc.GetLength(I1);
+        else
+            return desc.GetLength(I0) * desc.GetLength(I2);
+    }
+
     // Disable vector load = 4. It is not supported for Direct Load. Align to 2 in such case.
     static constexpr index_t ABlockTransferSrcScalarPerVectorAligned =
         ABlockTransferSrcScalarPerVector * sizeof(ADataType) == 8
@@ -565,9 +620,11 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
         AComputeDataType,
         BComputeDataType,
         DirectLoad,
-        false, // UseTdmA
-        UseTdm,
-        UseNamedBarrier>;
+        UseTdmA,
+        UseTdmB,
+        UseNamedBarrier,
+        false, // UseLdsTranspose
+        MergeLoadWaves>;
     using GridwiseGemm64 = GridwiseGemmBase<math::max(NXdlPerWave64, 1)>;
     using GridwiseGemm32 = GridwiseGemmBase<NXdlPerWave32>;
 
@@ -723,9 +780,9 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
               b_element_op_{b_element_op},
               cde_element_op_{cde_element_op}
         {
-            const index_t GemmM = a_grid_desc_ak0_m_ak1_.GetLength(I1);
-            const index_t GemmN = !UseTdm ? b_grid_desc_bk0_n_bk1_.GetLength(I1)
-                                          : b_grid_desc_bk0_n_bk1_.GetLength(I0);
+            const index_t GemmM = GetAGemmM(a_grid_desc_ak0_m_ak1_);
+            const index_t GemmN = !UseTdmB ? b_grid_desc_bk0_n_bk1_.GetLength(I1)
+                                           : b_grid_desc_bk0_n_bk1_.GetLength(I0);
 
             c_grid_desc_mblock_mperblock_nblock_nperblock_ =
                 GridwiseGemm64::MakeCGridDescriptor_MBlock_MPerBlock_NBlock_NPerBlock(
@@ -938,11 +995,10 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
 
             constexpr index_t minimum_occupancy = 1;
 
-            const index_t GemmM = arg.a_grid_desc_ak0_m_ak1_.GetLength(I1);
-            const index_t GemmN = !UseTdm ? arg.b_grid_desc_bk0_n_bk1_.GetLength(I1)
-                                          : arg.b_grid_desc_bk0_n_bk1_.GetLength(I0);
-            const index_t GemmK =
-                arg.a_grid_desc_ak0_m_ak1_.GetLength(I0) * arg.a_grid_desc_ak0_m_ak1_.GetLength(I2);
+            const index_t GemmM = GetAGemmM(arg.a_grid_desc_ak0_m_ak1_);
+            const index_t GemmN = !UseTdmB ? arg.b_grid_desc_bk0_n_bk1_.GetLength(I1)
+                                           : arg.b_grid_desc_bk0_n_bk1_.GetLength(I0);
+            const index_t GemmK = GetAGemmK(arg.a_grid_desc_ak0_m_ak1_);
 
             const index_t num_workgroups_per_Conv_N =
                 arg.a_g_n_c_wis_lengths_[I1] / arg.conv_N_per_block_;
@@ -1299,7 +1355,7 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
             return false;
         }
 
-        if constexpr(UseNamedBarrier || UseTdm)
+        if constexpr(UseNamedBarrier || UseTdmB || UseTdmA)
         {
             if(!is_gfx125_supported())
             {
@@ -1614,6 +1670,25 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
             return false;
         }
 
+        // The custom transform reports the GEMM padding through a poison of the first spatial
+        // coordinate. The 2GB check below is in bytes and does not bound the number of elements of
+        // 8-bit types, so the range of the poison is checked explicitly.
+        if constexpr(ConvToGemmFwdTransformer::UseCustomTransformA)
+        {
+            if(!arg.conv_to_gemm_transformer_.IsCustomTransformPaddingRangeSupported(
+                   GetAGemmM(arg.a_grid_desc_ak0_m_ak1_), GetAGemmK(arg.a_grid_desc_ak0_m_ak1_)))
+            {
+                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                {
+                    std::cout << "The lower coordinates or their offsets are out of the range of "
+                                 "the custom transform!"
+                              << " In " << __FILE__ << ":" << __LINE__
+                              << ", in function: " << __func__ << std::endl;
+                }
+                return false;
+            }
+        }
+
         // Gridwise gemm v3 doesn't verify descriptors size
         if(!arg.conv_to_gemm_transformer_.AreDescriptorsSmallerThan2GB())
         {
@@ -1627,12 +1702,29 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
             return false;
         }
 
+        // TDM gather of A (im2col): every gathered row is KPerBlock contiguous channels of one
+        // input pixel (the row index is the element offset), so the channels must be contiguous and
+        // a K tile must stay inside the channels of one filter tap.
+        if constexpr(UseTdmA)
+        {
+            if(!(arg.a_g_n_c_wis_lengths_[2] % KPerBlock == 0 && arg.a_g_n_c_wis_strides_[2] == 1))
+            {
+                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                {
+                    std::cout
+                        << "[TDM A] the input channels must be contiguous with C % KPerBlock == 0"
+                        << " In " << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
+                        << std::endl;
+                }
+                return false;
+            }
+        }
+
         // check Gridwise GEMM
-        const index_t GemmM = arg.a_grid_desc_ak0_m_ak1_.GetLength(I1);
-        const index_t GemmN = !UseTdm ? arg.b_grid_desc_bk0_n_bk1_.GetLength(I1)
-                                      : arg.b_grid_desc_bk0_n_bk1_.GetLength(I0);
-        const index_t GemmK =
-            arg.a_grid_desc_ak0_m_ak1_.GetLength(I0) * arg.a_grid_desc_ak0_m_ak1_.GetLength(I2);
+        const index_t GemmM = GetAGemmM(arg.a_grid_desc_ak0_m_ak1_);
+        const index_t GemmN = !UseTdmB ? arg.b_grid_desc_bk0_n_bk1_.GetLength(I1)
+                                       : arg.b_grid_desc_bk0_n_bk1_.GetLength(I0);
+        const index_t GemmK = GetAGemmK(arg.a_grid_desc_ak0_m_ak1_);
 
         // only Default for now:
 
@@ -1963,9 +2055,19 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
             str << "_DirectLoad";
         }
 
-        if constexpr(UseTdm)
+        if constexpr(UseTdmB)
         {
             str << "_Tdm";
+        }
+
+        if constexpr(UseTdmA)
+        {
+            str << "_Tdm_Gather";
+        }
+
+        if constexpr(MergeLoadWaves)
+        {
+            str << "_MergedWaves";
         }
 
         if constexpr(UseNamedBarrier)

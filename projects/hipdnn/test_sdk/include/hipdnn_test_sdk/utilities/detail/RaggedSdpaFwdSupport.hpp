@@ -132,10 +132,9 @@ inline hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT unpackRaggedOffse
 ///  - Q/K/V/O (and a ragged LSE) must each have an INT32 ragged_offset aux with a multiplier >= 1
 ///    and use logical [B, H, S, D] dims with container-valid strides (any role, any layout the
 ///    ragged container accepts: packed, head-major, padded, shifted origins).
-///  - seq_len_q/kv, when present, are both present, INT32, one value per batch (as
-///    isSupportedSdpaPadding); they bound the per-batch lengths. A padding_mask without them is
-///    declined.
-///  - cu_seq_len_q/kv must be absent. The ragged references have no cumulative-length input.
+///  - seq_len_q/kv or cu_seq_len_q/kv, when present, follow isSupportedSdpaPadding (both sides
+///    present, INT32; cu_seq_len_* requires padding_mask == true and [B+1, 1, 1, 1] stride 1);
+///    they bound the per-batch lengths. A padding_mask without them is declined.
 ///  - No alibi, additive attention bias, dropout, paged KV cache or block-sparse attention. The
 ///    ragged references have no inputs for them.
 ///  - Only Q/K/V descales, which must be FLOAT. A pass-by-value descale must be one element.
@@ -163,9 +162,7 @@ inline bool isSupportedRaggedSdpaFwdNode(
         }
     }
 
-    if(attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value()
-       || !isSupportedSdpaPadding(attributes, tensorMap))
+    if(!isSupportedSdpaPadding(attributes, tensorMap))
     {
         return false;
     }
@@ -267,8 +264,8 @@ inline bool isSupportedRaggedSdpaFwdNode(
 /// Unpacked tensors and resolved parameters of a ragged SDPA forward node. Q/K/V/O are logical
 /// [B, H, S, D] tensors. Each has an INT32 ragged_offset aux [B + 1, 1, 1, 1] whose entries, times
 /// the tensor's ragged_offset_multiplier, are element offsets of each batch's origin. The
-/// optional seq_len_q/kv tensors give the per-batch lengths of Q/O/LSE and K/V; without them the
-/// lengths come from the offset blocks. The optional LSE [B, H, Sq, 1] is ragged if it has its
+/// optional seq_len_q/kv or cu_seq_len_q/kv tensors give the per-batch lengths of Q/O/LSE and K/V;
+/// without them the lengths come from the offset blocks. The optional LSE [B, H, Sq, 1] is ragged
 /// own ragged_offset aux, else dense.
 struct RaggedSdpaFwdParams
 {
@@ -293,6 +290,10 @@ struct RaggedSdpaFwdParams
               ragged_sdpa_detail::unpackOptional(tensorMap, attributes.seq_len_q_tensor_uid()))
         , seqLenKvTensor(
               ragged_sdpa_detail::unpackOptional(tensorMap, attributes.seq_len_kv_tensor_uid()))
+        , cuSeqLenQTensor(
+              ragged_sdpa_detail::unpackOptional(tensorMap, attributes.cu_seq_len_q_tensor_uid()))
+        , cuSeqLenKvTensor(
+              ragged_sdpa_detail::unpackOptional(tensorMap, attributes.cu_seq_len_kv_tensor_uid()))
         , scaleTensor(foldSdpaScale(attributes.scale_tensor_uid().has_value()
                                         ? tensorMap.at(attributes.scale_tensor_uid().value())
                                         : nullptr,
@@ -326,6 +327,10 @@ struct RaggedSdpaFwdParams
     // ragged_offset blocks.
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenQTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenKvTensor;
+    // INT32 [B + 1, 1, 1, 1] cumulative lengths (stride 1) of Q/O/LSE and of K/V; at most one
+    // of seqLen* / cuSeqLen* is set per side.
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenQTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenKvTensor;
     // Folded scale operand (scale tensor, else baked attn_scale_value), resolved at execute time.
     // Absent means 1.0 (no scaling), as in cuDNN.
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> scaleTensor;

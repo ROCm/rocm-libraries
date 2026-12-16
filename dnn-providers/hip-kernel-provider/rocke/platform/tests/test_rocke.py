@@ -1834,12 +1834,12 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
         endianness field AND address spaces ``p10``-``p15`` (upstream
         ``5bf967cb132b``) spliced in after ``p9``.
 
-        The toolchain drift guard needs a host with hipcc; this pins the same
+        The toolchain drift guard needs a host with amdclang++; this pins the same
         contract on the bare CI gate, so an accidental re-alias (or a stray edit
         to either constant) fails here with a precise message instead of
         surfacing as an opaque byte-identity golden diff.
         """
-        from rocke.core.lower_llvm import _DATALAYOUT_LLVM22, _DATALAYOUT_LLVM23
+        from rocke.core.llvm_profile import _DATALAYOUT_LLVM22, _DATALAYOUT_LLVM23
 
         p10_p15 = "-p10:32:32-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32"
 
@@ -1864,6 +1864,26 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
             "llvm23 datalayout must be the llvm22 layout plus the m:e "
             "symbol-mangling spec and address spaces p10-p15",
         )
+
+    def test_llvm24_datalayout_is_llvm23_without_p12(self):
+        """llvm24 is the llvm23 layout less ``p12:32:32``: upstream
+        ``b1d84248e1d8`` reserves address space 12 at the default pointer size,
+        so LLVM 24's clang no longer sizes it. Pinned here for hosts without
+        amdclang++, like the llvm23 relation above."""
+        from rocke.core.llvm_profile import (
+            _DATALAYOUT_LLVM23,
+            _DATALAYOUT_LLVM24,
+            LLVM_FLAVOR_LLVM24,
+            _datalayout_for_flavor,
+        )
+
+        self.assertNotIn("-p12:", _DATALAYOUT_LLVM24)
+        self.assertEqual(
+            _DATALAYOUT_LLVM24,
+            _DATALAYOUT_LLVM23.replace("-p12:32:32", "", 1),
+            "llvm24 datalayout must be the llvm23 layout without p12:32:32",
+        )
+        self.assertEqual(_datalayout_for_flavor(LLVM_FLAVOR_LLVM24), _DATALAYOUT_LLVM24)
 
     def test_is_modern_flavor_tracks_datalayout_kind(self):
         """The mfma-packing predicate is derived from the generation table."""
@@ -6472,7 +6492,7 @@ class TestCkTileLowering(unittest.TestCase):
     composition -- ``GemmKernel<...>`` (for ``UniversalGemmSpec``) or
     ``GroupedConvolutionForwardKernel<...>`` (for ``ImplicitGemmConvSpec``).
 
-    Pure-Python checks; the actual compile through hipcc happens in
+    Pure-Python checks; the actual compile through HIP happens in
     `examples/lower_cktile_smoke` (out of scope here because it needs
     a working amdclang + CK Tile include dir).
     """
@@ -6763,7 +6783,7 @@ class TestHipLoweringCoverage(unittest.TestCase):
     the resulting source has the expected structural markers: the
     typedef prologue, the ``__global__`` signature, and at least one
     of the kernel's signature ops (MFMA / async DMA / smem_alloc /
-    arith.fmul / ...). Doesn't actually compile through hipcc -- that
+    arith.fmul / ...). Doesn't actually compile through HIP -- that
     requires a working AMDGPU toolchain and lives in
     ``examples/ck_tile_parity`` / its peers.
     """
@@ -8039,6 +8059,93 @@ class TestLibDiscoveryOrder(unittest.TestCase):
             self.assertIsNone(rc._torch_bundled_lib("amd_comgr"))
             paths = rc._candidate_lib_paths("amdhip64", "ROCKE_HIP_LIB", ["7"])
             self.assertNotIn(os.path.join(core_lib, "libamdhip64.so.7"), paths)
+
+    def test_torch_runtime_libs_match_what_rocke_resolves(self):
+        import contextlib
+        import os
+        import tempfile
+        import types
+
+        from rocke.runtime import runtime_coexistence as rc
+
+        # A pinning tool asks torch_runtime_libs() which files to pin. With a
+        # bare .so beside the SONAME, rocke resolves the bare file; pinning the
+        # SONAME instead made the pin and rocke's own choice disagree.
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            site, core_lib, torch_stub = self._fake_torch_site(tmp)
+            open(os.path.join(core_lib, "libamd_comgr.so"), "w").close()
+            self._enter_fake_process(
+                stack,
+                tmp,
+                site,
+                {"torch": torch_stub, "rocm_sdk": types.ModuleType("rocm_sdk")},
+                root_libdirs=[],
+            )
+            libs = rc.torch_runtime_libs()
+            self.assertEqual(
+                libs,
+                {
+                    "amdhip64": os.path.join(core_lib, "libamdhip64.so.7"),
+                    "amd_comgr": os.path.join(core_lib, "libamd_comgr.so"),
+                },
+            )
+            for stem, env_var, sonames in (
+                ("amdhip64", "ROCKE_HIP_LIB", ["7"]),
+                ("amd_comgr", "ROCKE_COMGR_LIB", ["3"]),
+            ):
+                first = rc._candidate_lib_paths(stem, env_var, sonames)[0]
+                self.assertEqual(libs[stem], first)
+
+    def test_torch_runtime_libs_empty_without_torch(self):
+        import sys
+        from unittest import mock
+
+        from rocke.runtime.runtime_coexistence import torch_runtime_libs
+
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("torch", None)
+            self.assertEqual(torch_runtime_libs(), {})
+            self.assertNotIn("torch", sys.modules)
+
+    def test_torch_runtime_libs_on_windows_use_the_sdk_dlls(self):
+        import contextlib
+        import os
+        import tempfile
+        import types
+        from unittest import mock
+
+        from rocke.runtime import runtime_coexistence as rc
+
+        # Windows TheRock torch keeps HIP and COMGR in _rocm_sdk_core/bin with
+        # versioned names, not in torch/lib. Pinned here so the Windows lookup
+        # cannot silently drop out of torch_runtime_libs() on a merge.
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            site, _, torch_stub = self._fake_torch_site(tmp)
+            core_bin = os.path.join(site, "_rocm_sdk_core", "bin")
+            os.makedirs(core_bin)
+            for name in ("amdhip64_7.dll", "amd_comgr.dll"):
+                open(os.path.join(core_bin, name), "w").close()
+            self._enter_fake_process(
+                stack,
+                tmp,
+                site,
+                {"torch": torch_stub, "rocm_sdk": types.ModuleType("rocm_sdk")},
+            )
+            stack.enter_context(mock.patch.object(rc, "_IS_WINDOWS", True))
+            libs = rc.torch_runtime_libs()
+            self.assertEqual(
+                libs,
+                {
+                    "amdhip64": os.path.join(core_bin, "amdhip64_7.dll"),
+                    "amd_comgr": os.path.join(core_bin, "amd_comgr.dll"),
+                },
+            )
+            for stem, env_var, sonames in (
+                ("amdhip64", "ROCKE_HIP_LIB", ["7"]),
+                ("amd_comgr", "ROCKE_COMGR_LIB", ["3"]),
+            ):
+                first = rc._candidate_lib_paths(stem, env_var, sonames)[0]
+                self.assertEqual(libs[stem], first)
 
     def test_torch_lib_prefers_the_copy_already_mapped(self):
         import os

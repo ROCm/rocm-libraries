@@ -5,9 +5,10 @@
 
 #include <cstddef>
 #include <limits>
+#include <variant>
+
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/storage_size.hpp>
-#include <variant>
 
 namespace {
 using namespace roc::hostnumerics;
