@@ -13,6 +13,7 @@ Arch is pinned, so no GPU or comgr is needed.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib
 import re
 
@@ -239,6 +240,92 @@ def test_knob_branches_the_mask_of_each_layout(
     # for the lower bound of a window.
     lanes = lambda ir: ir.count("tile.readfirstlane")  # noqa: E731
     assert lanes(ir_on) == lanes(ir_off) + (2 if windowed else 1)
+
+
+_DEF_LINE = re.compile(r"^\s*(%\w+(?:, %\w+)*) = ([\w.]+)\s*(.*)$")
+
+
+class _Dataflow:
+    """Structural hashes of the values of a printed kernel: two values hash equal
+    exactly when they are the same expression over the same leaves (kernel
+    arguments, loop variables and carries), whatever their SSA names."""
+
+    def __init__(self, ir):
+        self.defs = {}
+        for line in ir.splitlines():
+            m = _DEF_LINE.match(line)
+            if not m:
+                continue
+            names = m.group(1).split(", ")
+            op, rest = m.group(2), m.group(3)
+            parts = re.match(r"([^{:]*)(\{[^}]*\})?", rest)
+            head, attrs = parts.group(1), parts.group(2)
+            for pos, name in enumerate(names):
+                self.defs[name] = (
+                    op,
+                    pos,
+                    attrs or "",
+                    re.findall(r"%\w+", head),
+                )
+        self.memo = {}
+
+    def hash(self, name):
+        if name in self.memo:
+            return self.memo[name]
+        if name not in self.defs:
+            return name  # a leaf: argument, loop variable or carry
+        op, pos, attrs, operands = self.defs[name]
+        text = f"{op}/{pos}{attrs}(" + ",".join(self.hash(o) for o in operands) + ")"
+        self.memo[name] = hashlib.sha1(text.encode()).hexdigest()
+        return self.memo[name]
+
+
+def _yielded(body):
+    (line,) = [ln for ln in body.splitlines() if "scf.yield" in ln]
+    return re.findall(r"%\w+", line.split("{")[0])
+
+
+def _mask_selects(ir):
+    """(mask, score) names of every ``select(mask, score, -inf)``, in program order."""
+    names = re.findall(r'(%\w+) = arith\.constant \{ity = "f32", value = -inf\}', ir)
+    alt = "|".join(re.escape(n) for n in names)
+    return re.findall(rf"arith\.select (%\w+), (%\w+), (?:{alt}) :", ir)
+
+
+@pytest.mark.parametrize(
+    "case_arch, problem_fields, overrides, windowed",
+    # A sink adds -inf selects of its own, outside the mask.
+    [p for p in _layout_params() if not p.values[1].get("use_sinks")],
+)
+def test_boundary_path_is_the_old_mask_element_by_element(
+    case_arch, problem_fields, overrides, windowed, monkeypatch
+):
+    """Score ``i`` of the knob-on kernel is selected by the same mask expression, over
+    the same scaled score, as score ``i`` of the knob-off kernel: a mask paired with
+    the wrong score (an order slip of the two loops) passes the counts above."""
+    monkeypatch.setattr(au, "_RESOLVED_ATTENTION_ARCH", case_arch)
+    problem = _problem(**problem_fields)
+    ir_off = print_ir(_build(case_arch, _spec(case_arch, problem, overrides)))
+    ir_on = print_ir(_build(case_arch, _spec(case_arch, problem, overrides, knob=True)))
+    off, on = _Dataflow(ir_off), _Dataflow(ir_on)
+    off_pairs = _mask_selects(ir_off)
+    then_body, else_body = _regions(ir_on, nth=ir_off.count("scf.if_else"))
+    scores = _yielded(then_body)
+    selected = _yielded(else_body)
+    assert len(off_pairs) == len(scores) == len(selected)
+    on_selects = {
+        m.group(1): (m.group(2), m.group(3))
+        for m in re.finditer(
+            r"(%\w+) = arith\.select (%\w+), (%\w+), %\w+ :", else_body
+        )
+    }
+    for i, ((off_mask, off_score), score, sel) in enumerate(
+        zip(off_pairs, scores, selected, strict=True)
+    ):
+        on_mask, on_score = on_selects[sel]
+        assert on_score == score, i
+        assert on.hash(on_mask) == off.hash(off_mask), f"mask of score {i}"
+        assert on.hash(score) == off.hash(off_score), f"scaled score {i}"
 
 
 def test_knob_is_a_keyword_only_default_off_bool(arch):
