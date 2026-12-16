@@ -21,7 +21,7 @@ Launches one block per Q tile and head:
 handled by buffer-resource bounds and softmax masking, so dense seq_len only
 needs to be positive rather than a multiple of 128.
 
-Requires: head_dim % 32 == 0, head_dim >= 64, seq_len >= 1.
+Requires: head_dim % 32 == 0, head_dim >= 32, seq_len >= 1.
 """
 
 import math as host_math
@@ -101,6 +101,9 @@ def build_flash_attn_func_module_primary(
     bias_kstrided=False,
     has_dropout=False,
     v_mask=False,
+    q_stream=None,
+    enable_dma=None,
+    block_n=None,
 ):
     """Build a generic f16/bf16 flash-attention launcher.
 
@@ -158,6 +161,9 @@ def build_flash_attn_func_module_primary(
             bias_kstrided=bias_kstrided,
             has_dropout=has_dropout,
             v_mask=v_mask,
+            q_stream=q_stream,
+            enable_dma=enable_dma,
+            block_n=block_n,
         )
         _launcher_m256 = build_flash_attn_func_module_primary(
             num_heads,
@@ -195,6 +201,9 @@ def build_flash_attn_func_module_primary(
             bias_kstrided=bias_kstrided,
             has_dropout=has_dropout,
             v_mask=v_mask,
+            q_stream=q_stream,
+            enable_dma=enable_dma,
+            block_n=block_n,
         )
         _bs_threshold = (
             2048 * num_heads if _is_gfx942_class(gpu_arch) else 4096 * num_heads
@@ -236,7 +245,8 @@ def build_flash_attn_func_module_primary(
         _validate_path = "N128"
     else:
         _validate_path = "N32"
-    _validate_block_n_out = 128 if _validate_path == "N128" else 64
+    _validate_block_n = 64 if block_n is None else int(block_n)
+    _validate_block_n_out = 128 if _validate_path == "N128" else _validate_block_n
     _validate_has_lds_load_b128 = not _is_gfx942_class(gpu_arch)
     _validate_enable_gfx942_dma = _is_gfx942_class(gpu_arch) and (
         os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_GFX942_DMA", "0") == "1"
@@ -244,8 +254,12 @@ def build_flash_attn_func_module_primary(
     _validate_enable_dma = _validate_enable_gfx942_dma or (
         _validate_has_lds_load_b128
         and (
-            _validate_path == "N128"
-            or (os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "0") == "1")
+            bool(enable_dma)
+            if enable_dma is not None
+            else (
+                _validate_path == "N128"
+                or (os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "0") == "1")
+            )
         )
     )
 
@@ -254,7 +268,7 @@ def build_flash_attn_func_module_primary(
     ), f"BLOCK_M/NUM_WAVES must be 32, got {_validate_rows_per_wave}"
     assert _validate_block_m % _validate_num_waves == 0
     assert head_dim % 32 == 0, f"head_dim ({head_dim}) must be divisible by 32"
-    assert head_dim >= 64, f"head_dim ({head_dim}) must be >= 64"
+    assert head_dim >= 32, f"head_dim ({head_dim}) must be >= 32"
     assert _validate_fwg in (
         64,
         128,
@@ -266,7 +280,7 @@ def build_flash_attn_func_module_primary(
         "bf16",
         "f32",
     ), "flash_attn_func only supports f16, bf16 and f32"
-    assert _validate_block_n_out % 64 == 0
+    assert _validate_block_n_out % 32 == 0
 
     paged = bool(paged)
     if paged and kv_cache_layout not in ("linear", "vectorized"):
@@ -308,6 +322,9 @@ def build_flash_attn_func_module_primary(
         dv_split=dv_split,
         k_chunk=k_chunk,
         v_mask=v_mask,
+        q_stream=q_stream,
+        enable_dma=enable_dma,
+        block_n=block_n,
     )
     # Chunked K stages on the plain load path (modification 18).
     _k_chunk_cols = traits.HEAD_DIM // traits.K_CHUNKS
@@ -431,7 +448,7 @@ def build_flash_attn_func_module_primary(
         # each), the offset's by-value part as two words, the keep threshold and the
         # kept probabilities' scale (modification 33).
         RowOffQ: fx.Tensor,
-        RowOffKv: fx.Tensor,
+        RowOffK: fx.Tensor,
         DropoutSeed: fx.Tensor,
         DropoutOffset: fx.Tensor,
         dropout_offset2_lo: fx.Int32,
@@ -441,6 +458,14 @@ def build_flash_attn_func_module_primary(
         # V's own group size, Hq / Hv, appended once (modification 42): read where V's base
         # takes its own head stride.
         v_group: fx.Int32,
+        RowOffV: fx.Tensor,
+        RowOffO: fx.Tensor,
+        RowOffLse: fx.Tensor,
+        mul_q: fx.Int32,
+        mul_k: fx.Int32,
+        mul_v: fx.Int32,
+        mul_o: fx.Int32,
+        mul_lse: fx.Int32,
     ):
         # Make shape/mode traits visible to the JIT cache key.
         _ = _flash_attn_generic_cache_tag
@@ -507,7 +532,12 @@ def build_flash_attn_func_module_primary(
             row_offs=(
                 None
                 if const_expr(traits.SPLIT_KV or traits.PACK_GQA)
-                else (RowOffQ, RowOffKv)
+                else (RowOffQ, RowOffK, RowOffV, RowOffO, RowOffLse)
+            ),
+            muls=(
+                None
+                if const_expr(traits.SPLIT_KV or traits.PACK_GQA)
+                else (mul_q, mul_k, mul_v, mul_o, mul_lse)
             ),
         )
         ctx.init_load_mapping()
@@ -696,7 +726,7 @@ def build_flash_attn_func_module_primary(
                 _k_lo, _k_hi = kv_lds_to_vgpr.load_k_packs(k_base)
                 if const_expr(traits.ENABLE_GFX942_KV_GPFETCH):
                     s_acc_lo = ctx.c_zero_v16f32
-                    s_acc_hi = ctx.c_zero_v16f32
+                    s_acc_hi = ctx.c_zero_v16f32 if traits.BLOCK_N > 32 else None
                     for ks in range_constexpr(traits.K_STEPS_QK):
                         if const_expr(ks == 0):
                             if const_expr(traits.V_PERM_TR):
@@ -709,16 +739,26 @@ def build_flash_attn_func_module_primary(
                                 )
                         _q_pack = q_b_packs[ks]
                         s_acc_lo = gemm_helper.mfma_acc(_k_lo[ks], _q_pack, s_acc_lo)
-                        s_acc_hi = gemm_helper.mfma_acc(_k_hi[ks], _q_pack, s_acc_hi)
+                        if const_expr(traits.BLOCK_N > 32):
+                            s_acc_hi = gemm_helper.mfma_acc(
+                                _k_hi[ks], _q_pack, s_acc_hi
+                            )
                         if const_expr(
                             ks + traits.QK_PREFETCH_DEPTH < traits.K_STEPS_QK
                         ):
-                            (
-                                _k_lo[ks + traits.QK_PREFETCH_DEPTH],
-                                _k_hi[ks + traits.QK_PREFETCH_DEPTH],
-                            ) = kv_lds_to_vgpr.load_k_pack_at(
-                                ks + traits.QK_PREFETCH_DEPTH
-                            )
+                            if const_expr(traits.BLOCK_N > 32):
+                                (
+                                    _k_lo[ks + traits.QK_PREFETCH_DEPTH],
+                                    _k_hi[ks + traits.QK_PREFETCH_DEPTH],
+                                ) = kv_lds_to_vgpr.load_k_pack_at(
+                                    ks + traits.QK_PREFETCH_DEPTH
+                                )
+                            else:
+                                _k_lo[ks + traits.QK_PREFETCH_DEPTH], _ = (
+                                    kv_lds_to_vgpr.load_k_pack_at(
+                                        ks + traits.QK_PREFETCH_DEPTH
+                                    )
+                                )
                 else:
                     if const_expr(
                         traits.ENABLE_DMA
@@ -852,7 +892,11 @@ def build_flash_attn_func_module_primary(
                     )
                 else:
                     p_packs_lo = softmax_helper.build_p_packs(p_vals_lo)
-                    p_packs_hi = softmax_helper.build_p_packs(p_vals_hi)
+                    p_packs_hi = (
+                        softmax_helper.build_p_packs(p_vals_hi)
+                        if traits.BLOCK_N > 32
+                        else None
+                    )
                     o_accs = gemm_helper.gemm2_pv(
                         kv_lds_to_vgpr, o_accs, p_packs_lo, p_packs_hi, v_base, corr_vec
                     )
@@ -918,8 +962,13 @@ def build_flash_attn_func_module_primary(
         # Whether the row is a real query position of its batch (modification 32): the
         # batch's own length, read when the launch is padded (the key length's slot is
         # the query's: only the query length matters here).
+        varlen_flags_low = (
+            fx.Int32(varlen_flags) & fx.Int32(0xFFFF)
+            if const_expr(traits.V_FOLLOWS_QK)
+            else varlen_flags
+        )
         len_q, _, _ = _load_seq_lens(
-            varlen_flags, (SeqLenQ, SeqLenQ), b_idx, seq_len, seq_len
+            varlen_flags_low, (SeqLenQ, SeqLenQ), b_idx, seq_len, seq_len
         )
         row_live = fx.Int32(s_idx) < len_q
         wsl = buffer_ops.create_buffer_resource(WsLse, max_size=True)
@@ -952,6 +1001,16 @@ def build_flash_attn_func_module_primary(
         m_safe = is_ninf(m_all).select(c_zero, m_all)
         # Every column, the last pass partial where V is not a multiple of 64 wide
         # (modification 26).
+        if const_expr(traits.V_FOLLOWS_QK):
+            packed_dv = fx.Int32(varlen_flags).shrui(fx.Int32(16))
+            dv_clamped = (packed_dv < fx.Int32(traits.HEAD_DIM_V)).select(
+                packed_dv, fx.Int32(traits.HEAD_DIM_V)
+            )
+            dv_rt = fx.Index(
+                (packed_dv > fx.Int32(0)).select(
+                    dv_clamped, fx.Int32(traits.HEAD_DIM_V)
+                )
+            )
         cols = -(-traits.HEAD_DIM_V // _MERGE_THREADS)
         partial = traits.HEAD_DIM_V % _MERGE_THREADS != 0
         init = [c_zero] + [c_zero for _ in range(cols)]
@@ -962,14 +1021,17 @@ def build_flash_attn_func_module_primary(
             acc = []
             for j in range_constexpr(cols):
                 d = tid + fx.Index(j * _MERGE_THREADS)
-                if const_expr(partial and j == cols - 1):
-                    d = (d < fx.Index(traits.HEAD_DIM_V)).select(d, fx.Index(0))
+                if const_expr(traits.V_FOLLOWS_QK):
+                    d_load = (d < dv_rt).select(d, fx.Index(0))
+                    ws_off = (row * ns + i) * dv_rt + d_load
+                else:
+                    if const_expr(partial and j == cols - 1):
+                        d = (d < fx.Index(traits.HEAD_DIM_V)).select(d, fx.Index(0))
+                    ws_off = (row * ns + i) * fx.Index(traits.HEAD_DIM_V) + d
                 ov = fx.Float32(
                     buffer_ops.buffer_load(
                         wso,
-                        as_mlir_value(
-                            fx.Int32((row * ns + i) * fx.Index(traits.HEAD_DIM_V) + d)
-                        ),
+                        as_mlir_value(fx.Int32(ws_off)),
                         vec_width=1,
                         dtype=fx.Float32,
                     )
@@ -1012,20 +1074,31 @@ def build_flash_attn_func_module_primary(
         )
 
         def store_o(value_of):
+            # o_rsrc uses max_size=True (num_records = 0xFFFFFFFF), so buffer_store's
+            # 0x7FFFFFFF mask sentinel passes hardware bounds checking and writes to
+            # O + 2 GiB - 1. Guard partial/runtime-width columns with an EXEC branch.
             for j in range_constexpr(cols):
                 d = tid + fx.Index(j * _MERGE_THREADS)
-                # The last pass's columns past V's width store nowhere.
-                in_width = (
-                    d < fx.Index(traits.HEAD_DIM_V)
-                    if const_expr(partial and j == cols - 1)
-                    else None
-                )
-                buffer_ops.buffer_store(
-                    as_mlir_value(value_of(j)),
-                    o_rsrc,
-                    as_mlir_value(fx.Int32(o_base + d)),
-                    mask=in_width,
-                )
+                if const_expr(traits.V_FOLLOWS_QK):
+                    if d < dv_rt:
+                        buffer_ops.buffer_store(
+                            as_mlir_value(value_of(j)),
+                            o_rsrc,
+                            as_mlir_value(fx.Int32(o_base + d)),
+                        )
+                elif const_expr(partial and j == cols - 1):
+                    if d < fx.Index(traits.HEAD_DIM_V):
+                        buffer_ops.buffer_store(
+                            as_mlir_value(value_of(j)),
+                            o_rsrc,
+                            as_mlir_value(fx.Int32(o_base + d)),
+                        )
+                else:
+                    buffer_ops.buffer_store(
+                        as_mlir_value(value_of(j)),
+                        o_rsrc,
+                        as_mlir_value(fx.Int32(o_base + d)),
+                    )
 
         # A padded row (modification 32) gets O = 0 and LSE = -inf, never the sink, by a
         # branch on the row (one per workgroup) rather than selects: fast math would merge
@@ -1106,7 +1179,7 @@ def build_flash_attn_func_module_primary(
         stride_bias_k: fx.Int32,
         bias_f32: fx.Int32,
         RowOffQ: fx.Tensor,
-        RowOffKv: fx.Tensor,
+        RowOffK: fx.Tensor,
         DropoutSeed: fx.Tensor,
         DropoutOffset: fx.Tensor,
         dropout_offset2_lo: fx.Int32,
@@ -1114,6 +1187,14 @@ def build_flash_attn_func_module_primary(
         idropout_p: fx.Int32,
         dropout_scale: fx.Float32,
         v_group: fx.Int32,
+        RowOffV: fx.Tensor,
+        RowOffO: fx.Tensor,
+        RowOffLse: fx.Tensor,
+        mul_q: fx.Int32,
+        mul_k: fx.Int32,
+        mul_v: fx.Int32,
+        mul_o: fx.Int32,
+        mul_lse: fx.Int32,
         stream: fx.Stream = fx.Stream(None),
     ):
         bs_idx = fx.Index(batch_size)
@@ -1182,7 +1263,7 @@ def build_flash_attn_func_module_primary(
             stride_bias_k,
             bias_f32,
             RowOffQ,
-            RowOffKv,
+            RowOffK,
             DropoutSeed,
             DropoutOffset,
             dropout_offset2_lo,
@@ -1190,6 +1271,14 @@ def build_flash_attn_func_module_primary(
             idropout_p,
             dropout_scale,
             v_group,
+            RowOffV,
+            RowOffO,
+            RowOffLse,
+            mul_q,
+            mul_k,
+            mul_v,
+            mul_o,
+            mul_lse,
             value_attrs={
                 "rocdl.waves_per_eu": waves_per_eu,
                 "rocdl.flat_work_group_size": (
@@ -1370,6 +1459,14 @@ def build_flash_attn_func_module_primary(
                 1.0,
                 # V's group (modification 42): V's head is K's.
                 traits.NUM_HEADS_Q // traits.NUM_HEADS_KV,
+                Out,
+                Out,
+                Out,
+                1,
+                1,
+                1,
+                1,
+                1,
                 fx.Stream(stream),
             )
 
@@ -1478,6 +1575,14 @@ def build_flash_attn_func_module_primary(
                 1.0,
                 # V's group (modification 42): V's head is K's.
                 traits.NUM_HEADS_Q // traits.NUM_HEADS_KV,
+                Out,
+                Out,
+                Out,
+                1,
+                1,
+                1,
+                1,
+                1,
                 fx.Stream(stream),
                 compile_only=True,
             )
@@ -1524,6 +1629,9 @@ def build_flash_attn_func_module_primary(
             bias_kstrided=bias_kstrided,
             has_dropout=has_dropout,
             v_mask=v_mask,
+            q_stream=q_stream,
+            enable_dma=enable_dma,
+            block_n=block_n,
         )
         _launch_mask = build_flash_attn_func_module_primary(
             num_heads,
@@ -1561,6 +1669,9 @@ def build_flash_attn_func_module_primary(
             bias_kstrided=bias_kstrided,
             has_dropout=has_dropout,
             v_mask=v_mask,
+            q_stream=q_stream,
+            enable_dma=enable_dma,
+            block_n=block_n,
         )
 
         def _pad_dispatch(*args, **kwargs):
