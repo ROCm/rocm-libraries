@@ -437,3 +437,48 @@ def test_a_two_stage_instance_at_the_cast_replica_count_is_refused():
     tool._refuse_split_helper_packs([implicit(1, 4), implicit(0, 1)])
     with pytest.raises(ValueError, match="i11"):
         tool._refuse_split_helper_packs([implicit(1, 4), implicit(1, 1)])
+
+
+def test_the_native_wgrad_cost_model_mirrors_the_python_constants():
+    """The provider's gfx950 wgrad pack carries a hand copy of
+    ``_COST_MODELS["gfx950"]`` (``split_k_cost_model`` in
+    ``packs/ConvWgradAotGeometry.hpp``); every constant must equal the Python
+    one, so a refit that updates one side only fails here."""
+    import re
+
+    from kernels.conv.split_k_planner import _COST_MODELS
+
+    header = (
+        _REPO
+        / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
+        / "packs/ConvWgradAotGeometry.hpp"
+    )
+    block = re.search(
+        r"namespace split_k_cost_model\s*\{(.*?)\}\s*//\s*namespace split_k_cost_model",
+        header.read_text(),
+        re.S,
+    )
+    assert block, header
+    native = {
+        name: float(value)
+        for name, value in re.findall(
+            r"constexpr\s+\w+\s+(\w+)\s*=\s*([0-9.]+);", block.group(1)
+        )
+    }
+    model = _COST_MODELS["gfx950"]
+    assert model.atomic_bytes_per_latency["fp16"] == (
+        model.atomic_bytes_per_latency["bf16"]
+    )
+    assert native == {
+        "NUM_CUS": model.num_cus,
+        "MAX_WAVES_PER_CU": model.max_waves_per_cu,
+        "FLOPS_PER_LATENCY": model.flops_per_latency,
+        "LOAD_BYTES_PER_LATENCY": model.load_bytes_per_latency,
+        "CTA_COST": model.cta_cost,
+        "ATOMIC_BYTES_PER_LATENCY_16BIT": model.atomic_bytes_per_latency["bf16"],
+        "ATOMIC_BYTES_PER_LATENCY_FP32": model.atomic_bytes_per_latency["fp32"],
+        "FILL_BYTES_PER_LATENCY": model.fill_bytes_per_latency,
+        "MAX_SPLIT_K": model.max_split_k,
+        "LADDER_MARGIN": model.ladder_margin,
+        "NUM_XCDS": model.num_xcds,
+    }

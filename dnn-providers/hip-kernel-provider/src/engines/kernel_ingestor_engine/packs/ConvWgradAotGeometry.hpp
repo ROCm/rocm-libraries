@@ -669,8 +669,15 @@ inline std::optional<std::vector<int32_t>>
 //   "auto", for either.
 namespace split_k_cost_model
 {
-// kernels.conv.split_k_planner._COST_MODELS["gfx950"], fitted by
-// library/benchmarks/common/split_k_cost_fit.py.
+// kernels.conv.split_k_planner._COST_MODELS["gfx950"], copied by hand and held equal to it by
+// test_the_native_wgrad_cost_model_mirrors_the_python_constants
+// (tools/IngestorGenerator/tests/test_make_conv_wgrad_aot_config.py). The Python
+// table is the source: refit it with library/benchmarks/common/split_k_cost_fit.py
+// (`python -m benchmarks.common.split_k_cost_fit fit --logs <sweep logs> --arch gfx950`,
+// after its `sweep` step) and copy the result here. The constants predate this engine's
+// 16-bit atomic cap of 64 and were not refitted for it: the cap narrows the degrees the
+// resolver may choose (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K below), not the fitted throughputs,
+// and the fit tool now caps the curves it reads the same way so a refit stays consistent.
 constexpr int64_t NUM_CUS = 256;
 constexpr int64_t MAX_WAVES_PER_CU = 32;
 constexpr double FLOPS_PER_LATENCY = 843448.3;
