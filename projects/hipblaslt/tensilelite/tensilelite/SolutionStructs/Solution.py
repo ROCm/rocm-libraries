@@ -5388,6 +5388,15 @@ class Solution(collections.abc.Mapping):
                  "dual-period MXFP8: the scale epoch spans several data "
                  "iterations and does not split with them" % state["LocalSplitU"])
           return
+        # fp6 groups would read the wrong K: a group's K offset is sized in the
+        # 1-byte load footprint rather than fp6's 0.75 B, and its LDS write base
+        # takes the whole wave id rather than the wave's id within the group.
+        if (state["ProblemType"]["MacDataTypeA"].is6bitFloat()
+            or state["ProblemType"]["MacDataTypeB"].is6bitFloat()):
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
+                 "fp6 operands" % state["LocalSplitU"])
+          return
         subIterKUnit = (subtileNumSubIterK(state, dualPeriodMXFP8)
                         * state["MatrixInstK"] * state["LocalSplitU"])
         for tc in ("A", "B"):
