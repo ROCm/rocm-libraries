@@ -98,6 +98,37 @@ TEST(TestGpuReductionRefValidation, AcceptsValidParamsDifferentIOLayouts)
 
 // --- Validation throw paths ---
 
+TEST(TestGpuReductionRefValidation, AcceptsRankOneMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const unsigned int seed = getGlobalTestSeed();
+
+    {
+        Tensor<float> x({13});
+        Tensor<float> yCpu({1});
+        Tensor<float> yGpu({1});
+        fillWithRandomValues(x, -1.0f, 1.0f, seed);
+        x.memory().hostData();
+
+        CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::ADD);
+        GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::ADD);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
+
+    {
+        Tensor<float> x({13}, {2});
+        Tensor<float> yCpu({1}, {3});
+        Tensor<float> yGpu({1}, {3});
+        fillWithRandomValues(x, -2.0f, 2.0f, seed + 1);
+        x.memory().hostData();
+
+        CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::MAX_OP);
+        GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::MAX_OP);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
+}
+
 TEST(TestGpuReductionRefValidation, AcceptsRankSixSevenAndNineMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();

@@ -736,3 +736,53 @@ TEST(TestGpuFpReferenceBlockScale, RankSixAndRankNineMatchCpu)
     runHighRank({1, 2, 1, 2, 3, 4}); // rank 6
     runHighRank({1, 2, 1, 1, 2, 1, 2, 3, 4}); // rank 9 (> 8 ext metadata)
 }
+
+TEST(TestGpuFpReferenceBlockScale, RankFourAndRankFiveMatchCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto& dims : std::vector<std::vector<int64_t>>{{2, 2, 3, 4}, {1, 2, 2, 3, 4}})
+    {
+        std::vector<int64_t> scaleDims = dims;
+        scaleDims.back() = (dims.back() + 1) / 2;
+
+        Tensor<float> cpuX(dims);
+        Tensor<float> gpuX(dims);
+        cpuX.fillWithRandomValues(-3.0f, 3.0f, 61);
+        gpuX.fillWithRandomValues(-3.0f, 3.0f, 61);
+
+        Tensor<int8_t> cpuQ(dims);
+        Tensor<int8_t> gpuQ(dims);
+        Tensor<float> cpuScale(scaleDims);
+        Tensor<float> gpuScale(scaleDims);
+
+        CpuFpReferenceBlockScaleQuantize::quantize(
+            cpuX, cpuQ, cpuScale, 2, static_cast<int64_t>(dims.size()) - 1);
+        gpuX.memory().hostData();
+        GpuFpReferenceBlockScale::quantize(
+            gpuX, gpuQ, gpuScale, 2, static_cast<int64_t>(dims.size()) - 1);
+        gpuQ.memory().hostData();
+        gpuScale.memory().hostData();
+
+        const size_t total = cpuX.elementCount();
+        const auto* cpuQBuf = static_cast<const int8_t*>(cpuQ.rawHostData());
+        const auto* gpuQBuf = static_cast<const int8_t*>(gpuQ.rawHostData());
+        for(size_t i = 0; i < total; ++i)
+        {
+            EXPECT_EQ(gpuQBuf[i], cpuQBuf[i]);
+        }
+
+        Tensor<float> cpuDeq(dims);
+        Tensor<float> gpuDeq(dims);
+        CpuFpReferenceBlockScaleDequantize::dequantize(cpuQ, cpuScale, cpuDeq, {2}, false);
+        GpuFpReferenceBlockScale::dequantize(gpuQ, gpuScale, gpuDeq, {2}, false);
+        gpuDeq.memory().hostData();
+
+        const auto* cpuDeqBuf = static_cast<const float*>(cpuDeq.rawHostData());
+        const auto* gpuDeqBuf = static_cast<const float*>(gpuDeq.rawHostData());
+        for(size_t i = 0; i < total; ++i)
+        {
+            EXPECT_FLOAT_EQ(gpuDeqBuf[i], cpuDeqBuf[i]);
+        }
+    }
+}

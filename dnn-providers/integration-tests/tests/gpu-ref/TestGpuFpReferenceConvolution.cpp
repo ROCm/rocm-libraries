@@ -982,6 +982,30 @@ TEST(TestGpuConvFwdRefMixedType, HalfInputFloatWeight)
         xTensor, wTensor, yCpu, yGpu, {1, 1}, {1, 1}, {0, 0}, {0, 0}, 5e-2f, 1.0f);
 }
 
+TEST(TestGpuConvFwdRefMixedType, EightBitInputsFloatOutputMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<fp8_e4m3> xTensor({1, 2, 4, 4});
+    Tensor<fp8_e5m2> wTensor({2, 2, 3, 3});
+    Tensor<float> yCpu({1, 2, 2, 2});
+    Tensor<float> yGpu({1, 2, 2, 2});
+
+    const unsigned int seed = 42;
+    xTensor.fillWithRandomValues(static_cast<fp8_e4m3>(-1.0f), static_cast<fp8_e4m3>(1.0f), seed);
+    wTensor.fillWithRandomValues(
+        static_cast<fp8_e5m2>(-1.0f), static_cast<fp8_e5m2>(1.0f), seed + 1);
+    xTensor.memory().hostData();
+    wTensor.memory().hostData();
+
+    CpuFpReferenceConvolution::fprop<fp8_e4m3, fp8_e5m2, float, float>(
+        xTensor, wTensor, yCpu, {1, 1}, {1, 1}, {0, 0}, {0, 0});
+    GpuFpReferenceConvolution::fprop<fp8_e4m3, fp8_e5m2, float, float>(
+        xTensor, wTensor, yGpu, {1, 1}, {1, 1}, {0, 0}, {0, 0});
+
+    assertAllClose(yCpu, yGpu, 1e-4f);
+}
+
 // ============================================================================
 // TestGpuConvFwdRefShapes — parameterized shape coverage across types
 // TEST_P definitions for the fixture classes from the shared header.
