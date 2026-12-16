@@ -31,6 +31,7 @@ from contextlib import contextmanager
 import copy
 import io
 import math
+import re
 
 from rocisa.instruction import SBitcmp1B32
 
@@ -256,6 +257,276 @@ def checkScaleFixOrder(module, selectorVgprs, where):
                 later = sorted([(j, "fix") for j in fixAt[reg] if i < j < end] + [(j, "read") for j in readAt.get(reg, ()) if i < j < end])
                 if later and later[0][1] == "fix":
                     fail("an MFMA comes before the fix-up of its scale register v%d" % reg, inst)
+
+
+# Instructions of a long branch, from its s_getpc to its s_setpc (rocisa SLongBranch*).
+_LONG_BRANCH_LENGTH = 5
+_INDIRECT_CALL = "indirect call"
+
+
+def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochReads=(), failures=None):
+    """Follow every scale read of the preloop, the loop and its exits to its first consumer, on every path; raises OddScaleSchemeError.
+
+    checkScaleFixOrder walks one region in a straight line and forgets what it
+    knows at a label, so it never sees a scale register that is read in one
+    body and used in another: the entry scales the tail of a body prefetches
+    for the next C0 (LogicalScheduler._place_scale_LRs_epoch), the seeds the
+    preloop reads for the first epoch, and the next epoch an exit body loads
+    for its NLL.  This check walks the control-flow graph of ``module`` in its
+    final order instead: fall-through, s_branch / s_cbranch targets and the
+    long branch (s_getpc, s_add_i32 <label>, s_setpc).  It goes by
+    instruction, not by region, so a body is walked whatever its name;
+    ``regions`` ({id(region module): label}) only names where things are.
+
+    A scale register is one an MFMA takes as a scale operand or a fix-up
+    (v_perm_b32 with a selector of selectorVgprs) names.  From each
+    ds_read_b32 of one, on every path:
+
+      - completion before use: the first instruction that reads the
+        register (an MFMA operand, a fix-up, any other instruction), or
+        writes it other than by a newer ds_read, comes after a wait that
+        covers the read.  LDS ops return in order, so lgkmcnt(N) covers it
+        once N or more LDS ops were issued behind it (the bound of
+        InstructionPredicates._issuedCounts / _lgkmCount, as in
+        checkScaleFixOrder).  While a scalar load, or anything that is not
+        known to be an LDS op, can be in flight only lgkmcnt(0) covers it;
+        what is in flight ahead of the read counts as unknown unless a
+        full drain precedes it in straight line.
+      - no clobber: a read of ``nextEpochReads`` (the reads the schedule
+        placed in a body for the epoch after it) has no consumer left in
+        its own region, which would want the epoch the read replaces; and
+        within one region no scale register is consumed on both sides of
+        a read of it.
+      - no fix-up across regions: when the first consumer lies in another
+        region than the read, it is not a fix-up, and no fix-up of the
+        register follows it in that region.  The fix-up order is
+        checkScaleFixOrder's, which does not cross regions, so a prefetched
+        register must be one that takes no fix-up (_entry_scales_qualify).
+      - nothing left behind: a path does not leave ``module`` (a branch to
+        a label outside it, its end) with the read uncovered.  The code
+        behind the exits (the store, the tail loop) is not walked.
+
+    A jump through a register loaded elsewhere (the activation call of a
+    fused store) is taken as a call that returns behind the jump.
+
+    Returns counts: the scale reads walked, how many were read in one region
+    and first consumed in another, the next-epoch reads found, the paths, and
+    per region the first consumers and the covering waits found there.  With
+    a list as ``failures`` nothing is raised: the first failure of each read
+    is appended to it.
+    """
+    from rocisa.code import Label
+    from rocisa.instruction import DSLoadB32, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
+    from .InstructionPredicates import (
+        _MAX_LGKM_WAIT, _instructionRegisterSpans, _isCodeModule, _isComment, _issuedCounts, _lgkmCount,
+        _registerSpan)
+    from .SubtileScaleEmit import OddScaleSchemeError
+    from .WaitAluInsertion import scaleFixRegisters
+
+    items, region = [], []
+
+    def walk(container, name):
+        for item in container.items():
+            if _isCodeModule(item):
+                # a region of the schedule, else the outermost named module around it (the preloop, an arm's wrapper)
+                inner = regions.get(id(item)) or (None if name else getattr(item, "name", None))
+                walk(item, inner or name)
+            else:
+                items.append(item)
+                region.append(name or "outside the regions")
+
+    walk(module, "")
+    text = [str(inst).strip() for inst in items]
+    code = [not isinstance(inst, Label) and not _isComment(inst) for inst in items]
+    opcode = [t.split(None, 1)[0] if c and t else "" for t, c in zip(text, code)]
+    instruction = lambda i: text[i].split("//")[0].strip()
+
+    class _NextRead(Exception):
+        pass
+
+    def fail(what, i, path):
+        message = "%s: %s: %s [%s] (path: %s)" % (where, what, instruction(i), region[i], " -> ".join(path))
+        if failures is None:
+            raise OddScaleSchemeError(message)
+        failures.append(message)
+        raise _NextRead()
+
+    labelName = re.compile(r"\b(label_\w+)")
+    labelAt = {}
+    for i, inst in enumerate(items):
+        if isinstance(inst, Label):
+            labelAt[labelName.search(text[i]).group(1)] = i
+
+    def successors(i):
+        """[(index, or None where the path leaves the module; the edge's name, None for fall-through)]."""
+        op = opcode[i]
+        if op == "s_endpgm":
+            return [(None, "s_endpgm")]
+        if op == "s_branch" or op.startswith("s_cbranch"):
+            target = labelName.search(instruction(i)).group(1)
+            taken = [(labelAt.get(target), target)]
+            return taken if op == "s_branch" else taken + [(i + 1, None)]
+        if op.startswith(("s_setpc", "s_swappc", "s_call")):
+            # the long branch: the label is added to the pc a few instructions ahead
+            for j in range(i - 1, max(i - _LONG_BRANCH_LENGTH, -1), -1):
+                if isinstance(items[j], Label):
+                    break
+                if opcode[j] == "s_add_i32" and labelName.search(instruction(j)):
+                    target = labelName.search(instruction(j)).group(1)
+                    return [(labelAt.get(target), target)]
+            return [(i + 1, _INDIRECT_CALL)]
+        return [(i + 1, None)]
+
+    scaleRegs, fixAt = set(), {}
+    for i, inst in enumerate(items):
+        fix = scaleFixRegisters(inst, selectorVgprs)
+        if fix is not None:
+            scaleRegs.update(fix[:2])
+            fixAt.setdefault(fix[0], []).append(i)
+        elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
+            scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
+
+    def holds(span, reg):
+        return span is not None and span[0] == "v" and isinstance(span[1], int) and span[1] <= reg < span[1] + span[2]
+
+    def touches(i, reg):
+        """What instruction i does to vgpr reg: "read", "reread" (a newer ds_read of it), "write", or None."""
+        inst = items[i]
+        if not code[i] or isinstance(inst, SWaitCnt):
+            return None
+        if isinstance(inst, LocalReadInstruction):
+            # dst and address only: _instructionRegisterSpans lists a ds_read's dst among its sources as well
+            if holds(_registerSpan(inst.dst), reg):
+                return "reread"
+            return "read" if holds(_registerSpan(getattr(inst, "src", None)), reg) else None
+        if isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None \
+                and reg in (inst.mxsa.regIdx, inst.mxsb.regIdx):
+            return "read"
+        written = None
+        for role, span in _instructionRegisterSpans(inst):
+            if holds(span, reg):
+                if role != "dst":
+                    return "read"
+                written = "write"
+        return written
+
+    def onlyLdsOp(inst):
+        return isinstance(inst, (LocalReadInstruction, LocalWriteInstruction))
+
+    def unknownInFlight(p):
+        """Can anything but LDS ops be in flight when the read at p issues?  Unknown counts as yes."""
+        for j in range(p - 1, -1, -1):
+            inst = items[j]
+            if not code[j]:
+                if isinstance(inst, Label):
+                    return True
+                continue
+            if isinstance(inst, SWaitCnt):
+                if _lgkmCount(inst) == 0:
+                    return False
+                continue
+            if opcode[j].startswith(("s_branch", "s_cbranch", "s_setpc", "s_swappc", "s_call")):
+                return True
+            issued = _issuedCounts(inst)[0]
+            if issued is None or (issued and not onlyLdsOp(inst)):
+                return True
+        return True
+
+    def straightLine(p):
+        """(first, last) index of the label-free run of p's region around p."""
+        first = last = p
+        while first > 0 and region[first - 1] == region[p] and not isinstance(items[first - 1], Label):
+            first -= 1
+        while last + 1 < len(items) and region[last + 1] == region[p] and not isinstance(items[last + 1], Label):
+            last += 1
+        return first, last
+
+    counts = {"reads": 0, "crossRegionReads": 0, "nextEpochReads": 0, "paths": 0, "consumerRegions": {}, "coverRegions": {}}
+
+    def tally(key, name):
+        counts[key][name] = counts[key].get(name, 0) + 1
+
+    def followRead(p, reg):
+        read = "%s in %s" % (instruction(p), region[p])
+        nextEpoch = id(items[p]) in nextEpochReads
+        counts["reads"] += 1
+        counts["nextEpochReads"] += nextEpoch
+        first, last = straightLine(p)
+        later = next((j for j in range(p + 1, last + 1) if touches(j, reg) in ("read", "reread")), None)
+        if later is not None and touches(later, reg) == "read":
+            if nextEpoch:
+                fail("the next epoch's read of v%d (%s) is followed in its own region by a consumer of the epoch it replaces"
+                     % (reg, read), later, [region[p]])
+            earlier = next((j for j in range(p - 1, first - 1, -1) if touches(j, reg) in ("read", "reread")), None)
+            if earlier is not None and touches(earlier, reg) == "read":
+                fail("v%d is consumed on both sides of its read (%s) within one region" % (reg, read), later, [region[p]])
+        crossRegion = False
+        seen = set()
+        # (index, LDS ops issued behind the read, only a full drain counts, covered, region the path is in,
+        #  path so far, index the path came from)
+        stack = [(p + 1, 0, unknownInFlight(p), False, region[p], (region[p],), p)]
+        while stack:
+            i, behind, fullDrainOnly, covered, at, path, cameFrom = stack.pop()
+            while True:
+                if i is None or i >= len(items):
+                    counts["paths"] += 1
+                    if not covered:
+                        fail("v%d (%s) is still in flight where the path leaves the loop and its exits" % (reg, read), cameFrom, path)
+                    break
+                state = (i, min(behind, _MAX_LGKM_WAIT + 1), fullDrainOnly, covered)
+                if state in seen:
+                    break
+                seen.add(state)
+                if region[i] != at:
+                    at = region[i]
+                    path = path + (at,)
+                what = touches(i, reg)
+                if what is not None:
+                    if not covered and what != "reread":
+                        fail("v%d is %s before its read (%s) has been waited for"
+                             % (reg, "read" if what == "read" else "written", read), i, path)
+                    counts["paths"] += 1
+                    if what == "read":
+                        tally("consumerRegions", at)
+                        if at != region[p]:
+                            crossRegion = True
+                            if scaleFixRegisters(items[i], selectorVgprs) is not None:
+                                fail("the first consumer of v%d, read in another region (%s), is a scale fix-up, "
+                                     "which is not ordered across regions" % (reg, read), i, path)
+                            if any(i < j <= straightLine(i)[1] for j in fixAt.get(reg, ())):
+                                fail("v%d, read in another region (%s), is used ahead of its fix-up" % (reg, read), i, path)
+                    break
+                if isinstance(items[i], SWaitCnt):
+                    count = _lgkmCount(items[i])
+                    if not covered and (count == 0 or (
+                            count is not None and count <= _MAX_LGKM_WAIT and not fullDrainOnly and behind >= count)):
+                        covered = True
+                        tally("coverRegions", at)
+                elif code[i] and not covered:
+                    issued = _issuedCounts(items[i])[0]
+                    if issued is None:
+                        fullDrainOnly = True
+                    elif issued:
+                        behind += issued
+                        fullDrainOnly = fullDrainOnly or not onlyLdsOp(items[i])
+                following = successors(i)
+                for target, edge in following[1:]:
+                    stack.append((target, behind, fullDrainOnly, covered, at, path, i))
+                target, edge = following[0]
+                if edge is not None and edge is not _INDIRECT_CALL:
+                    path = path + ("branch to " + edge,)
+                i, cameFrom = target, i
+        counts["crossRegionReads"] += crossRegion
+        if nextEpoch and not crossRegion:
+            fail("the next epoch's read of v%d has no consumer in another region" % reg, p, [region[p]])
+
+    for p, inst in enumerate(items):
+        if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+            try:
+                followRead(p, inst.dst.regIdx)
+            except _NextRead:
+                pass
+    return counts
 
 
 class ScheduleNotConverged(Exception):
@@ -1320,6 +1591,9 @@ class LogicalScheduler:
         # Fused-store arm label (NGLL_C<n>_INIT, NLL_C<n>_FUSED) -> the modules
         # that arm runs, in order, for the exit checks.
         self._fusedExitArms = {}
+        # The scale reads the bodies of this kernel issue for the epoch after
+        # them, for checkScalePrefetchPaths.
+        self._nextEpochScaleReads = []
         self._ngll_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
         # The four-deep tail (see build_tail_merged) and the scheduler that
@@ -1703,8 +1977,8 @@ class LogicalScheduler:
         A "perm" dimension fixes every pair register in front of its first
         consumer, from the register behind it as read.  Prefetched, those
         fix-ups would have to follow reads issued in the body before, an
-        order checkScaleFixOrder does not see (it walks one region), so its
-        reads stay in C0.
+        order checkScaleFixOrder does not see (it walks one region) and
+        checkScalePrefetchPaths refuses, so its reads stay in C0.
         """
         cfg = self.config
         if cfg.scalePermTensors:
@@ -6355,6 +6629,11 @@ class LogicalScheduler:
                 for r in map(self._partition_tile_range, shadow_tail))
             leftovers = placeTailScaleRefreshes(
                 module, shadow_entries, finalPartitionMfmas, followerSlots)
+            # What this body reads for the epoch after it (checkScalePrefetchPaths): every entry in an
+            # exit body, and in a loop body the ones its tail had a gap for (the rest are spilled as
+            # copies into the bodies that consume them).
+            spilled = [id(entry) for entry in leftovers or ()] if label.startswith("MAINLOOP") else []
+            self._nextEpochScaleReads += [entry["read"] for entry in shadow_entries if id(entry) not in spilled]
             if label.startswith("MAINLOOP"):
                 # The reads left their cells before scheduling, so they must
                 # land somewhere: not an assert, which `python -O` would strip.
@@ -6540,6 +6819,39 @@ class LogicalScheduler:
             walk(container)
         for label, modules in self._fusedExitArms.items():
             hold(modules[0], label)
+
+    def _checkScalePrefetchPaths(self, writer, module):
+        """Hold the scale reads of a kernel that prefetches entry scales to checkScalePrefetchPaths, in the final order.
+
+        module is the preloop, the loop and every exit, after the last pass
+        that moves or drops an instruction (the pad of
+        _holdScaleFixesInFinalOrder included).  An even kernel is held to it
+        like an odd one: it has no selector register and no fix-up.
+        """
+        from .InstructionPredicates import _isCodeModule
+        from .SubtileScaleEmit import OddScaleSchemeError
+        nextEpoch, self._nextEpochScaleReads = self._nextEpochScaleReads, []
+        if not (self.halfDisjoint and self._entry_scales_qualify()):
+            return
+        regions = {}
+
+        def walk(container):
+            for item in container.items():
+                if _isCodeModule(item):
+                    if getattr(item, "name", None) in self._regionLabels:
+                        regions[id(item)] = item.name
+                    else:
+                        walk(item)
+
+        walk(module)
+        scaleInfo = self._emitter.tileInfoMap
+        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+        where = "%s: scale prefetch (final order)" % writer.states.kernelName
+        counts = checkScalePrefetchPaths(module, selectors, where, regions, {id(read) for read in nextEpoch})
+        # A pass that rebuilt the reads would leave the next-epoch rule with nothing to look at.
+        if counts["nextEpochReads"] != len(nextEpoch):
+            raise OddScaleSchemeError("%s: %d of the %d scale reads placed for the next epoch are in the final order"
+                                      % (where, counts["nextEpochReads"], len(nextEpoch)))
 
     def _followsLoopTail(self, label) -> bool:
         """The NGLL copies the exit from the loop's last body runs."""
@@ -8753,6 +9065,7 @@ class LogicalScheduler:
 
         self._relaxedFences = []
         self._fusedExitArms = {}
+        self._nextEpochScaleReads = []
         self._preloopSchedule = None
         self._mainLoopOrigins = {}
         self._entryScaleSpill = None
@@ -8968,6 +9281,7 @@ class LogicalScheduler:
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
+        self._checkScalePrefetchPaths(writer, module)
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
