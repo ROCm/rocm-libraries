@@ -54,11 +54,17 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry: nothing. Keep it that way: a new gap
-# fails here, and so does a listed one that no longer fails.
+# What each column fails today, by entry. Keep this as close to nothing as it
+# can be: a new gap fails here, and so does a listed one that no longer fails.
+#
+# rocke_library_attention_bwd_rdna_differential_pytest is new, so no CI job has
+# timed it yet and check_entry_times.py has nothing to record from. Remove it
+# from both columns with the first `check_entry_times.py record` that covers it;
+# this test says when that has happened.
+_RDNA_DIFFERENTIAL = frozenset({"rocke_library_attention_bwd_rdna_differential_pytest"})
 _KNOWN_GAPS = {
-    "linux": frozenset(),
-    "windows": frozenset(),
+    "linux": _RDNA_DIFFERENTIAL,
+    "windows": _RDNA_DIFFERENTIAL,
 }
 
 
