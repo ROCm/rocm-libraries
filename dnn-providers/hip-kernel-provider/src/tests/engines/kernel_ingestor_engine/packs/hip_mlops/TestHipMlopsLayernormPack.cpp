@@ -591,9 +591,10 @@ TEST(TestHipMlopsLayernormBwdKnob, TheWorkspaceFollowsTheSelectedReduction)
     // per column, 4 * 2 * 2400 * 2 bytes; recomputing the statistics adds a mean and an
     // inverse variance per row, 4 * 2 * 3 bytes, to either.
     // Known limitation: the plan builder reports the largest workspace over the candidates, so
-    // the unpinned engine advertises the parallel reduction's 38400 bytes though its default
-    // uses none, and a caller with a smaller workspace limit loses the engine until a
-    // workspace-limit knob exists.
+    // even when a graph's default uses the one-pass reduction (0 bytes), the unpinned engine
+    // advertises the parallel reduction's workspace (38400 bytes for {3, 5, 16, 30} on 4 CUs),
+    // and a caller with a smaller workspace limit loses the engine until a workspace-limit knob
+    // exists.
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}), 0), 0U);
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}), 1), 38400U);
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}, false), 0), 24U);

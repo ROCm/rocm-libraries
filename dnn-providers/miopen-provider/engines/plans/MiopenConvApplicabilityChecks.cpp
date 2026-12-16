@@ -930,10 +930,10 @@ void validateConvWrwIoTensors(const TensorAttributes& x,
 void validateConvFwdSize(const TensorAttributes& x, const TensorAttributes& y)
 {
     // Size. For tensors of more than 2^31 - 1 elements MIOpen's ConvDirectNaiveConvFwd overflows
-    // signed int32 spatial indexing (ho * wo) and launches an uncapped gridDim.y, causing
-    // invalid configuration argument on RDNA and GPU memory faults that poison the process on
-    // CDNA and gfx1151 (ALMIOPEN-3242, ALMIOPEN-3776). Only dims are read, so this is safe to
-    // call before anything that computes strides.
+    // signed int32 spatial indexing (thread_length = ho * wo / do * ho * wo) during Find, causing
+    // GPU memory faults that poison the process on CDNA and launch errors on RDNA. Workaround
+    // tracked by ALMIOPEN-3814; remove it when the MIOpen defect ALMIOPEN-3242 is fixed. Only the
+    // dims are read, so this is safe to call before anything that computes strides.
     checkConvElementCount(FWD_OPERATION, "x", x);
     checkConvElementCount(FWD_OPERATION, "y", y);
 }

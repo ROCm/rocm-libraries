@@ -12,6 +12,7 @@
 #include "MiopenConvDescriptor.hpp"
 #include "MiopenConvPlanBuilder.hpp"
 #include "MiopenUtils.hpp"
+#include "Workarounds.hpp"
 #include "engines/plans/MiopenConvApplicabilityChecks.hpp"
 #include "engines/plans/MiopenConvBwdPlan.hpp"
 #include "engines/plans/MiopenConvFwdPlan.hpp"
@@ -48,6 +49,7 @@ bool isApplicableFwd(const HipdnnMiopenHandle& handle,
         const auto& y = miopen_utils::findTensorAttributes(tensorMap, attr.y_tensor_uid());
         conv_applicability::validateConvFwdSize(x, y);
         conv_applicability::validateConvFwdIoTensors(x, w, y);
+        REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y);
 
         const ConvFwdParams params(attr, tensorMap, deterministicEnabled);
 

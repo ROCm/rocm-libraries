@@ -34,11 +34,12 @@ summation_order = 9.0
 lambda = 12.0
 
 # Forward, bfloat16 on RDNA3 / RDNA3.5 (gfx11): both CK WMMA and rocBLAS WMMA
-# (v_wmma_f32_16x16x16_bf16) exhibit up to ~0.0094 eps * sigma near-zero summation drift
-# on long-K full-tier cases (l10, l40, x2, x4, r136, l19; ALMIOPEN-3815). lambda = 0.05
-# leaves >5x headroom over WMMA while staying tight enough to catch real solver bugs.
+# (v_wmma_f32_16x16x16_bf16) accumulate in float with a different reduction order than the
+# reference, needing up to 5.4 * sqrt(K) * u32 * sigma across long-K full-tier cases
+# (l10, l40, x2, x4, r136, l19; ALMIOPEN-3815). summation_order = 9.0 gives >=1.67x headroom
+# across K without inflating atol at small K the way a flat lambda would.
 [conv_fwd_tolerance.bfloat16.gfx11]
-lambda = 0.05
+summation_order = 9.0
 
 # Backward data, float: Winograd at short reductions (ALMIOPEN-3243).
 [conv_dgrad_tolerance.float]
@@ -198,7 +199,8 @@ reason  = "3-D channels-last conv with a padded channel or plane stride returns 
 
 # 32-CU gfx1151 misses MIOpen's 40-CU gfx115128 find-db and selects GemmFwdRest for 3x3
 # bf16 NHWC depthwise convolutions, where rocblas_gemm_strided_batched_ex (T, N, m=1, k=9,
-# compute=f32_r) drifts up to 13 BF16 ULPs (~1.0 * eps * sigma). Both
+# compute=f32_r) drifts up to 13-15 BF16 ULPs (~1.0 * eps * sigma) across all 3x3 bf16 NHWC
+# depthwise (c == k == g) shapes whenever live Find picks it. Both
 # ConvHipImplicitGemmGroupFwdXdlops and ConvDirectNaiveConvFwd pass with 0 mismatches on the
 # same shapes. Temporary: remove when ALMIOPEN-3817 is fixed.
 [[test_skips]]

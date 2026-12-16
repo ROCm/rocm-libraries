@@ -34,8 +34,9 @@
 # a child process),
 # TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (8
 # threads x 2000 store/remove pairs on one handle), and
-# TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen handle/Find checks
-# for >2^31-element tensors). The other TestMiopenHipdnnMiopenHandle cases stay
+# TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen
+# handle/GetSolutionCount checks for >2^31-element tensors). The other
+# TestMiopenHipdnnMiopenHandle cases stay
 # in quick.
 # Both tiers use the _quick_excludes list.
 #

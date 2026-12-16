@@ -556,13 +556,13 @@ int main(int argc, char** argv) noexcept
 
         // Fast path: when --test-config unconditionally skips every test ("*") on the
         // current arch/platform (e.g. per-arch FlyDSL CTest shards running on another SKU),
-        // exit before loading plugins, initializing rocRAND, or parsing bundle JSON files.
-        // Bypass when the caller requests test listing or GTest XML/JSON/stream output.
+        // exit 0 before loading plugins, initializing rocRAND, or parsing bundle JSON files
+        // (matching the no-GPU early exit above). When GTest XML/JSON/stream output is
+        // requested, run GTest with "-*" so a valid empty report is written while preserving
+        // the same exit status and fast path.
         if(!initializedConfig.writeSupportClaims()
            && !hipdnn_integration_tests::SupportMatrixCollector::get().isEnabled()
-           && !GTEST_FLAG_GET(list_tests) && GTEST_FLAG_GET(output).empty()
-           && GTEST_FLAG_GET(stream_result_to).empty())
-
+           && !GTEST_FLAG_GET(list_tests))
         {
             if(const auto skipReason = initializedConfig.findUnconditionalSkip();
                skipReason.has_value())
@@ -570,6 +570,11 @@ int main(int argc, char** argv) noexcept
                 std::cout << "Skipping entire run on " << initializedConfig.getCurrentArch() << " ("
                           << hipdnn_integration_tests::currentPlatform() << "): " << *skipReason
                           << "\n";
+                if(!GTEST_FLAG_GET(output).empty() || !GTEST_FLAG_GET(stream_result_to).empty())
+                {
+                    GTEST_FLAG_SET(filter, "-*");
+                    (void)RUN_ALL_TESTS();
+                }
                 std::cerr << "\n==== TEST COVERAGE SUMMARY ====\n"
                           << "Passed:  0 / 0 (0.0%)\n"
                           << "Skipped: all (unconditional config skip)\n"
