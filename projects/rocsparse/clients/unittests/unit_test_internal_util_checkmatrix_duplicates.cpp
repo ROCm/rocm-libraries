@@ -177,6 +177,8 @@ namespace
             rocsparse_status_success);
         EXPECT_EQ(data, expected);
         work.expect_canary();
+        EXPECT_EQ(to_host(row), rows);
+        EXPECT_EQ(to_host(col), cols);
     }
 
     template <typename T, typename I>
@@ -191,27 +193,26 @@ namespace
                           rocsparse_storage_mode storage,
                           rocsparse_data_status  expected)
     {
-        std::vector<T> vals(rows.size(), scalar<T>(1));
-        // create_coo_descr rejects null index pointers, including nnz = 0.
-        std::vector<I>   row_host = rows.empty() ? std::vector<I>{I(0)} : rows;
-        std::vector<I>   col_host = cols.empty() ? std::vector<I>{I(0)} : cols;
-        std::vector<T>   val_host = vals.empty() ? std::vector<T>{scalar<T>(0)} : vals;
-        device_vector<I> drow(row_host);
-        device_vector<I> dcol(col_host);
-        device_vector<T> dval(val_host);
+        const bool       empty = rows.empty();
+        std::vector<T>   vals(rows.size(), scalar<T>(1));
+        device_vector<I> drow(rows);
+        device_vector<I> dcol(cols);
+        device_vector<T> dval(vals);
         Spmat            descr;
         ASSERT_EQ(rocsparse_create_coo_descr(&descr,
                                              m,
                                              n,
                                              static_cast<int64_t>(rows.size()),
-                                             drow.ptr,
-                                             dcol.ptr,
-                                             dval.ptr,
+                                             empty ? nullptr : drow.ptr,
+                                             empty ? nullptr : dcol.ptr,
+                                             empty ? nullptr : dval.ptr,
                                              it_of<I>(),
                                              base,
                                              dt_of<T>()),
                   rocsparse_status_success);
         EXPECT_EQ(run_spmat(handle, descr, type, uplo, storage), expected);
+        EXPECT_EQ(to_host(drow), rows);
+        EXPECT_EQ(to_host(dcol), cols);
     }
 
     std::vector<rocsparse_int>
@@ -380,6 +381,7 @@ namespace
                   rocsparse_status_success);
         EXPECT_EQ(data, expected);
         work.expect_canary();
+        EXPECT_EQ(to_host(dcol), cols);
     }
 
     // Column-major ELL. `rows[row]` lists that row's columns in slot order.
@@ -425,18 +427,25 @@ namespace
             expect_ell_public<T>(handle, m, n, width, cols32, vals, base, storage, expected);
             return;
         }
-        std::vector<I>   col_host = cols.empty() ? std::vector<I>{I(0)} : cols;
-        std::vector<T>   val_host = vals.empty() ? std::vector<T>{scalar<T>(0)} : vals;
-        device_vector<I> dcol(col_host);
-        device_vector<T> dval(val_host);
+        const bool       empty = cols.empty();
+        device_vector<I> dcol(cols);
+        device_vector<T> dval(vals);
         Spmat            descr;
-        ASSERT_EQ(rocsparse_create_ell_descr(
-                      &descr, m, n, dcol.ptr, dval.ptr, width, it_of<I>(), base, dt_of<T>()),
+        ASSERT_EQ(rocsparse_create_ell_descr(&descr,
+                                             m,
+                                             n,
+                                             empty ? nullptr : dcol.ptr,
+                                             empty ? nullptr : dval.ptr,
+                                             width,
+                                             it_of<I>(),
+                                             base,
+                                             dt_of<T>()),
                   rocsparse_status_success);
         EXPECT_EQ(
             run_spmat(
                 handle, descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
             expected);
+        EXPECT_EQ(to_host(dcol), cols);
     }
 
     template <typename T>
@@ -1063,6 +1072,41 @@ namespace
             }
     }
 
+    // A one-row ELL matrix with 64-bit indices through rocsparse_check_spmat, for columns that
+    // do not fit int. A negative entry is padding and stays -1 for both index bases.
+    void expect_ell_row_index64(rocsparse_handle            handle,
+                                const char*                 name,
+                                int64_t                     n,
+                                const std::vector<int64_t>& row,
+                                rocsparse_index_base        base,
+                                rocsparse_storage_mode      storage,
+                                rocsparse_data_status       expected)
+    {
+        SCOPED_TRACE(std::string("ell i64 ") + name + " base " + std::to_string(base_of(base))
+                     + " storage " + std::to_string(storage));
+        std::vector<int64_t> cols(row.size());
+        for(size_t j = 0; j < row.size(); ++j)
+            cols[j] = row[j] < 0 ? int64_t(-1) : row[j] + base_of(base);
+        device_vector<int64_t> dcol(cols);
+        device_vector<float>   dval(std::vector<float>(cols.size(), 1.0f));
+        Spmat                  descr;
+        ASSERT_EQ(rocsparse_create_ell_descr(&descr,
+                                             1,
+                                             n,
+                                             dcol.ptr,
+                                             dval.ptr,
+                                             static_cast<int64_t>(cols.size()),
+                                             rocsparse_indextype_i64,
+                                             base,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        EXPECT_EQ(
+            run_spmat(
+                handle, descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
+            expected);
+        EXPECT_EQ(to_host(dcol), cols);
+    }
+
     template <typename T>
     void run_shapes(rocsparse_handle handle, const char* type_name)
     {
@@ -1356,6 +1400,60 @@ TEST_F(CheckMatrixDefects, EllHighBits)
     expect_ell_shape(handle, "last_column", n, 3, {{n - 1, 0, -1}, {0, n - 1}}, k_sort, k_ok);
 }
 
+// With 64-bit indices and 2^33 columns, the columns n - 1 and 2^32 - 1 differ only in bit 32,
+// and the ELL padding, which the duplicate pass stores as n, has only bit 33 set. The pair
+// of n - 1 is only adjacent after a sort on all of these bits, and padding sorted on the low
+// 32 bits would end the scan of the row before the pair.
+TEST_F(CheckMatrixDefects, UnsortedIndex64AboveBit31)
+{
+    const int64_t n       = int64_t(1) << 33;
+    const int64_t low     = (int64_t(1) << 32) - 1;
+    const auto    general = rocsparse_matrix_type_general;
+    const auto    lower   = rocsparse_fill_mode_lower;
+    for(auto base : {rocsparse_index_base_zero, rocsparse_index_base_one})
+        for(auto storage : {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted})
+        {
+            SCOPED_TRACE("coo i64 base " + std::to_string(base_of(base)) + " storage "
+                         + std::to_string(storage));
+            const int  b        = base_of(base);
+            const bool unsorted = storage == rocsparse_storage_mode_unsorted;
+            expect_coo_spmat<float, int64_t>(handle,
+                                             1,
+                                             n,
+                                             as_index<int64_t>({0, 0, 0}, b),
+                                             as_index<int64_t>({n - 1, low, n - 1}, b),
+                                             base,
+                                             general,
+                                             lower,
+                                             storage,
+                                             unsorted ? k_dup : k_sort);
+            expect_coo_spmat<float, int64_t>(handle,
+                                             1,
+                                             n,
+                                             as_index<int64_t>({0, 0}, b),
+                                             as_index<int64_t>({n - 1, low}, b),
+                                             base,
+                                             general,
+                                             lower,
+                                             storage,
+                                             unsorted ? k_ok : k_sort);
+            expect_ell_row_index64(handle,
+                                   "bit_32_duplicate",
+                                   n,
+                                   {n - 1, low, n - 1, -1},
+                                   base,
+                                   storage,
+                                   unsorted ? k_dup : k_sort);
+            expect_ell_row_index64(handle,
+                                   "bit_32_unique",
+                                   n,
+                                   {n - 1, low, -1, -1},
+                                   base,
+                                   storage,
+                                   unsorted ? k_ok : k_sort);
+        }
+}
+
 // One thread checks one row, so pairs are planted in the first and last rows and in
 // rows 255 and 256 on either side of the block boundary.
 TEST_F(CheckMatrixDefects, EllScale)
@@ -1412,8 +1510,8 @@ TEST_F(CheckMatrixDefects, EllUnsortedBatches)
 // 2^29 rows, the entry limit alone allows more than 2^32 / 256 rows for widths up to 256.
 TEST_F(CheckMatrixDefects, EllUnsortedBatchFitsSortLaunch)
 {
-    const int64_t max_entries = std::numeric_limits<uint32_t>::max();
-    const int64_t max_rows    = max_entries / 256;
+    const int64_t max_entries = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
+    const int64_t max_rows    = int64_t(std::numeric_limits<uint32_t>::max()) / 256;
     const int32_t m           = int32_t(1) << 29;
     for(int32_t width : {2, 3, 8, 9, 64, 65, 256, 257, 4096})
     {
@@ -1428,24 +1526,96 @@ TEST_F(CheckMatrixDefects, EllUnsortedBatchFitsSortLaunch)
     }
 }
 
-// The public buffer size stage for an ELL width above the 2^32 - 1 entries of one unsorted
-// batch. The stage reads no matrix data, so the arrays are one-element placeholders and
-// these descriptors never reach the compute stage.
-TEST_F(CheckMatrixDefects, EllWidthLimitBufferSizeStage)
+// The segmented sort steps through a row in tiles of 4096 keys with a 32-bit offset, so the
+// last tile of every row of a batch must start below 2^32 - 4096. With 65535 rows of width
+// 65537, a batch of 2^32 - 1 entries would hold all rows, and the last tile of the last row
+// would start at 2^32 - 2. These queries only compute the workspace layout.
+TEST_F(CheckMatrixDefects, EllUnsortedBatchTileLimit)
 {
-    const int64_t          width    = int64_t(1) << 32;
+    const int64_t limit    = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
+    const auto    unsorted = rocsparse_storage_mode_unsorted;
+    EXPECT_EQ(rocsparse::check_matrix_ell_sort_tile, 4096);
+    EXPECT_EQ(rocsparse::check_matrix_ell_sort_limits{}.entries, limit);
+
+    rocsparse::check_matrix_ell_workspace ws;
+    ASSERT_EQ(rocsparse::check_matrix_ell_workspace_query<int32_t>(
+                  handle, 65535, 65537, 65537, unsorted, ws),
+              rocsparse_status_success);
+    EXPECT_EQ(ws.batch_rows, 65534);
+    EXPECT_LE(ws.batch_rows * 65537, limit);
+
+    // One row of exactly the limit is one batch, and one more entry is not supported.
+    const rocsparse::check_matrix_ell_sort_limits defaults{};
+    EXPECT_TRUE(rocsparse::check_matrix_ell_sort_supported(unsorted, limit, defaults));
+    EXPECT_FALSE(rocsparse::check_matrix_ell_sort_supported(unsorted, limit + 1, defaults));
+    ASSERT_EQ(rocsparse::check_matrix_ell_workspace_query<int64_t>(
+                  handle, 1, limit + 1, limit, unsorted, ws),
+              rocsparse_status_success);
+    EXPECT_EQ(ws.batch_rows, 1);
+    EXPECT_EQ(rocsparse::check_matrix_ell_workspace_query<int64_t>(
+                  handle, 1, limit + 2, limit + 1, unsorted, ws),
+              rocsparse_status_not_implemented);
+}
+
+// The duplicate pass sorts a double buffer of two workspace arrays, so the segmented sort
+// needs no temporary keys, and the workspace reserves the size of a double-buffer query.
+// A query without the double buffer includes an array of all the keys of a batch.
+TEST_F(CheckMatrixDefects, EllUnsortedSortSizeUsesDoubleBuffer)
+{
+    const int32_t                         m     = int32_t(1) << 20;
+    const int32_t                         width = 1024;
+    rocsparse::check_matrix_ell_workspace ws;
+    ASSERT_EQ(rocsparse::check_matrix_ell_workspace_query<int32_t>(
+                  handle, m, width, width, rocsparse_storage_mode_unsorted, ws),
+              rocsparse_status_success);
+    ASSERT_EQ(ws.batch_rows, m);
+
+    const size_t entries    = static_cast<size_t>(ws.batch_rows) * width;
+    const size_t keys_bytes = entries * sizeof(int32_t);
+    size_t       double_buf = 0;
+    size_t       single_buf = 0;
+    ASSERT_EQ((rocsparse::primitives::segmented_radix_sort_keys_buffer_size<int32_t, int64_t>(
+                  handle, entries, ws.batch_rows, 0, ws.end_bit, &double_buf, true)),
+              rocsparse_status_success);
+    ASSERT_EQ((rocsparse::primitives::segmented_radix_sort_keys_buffer_size<int32_t, int64_t>(
+                  handle, entries, ws.batch_rows, 0, ws.end_bit, &single_buf)),
+              rocsparse_status_success);
+    EXPECT_EQ(ws.rocprim_bytes, double_buf);
+    EXPECT_LT(ws.rocprim_bytes, keys_bytes);
+    EXPECT_GE(single_buf, keys_bytes);
+}
+
+// The public stages for ELL widths around the 2^32 - 4096 entries of one unsorted batch, and
+// for 32-bit indices, widths that do not fit them. The buffer size stage reads no matrix
+// data, so the arrays are one-element placeholders; only descriptors that both stages reject
+// reach the compute stage.
+TEST_F(CheckMatrixDefects, EllWidthLimitStages)
+{
+    const int64_t          limit    = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
+    const auto             sorted   = rocsparse_storage_mode_sorted;
+    const auto             unsorted = rocsparse_storage_mode_unsorted;
+    const auto             i32      = rocsparse_indextype_i32;
+    const auto             i64      = rocsparse_indextype_i64;
     const size_t           sentinel = 12345;
-    device_vector<int64_t> col(std::vector<int64_t>{0});
+    device_vector<int32_t> col32(std::vector<int32_t>{0});
+    device_vector<int64_t> col64(std::vector<int64_t>{0});
     device_vector<float>   val(std::vector<float>{1.0f});
-    const auto             query = [&](int64_t m, rocsparse_storage_mode storage, size_t* bytes) {
-        Spmat      descr;
+    device_vector<char>    buffer(256);
+    const auto             check = [&](rocsparse_indextype         itype,
+                           int64_t                     m,
+                           int64_t                     width,
+                           rocsparse_storage_mode      storage,
+                           rocsparse_check_spmat_stage stage,
+                           size_t*                     bytes) {
+        void* col = itype == i32 ? static_cast<void*>(col32.ptr) : static_cast<void*>(col64.ptr);
+        Spmat descr;
         const auto created = rocsparse_create_ell_descr(&descr,
                                                         m,
                                                         width + 1,
-                                                        col.ptr,
+                                                        col,
                                                         val.ptr,
                                                         width,
-                                                        rocsparse_indextype_i64,
+                                                        itype,
                                                         rocsparse_index_base_zero,
                                                         rocsparse_datatype_f32_r);
         EXPECT_EQ(created, rocsparse_status_success);
@@ -1453,30 +1623,59 @@ TEST_F(CheckMatrixDefects, EllWidthLimitBufferSizeStage)
             return created;
         set_spmat(descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage);
         rocsparse_data_status data = k_fill;
-        return rocsparse_check_spmat(
-            handle, descr, &data, rocsparse_check_spmat_stage_buffer_size, bytes, nullptr);
+        if(stage == rocsparse_check_spmat_stage_buffer_size)
+            return rocsparse_check_spmat(handle, descr, &data, stage, bytes, nullptr);
+        return rocsparse_check_spmat(handle, descr, &data, stage, nullptr, buffer.ptr);
     };
+    const auto query   = rocsparse_check_spmat_stage_buffer_size;
+    const auto compute = rocsparse_check_spmat_stage_compute;
 
+    // One row of exactly the limit is supported.
     size_t bytes = sentinel;
-    EXPECT_EQ(query(1, rocsparse_storage_mode_unsorted, &bytes), rocsparse_status_not_implemented);
-    EXPECT_EQ(bytes, sentinel);
+    EXPECT_EQ(check(i64, 1, limit, unsorted, query, &bytes), rocsparse_status_success);
+    EXPECT_GT(bytes, size_t(limit) * sizeof(int64_t));
+
+    struct rejected_case
+    {
+        rocsparse_indextype itype;
+        int64_t             width;
+    };
+    // An i32 width of 2^32 converted to 32 bits is 0, and one of 2^31 is negative.
+    const rejected_case rejected[] = {{i64, limit + 1},
+                                      {i64, int64_t(1) << 32},
+                                      {i32, int64_t(1) << 31},
+                                      {i32, int64_t(1) << 32}};
+    for(const auto& item : rejected)
+    {
+        SCOPED_TRACE("index type " + std::to_string(item.itype) + " width "
+                     + std::to_string(item.width));
+        bytes = sentinel;
+        EXPECT_EQ(check(item.itype, 1, item.width, unsorted, query, &bytes),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(bytes, sentinel);
+        EXPECT_EQ(check(item.itype, 1, item.width, unsorted, compute, nullptr),
+                  rocsparse_status_not_implemented);
+    }
 
     bytes = sentinel;
-    EXPECT_EQ(query(1, rocsparse_storage_mode_sorted, &bytes), rocsparse_status_success);
+    EXPECT_EQ(check(i64, 1, int64_t(1) << 32, sorted, query, &bytes), rocsparse_status_success);
     EXPECT_EQ(bytes, size_t(256));
 
-    for(auto storage : {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted})
+    for(auto storage : {sorted, unsorted})
     {
         SCOPED_TRACE("zero rows, storage " + std::to_string(storage));
         bytes = sentinel;
-        EXPECT_EQ(query(0, storage, &bytes), rocsparse_status_success);
+        EXPECT_EQ(check(i64, 0, int64_t(1) << 32, storage, query, &bytes),
+                  rocsparse_status_success);
         EXPECT_EQ(bytes, size_t(0));
     }
 }
 
 // rocsparse_check_spmat selects the stage by `stage` only. The buffer size stage needs
 // buffer_size, and an ELL compute call needs temp_buffer even for an empty matrix, while a
-// COO matrix without entries needs no buffer. None of these calls launches a kernel.
+// COO matrix without entries needs no buffer. The buffer size stage ignores temp_buffer and
+// the compute stage ignores buffer_size. None of these calls
+// launches a kernel.
 TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
 {
     const auto compute = rocsparse_check_spmat_stage_compute;
@@ -1492,8 +1691,8 @@ TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
         ASSERT_EQ(rocsparse_create_ell_descr(&ell,
                                              m,
                                              1,
-                                             col.ptr,
-                                             val.ptr,
+                                             m > 0 ? col.ptr : nullptr,
+                                             m > 0 ? val.ptr : nullptr,
                                              1,
                                              rocsparse_indextype_i32,
                                              rocsparse_index_base_zero,
@@ -1505,17 +1704,27 @@ TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
                   rocsparse_status_invalid_pointer);
         EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, nullptr, buffer.ptr),
                   rocsparse_status_invalid_pointer);
+        if(m == 0)
+        {
+            bytes = 12345;
+            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, &bytes, buffer.ptr),
+                      rocsparse_status_success);
+            EXPECT_EQ(bytes, size_t(0));
+            data = k_fill;
+            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, compute, nullptr, buffer.ptr),
+                      rocsparse_status_success);
+            EXPECT_EQ(data, k_ok);
+        }
     }
 
-    // create_coo_descr rejects null index pointers, including nnz = 0.
     Spmat coo;
     ASSERT_EQ(rocsparse_create_coo_descr(&coo,
                                          2,
                                          2,
                                          0,
-                                         col.ptr,
-                                         col.ptr,
-                                         val.ptr,
+                                         nullptr,
+                                         nullptr,
+                                         nullptr,
                                          rocsparse_indextype_i32,
                                          rocsparse_index_base_zero,
                                          rocsparse_datatype_f32_r),
