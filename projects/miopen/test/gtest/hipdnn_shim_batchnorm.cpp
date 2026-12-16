@@ -553,14 +553,14 @@ struct HashBwdOutputs : Base
         if(!read || this->HasFailure())
             return;
         const auto& d = this->bn_bwd_test_data;
+        if((d.bn_config.save) &&
+           (d.activ_mode != miopenActivationPASTHRU || d.epsilon != kProviderEpsilon))
+            return;
         hs::OutputHash hash;
-        if(!d.bn_config.save)
-        {
-            hash.Add(d.output.data);
-            hash.Add(d.dScale.data);
-            hash.Add(d.dBias.data);
-            hs::RecordOutputHash(hash);
-        }
+        hash.Add(d.output.data);
+        hash.Add(d.dScale.data);
+        hash.Add(d.dBias.data);
+        hs::RecordOutputHash(hash);
     }
 };
 
