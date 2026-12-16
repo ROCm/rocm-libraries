@@ -376,8 +376,7 @@ RppStatus hip_exec_histogram_equalize_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescP
                             static_cast<size_t>(srcDescPtr->h) * static_cast<size_t>(srcDescPtr->n))
                          : 0;
     size_t requiredSize = histSize + lutSize + yuvSize;
-    // Pre-allocated scratch buffer size from handle (sizeof(Rpp32f) * 8294400)
-    constexpr size_t SCRATCH_BUFFER_SIZE = sizeof(Rpp32f) * 8294400;
+    constexpr size_t SCRATCH_BUFFER_SIZE = sizeof(Rpp32f) * RPP_HIP_SCRATCH_FLOATS;
 
     // Use handle's pre-allocated scratch buffer if sufficient, otherwise reallocate overflow buffer
     // Ensure the overflow buffer is properly freed if used

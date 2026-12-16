@@ -190,12 +190,12 @@ struct HandleImpl {
         // Default scratch buffer sized for image processing (4K resolution: 3840 x 2160)
         // Audio functions will reallocate to larger size when needed via EnsureAudioScratchBuffer()
         auto status = hipMalloc(&(this->initHandle->mem.mgpu.scratchBufferHip.floatmem),
-                                sizeof(Rpp32f) * 8294400);  // 3840 x 2160
+                                sizeof(Rpp32f) * RPP_HIP_SCRATCH_FLOATS);
         if (status != hipSuccess)
             RPP_THROW_HIP_STATUS(status, "hipMalloc failed for scratchBufferHip");
-        this->audioScratchBufferSize = 8294400;
+        this->audioScratchBufferSize = RPP_HIP_SCRATCH_FLOATS;
         status = hipHostMalloc(&(this->initHandle->mem.mgpu.scratchBufferPinned.floatmem),
-                               sizeof(Rpp32f) * 8294400);  // 3840 x 2160
+                               sizeof(Rpp32f) * RPP_HIP_SCRATCH_FLOATS);
         if (status != hipSuccess)
             RPP_THROW_HIP_STATUS(status, "hipHostMalloc failed for scratchBufferPinned");
     }

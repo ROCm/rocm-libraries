@@ -47,6 +47,9 @@ SOFTWARE.
 // Per-sample capacity of the host scratch buffer: one 8K frame at three channels.
 constexpr Rpp32u RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE = 7680u * 4320u * 3u;
 
+// Floats the HIP scratch buffer holds at least: one 3840 x 2160 plane.
+constexpr size_t RPP_HIP_SCRATCH_FLOATS = 3840u * 2160u;
+
 namespace rpp {
 
 struct HandleImpl;
