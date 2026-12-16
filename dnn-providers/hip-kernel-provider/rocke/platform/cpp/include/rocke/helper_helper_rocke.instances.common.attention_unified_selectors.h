@@ -165,9 +165,10 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
                                            const char* arch);
 
 /* Python: _enable_2d_exp2_fast(problem, arch) -- gfx950 tiled 2D: P and alpha take
- * the single-instruction exp2_fast for the measured cohorts (d128 single-sequence
- * interleave body bf16/fp16, d64 bf16, d128/d256 register-P bf16), never for
- * softcap / bias / FP8 K/V / LSE specs. */
+ * the single-instruction exp2_fast for the kernel bodies an on-silicon A/B measured
+ * (d128 single-sequence interleave body bf16/fp16, the d64 bf16 transposed combo
+ * bodies, register-P bf16 one-token decode), never for softcap / bias / FP8 K/V /
+ * LSE / non-default-mask specs or an unmeasured body. */
 bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
                                             const char* arch);
 

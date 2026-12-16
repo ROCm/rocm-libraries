@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Selection of the gfx950 tiled 2D ``use_exp2_fast`` knob by the spec-selection layer.
 
-The knob defaults on for the cohorts an on-silicon A/B put ahead, chosen by the
-resolved spec body: the single-sequence softmax-MFMA interleave body at head size
-128 (bf16 and fp16), every head size 64 bf16 body, and the register-P body at
-head sizes 128 and 256 (bf16, short decode). It stays off for head size 128
-multi-sequence prefill, head size 256 prefill, and any spec with softcap, ALiBi,
-QQ bias, additive bias, FP8 K/V storage or an LSE output. The decision is part of
+The knob defaults on only for the kernel bodies an on-silicon A/B put ahead, chosen
+by the resolved spec body: the single-sequence softmax-MFMA interleave body at head
+size 128 (bf16 and fp16), the head size 64 bf16 transposed combo bodies that were
+measured, and the register-P body at one-token queries (head sizes 64, 128, 256).
+It stays off for every body that was not measured, for head size 128 multi-sequence
+prefill, head size 256 prefill, and any spec with softcap, ALiBi, QQ bias, additive
+bias, FP8 K/V storage, an LSE output or a non-default mask. The decision is part of
 the tiled cache key, so a knob-on and a knob-off kernel never share a launcher.
 Host only: arch is passed explicitly, no GPU or comgr is needed.
 """
@@ -75,11 +76,6 @@ _ON = {
     ),
     "d64-short-decode": _decode(head_size=64, num_query_heads=64),
     "d128-register-p-decode": _decode(block_size=64),
-    # The body decides, not the length: a short multi-sequence prefill that
-    # resolves to the same register-P kernel as decode takes the same decision.
-    "d128-register-p-short-prefill": _problem(
-        total_q=256, max_seqlen_q=128, max_seqlen_k=2048, num_seqs=2
-    ),
     "d256-register-p-decode": _decode(
         head_size=256, block_size=64, num_query_heads=16, num_kv_heads=2
     ),
@@ -94,6 +90,52 @@ _OFF = {
     "d64-fp16": _problem(head_size=64, num_query_heads=64, block_size=16, dtype="fp16"),
     "d128-fp16-decode": _decode(block_size=64, dtype="fp16"),
     "d192-interleave": _problem(head_size=192, num_query_heads=96, num_kv_heads=96),
+    # Bodies the A/B never ran, each one a kernel the knob would otherwise reach.
+    "d64-b16-multi-seq-hipcc": _problem(
+        head_size=64,
+        num_query_heads=64,
+        num_seqs=4,
+        total_q=4096,
+        max_seqlen_q=1024,
+        max_seqlen_k=1024,
+    ),
+    "d64-sinks-window-multi-seq": _problem(
+        head_size=64,
+        num_query_heads=64,
+        num_seqs=16,
+        total_q=16384,
+        max_seqlen_q=1024,
+        max_seqlen_k=1024,
+        use_sinks=True,
+        sliding_window=128,
+    ),
+    "d64-mha": _problem(
+        head_size=64,
+        num_query_heads=32,
+        num_kv_heads=32,
+        total_q=2048,
+        max_seqlen_q=2048,
+        max_seqlen_k=2048,
+    ),
+    "d64-combo-sinks": _problem(
+        head_size=64, block_size=32, num_query_heads=64, use_sinks=True
+    ),
+    "d64-combo-window": _problem(
+        head_size=64, block_size=32, num_query_heads=64, sliding_window=512
+    ),
+    "d128-register-p-short-prefill": _problem(
+        total_q=2048, max_seqlen_q=256, max_seqlen_k=256, num_seqs=8
+    ),
+    "d128-register-p-tiny-prefill": _problem(
+        total_q=256, max_seqlen_q=128, max_seqlen_k=128, num_seqs=2
+    ),
+    "d128-interleave-sinks-bf16": _problem(use_sinks=True),
+    "d128-interleave-sinks-fp16": _problem(use_sinks=True, dtype="fp16"),
+    "d128-interleave-window-fp16": _problem(dtype="fp16", sliding_window=4096),
+    "d128-interleave-top-left": _problem(causal_top_left=True),
+    "d128-interleave-right-bound": _problem(right_bound=1),
+    "d128-decode-block16": _decode(),
+    "d256-decode-block16": _decode(head_size=256, num_query_heads=16, num_kv_heads=2),
 }
 
 # Features whose timing was not measured: each turns the knob off on a body it is
@@ -156,41 +198,50 @@ def test_other_arches_never_resolve_the_knob(arch):
         assert au._enable_2d_exp2_fast(problem, arch) is False
 
 
-def test_decision_does_not_read_the_sequence_length():
-    """The head size 64 bf16 cohort is on at every sequence length: the body, not
-    the shape, decides, so the predicate splits no key the body does not."""
-    for max_seqlen_q in (1, 64, 256, 257, 4096, 32768):
-        problem = _problem(
-            head_size=64,
-            num_query_heads=64,
-            block_size=16,
-            max_seqlen_q=max_seqlen_q,
-            total_q=max_seqlen_q,
-            max_seqlen_k=max(max_seqlen_q, 4096),
-        )
-        assert au._enable_2d_exp2_fast(problem, "gfx950") is True
+def test_combo_decision_is_the_body_not_the_length():
+    """Every length that resolves to the head size 64 block size 32 combo takes the
+    same decision, single and multi-sequence alike."""
+    for num_seqs in (1, 4):
+        for max_seqlen_q in (257, 512, 4096, 32768):
+            problem = _problem(
+                head_size=64,
+                block_size=32,
+                num_query_heads=64,
+                num_seqs=num_seqs,
+                total_q=max_seqlen_q * num_seqs,
+                max_seqlen_q=max_seqlen_q,
+                max_seqlen_k=max_seqlen_q,
+            )
+            assert au._enable_combo_2d(problem, "gfx950")
+            assert au._enable_2d_exp2_fast(problem, "gfx950") is True
 
 
 def test_head_size_128_follows_the_resolved_body():
-    """At head size 128 the knob is exactly the interleave body (bf16 / fp16) or
-    the register-P body (bf16); other bodies stay off."""
-    for seqlen in (1, 128, 512, 4096):
-        for num_seqs in (1, 2, 64):
-            for dtype in ("bf16", "fp16"):
-                problem = _problem(
-                    num_seqs=num_seqs,
-                    total_q=seqlen * num_seqs,
-                    max_seqlen_q=seqlen,
-                    max_seqlen_k=max(seqlen, 2048),
-                    dtype=dtype,
-                )
-                interleave = au._enable_softmax_mfma_interleave(problem, "gfx950")
-                register_p = dtype == "bf16" and au._enable_register_pv(
-                    problem, "gfx950"
-                )
-                assert au._enable_2d_exp2_fast(problem, "gfx950") is (
-                    interleave or register_p
-                ), (seqlen, num_seqs, dtype)
+    """At head size 128 the knob is exactly the measured bodies: the interleave body
+    at block size 16 / 64 (fp16 only without a window), and register-P at block
+    size 64 for one-token queries."""
+    for block_size in (16, 32, 64):
+        for seqlen in (1, 128, 512, 4096):
+            for num_seqs in (1, 2, 64):
+                for dtype in ("bf16", "fp16"):
+                    problem = _problem(
+                        block_size=block_size,
+                        num_seqs=num_seqs,
+                        total_q=seqlen * num_seqs,
+                        max_seqlen_q=seqlen,
+                        max_seqlen_k=max(seqlen, 2048),
+                        dtype=dtype,
+                    )
+                    interleave = au._enable_softmax_mfma_interleave(problem, "gfx950")
+                    register_p = (
+                        dtype == "bf16"
+                        and seqlen == 1
+                        and block_size == 64
+                        and au._enable_register_pv(problem, "gfx950")
+                    )
+                    assert au._enable_2d_exp2_fast(problem, "gfx950") is (
+                        (interleave and block_size in (16, 64)) or register_p
+                    ), (block_size, seqlen, num_seqs, dtype)
 
 
 def test_knob_on_and_off_resolve_to_different_names_and_cache_keys(monkeypatch):
@@ -208,16 +259,6 @@ def test_knob_on_and_off_resolve_to_different_names_and_cache_keys(monkeypatch):
     assert on_key != off_key
     assert on_spec.kernel_name() == off_spec.kernel_name() + "_e2f"
     assert dataclasses.replace(on_spec, use_exp2_fast=False) == off_spec
-
-
-def test_cache_key_splits_where_the_decision_splits():
-    """Two problems that differ only in a feature the knob is off for resolve to
-    different keys, with the decision as the sole spec difference they share."""
-    base = _ON["d64-combo"]
-    featured = dataclasses.replace(base, use_alibi=True)
-    assert au._tiled_cache_key(base, "gfx950") != au._tiled_cache_key(
-        featured, "gfx950"
-    )
 
 
 def test_pack_time_predicate_ignores_the_knob():
