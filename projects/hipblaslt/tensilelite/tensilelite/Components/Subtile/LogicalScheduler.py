@@ -5883,19 +5883,30 @@ class LogicalScheduler:
         Mainloop slot k refills the ring with K step k + kRingLead, so K steps
         R .. kRingLead - 1 are the preloop's.  Their slots held K steps
         0 .. plr - 1, which the preloop's LRs just read: wait for those reads
-        and sync before overwriting them.
+        and sync before overwriting them.  These are standalone preloop ops,
+        so the sync is its own op: a WaitLROp's has_sync only becomes a barrier
+        on a placement's preOps.
+
+        Iteration 0 waits for these as the steady state waits for the last
+        slot's ring GRs, which load the same K steps of the next macro tile,
+        so that slot must issue no other loads behind its ring GRs.
         """
         cfg = self.config
+        lastGrs = sorted(self._partitions[-1][-1].grs, key=self._gr_sort_key)
+        firstRing = next((i for i, gr in enumerate(lastGrs) if cfg.kRingSlots(gr.tensor)),
+                         len(lastGrs))
+        assert all(cfg.kRingSlots(gr.tensor) for gr in lastGrs[firstRing:]), \
+            "the last slot issues a non-ring GR behind its ring GRs"
         grs = []
         for tensor in ('A', 'B'):
             ring = cfg.kRingSlots(tensor)
             if not ring:
                 continue
             side = cfg.numMFMATilesM if tensor == 'A' else cfg.numMFMATilesN
-            for k in range(ring, min(cfg.kRingLead(tensor), cfg.numSubIterK)):
+            for k in range(ring, cfg.kRingLead(tensor)):
                 grs.extend(self._make_preloop_gr_placements(
                     tensor, 0, MFMATileRange(k, k + 1, 0, side), 0))
-        return [WaitLROp(has_sync=True), *grs] if grs else []
+        return [WaitLROp(), SyncOp(), *grs] if grs else []
 
     def _make_preloop_gr_placements(self, tensor: str, mt: int,
                                     tiles: MFMATileRange, uid: int) -> List[GRPlacement]:
