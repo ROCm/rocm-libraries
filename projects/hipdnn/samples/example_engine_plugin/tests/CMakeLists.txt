@@ -73,6 +73,7 @@ add_executable(
     TestConvFwdPlanBuilder.cpp
     TestConvFwdPlan.cpp
     TestExampleProviderEngine.cpp
+    TestExampleProviderHandle.cpp
 )
 
 target_link_libraries(

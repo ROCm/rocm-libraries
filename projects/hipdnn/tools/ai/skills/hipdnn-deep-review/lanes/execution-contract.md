@@ -13,10 +13,11 @@ The lane applies it as follows:
    `execute()` is a violation.
 3. **Host heap.** Host heap is allocated at build. `execute()` uses only small bounded temporaries freed before it returns: no
    growing cache, never pinned memory.
-4. **Benchmarking is exempt.** Benchmarking only (the benchmark knob or environment variable, ingestor first-execute sampling
-   with benchmarking on, `Graph::autotune()`, `execute_timed_ext`, `PROFILING_CONTROL_EXT`, the cuDNN shim's `time_sorted_plan`)
-   may synchronize and allocate timing memory. Handle creation and destruction may allocate only persistent library state (for
-   example hipBLASLt reduction synchronization flags), never scratch or workspace.
+4. **Benchmarking is exempt.** Benchmarking only (the benchmark knob or `HIPDNN_FORCE_BENCHMARKING`, ingestor first-execute
+   sampling with benchmarking on, `Graph::autotune()`, `execute_timed_ext`, `PROFILING_CONTROL_EXT`, the cuDNN shim's
+   `time_sorted_plan`) may synchronize and allocate timing memory, except the benchmark-plan cases of *Method* step 12. Handle
+   creation and destruction may allocate only persistent library state (for example hipBLASLt reduction synchronization flags),
+   never scratch or workspace.
 5. **Capture is the default.** Every engine supports capture of `execute()`, including the first execute, in Global,
    ThreadLocal and Relaxed modes with default settings, and reports `SUPPORTS_GRAPH_CAPTURE`. Where a provider integrates a
    library whose behavior hipDNN cannot control (today MIOpen), the allocation, synchronization or capture behavior that library
@@ -26,9 +27,13 @@ The lane applies it as follows:
 6. **By-value scalars.** A pass-by-value scalar frozen into a capture is documented behavior, not a finding. A by-value-only RNG
    seed or offset with no device-tensor form is.
 7. **Lifetime.** Plans, the capturing handle, workspace and buffers outlive replays; replay-after-destroy is never an argument.
-   Workspace arrives uninitialized; engines zero what they read on the stream.
+   Workspace arrives uninitialized; engines zero what they read on the stream. Plans own what their captured work references: a
+   module, table or buffer lives as long as the plan. A provider or process cache, trim or reset that can evict or unload one
+   while a plan holds it is reported; follow RAII unload guards (`HipModuleGuard`, `KpackModule`, `Program`) to their
+   destructors and to what triggers them. Replay after the caller destroys a plan, handle, workspace or buffer stays out of
+   scope: those objects are caller-owned.
 8. **Cross-thread hazard.** An allocation, free or module unload on one thread, in default Global capture mode, during another
-   thread's Global capture invalidates that capture. This is why build and destroy are in scope.
+   thread's Global capture invalidates that capture. This is why build, destroy and handle create are in scope.
 
 Inputs beyond the packet: Orient's **Options and guards** (the flags that ship the code, below) and the optional
 `Contract knowledge:` field (*Contract knowledge* below).
@@ -44,12 +49,23 @@ Classify every hit by the stage that reaches it. A call counts only when it is r
 | Build | `build*`, plan builders, pack `prepare()`, plan constructors |
 | Execute | `execute`, pack `launch()`, everything they call, first-execute lazy paths |
 | Serialize | `serialize_compiled_plan`, `deserialize_compiled_plan`, `restoreLaunch` |
-| Destroy | plan, program and module-cache destructors |
+| Destroy | plan, program and module-cache destructors; module-cache `clear`, evict, trim and capacity paths; RAII unload guard destructors (`HipModuleGuard`, `KpackModule`, `Program`) |
+| Handle | handle create and destroy: `hipdnnCreate`, `hipdnnEnginePluginCreate`, provider handle constructors and destructors, delegated-library `*Create` and `*Destroy` (`hipblasLtCreate`, `rocblas_create_handle`, `miopenCreate`) |
+
+Applicability and Options queries are shape-only: they read the graph, descriptors and device properties, and do not compile,
+load code or construct a full plan. A query that does is `query-prep`. Plan build and explicit preparation (deserialization) may
+load code (contract 2).
+
+At Handle, contract 1 does not apply: persistent per-handle state is exempt (*Exempt*), and only the `cross-thread` items are
+reported.
 
 ## Method
 
-1. Inventory the HIP runtime calls the change adds or makes reachable:
-   `grep -noE '\bhip[A-Z][A-Za-z0-9]*\s*\(' <changed files>`. Classify each by stage.
+1. Inventory the runtime and library calls the change adds or makes reachable:
+   `grep -noE '\b(hip[A-Z][A-Za-z0-9]*|hiprtc[A-Z][A-Za-z0-9]*|hipblasLt[A-Z][A-Za-z0-9]*|rocblas_[a-z0-9_]+|miopen[A-Z][A-Za-z0-9]*)\s*\(' <changed files>`.
+   The pattern covers HIP runtime calls including `hipModule*` loads and unloads, HIPRTC (`hiprtc*`), hipBLASLt
+   (`hipblasLt*`), rocBLAS (`rocblas_*`) and MIOpen (`miopen*`). Also list every plan construction (a plan builder, a `build*`
+   call, a plan constructor) inside a function reached from an Applicability or Options entry point. Classify each by stage.
 2. A pack or plan template reused for a new arch or engine carries its findings to that engine even when the diff adds no HIP
    call. Re-check the template.
 3. Trace every sync to its gate. The gate is the benchmarking value at plan build (`benchmarkingEnabled`, a benchmark plan
@@ -88,11 +104,35 @@ Classify every hit by the stage that reaches it. A call counts only when it is r
    to 8. Check that the provider's integration-test capture category covers it (hip-kernel-provider:
    `GRAPH_CAPTURE_test_categories_integration.yaml`; hipblaslt-provider: `test_categories_graph_capture.yaml`). A provider with
    no capture category leaves the note untested: hand that to `TESTB`.
-10. Missing note. For every changed engine (definition below), read its descriptor or `getDetails()` at the head, even when the
+10. Capture docs. When the change adds `SUPPORTS_GRAPH_CAPTURE` to an engine, adds or changes a delegated-library exception or a
+   capture-relevant restore path (deserialization, `from_compiled_plan_binary`, `restoreLaunch`), changes
+   `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst`, or changes an engine that reports the note (a changed engine,
+   definition below), check that `capture-hipgraph.rst` states:
+   - the resource lifetime: plans, the capturing handle, workspace and loaded modules outlive replays;
+   - that workspace arrives uninitialized;
+   - the restored-plan caveat: whether the first execute of a plan restored by deserialization can be captured, and what it
+     needs first.
+
+   Missing statements are `capture-support` findings, filed and tiered as *Severity* sets out; their wording goes to `DOCS`
+   (*Handoffs*).
+11. Missing note. For every changed engine (definition below), read its descriptor or `getDetails()` at the head, even when the
    diff does not touch the note. When it lacks `SUPPORTS_GRAPH_CAPTURE` and the provider's documentation section states no
    delegated-library exception for it, file one `capture-support` finding (tier in *Severity*), separate from and in addition
    to any other class the change draws. File it once per review, not per file.
-11. Delegated libraries: see *Delegated libraries*.
+12. Benchmark plans. For a plan that resolves its choice on the first `execute()` with benchmarking on (the benchmark knob or
+   `HIPDNN_FORCE_BENCHMARKING`; the ingestor `BenchmarkPlan` resolves lazily in `resolveChosen`, sampling with `sampleRuns`),
+   trace:
+   - Whether the resolve can start inside a stream capture. It must check the capture status of the handle's stream and reject
+     before it writes chosen-plan state (`_chosen`); that rejection is the required gate, not a step 4 branch finding. A
+     resolve without it is `lazy-load`.
+   - What the plan keeps and serializes after a timing pass in which every candidate failed or was unusable, including one a
+     capture invalidated (`BenchmarkPlan` stores `best = 0` in `_chosen`, and `saveablePlan()` returns that candidate's plan).
+     Keeping it as the permanent choice, or serializing it, with no signal that distinguishes it from completed tuning is
+     `capture-bake`.
+
+   The ordinary all-unusable fallback is not a finding: serving the first candidate, logged, without keeping it past the
+   failure or presenting it as tuned.
+13. Delegated libraries: see *Delegated libraries*.
 
 An engine's descriptor is its own `.ued.json`; ranker and kernel-pack JSON do not count. A *changed engine* is a new engine, or a
 change to that engine's own pack, plan, registration or descriptor; shared ingestor or SDK infrastructure does not count.
@@ -106,14 +146,16 @@ Closed set; name each finding's class in `Actual`.
 | `alloc` | `hipMalloc*`, `hipExtMallocWithFlags`, `hipHostMalloc`, `hipHostRegister`, `hipMallocManaged`, `hipMemPool*`, virtual memory management, delegated-library allocation, outside the variant pack and workspace |
 | `host-heap` | Execute-time host heap beyond small bounded temporaries freed before return; a growing cache or pool |
 | `sync` | Contract 1's definition: `hip{Device,Stream,Event}Synchronize`, `hipEventQuery`, `hipStreamQuery`, `hipEventElapsedTime`, blocking `hipMemcpy` or `hipMemset`, `hipFree` and `hipHostFree` (both documented to synchronize the device), `hipLaunchHostFunc`, device-to-host readback the host consumes, `hipMemcpyAsync` from pageable host memory |
-| `lazy-load` | A code-object load, compile, Find or search inside `execute()`, including by a library call that does it on first use; a `hipModuleUnload` inside `execute()` belongs to the same finding |
-| `off-stream` | Work on a stream other than the handle's |
-| `capture-bake` | A by-value-only RNG seed or offset with no device-tensor form |
+| `lazy-load` | A code-object load, compile, Find or search inside `execute()`, including by a library call that does it on first use; a `hipModuleUnload` inside `execute()` belongs to the same finding. Also a benchmark plan's first-execute resolve that can start inside a capture without being rejected before it writes chosen-plan state (step 12), and a provider or process cache, trim or reset that can unload or free a module, table or buffer a live plan's captured work still references (contract 7; the plan must hold its own reference) |
+| `query-prep` | Preparation reached from an Applicability or Options entry point (applicability, knob or workspace query): a compile (`hiprtc*`, comgr, a library compile such as MIOpen `compile=true`), a library Find, a code-object load (`hipModuleLoad*`), or construction of a full plan. A query that also allocates or syncs is one `query-prep` finding; name those calls in `Actual` |
+| `off-stream` | Work on a stream or device other than the executing handle's, including an execution device resolved from build state (a stored device id or the build handle) instead of the executing handle |
+| `capture-bake` | A by-value-only RNG seed or offset with no device-tensor form. Also a failed or all-unusable (including capture-invalidated) timing pass that a plan keeps as its permanent choice or serializes, with no signal that distinguishes it from completed tuning (step 12) |
 | `uninit-workspace` | A read before write of a workspace region with no on-stream zero fill |
-| `cross-thread` | `hipModuleUnload` at plan destroy, and nothing else (an unload is permitted but is capture-checked like `hipFree`) |
-| `capture-support` | The engine's `SUPPORTS_GRAPH_CAPTURE` note is missing where required (step 10), or a document claims capture support or misstates a library's behavior. Judged on `execute()` only: a build or destroy finding never makes it missing. An engine that reports the note while `execute()` breaks the contract draws the breaking class at `BLOCKING` (name the reported note in `Actual`), not a separate `capture-support` finding |
+| `cross-thread` | `hipModuleUnload` at plan destroy (an unload is permitted but is capture-checked like `hipFree`). At handle create or destroy, in a provider or a delegated library: a sync on the legacy or null stream (`hipStreamLegacy`, stream `0`, a blocking `hipMemset` or `hipMemcpy`), per-handle scratch, and process termination (`exit`, `abort`). Nothing else |
+| `capture-support` | The engine's `SUPPORTS_GRAPH_CAPTURE` note is missing where required (step 11), a document claims capture support or misstates a library's behavior, or `capture-hipgraph.rst` omits a required capture statement (step 10). The note is judged on `execute()` only: a build or destroy finding never makes it missing. An engine that reports the note while `execute()` breaks the contract draws the breaking class at `BLOCKING` (name the reported note in `Actual`), not a separate `capture-support` finding |
 
-`alloc` and `sync` at build or destroy stay in their own classes; only the unload is `cross-thread`.
+`alloc` and `sync` at build or destroy stay in their own classes; only the unload and the handle create or destroy items are
+`cross-thread`.
 
 ## Severity
 
@@ -125,15 +167,22 @@ when a claim cannot be proved from source at all.
 | Situation | Tier | Derivation |
 |---|---|---|
 | `uninit-workspace` | `BLOCKING` | Wrong results; the policy's correctness rule |
-| Any class on `execute()` of an engine that reports the note | `BLOCKING` | The reported contract is false |
+| Any class on `execute()` of an engine that reports the note (except device-resolution `off-stream`, the benchmark-plan cases and eviction, below) | `BLOCKING` | The reported contract is false |
 | New engine without the note and without a documented delegated-library exception: `capture-support` | `BLOCKING` | A new engine must meet the default |
 | Existing engine lacking the note, changed by this PR: `capture-support` | `IMPORTANT`, once per review | An existing gap; the policy forbids `BLOCKING` for unrelated changes |
 | `alloc` or `sync` at any stage other than execute (applicability, options, build, serialize or deserialize, destroy) | `IMPORTANT` | Invalidates another thread's Global capture |
+| `query-prep`, also on an engine that reports the note | `IMPORTANT` | A query is not `execute()`; preparation in a shape-only call invalidates another thread's Global capture |
 | `alloc`, `sync`, `lazy-load`, `off-stream` or `capture-bake` on `execute()` of an engine without the note | `IMPORTANT` | Contract broken, no wrong result |
-| `cross-thread` | `IMPORTANT` | Same hazard, permitted call |
+| `off-stream` by an execution device resolved from build state instead of the executing handle (*Exempt*), on any engine | `IMPORTANT` | Wrong only when the executing device differs from the build device |
+| `cross-thread` | `IMPORTANT` | Same hazard; a permitted call, or handle create or destroy |
+| Benchmark plan whose first-execute resolve can start inside a capture (step 12): `lazy-load` | `IMPORTANT`, whether or not the engine reports the note; `BLOCKING` when the change turns benchmarking on by default for an engine that reports the note | The note is promised for default settings, with benchmarking off; the `$BASE` reach row below applies |
+| Failed or all-unusable timing pass kept or serialized as the choice (step 12): `capture-bake` | `IMPORTANT` | Tuning lost without a status; benchmarking is off by default, so the note stays true; results are correct |
+| `lazy-load` by eviction of a module, table or buffer a live plan's captured work references (contract 7) | `BLOCKING` when the finding shows the eviction path and that the plan's captured work still reads the evicted resource; `IMPORTANT` when the eviction is reachable only under a non-default option or the plan's hold on the resource is not shown | Replay reads freed memory or an unloaded module; the policy's correctness rule |
 | `host-heap` | `IMPORTANT`; `BLOCKING` when growth is unbounded | The policy's leak rule |
 | Delegated library: allocation or sync the provider's section does not document, an extension of a documented exception to another op, or a new engine relying on one | `IMPORTANT` | Undocumented library behavior |
 | Docs that misstate a library's behavior or claim capture support: `capture-support` | `IMPORTANT` | Docs must match the library |
+| A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a delegated-library exception or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
+| Required `capture-hipgraph.rst` statements missing (step 10) when the change only keeps the note: it changes an engine that reports the note and none of the above | `SUGGESTION`: one `capture-support` finding per review, listing the missing statements | A pre-existing gap the change does not widen |
 | A new engine, arch or registration that reaches an existing violation (template reuse, shared pack) | Full tier of the violation | Introduced by this change; put the new reach in `Actual` and cite the existing violation |
 | The same violation's reach from engines that existed at `$BASE`; unreachable paths; code the change does not touch | `FUTURE WORK` | Not introduced by this change |
 | Plan-constant table written with one memset per word or run (step 6) | `SUGGESTION` at most | Contract-clean; GPU cost only |
@@ -148,22 +197,28 @@ and `path:line`.
 
 ## Exempt: do not report
 
-- Benchmarking paths (contract 4).
-- Persistent state at handle creation and destruction. These are not stages (*Stages*): allocating per-handle state there, and
-  the free and initialization that go with it, are not findings. Report only scratch or workspace allocated per handle
-  (contract 4), or a per-handle buffer that execute overwrites while the device or a captured graph still reads it.
-- A code-object load at plan build or deserialization.
+- Benchmarking paths (contract 4), except the benchmark-plan cases of *Method* step 12.
+- A test-only cache reset that plans survive through their own reference.
+- Persistent state at handle create and destroy (*Stages*, Handle): allocating per-handle state there, and the free and
+  initialization that go with it, are not findings. Report as `cross-thread` per-handle scratch or workspace (contract 4), a
+  sync on the legacy or null stream, and process termination (`exit`, `abort`). Report a per-handle buffer that execute
+  overwrites while the device or a captured graph still reads it as `alloc` (step 7).
+- A code-object load at plan build or deserialization, reached from a Build or Serialize entry point. A load reached from an
+  Applicability or Options query is `query-prep`.
 - A by-value scalar frozen into a capture; replay-after-destroy arguments.
 - The approved plan-constant data routes (step 6), and kernel-argument size below 256 KiB.
-- The per-device module load in `kernelFor` and `kernelForStream`: it runs only for a device other than the build device, which
-  the backend rejects (`validateExecutionDevice`). At most `FUTURE WORK`, and only when the change touches it.
+- The per-device module load in `kernelFor` and `kernelForStream` for a device other than the build device, which the backend
+  rejects (`validateExecutionDevice`). At most `FUTURE WORK`, and only when the change touches it. Not exempt: resolving the
+  execution device from build state (a stored device id or the build handle) instead of the executing handle is `off-stream`.
+  When the files read under *Contract knowledge* record a known device-resolution defect, cite it in that finding.
 - A documented delegated-library behavior (below).
 
 ## Delegated libraries
 
 Checked, not exempted. A library call reached from `execute()` that can load, compile, Find or allocate on first use is a
 `lazy-load` or `alloc` candidate unless plan build warms it: hipBLASLt solution and matrix-transform code-object loading, MIOpen
-Find, compile and the default allocator, rocBLAS handle scratch that regrows above a size.
+Find, compile and the default allocator, rocBLAS handle scratch that regrows above a size. A library compile or Find reached
+from an Applicability or Options query (MIOpen `compile=true` in `isApplicable`) is `query-prep`.
 
 A library behavior is accepted only when the provider's documentation section states it (today the first-execute Find of MIOpen
 convolution plans, in `capture-hipgraph.rst` and the provider docs). It is then neither re-filed nor a `capture-support` finding,
@@ -189,7 +244,9 @@ knowledge: none supplied` under **Coverage** (a non-file line, free of `|`).
 
 ## Handoffs
 
-- Missing capture tests: `TESTB`.
+- Missing capture tests: `TESTB` *Execution state* dimension (first-execute capture in each capture mode, a restored plan's
+  first execute, a plan build or destroy on a second thread during a Global capture).
+- Wording for a statement `capture-hipgraph.rst` omits (step 10): `DOCS`.
 - Missing decline of a capture-unsafe configuration: `APPL`.
 - Mutation proofs (remove the on-stream zero fill, move a load into `execute()`): `VER`.
 - A test that poisons memory with `hipMemset` (null stream) and then runs the engine on a non-blocking stream: racy, because
