@@ -1,6 +1,0 @@
-{
-  "version": "1.0",
-  "id": "5031055a-6f4d-59ed-a981-9ffda338c64f",
-  "name": "gfx950_conv_fwd_aot Winograd split-prescale dispatch",
-  "dispatch_symbol": "hipkernel.gfx950_conv_fwd_aot.wino_ps_dispatch"
-}

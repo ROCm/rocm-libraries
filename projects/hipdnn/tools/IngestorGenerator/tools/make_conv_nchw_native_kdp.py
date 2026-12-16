@@ -92,6 +92,10 @@ STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
+#: rocKE algorithms the engines do not package although the adapter can build them:
+#: Winograd (``direct_nchw_wino23``) leaves the fwd/dgrad engines (its numerics differ
+#: from a direct convolution's); the kernel stays in rocKE for a separate engine.
+NOT_PACKAGED_ALGORITHMS = {"direct_nchw_wino23": "Winograd is not packaged in these engines"}
 
 
 def foreign_direction_ok(direction: str, recipe: str, identity) -> bool:
@@ -297,6 +301,8 @@ def main(argv=None) -> int:
             and not foreign_direction_ok(args.direction, recipe, identity)
         ):
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
+        if why is None and identity.algorithm in NOT_PACKAGED_ALGORITHMS:
+            why = NOT_PACKAGED_ALGORITHMS[identity.algorithm]
         if why is None and recipe and recipe not in RECIPE_LAUNCHES:
             why = f"recipe {recipe} has no launch list here"
         if why is None:

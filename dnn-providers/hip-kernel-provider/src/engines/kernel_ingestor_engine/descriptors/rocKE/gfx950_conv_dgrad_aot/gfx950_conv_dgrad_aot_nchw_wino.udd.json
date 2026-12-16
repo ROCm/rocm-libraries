@@ -1,6 +1,0 @@
-{
-  "version": "1.0",
-  "id": "81958570-a5a1-5bec-943c-5dbf49f390de",
-  "name": "gfx950_conv_dgrad_aot Winograd dispatch",
-  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.wino_dispatch"
-}

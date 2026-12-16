@@ -19,7 +19,10 @@ the dgrad engine those whose K1 reads the dgrad's own (``_dg``). ``--mirror`` ad
 other 16-bit I/O dtype's pipeline (``mirror_label``).
 
     python tools/make_conv_winograd_kdp.py --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot \\
-        --direction fwd --labels wino_labels.txt --mirror
+        --direction fwd --labels wino_labels.txt --mirror --allow-winograd
+
+The gfx950 conv fwd and dgrad engines ship no Winograd instance; the tool refuses to write
+into them unless ``--allow-winograd`` is given (a bundle of a separate Winograd engine).
 """
 
 from __future__ import annotations
@@ -49,7 +52,17 @@ def main(argv=None) -> int:
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--ordinal-field", default="block_q")
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument(
+        "--allow-winograd",
+        action="store_true",
+        help="write the packs although the gfx950 conv fwd/dgrad engines no longer ship Winograd",
+    )
     args = parser.parse_args(argv)
+    if not args.allow_winograd:
+        parser.error(
+            "the gfx950 conv fwd/dgrad engines do not ship Winograd instances (its numerics "
+            "differ from a direct convolution's); pass --allow-winograd for a separate engine"
+        )
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_winograd_aot as WA
