@@ -976,7 +976,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_FALSE(NL::is_integer);
     EXPECT_FALSE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
-    EXPECT_TRUE(NL::has_signaling_NaN);
+    EXPECT_FALSE(NL::has_signaling_NaN);
     EXPECT_TRUE(NL::has_denorm);
     EXPECT_TRUE(NL::has_denorm_loss);
     EXPECT_EQ(NL::round_style, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::round_to_nearest);
@@ -989,7 +989,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_EQ(NL::radix, 2);
     EXPECT_EQ(NL::min_exponent, -5);
     EXPECT_EQ(NL::min_exponent10, -1);
-    EXPECT_EQ(NL::max_exponent, 8);
+    EXPECT_EQ(NL::max_exponent, 9);
     EXPECT_EQ(NL::max_exponent10, 2);
     EXPECT_FALSE(NL::traps);
     EXPECT_FALSE(NL::tinyness_before);
@@ -1000,6 +1000,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_EQ(NL::max().__x, 0x7E);
     EXPECT_EQ(NL::epsilon().__x, 0x20);
     EXPECT_EQ(NL::round_error().__x, 0x30);
+    EXPECT_EQ(NL::infinity().__x, 0x00); // No infinity: T()
     EXPECT_EQ(NL::quiet_NaN().__x, 0x7F);
     EXPECT_EQ(NL::signaling_NaN().__x, 0x7F);
     EXPECT_EQ(NL::denorm_min().__x, 0x01);
@@ -1040,7 +1041,7 @@ TEST_F(Float8Test, NumericLimitsE5M2)
     EXPECT_EQ(NL::round_error().__x, 0x38);
     EXPECT_EQ(NL::infinity().__x, 0x7C);
     EXPECT_EQ(NL::quiet_NaN().__x, 0x7F);
-    EXPECT_EQ(NL::signaling_NaN().__x, 0x7F);
+    EXPECT_EQ(NL::signaling_NaN().__x, 0x7D);
     EXPECT_EQ(NL::denorm_min().__x, 0x01);
 }
 
@@ -1051,11 +1052,14 @@ TEST_F(Float8Test, NumericLimitsE4M3Fnuz)
 
     // Test specific values using their bit representations
     EXPECT_EQ(NL::epsilon().__x, static_cast<uint8_t>(0x28));
-    // FNUZ types might have infinity/NaN represented differently (often 0x80 for NaN/Inf)
-    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x80));
+    // FNUZ types have no infinity: infinity() returns T()
+    EXPECT_FALSE(NL::has_infinity);
+    EXPECT_FALSE(NL::has_signaling_NaN);
+    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x00));
     EXPECT_EQ(NL::lowest().__x, static_cast<uint8_t>(0xFF));
     EXPECT_EQ(NL::max().__x, static_cast<uint8_t>(0x7F));
-    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x01));
+    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x08));
+    EXPECT_EQ(NL::denorm_min().__x, static_cast<uint8_t>(0x01));
     EXPECT_EQ(NL::quiet_NaN().__x, static_cast<uint8_t>(0x80));
     EXPECT_EQ(NL::signaling_NaN().__x, static_cast<uint8_t>(0x80));
 }
@@ -1067,10 +1071,13 @@ TEST_F(Float8Test, NumericLimitsE5M2Fnuz)
 
     // Test specific values using their bit representations
     EXPECT_EQ(NL::epsilon().__x, static_cast<uint8_t>(0x38));
-    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x80));
+    EXPECT_FALSE(NL::has_infinity);
+    EXPECT_FALSE(NL::has_signaling_NaN);
+    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x00));
     EXPECT_EQ(NL::lowest().__x, static_cast<uint8_t>(0xFF));
     EXPECT_EQ(NL::max().__x, static_cast<uint8_t>(0x7F));
-    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x01));
+    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x04));
+    EXPECT_EQ(NL::denorm_min().__x, static_cast<uint8_t>(0x01));
     EXPECT_EQ(NL::quiet_NaN().__x, static_cast<uint8_t>(0x80));
     EXPECT_EQ(NL::signaling_NaN().__x, static_cast<uint8_t>(0x80));
 }

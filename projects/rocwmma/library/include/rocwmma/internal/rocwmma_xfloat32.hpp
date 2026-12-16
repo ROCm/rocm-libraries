@@ -393,58 +393,76 @@ namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 // Define numeric limits traits
 namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
 {
+    // xfloat32 has the 8-bit exponent of float and a 10-bit mantissa, stored
+    // in the upper 19 bits of a float. The default conversion from float, and
+    // therefore the arithmetic, truncates.
     template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32
-        numeric_limits<rocwmma_xfloat32>::epsilon() noexcept
+    class numeric_limits<rocwmma_xfloat32>
     {
-        return rocwmma_xfloat32::from_bits(
-            rocwmma::detail::Bits32{static_cast<float>(FLT_EPSILON)}.u32);
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = true;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = true;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = false;
+        static constexpr auto round_style       = round_toward_zero;
+        static constexpr bool is_iec559         = false;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 11;
+        static constexpr int  digits10          = 3;
+        static constexpr int  max_digits10      = 5;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -125;
+        static constexpr int  min_exponent10    = -37;
+        static constexpr int  max_exponent      = 128;
+        static constexpr int  max_exponent10    = 38;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32
-        numeric_limits<rocwmma_xfloat32>::infinity() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(
-            rocwmma::detail::Bits32{static_cast<float>(HUGE_VALF)}.u32);
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32
-        numeric_limits<rocwmma_xfloat32>::lowest() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(
-            rocwmma::detail::Bits32{static_cast<float>(-FLT_MAX)}.u32);
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32 numeric_limits<rocwmma_xfloat32>::max() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(
-            rocwmma::detail::Bits32{static_cast<float>(FLT_MAX)}.u32);
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32 numeric_limits<rocwmma_xfloat32>::min() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(
-            rocwmma::detail::Bits32{static_cast<float>(FLT_MIN)}.u32);
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32
-        numeric_limits<rocwmma_xfloat32>::quiet_NaN() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(static_cast<uint32_t>(0x7FF80000));
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma_xfloat32
-        numeric_limits<rocwmma_xfloat32>::signaling_NaN() noexcept
-    {
-        return rocwmma_xfloat32::from_bits(static_cast<uint32_t>(0x7FF00000));
-    }
-    // @endcond
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 min() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x00800000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 lowest() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0xFF7FE000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 max() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x7F7FE000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 epsilon() noexcept
+        {
+            // 2^-10
+            return rocwmma_xfloat32::from_bits(0x3A800000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 round_error() noexcept
+        {
+            // 1.0, as the default conversion truncates
+            return rocwmma_xfloat32::from_bits(0x3F800000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 infinity() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x7F800000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 quiet_NaN() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x7FF80000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 signaling_NaN() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x7FA00000u);
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 denorm_min() noexcept
+        {
+            return rocwmma_xfloat32::from_bits(0x00002000u);
+        }
+    };
 
 } // namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
 

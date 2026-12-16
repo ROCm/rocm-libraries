@@ -120,121 +120,144 @@ namespace NUMERIC_LIMITS_NAMESPACE
     ///////////  std::numeric_limits<float16_t>  //////////////
     ///////////////////////////////////////////////////////////
 
+    // IEEE binary16
     template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::epsilon() noexcept
+    class numeric_limits<rocwmma::float16_t>
     {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x1400));
-        return eps.f16;
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = true;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = true;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = false;
+        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool is_iec559         = true;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 11;
+        static constexpr int  digits10          = 3;
+        static constexpr int  max_digits10      = 5;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -13;
+        static constexpr int  min_exponent10    = -4;
+        static constexpr int  max_exponent      = 16;
+        static constexpr int  max_exponent10    = 4;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::infinity() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7C00));
-        return eps.f16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::lowest() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0xFBFF));
-        return eps.f16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::max() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7BFF));
-        return eps.f16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::min() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x0400));
-        return eps.f16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::quiet_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7FFF));
-        return eps.f16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::float16_t
-        numeric_limits<rocwmma::float16_t>::signaling_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7DFF));
-        return eps.f16;
-    }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0400)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t lowest() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0xFBFF)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t max() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7BFF)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t epsilon() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x1400)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t round_error() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x3800)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t infinity() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7C00)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t quiet_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7FFF)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t signaling_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7DFF)).f16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::float16_t denorm_min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0001)).f16;
+        }
+    };
 
     ///////////////////////////////////////////////////////////
     ///////////  numeric_limits<hfloat16_t>  /////////////
     ///////////////////////////////////////////////////////////
 #if !ROCWMMA_NO_HALF
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::epsilon() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x1400));
-        return eps.h16;
-    }
 
+    // IEEE binary16
     template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::infinity() noexcept
+    class numeric_limits<rocwmma::hfloat16_t>
     {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7C00));
-        return eps.h16;
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = true;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = true;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = false;
+        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool is_iec559         = true;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 11;
+        static constexpr int  digits10          = 3;
+        static constexpr int  max_digits10      = 5;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -13;
+        static constexpr int  min_exponent10    = -4;
+        static constexpr int  max_exponent      = 16;
+        static constexpr int  max_exponent10    = 4;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::lowest() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0xFBFF));
-        return eps.h16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::max() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7BFF));
-        return eps.h16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::min() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x0400));
-        return eps.h16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::quiet_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7FFF));
-        return eps.h16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::hfloat16_t
-        numeric_limits<rocwmma::hfloat16_t>::signaling_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7DFF));
-        return eps.h16;
-    }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0400)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t lowest() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0xFBFF)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t max() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7BFF)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t epsilon() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x1400)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t round_error() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x3800)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t infinity() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7C00)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t quiet_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7FFF)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t signaling_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7DFF)).h16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::hfloat16_t denorm_min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0001)).h16;
+        }
+    };
 
 #endif // !ROCWMMA_NO_HALF
 
@@ -242,61 +265,72 @@ namespace NUMERIC_LIMITS_NAMESPACE
     ///////////  numeric_limits<bfloat16_t>  /////////////
     ///////////////////////////////////////////////////////////
 
+    // 8-bit exponent, 7-bit mantissa. Conversion from float rounds to nearest even.
     template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::epsilon() noexcept
+    class numeric_limits<rocwmma::bfloat16_t>
     {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x3C00));
-        return eps.b16;
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = true;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = true;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = false;
+        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool is_iec559         = false;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 8;
+        static constexpr int  digits10          = 2;
+        static constexpr int  max_digits10      = 4;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -125;
+        static constexpr int  min_exponent10    = -37;
+        static constexpr int  max_exponent      = 128;
+        static constexpr int  max_exponent10    = 38;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::infinity() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7F80));
-        return eps.b16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::lowest() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0xFF7F));
-        return eps.b16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::max() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7F7F));
-        return eps.b16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::min() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x007F));
-        return eps.b16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::quiet_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7FC0));
-        return eps.b16;
-    }
-
-    template <>
-    ROCWMMA_HOST_DEVICE constexpr rocwmma::bfloat16_t
-        numeric_limits<rocwmma::bfloat16_t>::signaling_NaN() noexcept
-    {
-        rocwmma::detail::Fp16Bits eps(static_cast<uint16_t>(0x7FC0));
-        return eps.b16;
-    }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0080)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t lowest() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0xFF7F)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t max() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7F7F)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t epsilon() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x3C00)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t round_error() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x3F00)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t infinity() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7F80)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t quiet_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7FC0)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t signaling_NaN() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x7FA0)).b16;
+        }
+        ROCWMMA_HOST_DEVICE static constexpr rocwmma::bfloat16_t denorm_min() noexcept
+        {
+            return rocwmma::detail::Fp16Bits(static_cast<uint16_t>(0x0001)).b16;
+        }
+    };
 
 } // namespace rocwmma
 
@@ -309,55 +343,16 @@ namespace rocwmma
         return numeric_limits<T>::max();
     }
 
+    // Floating point types, including the non-native ones, can represent every
+    // integer up to 2^digits exactly.
     template <typename T,
-              enable_if_t<is_floating_point<T>::value && numeric_limits<T>::digits, int> = 0>
+              enable_if_t<numeric_limits<T>::is_specialized && !numeric_limits<T>::is_integer, int>
+              = 0>
     constexpr auto maxExactInteger()
         -> conditional_t<is_same<T, float64_t>::value, int64_t, int32_t>
     {
         using RetT = conditional_t<is_same<T, float64_t>::value, int64_t, int32_t>;
         return ((RetT)1 << numeric_limits<T>::digits);
-    }
-
-    template <typename T,
-              enable_if_t<
-#if !ROCWMMA_NO_HALF
-                  is_same<T, hfloat16_t>::value ||
-#endif // !ROCWMMA_NO_HALF
-                      is_same<T, float16_t>::value,
-                  int>
-              = 0>
-    constexpr auto maxExactInteger() -> int32_t
-    {
-        // f16 mantissa is 10 bits
-        return ((int32_t)1 << 11);
-    }
-
-    template <typename T, enable_if_t<is_same<T, bfloat16_t>::value, int> = 0>
-    constexpr auto maxExactInteger() -> int32_t
-    {
-        // b16 mantissa is 7 bits
-        return ((int32_t)1 << 8);
-    }
-
-    template <typename T, enable_if_t<is_same<T, float8_fnuz_t>::value, int> = 0>
-    constexpr auto maxExactInteger() -> int32_t
-    {
-        // f8 mantissa is 3 bits
-        return ((int32_t)1 << 4);
-    }
-
-    template <typename T, enable_if_t<is_same<T, bfloat8_fnuz_t>::value, int> = 0>
-    constexpr auto maxExactInteger() -> int32_t
-    {
-        // bf8 mantissa is 2 bits
-        return ((int32_t)1 << 3);
-    }
-
-    template <typename T, enable_if_t<is_same<T, xfloat32_t>::value, int> = 0>
-    constexpr auto maxExactInteger() -> int32_t
-    {
-        // xf32 mantissa is 7 bits
-        return ((int32_t)1 << 8);
     }
 
 #endif // !defined(__HIPCC_RTC__)

@@ -22,6 +22,7 @@ Documentation for rocWMMA is available at
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
+* Fixed `numeric_limits` for `xfloat32_t`, `bfloat16_t`, `float16_t`, `hfloat16_t`, `float8_fnuz_t` and `bfloat8_fnuz_t`. Only the member functions were specialized, so `is_specialized`, `digits` and the other data members were zero or false, and under hipRTC they were missing. Several values were also wrong: `xfloat32_t` `max()`, `lowest()` and `epsilon()` (now 2^-10), `bfloat16_t` and FNUZ fp8 `min()`, OCP E4M3 `max_exponent` and `has_signaling_NaN`, and the signaling NaNs of `xfloat32_t`, `bfloat16_t` and OCP E5M2, which were quiet. OCP E4M3 now declares `infinity()`. For the fp8 types without infinity, `infinity()` returns zero, as for other types without infinity, instead of NaN. `maxExactInteger<xfloat32_t>()` now returns 2048 instead of 256. Test validation that scales its tolerance by `epsilon()` is less strict for `xfloat32_t` data, in line with `float16_t`, which has the same precision.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 

@@ -29,6 +29,7 @@ set(ROCWMMA_TEST_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} ${ROCWMMA_TEST_INCLUDE
 
 set(FloatTestSources ${UnitCommonSources}
                       ${CMAKE_CURRENT_SOURCE_DIR}/test/float8.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/test/numeric_limits.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/test/xf32.cpp
                        )
 

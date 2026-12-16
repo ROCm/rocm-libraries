@@ -434,17 +434,23 @@ TEST_F(XFloat32Test, NumericLimits)
 {
     auto nl = std::numeric_limits<rocwmma_xfloat32>();
 
-    EXPECT_FLOAT_EQ(FLT_EPSILON, static_cast<float>(nl.epsilon())) << "epsilon()";
+    // xfloat32 has a 10-bit mantissa: epsilon is 2^-10, and max/lowest are
+    // the largest values with the low 13 bits of the float clear.
+    EXPECT_TRUE(nl.is_specialized) << "is_specialized";
+    EXPECT_EQ(11, nl.digits) << "digits";
+    EXPECT_FLOAT_EQ(std::ldexp(1.0f, -10), static_cast<float>(nl.epsilon())) << "epsilon()";
     EXPECT_FLOAT_EQ(HUGE_VALF, static_cast<float>(nl.infinity())) << "infinity()";
-    EXPECT_FLOAT_EQ(-FLT_MAX, static_cast<float>(nl.lowest())) << "lowest()";
-    EXPECT_FLOAT_EQ(FLT_MAX, static_cast<float>(nl.max())) << "max()";
+    EXPECT_EQ(0xFF7FE000, get_float_bits(nl.lowest())) << "lowest()";
+    EXPECT_EQ(0x7F7FE000, get_float_bits(nl.max())) << "max()";
     EXPECT_FLOAT_EQ(FLT_MIN, static_cast<float>(nl.min())) << "min()";
+    EXPECT_EQ(0x00002000, get_float_bits(nl.denorm_min())) << "denorm_min()";
 
     // Specific bit patterns for NaNs should match the expected values.
     EXPECT_EQ(0x7FF80000, get_float_bits(nl.quiet_NaN())) << "quiet_NaN() bits";
     EXPECT_TRUE(std::isnan(nl.quiet_NaN())) << "quiet_NaN() is NaN";
 
-    EXPECT_EQ(0x7FF00000, get_float_bits(nl.signaling_NaN())) << "signaling_NaN() bits";
+    // Signaling NaN: quiet bit (bit 22) clear, payload within the upper 10 mantissa bits
+    EXPECT_EQ(0x7FA00000, get_float_bits(nl.signaling_NaN())) << "signaling_NaN() bits";
     EXPECT_TRUE(std::isnan(nl.signaling_NaN())) << "signaling_NaN() is NaN";
 }
 

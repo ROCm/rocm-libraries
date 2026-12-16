@@ -528,7 +528,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool is_exact          = false;
         static constexpr bool has_infinity      = false;
         static constexpr bool has_quiet_NaN     = true;
-        static constexpr bool has_signaling_NaN = true;
+        static constexpr bool has_signaling_NaN = false;
         static constexpr auto has_denorm        = true;
         static constexpr auto has_denorm_loss   = true;
         static constexpr auto round_style       = round_to_nearest;
@@ -541,40 +541,46 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  radix             = 2;
         static constexpr int  min_exponent      = -5;
         static constexpr int  min_exponent10    = -1;
-        static constexpr int  max_exponent      = 8;
+        static constexpr int  max_exponent      = 9;
         static constexpr int  max_exponent10    = 2;
         static constexpr auto traps             = false;
         static constexpr auto tinyness_before   = false;
 
-        static constexpr hip_fp8_e4m3 min()
+        static constexpr hip_fp8_e4m3 min() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x08);
         }
-        static constexpr hip_fp8_e4m3 lowest()
+        static constexpr hip_fp8_e4m3 lowest() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0xFE);
         }
-        static constexpr hip_fp8_e4m3 max()
+        static constexpr hip_fp8_e4m3 max() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x7E);
         }
-        static constexpr hip_fp8_e4m3 epsilon()
+        static constexpr hip_fp8_e4m3 epsilon() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x20);
         }
-        static constexpr hip_fp8_e4m3 round_error()
+        static constexpr hip_fp8_e4m3 round_error() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x30);
         }
-        static constexpr hip_fp8_e4m3 quiet_NaN()
+        // No infinity: return T(), as the primary template does
+        static constexpr hip_fp8_e4m3 infinity() noexcept
+        {
+            return make_hip_fp8_e4m3_from_bits(0x00);
+        }
+        static constexpr hip_fp8_e4m3 quiet_NaN() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x7F);
         }
-        static constexpr hip_fp8_e4m3 signaling_NaN()
+        // No signaling NaN: return the only NaN encoding
+        static constexpr hip_fp8_e4m3 signaling_NaN() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x7F);
         }
-        static constexpr hip_fp8_e4m3 denorm_min()
+        static constexpr hip_fp8_e4m3 denorm_min() noexcept
         {
             return make_hip_fp8_e4m3_from_bits(0x01);
         }
@@ -608,39 +614,39 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr auto traps             = false;
         static constexpr auto tinyness_before   = false;
 
-        static constexpr hip_fp8_e5m2 min()
+        static constexpr hip_fp8_e5m2 min() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x04);
         }
-        static constexpr hip_fp8_e5m2 max()
+        static constexpr hip_fp8_e5m2 max() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x7B);
         }
-        static constexpr hip_fp8_e5m2 lowest()
+        static constexpr hip_fp8_e5m2 lowest() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0xFB);
         }
-        static constexpr hip_fp8_e5m2 epsilon()
+        static constexpr hip_fp8_e5m2 epsilon() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x34);
         }
-        static constexpr hip_fp8_e5m2 round_error()
+        static constexpr hip_fp8_e5m2 round_error() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x38);
         }
-        static constexpr hip_fp8_e5m2 infinity()
+        static constexpr hip_fp8_e5m2 infinity() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x7C);
         }
-        static constexpr hip_fp8_e5m2 quiet_NaN()
+        static constexpr hip_fp8_e5m2 quiet_NaN() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x7F);
         }
-        static constexpr hip_fp8_e5m2 signaling_NaN()
+        static constexpr hip_fp8_e5m2 signaling_NaN() noexcept
         {
-            return make_hip_fp8_e5m2_from_bits(0x7F);
+            return make_hip_fp8_e5m2_from_bits(0x7D);
         }
-        static constexpr hip_fp8_e5m2 denorm_min()
+        static constexpr hip_fp8_e5m2 denorm_min() noexcept
         {
             return make_hip_fp8_e5m2_from_bits(0x01);
         }
@@ -1020,92 +1026,144 @@ ROCWMMA_FP8_FNUZ_VISIBILITY inline bool operator>=(hip_fp8_e5m2_fnuz a, hip_fp8_
 
 namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
 {
-    // Float 8 E4M3
+    // Float 8 E4M3 FNUZ: exponent bias 8, no infinity, no negative zero, 0x80 is NaN
     // @cond
     template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::epsilon() noexcept
+    class numeric_limits<hip_fp8_e4m3_fnuz>
     {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x28));
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = false;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = false;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = true;
+        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool is_iec559         = false;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 4;
+        static constexpr int  digits10          = 0;
+        static constexpr int  max_digits10      = 3;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -6;
+        static constexpr int  min_exponent10    = -2;
+        static constexpr int  max_exponent      = 8;
+        static constexpr int  max_exponent10    = 2;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::infinity() noexcept
-    {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
+        static constexpr hip_fp8_e4m3_fnuz min() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x08));
+        }
+        static constexpr hip_fp8_e4m3_fnuz lowest() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0xFF));
+        }
+        static constexpr hip_fp8_e4m3_fnuz max() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x7F));
+        }
+        static constexpr hip_fp8_e4m3_fnuz epsilon() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x28));
+        }
+        static constexpr hip_fp8_e4m3_fnuz round_error() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x38));
+        }
+        // No infinity: return T(), as the primary template does
+        static constexpr hip_fp8_e4m3_fnuz infinity() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x00));
+        }
+        static constexpr hip_fp8_e4m3_fnuz quiet_NaN() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x80));
+        }
+        // No signaling NaN: return the only NaN encoding
+        static constexpr hip_fp8_e4m3_fnuz signaling_NaN() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x80));
+        }
+        static constexpr hip_fp8_e4m3_fnuz denorm_min() noexcept
+        {
+            return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x01));
+        }
+    };
 
+    // BFloat8 E5M2 FNUZ: exponent bias 16, no infinity, no negative zero, 0x80 is NaN
     template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::lowest() noexcept
+    class numeric_limits<hip_fp8_e5m2_fnuz>
     {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0xFF));
-    }
+    public:
+        static constexpr bool is_specialized    = true;
+        static constexpr bool is_signed         = true;
+        static constexpr bool is_integer        = false;
+        static constexpr bool is_exact          = false;
+        static constexpr bool has_infinity      = false;
+        static constexpr bool has_quiet_NaN     = true;
+        static constexpr bool has_signaling_NaN = false;
+        static constexpr auto has_denorm        = true;
+        static constexpr auto has_denorm_loss   = true;
+        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool is_iec559         = false;
+        static constexpr bool is_bounded        = true;
+        static constexpr bool is_modulo         = false;
+        static constexpr int  digits            = 3;
+        static constexpr int  digits10          = 0;
+        static constexpr int  max_digits10      = 2;
+        static constexpr int  radix             = 2;
+        static constexpr int  min_exponent      = -14;
+        static constexpr int  min_exponent10    = -4;
+        static constexpr int  max_exponent      = 16;
+        static constexpr int  max_exponent10    = 4;
+        static constexpr auto traps             = false;
+        static constexpr auto tinyness_before   = false;
 
-    template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::max() noexcept
-    {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x7F));
-    }
-
-    template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::min() noexcept
-    {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x01));
-    }
-
-    template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::quiet_NaN() noexcept
-    {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
-
-    template <>
-    constexpr hip_fp8_e4m3_fnuz numeric_limits<hip_fp8_e4m3_fnuz>::signaling_NaN() noexcept
-    {
-        return make_hip_fp8_e4m3_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
-
-    // BFloat8 E5M2
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::epsilon() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x38));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::infinity() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::lowest() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0xFF));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::max() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x7F));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::min() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x01));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::quiet_NaN() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
-
-    template <>
-    constexpr hip_fp8_e5m2_fnuz numeric_limits<hip_fp8_e5m2_fnuz>::signaling_NaN() noexcept
-    {
-        return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x80));
-    }
+        static constexpr hip_fp8_e5m2_fnuz min() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x04));
+        }
+        static constexpr hip_fp8_e5m2_fnuz lowest() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0xFF));
+        }
+        static constexpr hip_fp8_e5m2_fnuz max() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x7F));
+        }
+        static constexpr hip_fp8_e5m2_fnuz epsilon() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x38));
+        }
+        static constexpr hip_fp8_e5m2_fnuz round_error() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x3C));
+        }
+        // No infinity: return T(), as the primary template does
+        static constexpr hip_fp8_e5m2_fnuz infinity() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x00));
+        }
+        static constexpr hip_fp8_e5m2_fnuz quiet_NaN() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x80));
+        }
+        // No signaling NaN: return the only NaN encoding
+        static constexpr hip_fp8_e5m2_fnuz signaling_NaN() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x80));
+        }
+        static constexpr hip_fp8_e5m2_fnuz denorm_min() noexcept
+        {
+            return make_hip_fp8_e5m2_fnuz_from_bits(static_cast<uint8_t>(0x01));
+        }
+    };
     //@endcond
 
 } // namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
