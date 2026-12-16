@@ -311,6 +311,12 @@ class SchedulerConfig:
     # the WAR distance: a global read into stage s must wait for the local
     # reads of the slice ldsDepth iterations back, which last occupied s.
     ldsDepth: int = 2
+    # USO computes in canonical K order while loading in leader-early order, so
+    # a slice can be written one position later than canonical (less lead for
+    # the reader) and read one position later than canonical (its stage stays
+    # occupied longer).  Both hazard directions lose a step -- section 4.4 --
+    # and one program serves every phase, so both take the strict case.
+    usoRlp: bool = False
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
@@ -2643,7 +2649,15 @@ class LogicalScheduler:
                 return -producer.mtIteration
             # LR→GR: mt difference determines how many iterations back.
             if consumer_type == 'LR' and isinstance(producer, GRPlacement) and consumer:
-                return consumer.mtIteration - producer.mtIteration
+                off = consumer.mtIteration - producer.mtIteration
+                # Under USO the slice this LR wants may have been loaded one
+                # position later than the canonical schedule assumes, so the
+                # producer is one iteration nearer and fewer loads may still
+                # be in flight behind it.  Clamped at 0: a negative offset is
+                # read as a wrap in the other direction and would loosen the
+                # wait instead of tightening it.  Load-bearing -- without it
+                # four of the MXF4 depth cases miscompare (section 4.1y).
+                return max(0, off - 1) if cfg.usoRlp else off
             # Fallback: partition+slot ordering decides.
             return _slot_offset(consumer_partition, consumer_slot, consumer_type, producer)
 
@@ -2717,7 +2731,11 @@ class LogicalScheduler:
             # GR: depends on collision LR (LDS ring)
             # GR(n+x) collides with LR(n+x-D) — same stage, period D.
             for gr in slot.grs:
-                target_data = gr.mtIteration - cfg.ldsDepth
+                # USO holds a leader-early slice in its stage until its
+                # canonical iteration, one step longer than the load order
+                # suggests, so the stage frees up a step later.
+                target_data = gr.mtIteration - cfg.ldsDepth \
+                    + (1 if cfg.usoRlp else 0)
                 for lr in lr_by_tensor.get(gr.tensor, []):
                     if _range_overlaps(lr.tiles, gr.tiles):
                         mt_off = target_data - lr.mtIteration
@@ -5393,6 +5411,26 @@ class LogicalScheduler:
         return InlineModuleOp(build=_build_branch,
                               label=f"branch_{target}")
 
+    def _uso_preloop_lead(self, mt1_ops):
+        """Split the prologue where USO's first local read needs it.
+
+        The reads stay canonical, so the pre-loop's first one wants slice 0 --
+        and under a phase that does not open on slice 0 that load sits in a
+        later cluster, below the branch, not yet issued when the read is
+        emitted.  No wait can cover a load that has not been issued, which is
+        why this is a placement problem rather than a vmcnt one (section 4.1y).
+
+        At two phases slice 0 is never later than the second cluster, so
+        hoisting that cluster's loads ahead of the wait covers both.  The
+        increments stay behind the split: the one this cluster needed has
+        already run, with the MT0 batch.
+
+        Returns (lead, rest).
+        """
+        cut = next((i for i, op in enumerate(mt1_ops)
+                    if isinstance(op, GRIncOp)), len(mt1_ops))
+        return mt1_ops[:cut], mt1_ops[cut:]
+
     def build_preloop(self) -> EmittedSchedule:
         """Build preloop: pipeline initialization sequence before mainloop.
 
@@ -5525,6 +5563,8 @@ class LogicalScheduler:
                         *self._preloopNgllGuards(),
                     ])
                 else:
+                    usoLead, mt1_ops = (self._uso_preloop_lead(mt1_ops)
+                                        if cfg.usoRlp else ([], mt1_ops))
                     self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_ops)
                     # Both arms below reach skip(LE 1, NLL) only through a zero-count
                     # WaitGR and the barrier: the MT1 arm is entered on LoopCounter > 1.
@@ -5556,6 +5596,7 @@ class LogicalScheduler:
                         emitted = self._to_emitted([
                             *preloop_ops,
                             initC_op,
+                            *usoLead,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
                             *self._make_lr_all_tensors(lr_tiles),
@@ -5587,7 +5628,9 @@ class LogicalScheduler:
                         *self._preloopNgllGuards(),
                     ])
                 else:
-                    self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_grs)
+                    usoLead, mt1_ops = (self._uso_preloop_lead(mt1_ops)
+                                        if cfg.usoRlp else ([], mt1_ops))
+                    self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_ops)
                     # As above: skip(LE 1, NLL) is reached only through a zero-count
                     # WaitGR and the barrier.
                     self._preloopNllSkipDrained = True
@@ -5633,6 +5676,7 @@ class LogicalScheduler:
                             *self._make_depops_all_tensors(GRIncOp, holdOnLastIter=True,
                                                            skipScale=skipScaleInc),
                             initC_op,
+                            *usoLead,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
                             *self._make_lr_all_tensors(lr_tiles),

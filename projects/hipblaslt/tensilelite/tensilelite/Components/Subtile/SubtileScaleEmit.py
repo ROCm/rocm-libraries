@@ -95,8 +95,9 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   # at module scope.
   from .SubtileGREmit import emitSrdAdvance
   from .SubtileRlp import (
-      rlpFinalCounter, rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpSliceBytes, rlpTakePreloopGap,
-      rlpStepDelta)
+      rlpByEpoch, rlpEpochAdvance, rlpFinalCounter, rlpFirstBytes,
+      rlpNoteLdsStep, rlpPeriod, rlpPreloopSteps, rlpSliceBytes,
+      rlpTakePreloopGap, rlpStepDelta, rlpTensors)
 
   module = Module()
   tc = ti.tc
@@ -107,8 +108,22 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   inc = rlpSliceBytes(ti, tc)
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   # Scales must take the same permutation as the data they describe, or a
-  # block's scales pair with another block's values.
-  period = rlpPeriod(kernel)
+  # block's scales pair with another block's values.  Under the epoch-pinned
+  # permutation that is the canonical order -- the swap never leaves the
+  # epoch this fetch covers -- and rlpTensors leaves the scales out.
+  period = 0 if tc not in rlpTensors(kernel) else rlpPeriod(kernel)
+  if period and rlpByEpoch(kernel):
+    args = {} if holdOnLastIter else rlpEpochAdvance(kernel, tc, inc, rlpStep)
+    if args:
+      # The window has to end where it ended before the move, and this base
+      # moved by a delta rather than by one epoch, so it comes off Srd+2 too
+      # -- see the fixed shrink below for why the end is pinned at all.
+      args["rlpPinLimit"] = bool(kernel.get("_DualPeriodMXFP8"))
+    emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, **args)
+    if not args and kernel.get("_DualPeriodMXFP8"):
+      module.add(SSubU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=inc,
+                         comment="shrink num_records in lock-step with base advance"))
+    return module
   steady = period and rlpStep is not None and not holdOnLastIter
   # See the matching note in SubtileGREmit._emitGRPtrUpdate_TLU0.
   extraPreloopGap = (period and rlpStep is None and not holdOnLastIter
@@ -118,9 +133,12 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
     rlpStep = rlpTakePreloopGap(writer, tc)
   elif steady:
     rlpStep += rlpPreloopSteps(kernel)
+  rlpNoteLdsStep(writer, kernel, tc, rlpStep if steady else None,
+                 final=None if extraPreloopGap else (
+                     rlpFinalCounter(kernel) if steady else None))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
-                 rlpFirst=(rlpFirstBytes(period, inc)
+                 rlpFirst=(rlpFirstBytes(kernel, period, inc)
                            if period and rlpStep is None else None),
                  rlpFinal=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None))

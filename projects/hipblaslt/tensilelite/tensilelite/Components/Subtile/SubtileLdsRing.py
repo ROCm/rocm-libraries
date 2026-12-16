@@ -21,7 +21,7 @@ scale write bases and the local-read offsets all stay on the same stage.
 from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import (
-    SAddU32, SCmpGeU32, SCSelectB32, SMovB32, SSubU32, SXorB32,
+    SAddU32, SCmpEQU32, SCmpGeU32, SCSelectB32, SMovB32, SSubU32, SXorB32,
     VAddU32, VXorB32,
 )
 
@@ -58,16 +58,48 @@ def initLdsRingSgpr(writer, module, base, tc, depth):
 
 
 def advanceLdsRingSgpr(writer, kernel, base, tc):
-  """Step an SGPR LDS base to the next stage, wrapping at the top."""
+  """Step an SGPR LDS base to the next stage, wrapping at the top.
+
+  Ordinarily that is one stage per load.  Under USO the write base carries the
+  permutation instead: it moves by the same number of slices the SRD just
+  moved, so a slice always lands in the copy its canonical index picks and the
+  read side never learns that the loads were reordered.  Exactly
+  which advance that is comes from the pointer update emitted just before
+  it, through ``rlpNoteLdsStep``: the two must agree step for step.
+
+  The advances are held reduced mod the depth, so they are forward moves and
+  the wrap stays the one conditional subtract below.
+  """
   module = Module()
   if ldsRingDepth(kernel) <= 2:
     module.add(SXorB32(dst=sgpr(base), src0=sgpr(base), src1=sgpr("Swap%s" % tc),
                comment=""))
     return module
+  from .SubtileRlp import (rlpLdsStepDelta, rlpPeriod, rlpTakeLdsStep,
+                           rlpTensors, rlpUso)
+  # A tensor loaded in canonical order stages in canonical order: the write
+  # ring only carries the permutation for the tensors that take one.
+  if rlpUso(kernel) and tc in rlpTensors(kernel):
+    step, final = rlpTakeLdsStep(writer, tc)
+    name = ("RlpLdsFirst" if step is None
+            else rlpLdsStepDelta(step, rlpPeriod(kernel)))
+    inc, why = sgpr(name), "ring stage of this load's slice"
+    if final is not None:
+      # Same test the SRD just made, on the same counter.
+      shortName = rlpLdsStepDelta(step, rlpPeriod(kernel), final=True)
+      pick = writer.sgprPool.checkOut(1, tag="rlpLdsFinal_%s" % tc,
+                                      preventOverflow=False)
+      module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=final,
+                 comment="%s: advance that positions the last load?" % tc))
+      module.add(SCSelectB32(dst=sgpr(pick), src0=sgpr(shortName), src1=sgpr(name),
+                 comment="%s: short final step, or the steady one" % tc))
+      writer.sgprPool.checkIn(pick)
+      inc = sgpr(pick)
+  else:
+    inc, why = writer.ldsTotalSize, "next ring stage"
   with writer.allocTmpSgpr(1) as tmpRes:
     tmp = tmpRes.idx
-    module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=writer.ldsTotalSize,
-               comment="next ring stage"))
+    module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=inc, comment=why))
     module.add(SSubU32(dst=sgpr(tmp), src0=sgpr(base), src1=ringSpan(writer, kernel),
                comment="candidate after wrap"))
     module.add(SCmpGeU32(src0=sgpr(base), src1=sgpr("RingWrap%s" % tc),

@@ -44,8 +44,9 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
-    rlpFinalCounter, rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpTakePreloopGap,
-    rlpSliceBytes, rlpStepDelta)
+    emitRlpEpochToggle, rlpByEpoch, rlpEpochAdvance, rlpFinalCounter,
+    rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpTakePreloopGap,
+    rlpNoteLdsStep, rlpSliceBytes, rlpStepDelta)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -123,7 +124,8 @@ _stub = lambda *args, **kwargs: None
 
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                    tightenLimit=False, rlpDelta=None, rlpFirst=None,
-                   rlpFinal=None):
+                   rlpFinal=None, rlpShortBy=None, rlpToggle=None,
+                   rlpPinLimit=False):
   """Advance Srd{tc}'s base pointer by inc bytes.
 
   rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
@@ -131,6 +133,13 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   pre-loop rather than the steady-state body. rlpFirst is the pre-loop's own
   phase-dependent advance, and does compose with the hold: holding still means
   advancing by nothing, it is only the not-held value that changes.
+
+  rlpShortBy is how much the final step gives back, one slice unless the
+  permutation steps epochs. rlpToggle turns the advance register into the one
+  the next step wants, for the epoch-granular path where no compile-time body
+  index selects it. rlpPinLimit takes the same value off Srd+2, for the
+  dual-period scale window that has to end where it ended before the move --
+  a fixed shrink only pins it while every advance is the same size.
 
   tightenLimit shrinks Srd+2 by the same inc. Srd+2 is a byte count measured from
   the base, so an advance that leaves it alone moves the end of the window forward
@@ -186,8 +195,8 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
       # Holding that per step per tensor cost eight SGPRs; deriving it costs
       # three scalar instructions on a path that is MFMA-bound.
       module.add(SAddU32(dst=sgpr(tmpR), src0=sgpr(rlpDelta),
-                         src1=hex((-inc) & 0xFFFFFFFF),
-                         comment=f"{tc}: the steady delta, one slice shorter"))
+                         src1=hex((-(rlpShortBy or inc)) & 0xFFFFFFFF),
+                         comment=f"{tc}: the steady delta, one step shorter"))
       module.add(SCmpGtI32(src0=sgpr(rlpDelta), src1=0,
                            comment=f"{tc}: is this step's delta the long one?"))
       module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(tmpR), src1=sgpr(rlpDelta),
@@ -210,6 +219,12 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=sgpr(sgn),
                         comment=f"{tc}: carry, sign-extended"))
     writer.sgprPool.checkIn(sgn)
+    if rlpPinLimit:
+      module.add(SSubU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=sgpr(src),
+                         comment=f"{tc}: keep num_records ending where it was"))
+    # After the add: the select above still had to read the value being used.
+    if rlpToggle:
+      emitRlpEpochToggle(module, tc, rlpToggle)
     _emitSrdLimitShrink(module, tc, inc, tightenLimit)
     return
 
@@ -522,6 +537,13 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
   inc = rlpSliceBytes(ti, tc)
   period = rlpPeriod(kernel)
+  if period and rlpByEpoch(kernel):
+    # One advance per epoch carries the permutation; the rest are the plain
+    # one-slice step, hold and all, so they go through the canonical path.
+    args = {} if holdOnLastIter else rlpEpochAdvance(kernel, tc, inc, rlpStep)
+    emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
+                   tightenLimit, **args)
+    return module
   steady = period and rlpStep is not None and not holdOnLastIter
   # The pre-loop advances pgr-1 times.  Only the first is the transient in
   # _FIRST; the others are ordinary steps, and the mainloop resumes after them.
@@ -532,9 +554,12 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
     rlpStep = rlpTakePreloopGap(writer, tc)
   elif steady:
     rlpStep += rlpPreloopSteps(kernel)
+  rlpNoteLdsStep(writer, kernel, tc, rlpStep if steady else None,
+                 final=None if extraPreloopGap else (
+                     rlpFinalCounter(kernel) if steady else None))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
-                 rlpFirst=(rlpFirstBytes(period, inc)
+                 rlpFirst=(rlpFirstBytes(kernel, period, inc)
                            if period and rlpStep is None else None),
                  rlpFinal=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None))

@@ -50,6 +50,7 @@ from ..Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVec
 from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
                                        ldsBlockError, ldsPadError
 from ..Common.LdsReadPlan import effective_lrvw_tile, fp32_lds_read_bytes
+from ..Components.Subtile.SubtileRlp import rlpUsoWantsExtraLdsBlk
 from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, \
                                        dcpLdsSide, \
                                        decoupledOneBlockBoth, decouplePGRBlocks, \
@@ -7900,6 +7901,25 @@ class Solution(collections.abc.Mapping):
     if state["PrefetchGlobalRead"] >= 2 and state["DtlPlusLdsBuf"]:
       # PGR>=2 + DtlPlusLdsBuf case, try to allocate PGR+1 LDSBlk to schedule GR over barrier
       numLdsBlk = state["PrefetchGlobalRead"] + 1
+    usoExtraLdsBlk = (max(0, state["PrefetchGlobalRead"] + 2 - numLdsBlk)
+                      if rlpUsoWantsExtraLdsBlk(state) else 0)
+    if usoExtraLdsBlk:
+      # USO holds a leader-early slice in its stage until its canonical
+      # iteration, which is one iteration later than the load order implies.
+      # That consumes the single iteration of WAR slack the ring normally has
+      # between a stage's last read and the load that reuses it, leaving the
+      # reuse load and the conflicting read in the same iteration -- an
+      # ordering the scheduler's iteration-denominated dependency model cannot
+      # state.  One more buffer puts the slack back.  It is a buffer, not a
+      # deeper prefetch: PGR is unchanged (section 4.1u).
+      #
+      # Exactly the depth ``rlpUso`` asks for and no other amount.  Short of
+      # it buys nothing and can still cost the solution: at MT128x128 PGR4 a
+      # stage is 34816 bytes, four of them are all that fit, and the fifth
+      # took a working non-USO kernel over MaxLDS (section 4.1y).  It is more
+      # than one block wherever the base ring is shallower, which is every
+      # PGR2 solution without DtlPlusLdsBuf.
+      numLdsBlk += usoExtraLdsBlk
     if state["PrefetchGlobalRead"] == 2 and state["TDMPlusLdsBuf"]:
       # PGR2 + TDMPlusLdsBuf case, allocate PGR+1 (3) LDSBlk to schedule GR over barrier
       # (same as DtlPlusLdsBuf but without the DirectToLds requirement)
@@ -8016,6 +8036,16 @@ class Solution(collections.abc.Mapping):
         # setLdsOffsets assumes an [A|B] span, but aligned spreads A1 a segment further,
         # so reserve the real per-buffer span (max() never shrinks the baseline).
         ldsNumBytesAB = max(ldsNumBytesAB, (numLdsBlk - 1) * offsetBlk + _segRes["blockSpan"])
+      # USO's buffer goes back first, and on its own: the DtlPlusLdsBuf
+      # fallback below hands back exactly one block, so with two extra blocks
+      # in play it would stop one short and reject a kernel that fits. Giving
+      # this one back restores the configuration the same solution would have
+      # had without USO, which is the fallback ``rlpUso`` promises -- it then
+      # sees a ring too shallow and the kernel builds without USO.
+      if usoExtraLdsBlk and ldsNumBytesAB > state["MaxLDS"]:
+        numLdsBlk -= usoExtraLdsBlk
+        usoExtraLdsBlk = 0
+        ldsNumBytesAB = setLdsOffsets(offsetBlk, numLdsBlk, ldsNumBytesB)
       # decrement numLdsBlk for DtlPlusLdsBuf if it exceeds MaxLDS
       # PGR 2 case, reject kernel (need to use StoreSwapAddr in that case)
       if state["DtlPlusLdsBuf"] and ldsNumBytesAB > state["MaxLDS"]:
@@ -8057,11 +8087,14 @@ class Solution(collections.abc.Mapping):
     # constraint travels as a solution predicate (BoundSizeMultiple) and the
     # library simply does not select this kernel for a K it cannot serve --
     # the same mechanism the tail-loop exclusions above use.
-    from ..Components.Subtile.SubtileRlp import rlpPeriod
+    from ..Components.Subtile.SubtileRlp import rlpEpochSizeFloor, rlpPeriod
     rlpP = rlpPeriod(state)
     if rlpP:
+      # In slices, which is the period itself unless the permutation steps
+      # whole scale epochs -- then a period spans that many slices more.
+      rlpSlices = rlpEpochSizeFloor(state)
       state["AssertSummationElementMultiple"] = max(
-          state["AssertSummationElementMultiple"], rlpP * state["DepthU"])
+          state["AssertSummationElementMultiple"], rlpSlices * state["DepthU"])
       # A whole number of periods is not enough on its own: the permutation
       # also needs the mainloop to run, and a K the prologue and the drain can
       # serve between them never reaches the steady state the deltas describe.
@@ -8069,7 +8102,7 @@ class Solution(collections.abc.Mapping):
       # depth as well as the period -- at PGR=4 a four-slice K has no mainloop
       # at all, which is exactly where K=1024 at DepthU 256 failed.
       kIdx = state["ProblemType"]["IndicesSummation"][0]
-      floor = max(rlpP, state["PrefetchGlobalRead"]) * state["DepthU"]
+      floor = max(rlpSlices, state["PrefetchGlobalRead"]) * state["DepthU"]
       asgt = state.get("AssertSizeGreaterThan", -1)
       asgt = dict(asgt) if isinstance(asgt, dict) else {}
       asgt[kIdx] = max(asgt.get(kIdx, 0), floor)

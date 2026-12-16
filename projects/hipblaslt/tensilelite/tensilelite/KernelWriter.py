@@ -66,7 +66,7 @@ from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileRlp import (
-    initRlpDeltas, initRlpPhase, rlpPeriod, rlpSgprNames, rlpSliceBytes,
+    initRlpDeltas, initRlpLdsBase, initRlpLdsDeltas, initRlpPhase, rlpPeriod, rlpSgprNames, rlpSliceBytes,
     rlpTensors, rlpTileInfo)
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
@@ -5801,6 +5801,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       for _tc in rlpTensors(kernel):
         _ti = rlpTileInfo(self, _tc)
         initRlpDeltas(self, module, kernel, _rlpPeriod, _tc, rlpSliceBytes(_ti, _tc))
+      initRlpLdsDeltas(self, module, kernel, _rlpPeriod)
+      for _tc in rlpTensors(kernel):
+        # After the phase, which this reads, and after the DTL init, which
+        # derives each ring's upper bound from a base still on stage 0.
+        initRlpLdsBase(self, module, kernel, "LocalWriteBaseAddr%s" % _tc, _rlpPeriod)
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and
