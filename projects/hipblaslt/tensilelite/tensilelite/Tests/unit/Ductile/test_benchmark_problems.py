@@ -9,6 +9,7 @@ pass-through, _generate_ga_solutions alignment/deduplication.
 """
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -414,9 +415,18 @@ def test_benchmark_problem_type_passes_backend_config_and_runner(monkeypatch, tm
     monkeypatch.setattr(BP, "_computeCacheKey", lambda *_a: "abc123")
     monkeypatch.setattr(BP, "_resetCacheDir", lambda _d: None)
     monkeypatch.setattr(BP, "runClient", run_client)
-    monkeypatch.setattr(BP, "writeBenchmarkFiles", lambda *_a, **_kw: (["k.co"], "lib.yaml"))
+
+    def kernel_stages(_kernels):
+        return (yield BP.BuildStage(BP.Phase.ASSEMBLE, str, ["k.co"]))
+
+    def prepare_files(*_args, **_kwargs):
+        kernels = types.SimpleNamespace(finish=lambda: None, rocisaData=None)
+        return BP.BenchmarkFilesBuild(kernels, lambda objects: (objects, "lib.yaml"))
+
+    monkeypatch.setattr(BP, "prepareBenchmarkFiles", prepare_files)
+    monkeypatch.setattr(BP, "benchmarkKernelStages", kernel_stages)
     monkeypatch.setattr(BP.LibraryIO, "writeYAML", lambda *_a, **_kw: None)
-    monkeypatch.setattr(BP.LibraryIO, "writeSolutions", lambda *_a, **_kw: None)
+    monkeypatch.setattr(BP.LibraryIO, "writeSolutions", lambda path, *_a, **_kw: Path(path).touch())
     monkeypatch.setattr(BP, "getSolutionNameMin", lambda *_a, **_kw: "s")
     monkeypatch.setattr(BP, "getKernelNameMin", lambda *_a, **_kw: "k")
     monkeypatch.setattr(BP, "startTime", 0.0)
@@ -435,7 +445,7 @@ def test_benchmark_problem_type_passes_backend_config_and_runner(monkeypatch, tm
         configPath="/tmp/cfg.yaml",
         useCache=False,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         buildTmpPath=tmp_path / "build_tmp",
         benchmarkProblemsPath=tmp_path / "bench",
@@ -464,6 +474,9 @@ def test_main_ignores_solution_pool_for_backend_without_support(monkeypatch, tmp
         def supports_solution_pool(self):
             return False
 
+        def uses_benchmark_results(self):
+            return True
+
     monkeypatch.setattr(BP.BackendFactory, "create", lambda _name: _NoPoolBackend())
     monkeypatch.setattr(BP, "_loadSolutionPool", lambda _files: (_ for _ in ()).throw(AssertionError("should not load pool")))
     monkeypatch.setattr(BP, "_benchmarkProblemType", lambda **_kw: (str(tmp_path / "res"), 0))
@@ -480,7 +493,7 @@ def test_main_ignores_solution_pool_for_backend_without_support(monkeypatch, tmp
         config=cfg,
         useCache=False,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         outputPath=tmp_path / "out",
         buildTmpPath=tmp_path / "build_tmp",
@@ -504,7 +517,7 @@ def test_main_with_none_config_returns_early(monkeypatch):
         config=None,
         useCache=False,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         outputPath=types.SimpleNamespace(__truediv__=lambda self, _x: self),
         buildTmpPath=types.SimpleNamespace(__truediv__=lambda self, _x: self),
@@ -533,7 +546,7 @@ def test_main_invalid_backend_type_exits(monkeypatch, tmp_path):
             config=[],
             useCache=False,
             asmToolchain=types.SimpleNamespace(assembler=object()),
-            srcToolchain=types.SimpleNamespace(compiler="cc"),
+            srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
             cCompiler="cc",
             outputPath=tmp_path / "out",
             buildTmpPath=tmp_path / "build_tmp",
@@ -553,7 +566,6 @@ def test_main_backend_config_none_is_normalized(monkeypatch, tmp_path):
     monkeypatch.setitem(BP.globalParameters, "ForceRedoBenchmarkProblems", True)
     monkeypatch.setitem(BP.globalParameters, "CSVExportWinner", False)
     monkeypatch.setitem(BP.globalParameters, "ExitOnFails", False)
-    monkeypatch.setattr(BP, "writeBenchmarkFiles", lambda *args, **kwargs: None)
 
     cfg = [[{"OperationType": "GEMM", "DataType": "s", "DestDataType": "s"}, _minimal_problem_size_group_cfg()]]
 
@@ -562,7 +574,7 @@ def test_main_backend_config_none_is_normalized(monkeypatch, tmp_path):
         config=cfg,
         useCache=False,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         outputPath=tmp_path / "out",
         buildTmpPath=tmp_path / "build_tmp",
@@ -591,7 +603,7 @@ def test_main_backend_config_invalid_type_exits(monkeypatch, tmp_path):
             config=[],
             useCache=False,
             asmToolchain=types.SimpleNamespace(assembler=object()),
-            srcToolchain=types.SimpleNamespace(compiler="cc"),
+            srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
             cCompiler="cc",
             outputPath=tmp_path / "out",
             buildTmpPath=tmp_path / "build_tmp",
@@ -610,6 +622,9 @@ def test_main_loads_solution_pool_when_backend_supports_it(monkeypatch, tmp_path
         def supports_solution_pool(self):
             return True
 
+        def uses_benchmark_results(self):
+            return True
+
     loaded = {}
     monkeypatch.setattr(BP.BackendFactory, "create", lambda _name: _PoolBackend())
     monkeypatch.setattr(BP, "_loadSolutionPool", lambda files: loaded.setdefault("files", files) or {"k": []})
@@ -626,7 +641,7 @@ def test_main_loads_solution_pool_when_backend_supports_it(monkeypatch, tmp_path
         config=cfg,
         useCache=False,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         outputPath=tmp_path / "out",
         buildTmpPath=tmp_path / "build_tmp",
@@ -686,7 +701,7 @@ def test_benchmark_problem_type_cached_runner_build_only_path(monkeypatch, tmp_p
         configPath="/tmp/cfg.yaml",
         useCache=True,
         asmToolchain=types.SimpleNamespace(assembler=object()),
-        srcToolchain=types.SimpleNamespace(compiler="cc"),
+        srcToolchain=types.SimpleNamespace(compiler=types.SimpleNamespace(default_args=[])),
         cCompiler="cc",
         buildTmpPath=tmp_path / "build_tmp",
         benchmarkProblemsPath=tmp_path / "bench",

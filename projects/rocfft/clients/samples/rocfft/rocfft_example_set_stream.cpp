@@ -1,4 +1,4 @@
-// Copyright (C) 2020 - 2023 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2020 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -102,7 +102,7 @@ int main(int argc, char* argv[])
     for(auto& it : ffts)
     {
         rocfft_status fft_status
-            = rocfft_execute(it.plan, (void**)&(it.gpu_buf), (void**)&(it.gpu_buf), nullptr);
+            = rocfft_execute(it.plan, (void**)&(it.gpu_buf), (void**)&(it.gpu_buf), it.info);
         if(fft_status != rocfft_status_success)
             throw std::runtime_error("rocfft_execute failed.");
     }

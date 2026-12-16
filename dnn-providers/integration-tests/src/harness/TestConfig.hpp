@@ -10,6 +10,7 @@
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_test_sdk/utilities/DeviceQuery.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -105,7 +106,7 @@ inline std::optional<VerificationMode>
     {
         return cliValue;
     }
-    auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VERIFICATION_MODE");
+    const auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VERIFICATION_MODE");
     if(!envVal.empty())
     {
         return parseVerificationMode(envVal);
@@ -123,7 +124,7 @@ inline std::optional<ValidatorDevice>
     {
         return cliValue;
     }
-    auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VALIDATOR");
+    const auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VALIDATOR");
     if(!envVal.empty())
     {
         return parseValidatorDevice(envVal);
@@ -139,12 +140,37 @@ inline std::optional<std::filesystem::path>
     {
         return cliValue;
     }
-    auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_GOLDEN_DATA_DIR");
+    const auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_GOLDEN_DATA_DIR");
     if(!envVal.empty())
     {
         return std::filesystem::path(envVal);
     }
     return std::nullopt;
+}
+
+// Resolve the reference compute policy: CLI value wins, then HIPDNN_TEST_REFERENCE_COMPUTE, then
+// nullopt (the caller defaults to AT_LEAST_FLOAT). Throws std::runtime_error on an unrecognized
+// env var value, as the other env fallbacks do.
+inline std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy>
+    resolveReferenceComputePolicy(
+        std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> cliValue)
+{
+    if(cliValue.has_value())
+    {
+        return cliValue;
+    }
+    const auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_REFERENCE_COMPUTE");
+    if(envVal.empty())
+    {
+        return std::nullopt;
+    }
+    const auto policy = hipdnn_test_sdk::utilities::parseReferenceComputePolicy(envVal);
+    if(!policy.has_value())
+    {
+        throw std::runtime_error("Invalid HIPDNN_TEST_REFERENCE_COMPUTE value '" + envVal
+                                 + "'; expected 'float' or 'graph'");
+    }
+    return policy;
 }
 
 struct TestConfigOptions
@@ -155,6 +181,7 @@ struct TestConfigOptions
     bool skipGraphValidation = false;
     std::optional<std::filesystem::path> configPath;
     std::optional<ReferenceExecutorType> referenceExecutorType;
+    std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> referenceComputePolicy;
     bool allowBundles = true;
     std::optional<std::filesystem::path> goldenDataDir;
     std::optional<VerificationMode> verificationMode;
@@ -341,6 +368,17 @@ public:
         return _referenceExecutorType.value_or(ReferenceExecutorType::CPU);
     }
 
+    // The precision the reference executors compute in for nodes whose compute type is a
+    // floating-point type narrower than FLOAT (HALF, BFLOAT16, fp8, fp6, fp4). Value is resolved
+    // once at init time: CLI flag (--reference-compute) > HIPDNN_TEST_REFERENCE_COMPUTE env var >
+    // AT_LEAST_FLOAT default.
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy getReferenceComputePolicy() const
+    {
+        throwIfNotInitialized();
+        return _referenceComputePolicy.value_or(
+            hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
+    }
+
     bool allowBundles() const
     {
         throwIfNotInitialized();
@@ -426,7 +464,8 @@ public:
         return _benchmark;
     }
 
-    /// Set by --graph-capture: capture and replay each verified graph. Empty when off.
+    /// Set by --graph-capture or --graph-capture-first-execute: capture and replay each
+    /// verified graph. Empty when off.
     const std::optional<CaptureSettings>& graphCaptureSettings() const
     {
         throwIfNotInitialized();
@@ -470,6 +509,8 @@ private:
             }
         }
 
+        _referenceComputePolicy = resolveReferenceComputePolicy(opts.referenceComputePolicy);
+
         if(opts.configPath.has_value())
         {
             _testSettings.emplace(*opts.configPath);
@@ -483,7 +524,7 @@ private:
 
         // Golden bundle configuration — default is ON; env var can override.
         _allowBundles = opts.allowBundles;
-        auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_ALLOW_BUNDLES");
+        const auto envVal = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_ALLOW_BUNDLES");
         if(envVal == "0" || envVal == "false")
         {
             _allowBundles = false;
@@ -533,6 +574,7 @@ private:
     std::optional<std::string> _engineName;
     std::optional<TestSettings> _testSettings;
     std::optional<ReferenceExecutorType> _referenceExecutorType;
+    std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> _referenceComputePolicy;
     std::optional<std::filesystem::path> _goldenDataDir;
     std::optional<VerificationMode> _verificationMode;
     std::optional<ValidatorDevice> _validatorDevice;

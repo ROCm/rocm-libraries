@@ -56,6 +56,7 @@ from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.Types import IsaInfo, IsaVersion
 from tensilelite.SolutionStructs.Naming import getKernelNameMin, getSolutionNameMin
 from tensilelite.SolutionStructs.Solution import Solution
+from tensilelite.SolutionStructs.Validators.MatrixInstruction import validateMIParameters
 from toolchain_test_helpers import (
     copy_isa_info_map,
     shared_assembler,
@@ -88,6 +89,9 @@ CAP_XCNT = "RequiresXCntForVolatileVMEM"
 CAP_ARB_STALL_OFFSET = "WmmaArbStallBitOffset"
 
 FP4_32X16_REASON = "does not support the fp4 32x16 matrix-instruction shape"
+UNSUPPORTED_32X16_F8F6F4 = (
+    "Invalid WMMA configuration: MatrixInstruction [32, 16, 128, 1] with input data types"
+)
 
 _PRISTINE_DEFAULT_SOLUTION = copy.deepcopy(dict(defaultSolution))
 
@@ -485,6 +489,12 @@ def _derive(iim, capsys, mi, **overrides):
     return sol, capsys.readouterr().out
 
 
+def _rejects_in_mi_validator(sol, iim, capsys):
+    """Run the standalone MatrixInstruction validator and return its rejection text."""
+    assert validateMIParameters(sol, iim, True) is False
+    return capsys.readouterr().out
+
+
 # =========================================================================== #
 # fp4 32x16 gating.
 # =========================================================================== #
@@ -559,37 +569,39 @@ MIXED_MAC_PARAMS = dict(
 )
 
 
-def test_mixed_mac_type_fp4_is_covered_by_the_same_gate(
-    _gp_gfx1250, gfx1250_iim, gfx1250_strict_iim, capsys
+def test_mixed_mac_type_fp4_32x16_rejected_by_mi_validator(
+    _gp_gfx1250, gfx1250_iim, capsys
 ):
-    """The opcode is selected by the WMMA operand format (MacDataType), so a gate
-    keyed on the memory format (DataTypeA/B) would look like a hole for configs
-    such as sk_mxf8f4gemm_tdm.yaml (``MacDataTypeA: F8, MacDataTypeB: F4``).
+    """A mixed fp8/fp4 operand pair has no 32x16 opcode either.
 
-    It is not one: ``DataTypeB`` is *defaulted from* ``MacDataTypeB`` whenever the
-    config does not set it explicitly (Problem.py), and ``getRealDataTypeB`` only
-    remaps the F8/BF8 pair -- never fp4. So MacDataType fp4 always implies
-    DataType fp4 and the two keys cannot diverge here. This pins that equivalence
-    so the gate is not "fixed" into keying on something it need not.
-
-    The v1 leg is what makes the gfx1250-strict reject meaningful: it shows the config is
-    derivable, so the rejection comes from the stepping and not from the config.
+    The existing MatrixInstruction validator should reject it through the
+    StinkyTofu mnemonic table, not through a separate Solution-level dtype rule.
     """
-    v1, _ = _derive(
-        gfx1250_iim, capsys, FP4_32X16_MI,
-        ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
+    sol, out = _derive(
+        gfx1250_iim, capsys, FP4_32X16_MI, ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
     )
-    assert v1.get("Valid") is True, "mixed-operand config must be derivable on v1"
-    assert v1["ProblemType"]["MacDataTypeB"].isFloat4()
-    assert v1["ProblemType"]["DataTypeB"].isFloat4()
-    assert v1["MIBlock"][0] == 32 and v1["MIBlock"][1] == 16
+    assert sol.get("Valid") is True, out
+    out = _rejects_in_mi_validator(sol, gfx1250_iim, capsys)
+    assert UNSUPPORTED_32X16_F8F6F4 in out
+    assert "v_wmma_scale_f32_32x16x128_f8f6f4" in out
 
-    v0, out = _derive(
-        gfx1250_strict_iim, capsys, FP4_32X16_MI,
-        ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
+
+@pytest.mark.parametrize("data_type", ["F6", "B6", "F8", "B8"])
+def test_non_fp4_32x16_rejected_on_gfx1250(_gp_gfx1250, gfx1250_iim, capsys, data_type):
+    """v_wmma_scale_f32_32x16x128_f4 is the only 32x16 opcode and accepts only fp4.
+
+    Rocisa must name fp6/fp8 requests as the missing f8f6f4 opcode so the existing
+    validateMIParameters/unsupportedMatrixInstructionMnemonic path rejects them.
+    """
+    sol, out = _derive(
+        gfx1250_iim, capsys, FP4_32X16_MI,
+        ProblemType={"DataType": data_type, "DataTypeMXSA": "E8", "DataTypeMXSB": "E8"},
+        **MIXED_MAC_PARAMS,
     )
-    assert v0.get("Valid") is False
-    assert FP4_32X16_REASON in out
+    assert sol.get("Valid") is True, out
+    out = _rejects_in_mi_validator(sol, gfx1250_iim, capsys)
+    assert UNSUPPORTED_32X16_F8F6F4 in out
+    assert "v_wmma_scale_f32_32x16x128_f8f6f4" in out
 
 
 # =========================================================================== #
@@ -612,6 +624,38 @@ def test_multicast_forced_off_on_gfx1250_strict(_gp_gfx1250, gfx1250_strict_iim,
     assert sol["Multicast"] is False
     # ClusterBarrier is a separate feature v0 supports; it must stay enabled.
     assert sol["ClusterBarrier"] is True
+
+
+_PGR0_CLUSTER_REASON = "ClusterDim != [1, 1] requires PrefetchGlobalRead >= 1"
+
+
+@pytest.mark.parametrize("cluster_dim", [[2, 1], [2, 2]])
+def test_pgr0_with_cluster_dim_rejected(_gp_gfx1250, gfx1250_iim, capsys, cluster_dim):
+    """PGR0 has no run-up load, so the cluster handshake would hang the main loop."""
+    sol, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=cluster_dim, PrefetchGlobalRead=0
+    )
+    assert sol.get("Valid") is False, out
+    assert _PGR0_CLUSTER_REASON in out, out
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_pgr_ge1_with_cluster_dim_accepted(_gp_gfx1250, gfx1250_iim, capsys, pgr):
+    sol, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1], PrefetchGlobalRead=pgr
+    )
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["ClusterBarrier"] is True
+
+
+def test_pgr0_without_cluster_dim_not_rejected_by_cluster_rule(
+    _gp_gfx1250, gfx1250_iim, capsys
+):
+    """The rule keys on ClusterDim; a plain PGR0 kernel must never cite it."""
+    _, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[1, 1], PrefetchGlobalRead=0
+    )
+    assert _PGR0_CLUSTER_REASON not in out, out
 
 
 def test_sk_multicast_loads_forced_off_on_gfx1250_strict(
@@ -662,14 +706,6 @@ def test_kernel_names_identical_across_steppings(
 MULTICAST_MARKERS = ("MulticastMask", "multicast mask")
 
 
-def _stableLabels(src):
-    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
-    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
-    # first, on the raw source, so every hash takes the same path in both emits.
-    ids = {}
-    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
-
-
 def _emit(archName):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -687,6 +723,7 @@ def _emit(archName):
         canonicalize_asm,
         get_assembler,
         get_isa_info_map,
+        normalize_cluster_barrier_labels,
     )
 
     asm = get_assembler()
@@ -717,7 +754,7 @@ def _emit(archName):
         ri = _init_rocisa_for(kernel)
         _prepare_kernel(kernel, False)
         res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-        return canonicalize_asm(_stableLabels(res.src)), res.err
+        return canonicalize_asm(normalize_cluster_barrier_labels(res.src)), res.err
 
 
 def test_gfx1250_emits_multicast_gfx1250_strict_does_not(gfx1250_cxx):
@@ -3372,6 +3409,7 @@ def _run_build_source(tmp_path, monkeypatch, bundlerTarget, cmdlineArchs):
     from tensilelite.Toolchain import Source as SourceMod
 
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
     monkeypatch.setattr(SourceMod.shutil, "move", lambda s, d: None)
 
     bundler = MagicMock()
@@ -3592,10 +3630,13 @@ def test_the_generators_build_for_the_architecture_the_device_reported(
     The gfx1250 case is the regression fence: naming the architecture must not
     change what an ordinary architecture builds."""
     out = tmp_path / "kernel.s"
+    # PREPEND, do not replace: the generator also imports rocisa, which an uninstalled
+    # tree supplies through the caller's PYTHONPATH. Erasing it hides rocisa from the child.
     env = dict(
         os.environ,
         ROCM_PATH=str(_rocmShimReporting(tmp_path, reported)),
-        PYTHONPATH=str(_TENSILELITE),
+        PYTHONPATH=os.pathsep.join(
+            p for p in (str(_TENSILELITE), os.environ.get("PYTHONPATH", "")) if p),
     )
 
     result = subprocess.run(

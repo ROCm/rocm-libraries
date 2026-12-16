@@ -50,7 +50,6 @@ def test_defaults(monkeypatch):
     assert a["UseCompression"] is True  # NoCompress default False
     assert a["LogicFilter"] == "*"
     assert a["Experimental"] is False
-    assert a["EnableGemmA2AFusion"] is False
     assert a["GenSolTable"] is True
 
 def test_explicit_input_takes_precedence(monkeypatch):
@@ -74,7 +73,6 @@ def test_no_argument_uses_sys_argv(monkeypatch):
     "flag,key",
     [
         ("--experimental", "Experimental"),
-        ("--enable-gemm-a2a-fusion", "EnableGemmA2AFusion"),
         ("--enable-marker", "EnableMarker"),
         ("--asm-debug", "AsmDebug"),
         ("--address-sanitizer", "AsanBuild"),
@@ -169,3 +167,9 @@ def test_ocl_runtime_language_exits(monkeypatch):
 def test_invalid_code_object_version_exits(monkeypatch):
     with pytest.raises(SystemExit):
         _run(monkeypatch, ["--code-object-version", "9"])
+
+
+def test_loopmodel_ir_verify_only_speaks_when_passed(monkeypatch):
+    """Unpassed, the flag leaves the globalParameters default alone; passed, it turns it on."""
+    assert "LoopModelIRVerify" not in _run(monkeypatch)
+    assert _run(monkeypatch, ["--loopmodel-ir-verify"])["LoopModelIRVerify"] is True

@@ -16,7 +16,7 @@ Judge whether each added or changed test, and each change to test configuration,
   greening CI). In hipDNN most weakening happens outside test source, so diff these too:
   - Provider `--test-config` TOMLs (`dnn-providers/**/config/*.toml`): raised `[[tolerance_overrides]]`, new
     `[[validator_overrides]]` (allclose is the default; an `rms` override that buys slack is a loosening), new or wider
-    `[[test_skips]]` (`filters`, `archs`, `platforms`). See `dnn-providers/integration-tests/docs/file-formats.md` § "Per-engine test config".
+    `[[test_skips]]` (`filters`, `archs`, `platforms`). See `dnn-providers/integration-tests/docs/file-formats.md` § "Engine test config".
   - Support-claim sidecars removed or narrowed (`<bundle>.support.json` beside a single-graph bundle, `support.json` beside a
     sweep, under `dnn-providers/integration-tests/integration-test-bundles/`), and any `--enforce-support-claims=false`. `dnn-providers/integration-tests/docs/file-formats.md` § "Support-claim sidecars", `dnn-providers/integration-tests/docs/adding-tests.md` § "Updating support claims",
     `dnn-providers/integration-tests/docs/support-claim-enforcement.md`; the `verify-support-claims` pre-commit hook checks the sidecars.
@@ -31,11 +31,31 @@ Judge whether each added or changed test, and each change to test configuration,
     `--enforce-support-claims` (default on), a skipped case its sidecar claims fails; a case with no claim stays a silent skip.
 - **Determinism and isolation.** Fixed seeds, no timing dependence, no shared global state, no reliance on test order or the
   developer's machine.
+- **No assertions on another tool's prose.** Flag a test that matches an external tool's human-readable wording (ctest, pytest
+  or compiler summary lines, log phrases), e.g. `"100% tests passed, 0 tests failed out of 4"`, which CTest 4.4 rewords. Prefer
+  the exit code, machine-readable output (`ctest --output-junit`, JSON) or per-item status. `SUGGESTION` by default;
+  `IMPORTANT` when the tool's next version is known to change the text.
 - **Tolerances and references.** Each tolerance is justified by data type and reduction size; the reference is independent of the
   code under test.
 - **Conventions.** Names and tiers follow `projects/hipdnn/docs/TESTING.md`, `projects/hipdnn/test_categories.yaml` and the
   provider `test_categories*.yaml`. Graph correctness uses JSON bundles per `dnn-providers/integration-tests/docs/file-formats.md` unless
   there is a reason.
+
+## Capture harness
+
+Applies when the change touches a capture harness file (`dnn-providers/integration-tests/src/harness/Capture*`,
+`harness/GraphCapture*` or `harness/PlanWorkspace.hpp`) or a capture test-category YAML
+(`dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml`,
+`dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml`); the packet's **Capture harness** section lists those
+files. Check that:
+
+- Workspace is poisoned with non-zero bytes on the capture stream before capture and between replays, so a kernel that reads
+  workspace it did not write fails.
+- Every output is reset before each replay and verified after it, so a replay that writes nothing fails.
+- The category selects the engines it claims: each engine whose capture lane uses it serves at least one selected suite.
+- The first-execute and replay suite lists agree: a suite in one list and not the other is a gap.
+
+Each failed check is a `test-gap` at `IMPORTANT`. Give the mutation that shows it (drop the poison, drop the reset, drop a suite).
 
 ## Reconcile with `RUN` (`TESTQ-f1`)
 

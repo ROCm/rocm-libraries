@@ -23,7 +23,10 @@ add_executable(
     IntegrationGpuBatchnormUnhappyLayouts.cpp
     IntegrationGpuBenchmarkingKnob.cpp
     IntegrationGpuDeterministic.cpp
+    IntegrationGpuKnobQueryConcurrency.cpp
     IntegrationGpuPassByValue.cpp
+    IntegrationGpuPluginEagerUnload.cpp
+    IntegrationGpuReductionUnhappy.cpp
 )
 
 # Superbuild: the hipDNN option; standalone: the installed frontend's cudnn_compatibility component.

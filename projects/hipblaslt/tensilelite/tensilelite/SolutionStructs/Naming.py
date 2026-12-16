@@ -26,8 +26,9 @@ from functools import lru_cache
 
 from ..Common.Constants import MAX_FILENAME_LENGTH
 from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredParametersFull
-from ..Common.Utilities import isMxf4SubtilePath, plsinDataTypes, printWarning
+from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
+from ..Components.LoopModel.Order import FACTOR_PARAM
 
 from .Problem import ProblemType
 
@@ -252,11 +253,24 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     #
     # The flag alone is not a safe test: Solution.__init__ pre-fills it from
     # defaultSolution (True) before derivation, so a solution rejected ahead of
-    # assignPostLoopStoreInNll keeps a stale True it never earned. Re-test the two
-    # datatype/path conditions the gate itself requires, which no default can forge.
-    plsinReachable = (bool(state.get("PostLoopStoreInNll", False))
-                      and bool(state.get("UseSubtileImpl", False))
-                      and plsinDataTypes(state))
+    # assignPostLoopStoreInNll keeps a stale True it never earned.
+    #
+    # What separates a resolved flag from that default is
+    # AssignedDerivedParameters: the gate runs inside derivation and the flag is
+    # set at the end of it, so an underived solution cannot pass this test and a
+    # derived one needs no datatype test -- assignPostLoopStoreInNll has already
+    # applied one, and anything that failed it reads False here.
+    #
+    # Asking the types as well is not a stronger test, it is a different one,
+    # and they disagree: the datatype predicates answer "not in scope" on a
+    # state whose ProblemType still holds raw values (see
+    # test_partially_built_state_is_out_of_scope), which is the conservative
+    # answer for a scope gate and the wrong one for a name. It gave one MXFP8
+    # solution a kernel named PLSIN1 and a benchmark column without it, because
+    # the two names were taken either side of that representation change.
+    plsinReachable = (bool(state.get("AssignedDerivedParameters", False))
+                      and bool(state.get("PostLoopStoreInNll", False))
+                      and bool(state.get("UseSubtileImpl", False)))
     if not isMxf4SubtilePath(state) and not plsinReachable:
       requiredParametersTemp.discard("PostLoopStoreInNll")
 
@@ -307,7 +321,8 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("SpaceFillingAlgo")
 
     # Non-default debug modes replace or remove generated control flow.
-    for key in ("DebugStreamK", "StreamKAtomic", "MbskPrefetchMethod", "DebugPersistentKernelLoopForever"):
+    for key in ("DebugStreamK", "StreamKAtomic", "MbskPrefetchMethod", "DebugPersistentKernelLoopForever",
+                "DebugDisableInstrMask"):
       if state.get(key, 0) != 0:
         requiredParametersTemp.add(key)
 
@@ -317,6 +332,19 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.add("TDMFuse")
     else:
       requiredParametersTemp.discard("TDMFuse")
+
+    # StoreCachelineAlign only changes codegen on the gfx950 MXF4 subtile path, and there
+    # only on kernels whose waves hold both halves of a line. Name it only where it acts,
+    # so every other kernel keeps its existing name.
+    if storeCachelineAlignEnabled(state) \
+        and tuple(state.get("ISA", ())[:2]) == (9, 5) and isMxf4SubtilePath(state):
+      requiredParametersTemp.add("StoreCachelineAlign")
+    else:
+      requiredParametersTemp.discard("StoreCachelineAlign")
+
+    # TDMStoreInst off keeps the buffer_store epilogue, so naming it would rename every kernel.
+    if not state.get("TDMStoreInst", False):
+      requiredParametersTemp.discard("TDMStoreInst")
 
     # StinkyTofuRegisterAllocation=0 leaves Tensile's colouring, so naming it
     # would rename every kernel that does not opt in. Any other value changes
@@ -332,16 +360,16 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     else:
       requiredParametersTemp.discard("A2ASubRounds")
 
+    if state.get("A2APeerGroups", 0):
+      requiredParametersTemp.add("A2APeerGroups")
+    else:
+      requiredParametersTemp.discard("A2APeerGroups")
+
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
     if state.get("LDSSegmentBRotate", 0):
       requiredParametersTemp.add("LDSSegmentBRotate")
     else:
       requiredParametersTemp.discard("LDSSegmentBRotate")
-
-    if state.get("WaveTileContiguousA", False):
-      requiredParametersTemp.add("WaveTileContiguousA")
-    else:
-      requiredParametersTemp.discard("WaveTileContiguousA")
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:
@@ -355,6 +383,56 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
+    # naming it would rename every kernel.
+    if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
+      requiredParametersTemp.discard("MXScaleVgprInterleaveExtraVgpr")
+
+    # An equal pair says nothing the scalar does not, so it collapses onto it; a differing pair
+    # REPLACES the scalar, which could not have said it. Either way the name states it once.
+    for _scalar in ("PrefetchLocalRead", "ClusterLocalRead"):
+      _a, _b = state.get(_scalar + "A", -1), state.get(_scalar + "B", -1)
+      if _a == _b:
+        requiredParametersTemp.discard(_scalar + "A")
+        requiredParametersTemp.discard(_scalar + "B")
+      else:
+        requiredParametersTemp.update((_scalar + "A", _scalar + "B"))
+        requiredParametersTemp.discard(_scalar)
+
+    # Same rule for the split, whose scalar is the BOOL that only an equal 0/1 pair can spell;
+    # an equal pair of any other factor has no scalar spelling and keeps the pair.
+    _sa, _sb = int(state.get("TDMSplitA", 0) or 0), int(state.get("TDMSplitB", 0) or 0)
+    if _sa == _sb and _sa in (0, 1):
+      requiredParametersTemp.add("TDMSplit")
+      requiredParametersTemp.discard("TDMSplitA")
+      requiredParametersTemp.discard("TDMSplitB")
+    else:
+      requiredParametersTemp.update(("TDMSplitA", "TDMSplitB"))
+      requiredParametersTemp.discard("TDMSplit")
+
+    # Registers calculates every value; names describe the final schedule.
+    for _registerParam in ("VgprGroupA", "VgprGroupB", "VgprAllocA", "VgprAllocB"):
+      if state.get("UseLoopModel", False):
+        requiredParametersTemp.add(_registerParam)
+      else:
+        requiredParametersTemp.discard(_registerParam)
+
+    # Same rule for the LoopModel knobs: UseLoopModel=False is every shipped kernel, and the
+    # traversal order only exists on that path, so neither is named off it.
+    if state.get("UseLoopModel", False):
+      requiredParametersTemp.update(("UseLoopModel", "WmmaInnerOrder", "WmmaOuterOrder"))
+    else:
+      requiredParametersTemp.difference_update(
+          ("UseLoopModel", "WmmaInnerOrder", "WmmaOuterOrder"))
+
+    # The factor IS the nest, so it is named whenever it makes an axis -- including where
+    # TDMSplit pins it, which the name would otherwise only imply.  A factor of 1 adds no
+    # axis and naming it would rename every kernel that has none.
+    for _factorParam in FACTOR_PARAM.values():
+      if state.get("UseLoopModel", False) and int(state.get(_factorParam, 1) or 1) > 1:
+        requiredParametersTemp.add(_factorParam)
+      else:
+        requiredParametersTemp.discard(_factorParam)
 
     for key in sorted(requiredParametersTemp):
       if key not in state or key == "CustomKernel":

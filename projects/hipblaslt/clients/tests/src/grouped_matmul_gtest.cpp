@@ -11,13 +11,16 @@
 #include <hipblaslt/hipblaslt.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -56,6 +59,9 @@ namespace
         // Further calls, one per entry, with these shapes (each no larger than in groups);
         // needs !fixedM.
         std::vector<std::vector<GroupShape>> reruns;
+        // Before each further call, leave an error the caller has not read, which the call
+        // must neither fail on nor clear.
+        bool callerErrorPending = false;
     };
 
     constexpr size_t kWorkspace = size_t{64} << 20;
@@ -771,7 +777,15 @@ namespace
                     rewrite(layout, rowsAttr, m);
                     rewrite(layout, colsAttr, n);
                 }
+                if(tc.callerErrorPending)
+                {
+                    void* unused = nullptr;
+                    ASSERT_EQ(hipMalloc(&unused, SIZE_MAX), hipErrorOutOfMemory);
+                }
                 matmulAndCheck();
+                if(tc.callerErrorPending)
+                    EXPECT_EQ(hipGetLastError(), hipErrorOutOfMemory)
+                        << "the call consumed the caller's error";
             }
         }
 
@@ -808,12 +822,14 @@ namespace
             runMX(elemType, elemType, outType, mode, shapes, launchAs);
         }
 
+        // totalColsHint bounds N by the max-total-cols hint instead of the max-cols hint.
         void runMX(hipDataType                                 typeA,
                    hipDataType                                 typeB,
                    hipDataType                                 outType,
                    hipblasLtMatmulMatrixScale_t                mode,
                    const std::vector<GroupShape>&              shapes,
-                   std::optional<hipblasLtMatmulMatrixScale_t> launchAs = std::nullopt)
+                   std::optional<hipblasLtMatmulMatrixScale_t> launchAs      = std::nullopt,
+                   bool                                        totalColsHint = false)
         {
             const bool preSwizzled  = mode == HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
             const MXScaleMode scale = mxScaleMode(mode);
@@ -873,8 +889,12 @@ namespace
             };
             setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT,
                     *std::max_element(m.begin(), m.end()));
-            setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
-                    *std::max_element(n.begin(), n.end()));
+            if(totalColsHint)
+                setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                        std::accumulate(n.begin(), n.end(), int64_t(0)));
+            else
+                setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
+                        *std::max_element(n.begin(), n.end()));
             setHint(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM,
                     std::accumulate(k.begin(), k.end(), int64_t(0)) / groups);
 
@@ -1007,6 +1027,19 @@ namespace
         run(tc);
     }
 
+    // An error the caller left unread is not the record pack's launch failure: each call
+    // with the launch setup reused succeeds, and leaves the error for the caller to read.
+    TEST_F(GroupedMatmul, smoke_CallerErrorPendingIsNotALaunchFailure)
+    {
+        Case tc;
+        // T/N has grouped solutions on gfx942 and gfx950; N/N has none on gfx950.
+        tc.opA                = HIPBLAS_OP_T;
+        tc.groups             = {{64, 48, 32}, {17, 5, 64}, {33, 70, 40}};
+        tc.reruns             = {tc.groups, tc.groups};
+        tc.callerErrorPending = true;
+        run(tc);
+    }
+
     // All groups share M: the rows arrays of A, C and D are null so the scalar ROWS applies,
     // and every ld array is null with LD = 0 (packed).
     TEST_F(GroupedMatmul, smoke_Fp16NNFixedMPacked)
@@ -1062,6 +1095,56 @@ namespace
         tc.totalRowsHint = true;
         tc.averageHints  = true;
         tc.groups        = {{1, 48, 32}, {90, 48, 32}, {0, 48, 32}, {33, 48, 32}, {130, 48, 32}};
+        run(tc);
+    }
+
+    // Far more groups than columns, as in an MoE layer at decode sizes, so most of the
+    // grid has no tile: the groups with columns sit on both sides of 64- and 384-group
+    // boundaries, and the second call moves every column into the last group.
+    TEST_F(GroupedMatmul, smoke_ManyGroupsFewColumns)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalColsHint = true;
+        tc.groups.assign(500, {96, 0, 32});
+        std::vector<GroupShape> lastGroupOnly = tc.groups;
+        const std::pair<int, int64_t> columns[]
+            = {{0, 1}, {63, 7}, {64, 40}, {383, 3}, {384, 70}, {499, 2}};
+        int64_t total = 0;
+        for(auto [g, n] : columns)
+        {
+            tc.groups[g].n = n;
+            total += n;
+        }
+        lastGroupOnly.back().n = total;
+        tc.reruns              = {lastGroupOnly};
+        run(tc);
+    }
+
+    // Every column in a group of its own, each a partial tile: the grid from the
+    // max-total-cols hint has exactly the real tiles when MacroTile1 >= 16, so a smaller
+    // grid would leave groups unwritten.
+    TEST_F(GroupedMatmul, smoke_EveryColumnInItsOwnGroup)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalColsHint = true;
+        tc.groups.assign(200, {150, 0, 24});
+        for(int g = 7; g < 200; g += 13)
+            tc.groups[g].n = 1;
+        run(tc);
+    }
+
+    // The same along M, bounded by the max-total-rows hint.
+    TEST_F(GroupedMatmul, smoke_ManyGroupsFewRows)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalRowsHint = true;
+        tc.groups.assign(300, {0, 48, 32});
+        for(int g = 2; g < 300; g += 15)
+            tc.groups[g].m = 1 + g % 5;
+        tc.groups.back().m = 3;
         run(tc);
     }
 
@@ -1216,6 +1299,22 @@ namespace
               HIP_R_16BF,
               HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT,
               kMXShapes);
+    }
+
+    // An MoE decode step: 384 experts and 6 tokens, one in the last expert, with N bounded
+    // by the max-total-cols hint; almost none of the grid has a tile.
+    TEST_F(GroupedMatmul, smoke_MXFP4xMXFP8ManyGroupsFewColumns)
+    {
+        std::vector<GroupShape> shapes(384, {128, 0, 256});
+        for(int g : {5, 63, 64, 200, 300, 383})
+            shapes[g].n = 1;
+        runMX(HIP_R_4F_E2M1,
+              HIP_R_8F_E4M3,
+              HIP_R_16BF,
+              HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT,
+              shapes,
+              std::nullopt,
+              true);
     }
 
     // With the same FP8 layouts, the MX scale modes select only MX kernels and the scalar
@@ -1506,6 +1605,470 @@ namespace
         hipblasLtMatmulDescDestroy(desc);
         for(auto l : {layA, layB, layD, layD3, regular, layK48, layK40, layK64, layOut})
             hipblasLtMatrixLayoutDestroy(l);
+    }
+
+    // The kernel records take a grouped layout's uniform leading dimension as a 32-bit
+    // unsigned value, so a negative one is refused (ROCM-34592). A per-group ld array is in
+    // device memory and is not checked.
+    TEST_F(GroupedMatmul, smoke_RejectsNegativeUniformLeadingDimension)
+    {
+        constexpr int64_t m     = 128;
+        auto              fixed = [&](int groups, uint64_t rows, uint64_t cols, int64_t ld) {
+            auto l = makeLayout(HIP_R_16F,
+                                groups,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                HIPBLASLT_INTEGER_WIDTH_32,
+                                rows,
+                                cols);
+            EXPECT_EQ(
+                hipblasLtMatrixLayoutSetAttribute(l, HIPBLASLT_MATRIX_LAYOUT_LD, &ld, sizeof(ld)),
+                HIPBLAS_STATUS_SUCCESS);
+            return l;
+        };
+        // One group, M = 128 and N = K = 1, so a kernel launched with D's leading dimension
+        // of -1 never uses it.
+        auto layA = fixed(1, m, 1, m), layB = fixed(1, 1, 1, 1), layCD = fixed(1, m, 1, m);
+        auto negA = fixed(1, m, 1, -1), negB = fixed(1, 1, 1, -1), negCD = fixed(1, m, 1, -1);
+        // No groups: the matmul returns right after its checks, without an algo, pointers or
+        // a launch, so it needs no grouped solution.
+        auto emptyA = fixed(0, m, 1, m), emptyB = fixed(0, 1, 1, 1), emptyCD = fixed(0, m, 1, m);
+        auto emptyNegA = fixed(0, m, 1, -1), emptyNegB = fixed(0, 1, 1, -1);
+        auto emptyNegCD = fixed(0, m, 1, -1);
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+            for(auto l : {layA,
+                          layB,
+                          layCD,
+                          negA,
+                          negB,
+                          negCD,
+                          emptyA,
+                          emptyB,
+                          emptyCD,
+                          emptyNegA,
+                          emptyNegB,
+                          emptyNegCD})
+                hipblasLtMatrixLayoutDestroy(l);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        uint64_t wsLimit = kWorkspace;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsLimit, sizeof(wsLimit)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        const Case heuristicCases[]            = {{"A ld -1", refused, negA, layB, layCD, layCD},
+                                                  {"B ld -1", refused, layA, negB, layCD, layCD},
+                                                  {"C ld -1", refused, layA, layB, negCD, layCD},
+                                                  {"D ld -1", refused, layA, layB, layCD, negCD}};
+        for(const Case& bad : heuristicCases)
+        {
+            count = -1;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, bad.a, bad.b, bad.c, bad.d, pref, 1, &result, &count),
+                      bad.expected)
+                << "heuristic, " << bad.name;
+            EXPECT_EQ(count, 0) << "heuristic, " << bad.name;
+        }
+
+        float      alpha = 1.f, beta = 0.f;
+        void*      fake = reinterpret_cast<void*>(0x1000);
+        const Case emptyCases[]
+            = {{"no groups", HIPBLAS_STATUS_SUCCESS, emptyA, emptyB, emptyCD, emptyCD},
+               {"no groups, A ld -1", refused, emptyNegA, emptyB, emptyCD, emptyCD},
+               {"no groups, B ld -1", refused, emptyA, emptyNegB, emptyCD, emptyCD},
+               {"no groups, C ld -1", refused, emptyA, emptyB, emptyNegCD, emptyCD},
+               {"no groups, D ld -1", refused, emptyA, emptyB, emptyCD, emptyNegCD}};
+        for(const Case& call : emptyCases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      fake,
+                                      call.a,
+                                      fake,
+                                      call.b,
+                                      &beta,
+                                      fake,
+                                      call.c,
+                                      fake,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "matmul, " << call.name;
+
+        // A launched matmul with D's leading dimension of -1, after a control that must run.
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layA, layB, layCD, layCD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0)
+            GTEST_SKIP() << "No grouped solution in the loaded library; the launched case did "
+                            "not run";
+        auto  buffer = [&](size_t n) { return keep(upload(std::vector<uint16_t>(n, 0))); };
+        void *a = buffer(m), *b = buffer(1), *c = buffer(m), *d = buffer(m);
+        auto  ptrs  = [&](void* p) { return keep(upload(std::vector<void*>{p})); };
+        void *aPtrs = ptrs(a), *bPtrs = ptrs(b), *cPtrs = ptrs(c), *dPtrs = ptrs(d);
+        void* ws     = allocWorkspace();
+        auto  matmul = [&](hipblasLtMatrixLayout_t layD) {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   aPtrs,
+                                   layA,
+                                   bPtrs,
+                                   layB,
+                                   &beta,
+                                   cPtrs,
+                                   layCD,
+                                   dPtrs,
+                                   layD,
+                                   &result.algo,
+                                   ws,
+                                   kWorkspace,
+                                   nullptr);
+        };
+        ASSERT_EQ(matmul(layCD), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(matmul(negCD), HIPBLAS_STATUS_INVALID_VALUE);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    }
+
+    // The kernel records take each group's sizes and leading dimensions as 32-bit unsigned
+    // values, so a grouped layout's uniform rows, cols or leading dimension of 2^32 or more is
+    // refused (ROCM-35597). The calls are refused before anything reads the sizes, so they
+    // need no buffers and no grouped solution.
+    TEST_F(GroupedMatmul, smoke_RejectsUniformSizesOf2To32)
+    {
+        constexpr uint64_t limit = uint64_t{1} << 32;
+        constexpr uint64_t m     = 128;
+        struct Shape
+        {
+            uint64_t rows;
+            uint64_t cols;
+            int64_t  ld;
+        };
+        // M = 128 and N = K = 1: A is M x K, B is K x N, C and D are M x N.
+        const Shape       shapes[] = {{m, 1, m}, {1, 1, 1}, {m, 1, m}, {m, 1, m}};
+        const char* const names[]  = {"A", "B", "C", "D"};
+        enum Field
+        {
+            Rows,
+            Cols,
+            Ld
+        };
+        const char* const fieldNames[] = {"rows", "cols", "ld"};
+        using Layouts                  = std::array<hipblasLtMatrixLayout_t, 4>;
+        // A, B, C and D with groupCount groups, the one at index which with field set to value.
+        auto layouts = [&](int groupCount, int which, Field field, uint64_t value) {
+            Layouts l{};
+            for(int i = 0; i < 4; i++)
+            {
+                Shape s = shapes[i];
+                if(i == which && field == Rows)
+                    s.rows = value;
+                if(i == which && field == Cols)
+                    s.cols = value;
+                if(i == which && field == Ld)
+                    s.ld = static_cast<int64_t>(value);
+                l[i] = makeLayout(HIP_R_16F,
+                                  groupCount,
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  HIPBLASLT_INTEGER_WIDTH_32,
+                                  s.rows,
+                                  s.cols);
+                EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                              l[i], HIPBLASLT_MATRIX_LAYOUT_LD, &s.ld, sizeof(s.ld)),
+                          HIPBLAS_STATUS_SUCCESS);
+            }
+            return l;
+        };
+        auto destroy = [](const Layouts& l) {
+            for(auto x : l)
+                hipblasLtMatrixLayoutDestroy(x);
+        };
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        uint64_t wsLimit = kWorkspace;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsLimit, sizeof(wsLimit)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count     = 0;
+        auto                             heuristic = [&](const Layouts& l) {
+            count = -1;
+            return hipblasLtMatmulAlgoGetHeuristic(
+                handle, desc, l[0], l[1], l[2], l[3], pref, 1, &result, &count);
+        };
+        float alpha = 1.f, beta = 0.f;
+        void* fake = reinterpret_cast<void*>(0x1000);
+        // With no groups the matmul returns right after its checks, without an algo, pointers
+        // or a launch.
+        auto emptyMatmul = [&](const Layouts& l) {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   fake,
+                                   l[0],
+                                   fake,
+                                   l[1],
+                                   &beta,
+                                   fake,
+                                   l[2],
+                                   fake,
+                                   l[3],
+                                   nullptr,
+                                   nullptr,
+                                   0,
+                                   nullptr);
+        };
+
+        Layouts valid = layouts(1, 0, Rows, m);
+        EXPECT_EQ(heuristic(valid), HIPBLAS_STATUS_SUCCESS) << "heuristic, valid";
+        destroy(valid);
+
+        // 2^63 and above would also turn negative as int64_t.
+        const std::pair<Field, uint64_t> tooLarge[]
+            = {{Rows, limit},
+               {Rows, uint64_t{1} << 63},
+               {Rows, std::numeric_limits<uint64_t>::max()},
+               {Cols, limit},
+               {Cols, uint64_t{1} << 63},
+               {Cols, std::numeric_limits<uint64_t>::max()},
+               {Ld, limit},
+               {Ld, uint64_t(std::numeric_limits<int64_t>::max())}};
+        for(int which = 0; which < 4; which++)
+        {
+            for(const auto& [field, value] : tooLarge)
+            {
+                const std::string name = std::string(names[which]) + " " + fieldNames[field] + " "
+                                         + std::to_string(value);
+                Layouts one = layouts(1, which, field, value);
+                EXPECT_EQ(heuristic(one), HIPBLAS_STATUS_INVALID_VALUE) << "heuristic, " << name;
+                EXPECT_EQ(count, 0) << "heuristic, " << name;
+                destroy(one);
+                Layouts none = layouts(0, which, field, value);
+                EXPECT_EQ(emptyMatmul(none), HIPBLAS_STATUS_INVALID_VALUE)
+                    << "matmul, no groups, " << name;
+                destroy(none);
+            }
+            for(Field field : {Rows, Cols, Ld})
+            {
+                Layouts none = layouts(0, which, field, limit - 1);
+                EXPECT_EQ(emptyMatmul(none), HIPBLAS_STATUS_SUCCESS)
+                    << "matmul, no groups, " << names[which] << " " << fieldNames[field]
+                    << " 2^32 - 1";
+                destroy(none);
+            }
+        }
+    }
+
+    // The host cannot check the per-group arrays, so a group whose size or leading dimension
+    // does not fit a kernel record gets no tiles: its D is left unwritten, and the other
+    // groups still run (ROCM-35597).
+    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithOutOfRangeSizes)
+    {
+        constexpr hipDataType      type   = HIP_R_16F;
+        constexpr int32_t          width  = HIPBLASLT_INTEGER_WIDTH_64;
+        constexpr int              bad    = 1;
+        constexpr int64_t          wrap   = int64_t{1} << 32;
+        const std::vector<int64_t> m      = {32, 16, 48};
+        const std::vector<int64_t> n      = {16, 16, 8};
+        const std::vector<int64_t> k      = {16, 16, 32};
+        const int                  groups = int(m.size());
+        std::mt19937               rng(35597);
+        // A is transposed (K x M): on gfx950 the heuristic finds no NN grouped kernel when the
+        // sizes come from per-group arrays.
+        GroupedMatrix A, B, C, D;
+        A.init(k, m, false, type, rng);
+        B.init(k, n, false, type, rng);
+        C.init(m, n, false, type, rng);
+        D.init(m, n, false, type, rng);
+        auto layA = makeLayout(type, groups, &A.rows, &A.cols, &A.ld, width);
+        auto layB = makeLayout(type, groups, &B.rows, &B.cols, &B.ld, width);
+        auto layC = makeLayout(type, groups, &C.rows, &C.cols, &C.ld, width);
+        auto layD = makeLayout(type, groups, &D.rows, &D.cols, &D.ld, width);
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+            for(auto l : {layA, layB, layC, layD})
+                hipblasLtMatrixLayoutDestroy(l);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const hipblasOperation_t opA = HIPBLAS_OP_T;
+        ASSERT_EQ(
+            hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+            HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        auto setPref = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto v) {
+            ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref, attr, &v, sizeof(v)),
+                      HIPBLAS_STATUS_SUCCESS);
+        };
+        setPref(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t(kWorkspace));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT,
+                *std::max_element(m.begin(), m.end()));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
+                *std::max_element(n.begin(), n.end()));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t(32));
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layA, layB, layC, layD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0)
+            GTEST_SKIP() << "No grouped solution in the loaded library";
+        void* ws    = allocWorkspace();
+        float alpha = 2.f, beta = 1.f;
+
+        // Runs the matmul and expects every group but skipped (none if -1) to hold
+        // alpha * A * B + beta * C, and nothing else in D to be written.
+        auto matmulAndCheck = [&](int skipped) {
+            D.resetToUnwritten();
+            ASSERT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      A.ptrArray,
+                                      layA,
+                                      B.ptrArray,
+                                      layB,
+                                      &beta,
+                                      C.ptrArray,
+                                      layC,
+                                      D.ptrArray,
+                                      layD,
+                                      &result.algo,
+                                      ws,
+                                      kWorkspace,
+                                      nullptr),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            std::vector<uint16_t> out(D.hostData.size());
+            ASSERT_EQ(
+                hipMemcpy(
+                    out.data(), D.deviceData, out.size() * sizeof(uint16_t), hipMemcpyDeviceToHost),
+                hipSuccess);
+            std::vector<int64_t> written = m;
+            for(int g = 0; g < groups; g++)
+            {
+                if(g == skipped)
+                {
+                    written[g] = 0;
+                    continue;
+                }
+                int mismatches = 0;
+                for(int64_t j = 0; j < n[g]; j++)
+                    for(int64_t i = 0; i < m[g]; i++)
+                    {
+                        float acc = 0.f;
+                        for(int64_t p = 0; p < k[g]; p++)
+                            acc += A.at(type, g, p, i) * B.at(type, g, p, j);
+                        float expect = alpha * acc + beta * C.at(type, g, i, j);
+                        float got    = toFloat(type, out[D.offset[g] + size_t(j * D.ld[g] + i)]);
+                        if(got != expect && mismatches++ < 5)
+                            ADD_FAILURE() << "group " << g << ": D(" << i << "," << j
+                                          << ") = " << got << ", expected " << expect;
+                    }
+                EXPECT_EQ(mismatches, 0) << "group " << g;
+            }
+            D.expectWrittenOnlyInside(out, written, n);
+        };
+        matmulAndCheck(-1);
+
+        const auto rowsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY;
+        const auto colsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY;
+        const auto ldAttr   = HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY;
+        // Writes value into the bad group's entry of a layout's device array.
+        auto write = [&](hipblasLtMatrixLayout_t          layout,
+                         hipblasLtMatrixLayoutAttribute_t attr,
+                         int64_t                          value) {
+            void*  array   = nullptr;
+            size_t written = 0;
+            ASSERT_EQ(
+                hipblasLtMatrixLayoutGetAttribute(layout, attr, &array, sizeof(array), &written),
+                HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipMemcpy(static_cast<int64_t*>(array) + bad,
+                                &value,
+                                sizeof(value),
+                                hipMemcpyHostToDevice),
+                      hipSuccess);
+        };
+        struct Edit
+        {
+            hipblasLtMatrixLayout_t          layout;
+            hipblasLtMatrixLayoutAttribute_t attr;
+            int64_t                          value;
+        };
+        // A value of 2^32 or more wraps, as a 32-bit value, to the group's real size.
+        const std::pair<const char*, std::vector<Edit>> cases[]
+            = {{"M + 2^32",
+                {{layA, colsAttr, m[bad] + wrap},
+                 {layC, rowsAttr, m[bad] + wrap},
+                 {layD, rowsAttr, m[bad] + wrap}}},
+               {"N + 2^32",
+                {{layB, colsAttr, n[bad] + wrap},
+                 {layC, colsAttr, n[bad] + wrap},
+                 {layD, colsAttr, n[bad] + wrap}}},
+               {"K + 2^32", {{layA, rowsAttr, k[bad] + wrap}, {layB, rowsAttr, k[bad] + wrap}}},
+               {"ld of A + 2^32", {{layA, ldAttr, A.ld[bad] + wrap}}},
+               {"ld of B + 2^32", {{layB, ldAttr, B.ld[bad] + wrap}}},
+               {"ld of C + 2^32", {{layC, ldAttr, C.ld[bad] + wrap}}},
+               {"ld of D + 2^32", {{layD, ldAttr, D.ld[bad] + wrap}}},
+               {"M -1", {{layA, colsAttr, -1}, {layC, rowsAttr, -1}, {layD, rowsAttr, -1}}}};
+        const std::pair<hipblasLtMatrixLayout_t, const GroupedMatrix*> matrices[]
+            = {{layA, &A}, {layB, &B}, {layC, &C}, {layD, &D}};
+        for(const auto& [name, edits] : cases)
+        {
+            SCOPED_TRACE(name);
+            for(const Edit& e : edits)
+                write(e.layout, e.attr, e.value);
+            matmulAndCheck(bad);
+            for(const auto& [layout, x] : matrices)
+            {
+                write(layout, rowsAttr, x->rows[bad]);
+                write(layout, colsAttr, x->cols[bad]);
+                write(layout, ldAttr, x->ld[bad]);
+            }
+        }
+        matmulAndCheck(-1);
     }
 
     // No GPU work: unsupported layouts, descriptors and calls are rejected before a kernel

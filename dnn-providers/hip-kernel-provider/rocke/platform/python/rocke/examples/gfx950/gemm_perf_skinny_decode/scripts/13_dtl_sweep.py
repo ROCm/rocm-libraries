@@ -72,7 +72,7 @@ def build(label, *, tile_k, pipeline, direct_to_lds, ca=0, cb=2):
         epilogue="cshuffle",
         pad_m=True,
         pad_n=True,
-        pad_k=True,
+        pad_k=not direct_to_lds,  # direct-to-LDS has no K mask; K % tile_k == 0
         direct_to_lds=direct_to_lds,
         dtl_cache_a=ca,
         dtl_cache_b=cb,

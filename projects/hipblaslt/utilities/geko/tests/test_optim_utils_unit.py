@@ -25,6 +25,20 @@ def test_get_checkpoint_file_and_multiple(tmp_path: Path) -> None:
         outils.get_checkpoint_file(build)
 
 
+def _write_valid_logic(path: Path) -> Path:
+    """Write the smallest dict-format library logic file ``load_collection`` accepts."""
+    payload = {
+        "ArchitectureName": "gfx950",
+        "ProblemType": {"TransposeA": 1, "TransposeB": 0, "DataType": 7, "DestDataType": 7},
+        "DefaultSolution": 0,
+        "Solutions": [{"SolutionIndex": 0}],
+        "ExactLogic": [[[16, 16, 1, 16], [0, 100.0]]],
+        "LibraryType": "Equality",
+    }
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    return path
+
+
 def test_get_build_state_variants(tmp_path: Path) -> None:
     assert outils.get_build_state(tmp_path / "missing") == "missing"
 
@@ -35,7 +49,7 @@ def test_get_build_state_variants(tmp_path: Path) -> None:
 
     comp = tmp_path / "comp"
     (comp / "3_LibraryLogic").mkdir(parents=True)
-    (comp / "3_LibraryLogic/a.yaml").write_text("x", encoding="utf-8")
+    _write_valid_logic(comp / "3_LibraryLogic/a.yaml")
     assert outils.get_build_state(comp) == "completed"
 
     res = tmp_path / "res"
@@ -47,6 +61,57 @@ def test_get_build_state_variants(tmp_path: Path) -> None:
     fail.mkdir()
     (fail / "junk.txt").write_text("x", encoding="utf-8")
     assert outils.get_build_state(fail) == "failed"
+
+
+def test_get_build_state_completed_keeps_valid_library_logic(tmp_path: Path) -> None:
+    build = tmp_path / "build_a"
+    logic = build / "3_LibraryLogic"
+    logic.mkdir(parents=True)
+    lib = _write_valid_logic(logic / "a.yaml")
+
+    assert outils.get_build_state(build) == "completed"
+    assert lib.is_file()
+
+
+def test_get_build_state_empty_library_logic_is_running_and_removed(tmp_path: Path) -> None:
+    build = tmp_path / "build_a"
+    logic = build / "3_LibraryLogic"
+    logic.mkdir(parents=True)
+    (logic / "a.yaml").write_text("", encoding="utf-8")
+    (build / "a.log").write_text("keep", encoding="utf-8")
+
+    assert outils.get_build_state(build) == "running"
+    assert not logic.exists()
+    assert (build / "a.log").read_text(encoding="utf-8") == "keep"
+
+
+def test_get_build_state_library_logic_without_solutions_is_running_and_removed(
+    tmp_path: Path,
+) -> None:
+    build = tmp_path / "build_a"
+    logic = build / "3_LibraryLogic"
+    logic.mkdir(parents=True)
+    lib = _write_valid_logic(logic / "a.yaml")
+    data = yaml.safe_load(lib.read_text(encoding="utf-8"))
+    data["Solutions"] = []
+    lib.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    assert outils.get_build_state(build) == "running"
+    assert not logic.exists()
+
+
+def test_get_build_state_unusable_library_logic_skips_checkpoint_resume(tmp_path: Path) -> None:
+    build = tmp_path / "build_a"
+    logic = build / "3_LibraryLogic"
+    logic.mkdir(parents=True)
+    (logic / "a.yaml").write_text("", encoding="utf-8")
+    (build / "state.checkpoint").write_text("x", encoding="utf-8")
+
+    # The unusable output is discarded and the build is reported as in progress,
+    # not resumable, even though a checkpoint is present.
+    assert outils.get_build_state(build) == "running"
+    assert (build / "state.checkpoint").is_file()
+    assert outils.get_build_state(build) == "resumable"
 
 
 def test_list_configs_and_failed_optimizations(tmp_path: Path) -> None:

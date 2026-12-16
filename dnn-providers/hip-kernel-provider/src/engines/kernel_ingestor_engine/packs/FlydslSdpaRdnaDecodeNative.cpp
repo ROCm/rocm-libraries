@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,12 +33,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaCommon.hpp"
@@ -165,16 +166,47 @@ std::optional<size_t> decodeWorkspaceBytes(const SdpaProblem& problem, int64_t s
     return static_cast<size_t>(*elements) * sizeof(float);
 }
 
-/// Whether a decode object's 32-bit bias offsets reach every row of its tile: they span the
-/// GQA group's heads as well as the query positions and keys of one (batch, head) slice.
-bool decodeBiasFits(const SdpaProblem& problem, const BiasStrides& strides)
+/// The element span a decode object's 32-bit bias offsets reach: the GQA group's heads plus the
+/// query positions and keys (with the tile overread) of one (batch, head) slice. nullopt past
+/// int64.
+std::optional<int64_t> decodeBiasSpan(const SdpaProblem& problem, const BiasStrides& strides)
 {
     const auto lastHead = checkedProduct({problem.numHeads / problem.numKvHeads - 1, strides[1]});
     const auto lastQuery = checkedProduct({problem.seqLenQ - 1, strides[2]});
     const auto lastKey = checkedProduct({problem.seqLenKv - 1 + KV_TILE_OVERREAD, strides[3]});
-    return lastHead.has_value() && lastQuery.has_value() && lastKey.has_value()
-           && *lastHead <= BIAS_SLICE_ELEMENT_LIMIT - *lastKey
-           && *lastQuery <= BIAS_SLICE_ELEMENT_LIMIT - *lastKey - *lastHead;
+    if(!lastHead.has_value() || !lastQuery.has_value() || !lastKey.has_value()
+       || *lastHead > std::numeric_limits<int64_t>::max() - *lastKey
+       || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey - *lastHead)
+    {
+        return std::nullopt;
+    }
+    return *lastHead + *lastQuery + *lastKey;
+}
+
+/// Whether a decode object's 32-bit bias offsets reach every row of its tile: they span the
+/// GQA group's heads as well as the query positions and keys of one (batch, head) slice.
+bool decodeBiasFits(const SdpaProblem& problem,
+                    const BiasStrides& strides,
+                    data_objects::DataType biasType)
+{
+    const auto span = decodeBiasSpan(problem, strides);
+    return span.has_value() && *span <= biasSliceElementLimit(biasType);
+}
+
+/// Why decodeBiasFits() failed, for the decline log: the GQA group's span against the bias
+/// type's element limit.
+std::string describeDecodeBiasDecline(const data_objects::TensorAttributes& bias,
+                                      const SdpaProblem& problem,
+                                      const BiasStrides& strides)
+{
+    const auto span = decodeBiasSpan(problem, strides);
+    return sdpa_graph::describeOperand("bias", bias) + ": one GQA group ("
+           + std::to_string(problem.numHeads / problem.numKvHeads)
+           + " query heads per KV head) spans "
+           + (span.has_value() ? std::to_string(*span) + " elements"
+                               : std::string("more than 2^63 elements"))
+           + ", past the 32-bit buffer limit of "
+           + std::to_string(biasSliceElementLimit(bias.data_type())) + " elements";
 }
 
 /// One past the last element @p tensor's dims and strides reach, or nullopt past int64.
@@ -271,6 +303,44 @@ bool decodeServes(const SdpaProblem& problem, bool rowTiled)
                     : (problem.numHeads / problem.numKvHeads) * problem.seqLenQ <= DECODE_ROWS;
 }
 
+/// Graph-scoped applicability of the decode engine: the family's graph match, and a bias whose
+/// GQA group's offsets fit 32 bits. That fit depends on the graph alone, so a graph failing it
+/// declines here, once, with the reason; the kernel match keeps the same check.
+std::optional<BoundTokens> flydslSdpaRdnaDecodeGraphMatches(const MatchContext& context)
+{
+    auto matched = flydslSdpaRdnaGraphMatches(context);
+    if(!matched.has_value())
+    {
+        return matched;
+    }
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr || !attributes->attn_mask_tensor_uid().has_value())
+    {
+        return matched;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    const auto* bias = findTensor(context, *attributes->attn_mask_tensor_uid());
+    if(q == nullptr || k == nullptr || bias == nullptr)
+    {
+        return matched;
+    }
+    const auto problem = problemFor(*q, *k);
+    const auto strides = servableBiasStrides(*bias,
+                                             problem.batch,
+                                             problem.numHeads,
+                                             problem.seqLenQ,
+                                             problem.seqLenKv,
+                                             problem.dataType);
+    if(strides.has_value() && !decodeBiasFits(problem, *strides, bias->data_type()))
+    {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << describeDecodeBiasDecline(*bias, problem, *strides));
+        return std::nullopt;
+    }
+    return matched;
+}
+
 /**
  * @brief Kernel-scoped applicability: does THIS candidate's baked metadata fit the graph?
  *
@@ -289,8 +359,16 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     }
     // Packed (THD) sequences: the main kernel and its merge index every operand by batch
     // (the prefill objects serve them, RDNA kernel modification 29).
-    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    const auto& varlenTokens = rdnaVarlenTokens();
+    const auto raggedOffsetQ = tryGetBoundInt(bound, varlenTokens.raggedOffsetQ);
     if(!raggedOffsetQ.has_value() || *raggedOffsetQ != NO_SEQ_LEN)
+    {
+        return false;
+    }
+    const auto queryCumulative = tryGetBoundInt(bound, varlenTokens.queryCumulative);
+    const auto keyCumulative = tryGetBoundInt(bound, varlenTokens.keyCumulative);
+    if(!queryCumulative.has_value() || !keyCumulative.has_value() || *queryCumulative != 0
+       || *keyCumulative != 0)
     {
         return false;
     }
@@ -321,7 +399,7 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
                                                                          problem.seqLenQ,
                                                                          problem.seqLenKv,
                                                                          problem.dataType);
-        if(!strides.has_value() || !decodeBiasFits(problem, *strides))
+        if(!strides.has_value() || !decodeBiasFits(problem, *strides, biasTensor->data_type()))
         {
             return false;
         }
@@ -710,9 +788,8 @@ public:
                 "flydsl_sdpa_rdna_decode");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
@@ -833,7 +910,7 @@ namespace
 /// to it, but a provider's Container is created and destroyed per handle.
 const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         flydslSdpaRdnaDecodeKpackModuleCache());
     static const FlydslSdpaRdnaDecodeDispatchHandler s_dispatchHandler(s_kernelCompiler,
@@ -845,8 +922,7 @@ const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 
 void registerFlydslSdpaRdnaDecodeSymbols(SymbolScope<Handle>& scope)
 {
-    // The graph matcher is the prefill engine's too: both serve the same graphs.
-    scope.add(std::string(GRAPH_MATCHER_SYMBOL), &flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatches);
+    scope.add(std::string(GRAPH_MATCHER_SYMBOL), &flydslSdpaRdnaDecodeGraphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &flydslSdpaRdnaDecodeKernelMatches);
     scope.add(std::string(SCORE_SYMBOL), &flydslSdpaRdnaDecodeScore);
     scope.add(std::string(DISPATCH_SYMBOL), &flydslSdpaRdnaDecodeDispatchHandler());
