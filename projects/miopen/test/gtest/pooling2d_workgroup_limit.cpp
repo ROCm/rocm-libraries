@@ -523,6 +523,71 @@ TEST_P(GPU_Pooling2dGeometry_FP16, TransposedNhwc)
     EXPECT_FALSE(fwd_solver.GetSolution(ctx, huge_fwd, {1, 1, 8, 8}).Succeeded());
     EXPECT_FALSE(bwd_solver.GetSolution(ctx, huge_bwd, {1, 1, 4, 4}).Succeeded());
 
+    // Valid non-NCHW / strided tensors whose untransposed strides exceed 32-bit inner limits
+    // must be validated and tuned against the transposed packed NCHW/NCDHW descriptors.
+    {
+        const std::vector<size_t> lens4{2, 2, 2, 2};
+        const std::vector<size_t> strides_2p31{size_t{1} << 31, 1, 4, 2};
+        const TensorDescriptor strided_nhwc{miopenHalf, miopenTensorNHWC, lens4, strides_2p31};
+        const auto sfwd = Identity<TransposedPoolingFwd2d>(strided_nhwc);
+        const auto sbwd = Identity<TransposedPoolingBwd2d>(strided_nhwc);
+        ASSERT_TRUE(fwd_solver.IsApplicable(ctx, sfwd));
+        const auto sfwd_cfg = fwd_solver.GetDefaultPerformanceConfig(ctx, sfwd);
+        EXPECT_TRUE(fwd_solver.IsValidPerformanceConfig(ctx, sfwd, sfwd_cfg));
+        EXPECT_TRUE(fwd_solver.GetSolution(ctx, sfwd, sfwd_cfg).Succeeded());
+        EXPECT_EQ(SolverContainer<TransposedPoolingFwd2d>{}.SearchForSolutions(ctx, sfwd).size(),
+                  1u);
+
+        ASSERT_TRUE(bwd_solver.IsApplicable(ctx, sbwd));
+        const auto sbwd_cfg = bwd_solver.GetDefaultPerformanceConfig(ctx, sbwd);
+        EXPECT_TRUE(bwd_solver.IsValidPerformanceConfig(ctx, sbwd, sbwd_cfg));
+        EXPECT_TRUE(bwd_solver.GetSolution(ctx, sbwd, sbwd_cfg).Succeeded());
+
+        // Packed CHWN tensors whose untransposed C/H strides are 2^31 while packed NCHW fits.
+        const TensorDescriptor chwn_fwd{
+            miopenHalf, miopenTensorCHWN, std::vector<size_t>{536870912, 1, 1, 4}};
+        const auto cfwd = Identity<TransposedPoolingFwd2d>(chwn_fwd);
+        ASSERT_TRUE(fwd_solver.IsApplicable(ctx, cfwd));
+        const auto cfwd_cfg = fwd_solver.GetDefaultPerformanceConfig(ctx, cfwd);
+        EXPECT_TRUE(fwd_solver.IsValidPerformanceConfig(ctx, cfwd, cfwd_cfg));
+
+        const TensorDescriptor chwn_bwd{
+            miopenHalf, miopenTensorCHWN, std::vector<size_t>{268435456, 1, 1, 8}};
+        const auto cbwd = Identity<TransposedPoolingBwd2d>(chwn_bwd);
+        ASSERT_TRUE(bwd_solver.IsApplicable(ctx, cbwd));
+        const auto cbwd_cfg = bwd_solver.GetDefaultPerformanceConfig(ctx, cbwd);
+        EXPECT_TRUE(bwd_solver.IsValidPerformanceConfig(ctx, cbwd, cbwd_cfg));
+
+        // Mixed layout: x/dx already NCHW (not transposed at runtime) with stride_n >= 2^31
+        // while y/dy is NHWC must still be rejected by TransposedPoolingBwd2d.
+        const std::vector<size_t> nchw_big_strides{size_t{1} << 31, 4, 2, 1};
+        const TensorDescriptor strided_nchw{miopenHalf, miopenTensorNCHW, lens4, nchw_big_strides};
+        const TensorDescriptor packed_nhwc = NhwcShape(2, 2, 2, 2);
+        EXPECT_FALSE(bwd_solver.IsApplicable(
+            ctx, {average, strided_nchw, packed_nhwc, strided_nchw, packed_nhwc}));
+
+        // Transposed ND solvers must also delegate config checks on the transposed descriptor.
+        const TransposedPoolingFwdNd fwd_nd_solver;
+        const TransposedPoolingBwdNd bwd_nd_solver;
+        const PoolingDescriptor pool3d{
+            miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
+        const std::vector<size_t> lens5{2, 2, 2, 2, 2};
+        const std::vector<size_t> strides5_2p31{size_t{1} << 31, 1, 8, 4, 2};
+        const TensorDescriptor strided_ndhwc{miopenHalf, miopenTensorNDHWC, lens5, strides5_2p31};
+        const ProblemDescription p_fwd_nd{pool3d, strided_ndhwc, strided_ndhwc, false};
+        ASSERT_TRUE(fwd_nd_solver.IsApplicable(ctx, p_fwd_nd));
+        const auto fwd_nd_cfg = fwd_nd_solver.GetDefaultPerformanceConfig(ctx, p_fwd_nd);
+        EXPECT_TRUE(fwd_nd_solver.IsValidPerformanceConfig(ctx, p_fwd_nd, fwd_nd_cfg));
+
+        const std::vector<size_t> strides_2p32{size_t{1} << 32, 1, 4, 2};
+        const TensorDescriptor strided_nhwc_u32{miopenHalf, miopenTensorNHWC, lens4, strides_2p32};
+        const ProblemDescription p_bwd_nd{
+            average, strided_nhwc_u32, strided_nhwc_u32, strided_nhwc_u32, strided_nhwc_u32};
+        ASSERT_TRUE(bwd_nd_solver.IsApplicable(ctx, p_bwd_nd));
+        const auto bwd_nd_cfg = bwd_nd_solver.GetDefaultPerformanceConfig(ctx, p_bwd_nd);
+        EXPECT_TRUE(bwd_nd_solver.IsValidPerformanceConfig(ctx, p_bwd_nd, bwd_nd_cfg));
+    }
+
     if(GetMaxWorkgroupsYZ(handle.GetDeviceName()) < exact_nc)
     {
         const auto exact_nhwc = NhwcShape(32768, 4096, 2, 1);
@@ -675,6 +740,44 @@ TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
         EXPECT_FALSE(naive.IsValidPerformanceConfig(ctx1201, p5d_fwd, {64, 1, 1}));
         EXPECT_TRUE(naive.IsValidPerformanceConfig(ctx1201, p5d_fwd, {1, 1, 64}));
         EXPECT_TRUE(naive.IsApplicable(ctx1201, p5d_fwd));
+
+        // Enforce 32-bit signed spatial dims, int_*start bounds, and 32-bit spatial/mask strides
+        // so shapes rejected by PoolingForward2d/PoolingForwardNd do not fall through into OOB or
+        // wrapped indexing in PoolingForwardNaive.
+        const auto w_2p31 = Identity<PoolingForward2d>(Shape(1, 1, 1, size_t{1} << 31));
+        EXPECT_FALSE(naive.IsApplicable(ctx1201, w_2p31));
+        EXPECT_FALSE(naive.GetSolution(ctx1201, w_2p31, {1, 1, 1}).Succeeded());
+        EXPECT_TRUE((SolverContainer<PoolingForward2d, PoolingForwardNd, PoolingForwardNaive>{}
+                         .SearchForSolutions(ctx1201, w_2p31)
+                         .empty()));
+
+        const auto wrap_2d = Identity<PoolingForward2d>(Shape(1, 1, 65536, 65538));
+        EXPECT_FALSE(naive.IsApplicable(ctx1201, wrap_2d));
+        EXPECT_FALSE(naive.GetSolution(ctx1201, wrap_2d, {1, 1, 1}).Succeeded());
+        EXPECT_TRUE((SolverContainer<PoolingForward2d, PoolingForwardNd, PoolingForwardNaive>{}
+                         .SearchForSolutions(ctx1201, wrap_2d)
+                         .empty()));
+
+        // Exact 65536x65536 (max h*stride = 65535*65536 <= UINT32_MAX) fits average pooling,
+        // while saving max indices overflows 32-bit mask_d_stride = top_w * top_h = 2^32.
+        const auto exact_4g_t = Shape(1, 1, 65536, 65536);
+        EXPECT_TRUE(naive.IsApplicable(ctx1201, Identity<PoolingForward2d>(exact_4g_t)));
+        const PoolingDescriptor max_pool{
+            miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
+        EXPECT_FALSE(naive.IsApplicable(ctx1201, {max_pool, exact_4g_t, exact_4g_t, true}));
+
+        const TensorDescriptor t5d_d_stride_wrap{miopenHalf,
+                                                 std::vector<size_t>{1, 1, 2, 65536, 65537}};
+        const ProblemDescription p5d_wrap{pool3d, t5d_d_stride_wrap, t5d_d_stride_wrap, false};
+        EXPECT_FALSE(naive.IsApplicable(ctx1201, p5d_wrap));
+        EXPECT_TRUE((SolverContainer<PoolingForward2d, PoolingForwardNd, PoolingForwardNaive>{}
+                         .SearchForSolutions(ctx1201, p5d_wrap)
+                         .empty()));
+
+        const PoolingDescriptor huge_stride{
+            miopenPoolingAverage, miopenPaddingDefault, {1, 1}, {1, 1 << 30}, {0, 0}};
+        EXPECT_FALSE(naive.IsApplicable(
+            ctx1201, {huge_stride, Shape(1, 1, 1, 4), Shape(1, 1, 1, 3), false}));
     }
     {
         MockHandle mock1250(DevDescription{"gfx1250", 32, 32}, false);

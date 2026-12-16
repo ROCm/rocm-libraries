@@ -74,12 +74,42 @@ GetNaiveLaunch(const ExecutionContext& context,
             return std::nullopt;
     }
 
-    const auto& bot_lens = bot.GetLengths();
-    const auto& top_lens = top.GetLengths();
-    const auto max_u32   = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+    const auto& bot_lens    = bot.GetLengths();
+    const auto& top_lens    = top.GetLengths();
+    const auto& bot_strides = bot.GetStrides();
+    const auto& top_strides = top.GetStrides();
+    if(bot_strides.size() != ndims || top_strides.size() != ndims)
+        return std::nullopt;
+
+    constexpr auto max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    constexpr auto max_u32 = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
     for(std::size_t i = 0; i < ndims; ++i)
     {
-        if(bot_lens[i] == 0 || top_lens[i] == 0 || bot_lens[i] > max_u32 || top_lens[i] > max_u32)
+        // MIOpenPoolingForwardNaive.cpp uses unsigned 32-bit N/C grid coords, narrows spatial
+        // lengths to signed int (int_dstart/hend/wend), and multiplies spatial strides in 32-bit
+        // unsigned int before widening to size_t.
+        const std::size_t len_limit = (i < 2) ? max_u32 : max_int;
+        if(bot_lens[i] == 0 || top_lens[i] == 0 || bot_lens[i] > len_limit ||
+           top_lens[i] > len_limit)
+            return std::nullopt;
+        if(i >= 2)
+        {
+            if(bot_strides[i] > max_u32 || top_strides[i] > max_u32)
+                return std::nullopt;
+            if(bot_lens[i] > 1 && bot_strides[i] > max_u32 / (bot_lens[i] - 1))
+                return std::nullopt;
+            if(top_lens[i] > 1 && top_strides[i] > max_u32 / (top_lens[i] - 1))
+                return std::nullopt;
+        }
+    }
+    for(std::size_t s = 0; s < spatial_dim; ++s)
+    {
+        const int filter_len = pooling.GetLengths()[s];
+        if(filter_len < 0)
+            return std::nullopt;
+        const auto filter_stride = static_cast<std::size_t>(pooling.GetStrides()[s]);
+        const auto max_coord     = top_lens[2 + s] - 1;
+        if(max_coord > (max_int - static_cast<std::size_t>(filter_len)) / filter_stride)
             return std::nullopt;
     }
 
@@ -87,14 +117,34 @@ GetNaiveLaunch(const ExecutionContext& context,
     const std::size_t all_c = bot_lens[1];
     const std::size_t top_d = (ndims == 4) ? 1 : top_lens[2];
     const std::size_t top_h = (ndims == 4) ? top_lens[2] : top_lens[3];
-    const std::size_t dim2  = (top_d == 1) ? top_h : top_d;
-
-    std::size_t w0 = 1;
-    std::size_t w1 = 1;
-    std::size_t w2 = 1;
-    std::size_t g0 = 0;
-    std::size_t g1 = 0;
-    std::size_t g2 = 0;
+    const std::size_t top_w = (ndims == 4) ? top_lens[3] : top_lens[4];
+    if(problem.SaveIndex() && pooling.GetMode() == miopenPoolingMax)
+    {
+        // Mask spatial strides (top_w, top_w * top_h) and spatial mask offsets are 32-bit unsigned.
+        if(top_w > max_u32 / top_h)
+            return std::nullopt;
+        const std::size_t mask_d_stride = top_w * top_h;
+        if(top_d > 1 && mask_d_stride > max_u32 / (top_d - 1))
+            return std::nullopt;
+        if(pooling.GetWorkspaceIndexMode() == miopenPoolingWorkspaceIndexImage)
+        {
+            const std::size_t bot_d = (ndims == 4) ? 1 : bot_lens[2];
+            const std::size_t bot_h = (ndims == 4) ? bot_lens[2] : bot_lens[3];
+            const std::size_t bot_w = (ndims == 4) ? bot_lens[3] : bot_lens[4];
+            if(bot_w > max_u32 / bot_h)
+                return std::nullopt;
+            const std::size_t bot_hw = bot_h * bot_w;
+            if(bot_hw > (max_u32 + 1) / bot_d)
+                return std::nullopt;
+        }
+    }
+    const std::size_t dim2 = (top_d == 1) ? top_h : top_d;
+    std::size_t w0         = 1;
+    std::size_t w1         = 1;
+    std::size_t w2         = 1;
+    std::size_t g0         = 0;
+    std::size_t g1         = 0;
+    std::size_t g2         = 0;
 #if WORKAROUND_ISSUE_MIFIN_80
     const bool is_unit_default = allow_unit_default && config.local_size0 == 1 &&
                                  config.local_size1 == 1 && config.local_size2 == 1;
