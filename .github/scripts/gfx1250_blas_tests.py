@@ -883,7 +883,7 @@ def run_tensilelite(args):
     # target (config_helpers.py). Each argument after -- stays a single word: tox inserts
     # them into tox.ini's sh -c command unquoted. -rfxX: list failed, xfailed and xpassed
     # tests at the end.
-    command = ["tox", "-v", "-e", "py3", "--", "tensilelite/Tests", "-m", "common"]
+    command = ["tox", "-v", "-e", "py3", "--", "-m", "gpu"]  # one-off: ROCm/rocm-libraries#16621 evidence; -k from the dispatch
     command += ["-k", args.pytest_k] if args.pytest_k else []
     command += [f"--timeout={args.timeout}", "-n", str(args.workers), "-rfxX"]
     print(

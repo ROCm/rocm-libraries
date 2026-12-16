@@ -287,6 +287,8 @@ jobs:
 
       - name: Build hipBLASLt from source
         id: build
+        # one-off: the flag-store run needs no hipBLASLt build
+        if: ${{ needs.gate.outputs.run_hipblaslt == 'true' }}
         run: |
           set -euo pipefail
           export CC="$ROCM_PATH/lib/llvm/bin/amdclang" CXX="$ROCM_PATH/lib/llvm/bin/amdclang++"
