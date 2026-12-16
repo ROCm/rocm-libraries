@@ -1,0 +1,34 @@
+{
+  "version": "1.0",
+  "id": "f217c6cb-739c-4935-a2dd-1209360e8d40",
+  "name": "hipkernel:CONV_SMALLC_FWD",
+  "graph_match": {
+    "native": "hipkernel.conv_smallc_fwd.graph_match"
+  },
+  "metadata": "b76b27e5-6b1a-503c-8d4d-49348c685a47",
+  "knobs": [
+    "atom_id",
+    "wave",
+    "ka",
+    "cmax",
+    "kd",
+    "r",
+    "s",
+    "sd",
+    "sh",
+    "sw",
+    "dd",
+    "dh",
+    "dw",
+    "fm",
+    "fn",
+    "wm",
+    "wq",
+    "wn",
+    "ep"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

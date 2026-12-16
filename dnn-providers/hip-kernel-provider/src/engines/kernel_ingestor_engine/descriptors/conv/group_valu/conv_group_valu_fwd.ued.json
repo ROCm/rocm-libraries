@@ -1,0 +1,20 @@
+{
+  "version": "1.0",
+  "id": "cc53c4a9-9d4d-4dcb-ba38-9bb9ee415b4a",
+  "name": "hipkernel:CONV_GROUP_VALU_FWD",
+  "graph_match": {
+    "native": "hipkernel.conv_group_valu_fwd.graph_match"
+  },
+  "metadata": "036a601d-05c4-541b-8f20-b74b7a01f662",
+  "knobs": [
+    "kb",
+    "cb",
+    "p",
+    "nw",
+    "layout_id"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

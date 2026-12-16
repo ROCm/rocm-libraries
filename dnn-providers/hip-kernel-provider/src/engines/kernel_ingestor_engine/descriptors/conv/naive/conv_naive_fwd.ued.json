@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "id": "ced02b80-3183-4781-8e31-f5280101ac6a",
+  "name": "hipkernel:CONV_NAIVE_FWD",
+  "graph_match": {
+    "native": "hipkernel.conv_naive_fwd.graph_match"
+  },
+  "metadata": "93087dd4-7d8b-43eb-b783-32c178393589",
+  "knobs": [],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

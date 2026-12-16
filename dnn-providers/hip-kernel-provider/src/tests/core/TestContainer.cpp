@@ -102,9 +102,10 @@ static std::vector<std::string> expectedEngineNames()
 }
 
 /// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
-/// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
-/// operations on the ingestor nine.
-constexpr uint32_t MAX_EXPECTED_ENGINES = 48;
+/// more engines than this. FlyDSL adds one engine per kernel family, the HIP MLOps
+/// operations on the ingestor nine, and the conv engine group one per conv engine, so a
+/// build with rocKE, FlyDSL and conv all on exposes several dozen.
+constexpr uint32_t MAX_EXPECTED_ENGINES = 128;
 
 TEST(TestContainer, ConstructsSuccessfully)
 {

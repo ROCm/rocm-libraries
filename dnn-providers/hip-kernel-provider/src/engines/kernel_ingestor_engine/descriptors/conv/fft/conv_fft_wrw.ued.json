@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "id": "6193b3f6-c1ef-4e5e-91a2-d8599c3996fd",
+  "name": "hipkernel:CONV_FFT_WRW",
+  "graph_match": {
+    "native": "hipkernel.conv_fft_wrw.graph_match"
+  },
+  "metadata": "dda33818-91ee-5583-a60a-5208e67641f5",
+  "knobs": [
+    "th",
+    "tw",
+    "pb",
+    "tb",
+    "gn",
+    "tm"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": [
+    "fft"
+  ]
+}

@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "compilation/CompileCounters.hpp"
 #include "compilation/HiprtcKernelCompiler.hpp"
 #include "device/ScopedDevice.hpp"
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -100,6 +101,31 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                          [](const ::testing::TestParamInfo<CompileDeviceCase>& info) {
                              return std::string(info.param.name);
                          });
+
+// A program that fails to build is compiled once: the cache's own failure is what the caller
+// sees, naming the program and carrying HIPRTC's log.
+TEST(TestHiprtcKernelCompiler, AFailingProgramCompilesOnceAndThrowsItsOwnError)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const HiprtcKernelCompiler compiler;
+    const auto before = compileCounters().compileFailures;
+    try
+    {
+        // vector_add.cpp needs FLOAT defined.
+        static_cast<void>(compiler.compile("vector_add.cpp", {"-O3", "-DFAILS_ONCE=1"}));
+        ADD_FAILURE() << "the compile did not fail";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("hiprtcCompileProgram failed for vector_add.cpp"),
+                  std::string::npos)
+            << error.what();
+    }
+    EXPECT_EQ(compileCounters().compileFailures - before, 1u);
+    EXPECT_FALSE(HiprtcKernelCompiler::moduleCache().contains(
+        "vector_add.cpp", {"-O3", "-DFAILS_ONCE=1"}, device::currentDeviceOrdinal()));
+}
 
 } // namespace
 } // namespace hip_kernel_provider::compilation

@@ -2,20 +2,75 @@
 // SPDX-License-Identifier:  MIT
 
 #include "Program.hpp"
+#include "CompileCounters.hpp"
+#include "HiprtcDiskCache.hpp"
+#include "ProgramFetchRecording.hpp"
 #include "Utils.hpp"
 #include "device/ScopedDevice.hpp"
+
+#include <chrono>
+#include <string_view>
+#include <utility>
 
 #include "kernel_includes.hpp"
 #include "kernel_sources.hpp"
 #include <hip/hiprtc.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
-#include <utility>
-
 namespace hip_kernel_provider::compilation
 {
+
+namespace
+{
+
+/// Everything the code object depends on: the compiler, the source, every embedded include,
+/// and every option -- the target architecture among them.
+std::string cacheKey(const std::string& programName,
+                     std::string_view source,
+                     const std::vector<std::string_view>& includeTexts,
+                     const std::vector<const char*>& includeNames,
+                     const std::vector<std::string>& options)
+{
+    return hiprtc_cache::codeObjectKey(
+        hiprtc_cache::compilerIdentity(), programName, source, includeTexts, includeNames, options);
+}
+
+/// A test hook (TEST_FAIL_COMPILE_ENV): whether @p program is to fail to compile.
+bool compileFailureInjected(const std::string& program)
+{
+    const auto pattern = hipdnn_data_sdk::utilities::getEnv(TEST_FAIL_COMPILE_ENV);
+    return !pattern.empty() && program.find(pattern) != std::string::npos;
+}
+
+/// DISABLE_HIPRTC_ENV is set to a true value.
+bool hiprtcDisabled()
+{
+    const auto raw = hipdnn_data_sdk::utilities::toLower(
+        hipdnn_data_sdk::utilities::trim(hipdnn_data_sdk::utilities::getEnv(DISABLE_HIPRTC_ENV)));
+    return raw == "1" || raw == "true" || raw == "on" || raw == "yes";
+}
+
+double millisecondsSince(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+        .count();
+}
+
+} // namespace
+
+std::string Program::codeObjectKey(const std::string& kernelFileName,
+                                   const std::vector<std::string>& options)
+{
+    const auto kernelSrc = hip_plugin::getKernelSrc(kernelFileName.c_str());
+    std::vector<std::string_view> includeTexts;
+    std::vector<const char*> includeNames;
+    hip_plugin::getKernelIncList(includeTexts, includeNames);
+    return cacheKey(kernelFileName, kernelSrc, includeTexts, includeNames, options);
+}
 
 Program::Program(const std::string& kernelFileName, const std::vector<std::string>& options)
     : Program(
@@ -63,11 +118,52 @@ Program::Program(std::string programName, Binary binary, int deviceOrdinal)
 Program::Binary Program::compileBinary(const std::string& kernelFileName,
                                        const std::vector<std::string>& options)
 {
+    const auto started = std::chrono::steady_clock::now();
+
     // Load source/includes
     const auto kernelSrc = hip_plugin::getKernelSrc(kernelFileName.c_str());
     std::vector<std::string_view> includeTexts;
     std::vector<const char*> includeNames;
     hip_plugin::getKernelIncList(includeTexts, includeNames);
+
+    // A failure injected for tests skips the cache, so a cached object cannot hide it, and
+    // compiles a source HIPRTC rejects, so it fails the way a real compile error does.
+    const bool failureInjected = compileFailureInjected(kernelFileName);
+    const std::string injectedSource
+        = std::string("#error \"compile failure injected by ") + TEST_FAIL_COMPILE_ENV + "\"\n";
+
+    // A code object compiled earlier, by this process or another, from exactly these inputs.
+    // Its key covers the compiler, the source, every include and every option, the target
+    // architecture among them, so a valid entry is the object a compile here would produce.
+    const auto cachePath = hiprtc_cache::codeObjectPath(
+        cacheKey(kernelFileName, kernelSrc, includeTexts, includeNames, options));
+    if(!cachePath.empty() && !failureInjected)
+    {
+        auto cached = hiprtc_cache::readCodeObject(cachePath);
+        if(cached.outcome == hiprtc_cache::ReadOutcome::VALID)
+        {
+            ProgramFetchRecording::record(
+                {kernelFileName, CodeSource::DISK_CACHE, millisecondsSince(started)});
+            return std::make_shared<const std::vector<char>>(std::move(cached.codeObject));
+        }
+        // Absent or damaged: compile and replace it below.
+        if(cached.outcome == hiprtc_cache::ReadOutcome::CORRUPT)
+        {
+            countCorruptEntry();
+            HIPDNN_PLUGIN_LOG_WARN("hipRTC cache: " << cachePath.string() << " " << cached.problem
+                                                    << "; recompiling " << kernelFileName
+                                                    << " and replacing it");
+        }
+    }
+
+    // Past here the program needs a compile.
+    if(hiprtcDisabled())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "HIPRTC compilation is disabled (" + std::string(DISABLE_HIPRTC_ENV) + ") and "
+                + kernelFileName + " has no disk-cache entry for these options");
+    }
 
     // Convert includes
     std::vector<const char*> headersData;
@@ -83,7 +179,7 @@ Program::Binary Program::compileBinary(const std::string& kernelFileName,
     // kernels/templates/kernel_sources.cpp.in.
     // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
     HIPRTC_CHECK(hiprtcCreateProgram(&prog,
-                                     kernelSrc.data(),
+                                     failureInjected ? injectedSource.c_str() : kernelSrc.data(),
                                      kernelFileName.c_str(),
                                      static_cast<int>(headersData.size()),
                                      headersData.data(),
@@ -114,6 +210,7 @@ Program::Binary Program::compileBinary(const std::string& kernelFileName,
             }
         }
         hiprtcDestroyProgram(&prog);
+        countCompileFailure();
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
             "hiprtcCompileProgram failed for " + kernelFileName + ": "
@@ -129,6 +226,12 @@ Program::Binary Program::compileBinary(const std::string& kernelFileName,
     // Cleanup rtc program (no longer needed)
     hiprtcDestroyProgram(&prog);
 
+    if(!cachePath.empty())
+    {
+        hiprtc_cache::writeCodeObject(cachePath, *binary);
+    }
+    ProgramFetchRecording::record(
+        {kernelFileName, CodeSource::COMPILED, millisecondsSince(started)});
     return binary;
 }
 
