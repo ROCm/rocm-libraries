@@ -26,8 +26,8 @@ namespace ck_tile {
 // atomics into Y, though, which costs more than it gains once the down tasks fill the grid. So
 // the kernel picks the slice count on the device, where the number of row tiles is known: the
 // most slices (up to max_slices, each a multiple of 256 columns) that keep row tiles x output
-// column tiles x slices within half the grid (measured best on gfx1250: the other half runs the
-// gate_up tasks that overlap them).
+// column tiles x slices within the grid (on gfx1250, as fast as half the grid with 256 CUs and up
+// to 1.1x faster with 96 CUs, where half the grid leaves too few slices).
 //
 // The reach of a slice is its columns rounded out to kReachCols: caches fill 256 bytes (512 fp4
 // values) at a time on gfx1250, so reading a slice can bring a neighbouring slice's bytes of the
@@ -215,7 +215,7 @@ struct MoeMxPersistentKernel
         // Slice count (see above): inter / slices a multiple of 256 (1 always qualifies).
         const index_t want =
             min(kargs.max_slices,
-                max(index_t(gridDim.x) / 2 / max(row_tiles * down_n, index_t(1)), index_t(1)));
+                max(index_t(gridDim.x) / max(row_tiles * down_n, index_t(1)), index_t(1)));
         index_t slices = 1;
         for(index_t sl = want; sl > 1; --sl)
             if(inter % (sl * 256) == 0)
