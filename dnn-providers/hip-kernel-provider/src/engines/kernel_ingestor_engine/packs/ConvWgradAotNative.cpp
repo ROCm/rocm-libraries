@@ -896,6 +896,16 @@ public:
     {
         _prep = std::move(prep);
     }
+    /// The reduce helper's fold and cast and dW's output transpose as one launch, when
+    /// fused (the last step is then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
 
 private:
     Binding _binding;
@@ -907,6 +917,7 @@ private:
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
     std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
 };
 
 class ConvWgradDispatchHandler : public IKernelDispatchHandler<Handle>
@@ -992,6 +1003,35 @@ public:
         }
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
+        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
+        // replicas, the cast and dW's transpose as one launch.
+        std::optional<conv_nchw::PreparedTail> tail;
+        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
+           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
+           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
+        {
+            const auto& values = steps.back().step.values;
+            const int64_t wgM = values[0];
+            const int64_t wgN = values[1];
+            const int64_t groups = values[4];
+            const auto* dwStaged = staged->staging.find(2);
+            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
+               && dwStaged->transpose.batch == wgM * groups
+               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
+            {
+                tail = conv_nchw::prepareTail(_loader,
+                                              context,
+                                              ENGINE_NAME,
+                                              archiveOf(kernel),
+                                              staged->staging,
+                                              {reduceWsReplicas,
+                                               wgM * wgN,
+                                               wgM,
+                                               reduceWsReplicas * wgM * wgN,
+                                               wgN,
+                                               prepared.instance->dtype == "bf16"});
+            }
+        }
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,
                                                                  bytes,
                                                                  std::move(steps),
@@ -1001,6 +1041,7 @@ public:
                                                                  std::move(staged->staging),
                                                                  std::move(transposes));
         wgradPrepared->setPrep(std::move(prep));
+        wgradPrepared->setTail(std::move(tail));
         return wgradPrepared;
     }
 
@@ -1119,8 +1160,12 @@ public:
                          "workspace zero-fill");
             }
         }
-        for(const auto& [code, step] : wgradPrepared.steps())
+        const auto& tail = wgradPrepared.tail();
+        const auto& allSteps = wgradPrepared.steps();
+        const size_t launchedSteps = allSteps.size() - (tail ? 1 : 0);
+        for(size_t stepIndex = 0; stepIndex < launchedSteps; ++stepIndex)
         {
+            const auto& [code, step] = allSteps[stepIndex];
             std::array<void*, 4> pointers{};
             std::array<int32_t, 4> sizes{};
             for(size_t i = 0; i < step.buffers.size(); ++i)
@@ -1179,6 +1224,12 @@ public:
                 params.insert(params.end() - 3, static_cast<void*>(&pointers[3]));
             }
             code.kernelForStream(stream).launchWithParams(stream, params.data());
+        }
+        if(tail)
+        {
+            // The reduce helper's fold and cast, stored straight into the NCHW dW.
+            conv_nchw::launchTail(*tail, stream, region(wgrad::Buffer::WS).first, tensors);
+            return;
         }
         // An NCHW dW out of its NHWC copy, after the last step wrote it.
         conv_nchw::launchOutputTransposes(wgradPrepared.transposes(), stream, tensors, workspace);

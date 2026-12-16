@@ -1604,6 +1604,16 @@ public:
     {
         _prep = std::move(prep);
     }
+    /// The split-C fold and dX's output transpose as one launch, when fused (the last
+    /// step is then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
 
 private:
     Binding _binding;
@@ -1617,6 +1627,7 @@ private:
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
     std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -2283,6 +2294,44 @@ public:
             prep = conv_nchw::preparePrep(
                 _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, {});
         }
+        // A flex split-C plan on a staged dX: its fold of the slabs, the cast and dX's
+        // transpose as one launch.
+        std::optional<conv_nchw::PreparedTail> tail;
+        if(prepared.flex && !steps.empty()
+           && steps.back().step.kernel == dgrad::PlanKernel::FLEX_REDUCE
+           && steps.back().step.buffers[0] == dgrad::Buffer::WS_SPLIT
+           && steps.back().step.buffers[2] == dgrad::Buffer::DX && !steps.back().step.views[0]
+           && !steps.back().step.views[2])
+        {
+            const auto* dxStaged = staged->staging.find(2);
+            const dgrad::Workspace* split = nullptr;
+            for(const auto& entry : plan->workspaces)
+            {
+                if(entry.name == dgrad::Buffer::WS_SPLIT)
+                {
+                    split = &entry;
+                }
+            }
+            if(dxStaged != nullptr && !dxStaged->input && split != nullptr)
+            {
+                const auto& t = dxStaged->transpose;
+                const int64_t elems = t.batch * t.rows * t.cols;
+                if(elems > 0 && split->bytes % (elems * 4) == 0 && split->bytes / (elems * 4) >= 1)
+                {
+                    tail = conv_nchw::prepareTail(_loader,
+                                                  context,
+                                                  E.name,
+                                                  archiveOf(kernel),
+                                                  staged->staging,
+                                                  {split->bytes / (elems * 4),
+                                                   elems,
+                                                   std::numeric_limits<int32_t>::max(),
+                                                   0,
+                                                   t.rows * t.cols,
+                                                   prepared.dtype == "bf16"});
+                }
+            }
+        }
         auto dgradPrepared = std::make_unique<PreparedConvDgrad>(matched->binding,
                                                                  matched->geometry.tensorBytes,
                                                                  std::move(steps),
@@ -2293,6 +2342,7 @@ public:
                                                                  std::move(staged->staging),
                                                                  std::move(transposes));
         dgradPrepared->setPrep(std::move(prep));
+        dgradPrepared->setTail(std::move(tail));
         return dgradPrepared;
     }
 
@@ -2428,8 +2478,12 @@ public:
                 upload.launchWithParams(stream, params.data());
             }
         }
-        for(const auto& [code, step] : dgradPrepared.steps())
+        const auto& tail = dgradPrepared.tail();
+        const auto& allSteps = dgradPrepared.steps();
+        const size_t launchedSteps = allSteps.size() - (tail ? 1 : 0);
+        for(size_t stepIndex = 0; stepIndex < launchedSteps; ++stepIndex)
         {
+            const auto& [code, step] = allSteps[stepIndex];
             // The step's record table, uploaded above.
             void* table = step.abi == dgrad::Abi::IMPLICIT ? tables + step.tableOffset : nullptr;
             // The operands, each through the step's view of it where it has one.
@@ -2484,6 +2538,12 @@ public:
             {
                 implicitLaunchCount().fetch_add(1, std::memory_order_relaxed);
             }
+        }
+        if(tail)
+        {
+            // The split-C fold and cast, stored straight into the NCHW dX.
+            conv_nchw::launchTail(*tail, stream, region(dgrad::Buffer::WS_SPLIT).first, tensors);
+            return;
         }
         // An NCHW dX out of its NHWC copy, after the last step wrote it.
         conv_nchw::launchOutputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
