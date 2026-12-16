@@ -2121,6 +2121,30 @@ TEST(preconditioners_complex, aichebyshev_uses_the_inverse_on_the_left_half_plan
     expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(-0.5)}, 1e-8);
 }
 
+TEST(preconditioners_complex, aichebyshev_normalizes_subnormal_widths)
+{
+    auto check = [](auto m) {
+        using R   = decltype(m);
+        using T   = std::complex<R>;
+        const R u = std::numeric_limits<R>::denorm_min();
+        const T a(1, m);
+        // For the first interval 2/(b-a) is finite but 1/half_width overflows.
+        // For the second, even the full width's reciprocal is unrepresentable.
+        for(T b : {T(1, R(1.5) * m + u), T(1, m + u)})
+        {
+            SCOPED_TRACE(b);
+            auto A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+            rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+            p.Set(1, a, b);
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, {1, 1}), std::vector<T>{T(1) / a, T(1) / b});
+        }
+    };
+    check(std::numeric_limits<float>::min());
+    check(std::numeric_limits<double>::min());
+}
+
 TEST(preconditioners_complex, aichebyshev_does_not_need_the_ratio_of_bounds_to_be_representable)
 {
     using T   = std::complex<double>;

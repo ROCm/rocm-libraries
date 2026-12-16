@@ -115,6 +115,17 @@ namespace rocalution
             FATAL_ERROR(__FILE__, __LINE__);
         }
 
+        // Both solve paths start with alpha = 1 / d. Even a segment that misses
+        // zero can have a midpoint that rounds to zero or is too small to invert.
+        const ValueType d = (lambda_max + lambda_min) / static_cast<ValueType>(2);
+        if(d == static_cast<ValueType>(0) || !rocalution_is_finite(d)
+           || !rocalution_is_finite(static_cast<ValueType>(1) / d))
+        {
+            LOG_INFO("Chebyshev::Set() cannot invert the midpoint of the bounds "
+                     << lambda_min << " and " << lambda_max);
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
+
         this->lambda_min_ = lambda_min;
         this->lambda_max_ = lambda_max;
 

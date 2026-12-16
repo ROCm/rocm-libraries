@@ -3358,6 +3358,15 @@ TYPED_TEST(solvers, chebyshev_rejects_bounds_that_are_not_finite_or_whose_segmen
     }
 }
 
+TEST(solvers_DeathTest, chebyshev_checks_the_midpoint_and_its_reciprocal)
+{
+    const double      large = std::numeric_limits<double>::max();
+    const double      small = std::numeric_limits<double>::denorm_min();
+    Chebyshev<double> solver;
+    EXPECT_FATAL_ERROR(solver.Set(large / 2, large), "chebyshev\\.cpp");
+    EXPECT_FATAL_ERROR(solver.Set(small, 3 * small), "chebyshev\\.cpp");
+}
+
 TYPED_TEST(solvers, chebyshev_iterates_follow_the_chebyshev_recurrence)
 {
     using T          = typename TypeParam::value_type;
@@ -4153,5 +4162,18 @@ TYPED_TEST(solvers_complex, chebyshev_rejects_complex_bounds_whose_segment_conta
     Chebyshev<T> solver;
     EXPECT_FATAL_ERROR(solver.Set(a, b), "chebyshev\\.cpp");
     EXPECT_FATAL_ERROR(solver.Set(T(0), c), "chebyshev\\.cpp");
+}
+
+TYPED_TEST(solvers_complex, chebyshev_rejects_an_unrepresentable_first_step)
+{
+    using T        = typename TypeParam::value_type;
+    using R        = real_t<T>;
+    const R      m = std::numeric_limits<R>::min();
+    const R      u = std::numeric_limits<R>::denorm_min();
+    Chebyshev<T> solver;
+    // Neither segment contains zero. The first midpoint rounds to zero;
+    // the second is nonzero but its reciprocal overflows.
+    EXPECT_FATAL_ERROR(solver.Set(T(1, m), T(-1, -(m + u))), "chebyshev\\.cpp");
+    EXPECT_FATAL_ERROR(solver.Set(T(1, m), T(-1, -(m + 2 * u))), "chebyshev\\.cpp");
 }
 #endif

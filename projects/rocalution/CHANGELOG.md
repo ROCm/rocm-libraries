@@ -6,6 +6,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ### Changed
 * `AIChebyshev` now requires a call to `Set()` before the first `Build()`. The eigenvalue bounds must be finite and distinct, and the segment between them must not contain zero.
+* `Chebyshev::Set()` now rejects bounds whose computed midpoint or its reciprocal is not finite, preventing a non-finite first iteration.
 * `MultiColoredGS::SetRelaxation()` and `MultiColoredSGS::SetRelaxation()` now require a finite relaxation parameter, strictly between 0 and 2 for real values. Invalid values could produce NaN solutions even when the solver reported convergence.
 
 ### Resolved issues
@@ -13,7 +14,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `IDR::Build()` aborting on systems with fewer than four rows. The default shadow space dimension is now the smaller of four and the number of rows on each build.
 * Fixed `IDR` breaking down when MPI ranks generated identical local parts of the shadow vectors. Ranks now use disjoint sets of seeds, even when callers supply different seeds per rank.
 * Fixed `LocalStencil::Apply()` and `LocalStencil::ApplyAdd()` accessing nonexistent neighbors on a one-point Laplace grid.
-* Fixed `AIChebyshev` using the wrong sign for negative real bounds and some complex bounds, losing the linear term for nearly equal bounds, or producing NaNs for widely separated bounds.
+* Fixed `AIChebyshev` using the wrong sign for negative real bounds and some complex bounds, losing the linear term for nearly equal bounds, or producing NaNs for subnormal interval widths or widely separated bounds.
 * `rocalution-bench` now reports a configuration error for invalid Chebyshev bounds or MCGS relaxation parameters instead of triggering an assertion.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 

@@ -31,9 +31,11 @@
 
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
+#include "../../utils/type_traits.hpp"
 
 #include <cmath>
 #include <complex>
+#include <limits>
 
 namespace rocalution
 {
@@ -114,16 +116,32 @@ namespace rocalution
         const ValueType v    = std::sqrt(sign * b);
         const ValueType sum  = u + v;
 
-        // Rationalize (v - u) / (v + u) so adjacent bounds retain their difference.
-        // Divide in stages: neither a / b nor a * b needs to be representable.
-        const ValueType q = ((sign * half_width / sum) * static_cast<ValueType>(2)) / sum;
-        ValueType       c = (sign / u) / v;
-
         // Z = 2/(beta-alpha) [A-(beta+alpha)/2]
         OperatorType Z;
         Z.CloneFrom(*this->op_);
         Z.AddScalarDiagonal(-midpoint);
-        Z.Scale(static_cast<ValueType>(1) / half_width);
+
+        // Rationalize q = (v - u) / (v + u) so adjacent bounds retain their difference.
+        using RealType            = numeric_traits_t<ValueType>;
+        const RealType min_normal = std::numeric_limits<RealType>::min();
+        ValueType      q;
+        if(std::abs(half_width) < min_normal)
+        {
+            // Halving can round away the width, and even 2 / (b - a) can overflow.
+            // Scale the shifted matrix and the full width by the same power of two.
+            const ValueType width = b - a;
+            const RealType  scale = 1 / min_normal;
+            Z.Scale(scale);
+            Z.Scale(static_cast<ValueType>(2) / (width * scale));
+            q = (sign * width / sum) / sum;
+        }
+        else
+        {
+            // Use the half-width so b - a need not be representable.
+            Z.Scale(static_cast<ValueType>(1) / half_width);
+            q = ((sign * half_width / sum) * static_cast<ValueType>(2)) / sum;
+        }
+        ValueType c = (sign / u) / v;
 
         // Chebyshev formula/series of 1/x on [alpha, beta]
         // ai = I c_0 / 2 + sum_{k = 1}^{p + 1} c_k T_k, with c_k = 2 c (-q)^k
