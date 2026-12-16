@@ -515,6 +515,40 @@ inline void dynq_fill_q_row(const std::string& fill,
     }
 }
 
+// The LSE of scores s_j, each off by at most b_j, lies between the log-sum-exp of s_j - b_j and
+// that of s_j + b_j, each kept as a running max m and sum of e^(t - m).
+struct lse_error_bounds
+{
+    double lo_m = -std::numeric_limits<double>::infinity(), lo_sum = 0;
+    double hi_m = lo_m, hi_sum = 0;
+
+    void add(double s, double b)
+    {
+        add_log(lo_m, lo_sum, s - b);
+        add_log(hi_m, hi_sum, s + b);
+    }
+    double lo() const { return lo_m + std::log(lo_sum); }
+    double hi() const { return hi_m + std::log(hi_sum); }
+    // o the computed LSE, r the reference's
+    bool contains(double o, double r) const
+    {
+        const double tol = 1e-4 + 1e-4 * std::abs(r);
+        return std::isinf(r) ? o == r : lo() - tol <= o && o <= hi() + tol;
+    }
+
+    private:
+    static void add_log(double& m, double& sum, double t)
+    {
+        if(t <= m)
+            sum += std::exp(t - m);
+        else
+        {
+            sum = sum * std::exp(m - t) + 1;
+            m   = t;
+        }
+    }
+};
+
 template <typename DataTypeConfig>
 fwd_result fmha_fwd_run(mode_enum mode,
                         ck_tile::index_t batch,
@@ -936,13 +970,14 @@ fwd_result fmha_fwd_run(mode_enum mode,
         std::cerr << "row-major MXFP8 V has instances only on gfx1250" << std::endl;
         return fwd_result::no_instance;
     }
-    // dynamic Q: the fp8bf16 d128 batch-mode split-kv instances, without sink; the gpu
+    // dynamic Q: the fp8bf16 d64 / d128 batch-mode split-kv instances, without sink; the gpu
     // reference (-v=2) would read the bf16 Q as fp8
     if(dynamic_q &&
-       (data_type != "fp8bf16" || hdim_q != 128 || hdim_v != 128 || mode != mode_enum::batch ||
-        mask.sink > 0 || init_sink_value != 0 || do_validation == 2))
+       (data_type != "fp8bf16" || (hdim_q != 64 && hdim_q != 128) || hdim_v != hdim_q ||
+        mode != mode_enum::batch || mask.sink > 0 || init_sink_value != 0 || do_validation == 2))
     {
-        std::cerr << "qscale=dynq needs prec=fp8bf16, d=d_v=128, batch mode, no sink and -v=0|1"
+        std::cerr << "qscale=dynq needs prec=fp8bf16, d=d_v=64 or 128, batch mode, no sink and "
+                     "-v=0|1"
                   << std::endl;
         return fwd_result::invalid_args;
     }
@@ -1145,7 +1180,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
         // one query token of q heads that merge into a head group, of one head too
         const bool merged_decode =
             bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1;
-        if(merged_decode && nhead_k < nhead)
+        // the vectorized (decode) instances merge up to a tile of 16 query tokens of a head group
+        const bool merged_queries = bias.type == bias_enum::no_bias && merges_heads &&
+                                    nhead_k < nhead && tdm && kv_vectorized &&
+                                    data_type == "fp8bf16" && (hdim_q == 64 || hdim_q == 128) &&
+                                    1 < max_seqlen_q && max_seqlen_q <= 16;
+        if((merged_decode || merged_queries) && nhead_k < nhead)
         {
             nhead_merged        = nhead_k;
             max_seqlen_q_merged = max_seqlen_q * (nhead / nhead_k);
@@ -1179,7 +1219,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                       hdim_v,
                                                       p_drop,
                                                       num_splits);
-        // The fp8bf16 d128 decode instances combine up to a cluster of splits themselves
+        // The fp8bf16 d64 / d128 decode instances combine up to a cluster of splits themselves
         // (FmhaFwdSplitKVKernel::kClusterCombine), so they take a cluster of splits at most, or
         // several whole clusters on very long ranges. With S the splits of a 256-workgroup grid
         // (a power of two), the paged instances take:
@@ -1197,13 +1237,17 @@ fwd_result fmha_fwd_run(mode_enum mode,
         // two tiles or more a split on a grid of at most 512 workgroups, up to a cluster of
         // splits, and on longer ranges keep the split count above and the combine kernel.
         const int max_cluster = ck_tile::get_max_cluster_size();
-        if(tdm && data_type == "fp8bf16" && hdim_q == 128 && hdim_v == 128 &&
+        if(tdm && data_type == "fp8bf16" && (hdim_q == 64 || hdim_q == 128) && hdim_v == hdim_q &&
            mode == mode_enum::batch && (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
-           merged_decode && p_drop == 0.0f && 1 < max_cluster)
+           (merged_decode || merged_queries) && p_drop == 0.0f && 1 < max_cluster)
         {
+            // A d64 tile is about half the work of a d128 one: the paged d64 instances of one
+            // query token take grids of twice the workgroups.
+            const int workgroup_scale = hdim_q == 64 && kv_vectorized && merged_decode ? 2 : 1;
+
             constexpr int kN0                = 64;
-            constexpr int kMaxWorkgroup      = 512;
-            constexpr int kLongWorkgroup     = 256;
+            const int max_workgroup          = 512 * workgroup_scale;
+            const int long_workgroup         = 256 * workgroup_scale;
             constexpr int kLongTiles         = 8;  // a split
             constexpr int kWideTilesEnd      = 72; // a split on the 512-workgroup grid
             constexpr int kWideFromLongTiles = 28; // a split on the 256-workgroup grid
@@ -1218,10 +1262,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     n *= 2;
                 return n;
             };
-            const int long_splits = power_of_two(std::min(max_cluster, kLongWorkgroup / num_heads));
-            const int wide_splits = power_of_two(std::min(max_cluster, kMaxWorkgroup / num_heads));
+            const int long_splits = power_of_two(std::min(max_cluster, long_workgroup / num_heads));
+            const int wide_splits = power_of_two(std::min(max_cluster, max_workgroup / num_heads));
             const int short_splits =
-                power_of_two(std::min({max_cluster, num_kv_tiles / 2, kMaxWorkgroup / num_heads}));
+                power_of_two(std::min({max_cluster, num_kv_tiles / 2, max_workgroup / num_heads}));
             const auto power_of_two_ceil = [](int n) {
                 int p = 1;
                 while(p < n)
@@ -1232,12 +1276,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
             const int per_tile_splits =
                 kPerTileTiles <= num_kv_tiles
                     ? std::min(power_of_two(
-                                   std::min(max_cluster, std::max(1, kLongWorkgroup / num_heads))),
+                                   std::min(max_cluster, std::max(1, long_workgroup / num_heads))),
                                power_of_two_ceil(num_kv_tiles))
                     : 1;
             const int clusters =
                 power_of_two(std::min({kMaxClusters,
-                                       kLongWorkgroup / (num_heads * max_cluster),
+                                       long_workgroup / (num_heads * max_cluster),
                                        num_kv_tiles / (kLongTiles * max_cluster)}));
             if(kv_vectorized && 1 < clusters && kGroupedTiles <= num_kv_tiles)
                 num_splits = clusters * max_cluster;
@@ -1247,9 +1291,19 @@ fwd_result fmha_fwd_run(mode_enum mode,
             else if(kv_vectorized)
                 num_splits = num_kv_tiles <= long_splits       ? per_tile_splits
                              : num_kv_tiles <= 2 * long_splits ? std::max(1, long_splits / 2)
-                                                               : long_splits;
+                             : merged_queries && kWideTilesEnd * wide_splits < num_kv_tiles
+                                 ? wide_splits
+                                 : long_splits;
             else if(num_splits <= max_cluster)
                 num_splits = std::max(num_splits, short_splits);
+            // Several query tokens a head: long ranges take the 512-workgroup grid too, and two
+            // splits of 28 tiles or more, which combine slowly, become one split while it fills
+            // the 256-workgroup grid with 72 tiles at most, four splits otherwise if a cluster
+            // holds them.
+            if(merged_queries && num_splits == 2 && kWideFromLongTiles <= num_kv_tiles)
+                num_splits = long_workgroup <= num_heads && num_kv_tiles <= kWideTilesEnd ? 1
+                             : 4 <= max_cluster                                           ? 4
+                                                                                          : 2;
         }
     }
     if(128 < num_splits)
@@ -3594,12 +3648,58 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
                 // Use smaller rtol/atol as LSE is computed and stored in fp32, so there is no
                 // precision loss due to conversion
-                bool cur_pass = ck_tile::check_err(lse_host_result,
-                                                   lse_host_ref,
-                                                   "LSE Error: Incorrect results!",
-                                                   1e-4,
-                                                   1e-4,
-                                                   /* allow_infinity_ref = */ true);
+                bool cur_pass;
+                if(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16> &&
+                   (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
+                   ck_tile::is_gfx125_supported())
+                {
+                    // The gfx1250 fp8 WMMA floors each product of a 16-product group to a
+                    // multiple of 2^-13 of the power of 2 of the group's largest, so score j
+                    // can be off by up to b_j = scale * hdim / 16 * 15 * 2^-13 * 2^e_j, e_j the
+                    // exponent of max_d |q_d k_d|; a sink logit is exact.
+                    const double eps = (hdim_q + 15) / 16 * 15.0 / 8192;
+                    cur_pass         = true;
+                    int err_count    = 0;
+                    lse_host_ref.ForEach([&](auto&, auto idx) {
+                        const auto i_h = idx[0], i_q = idx[1];
+                        const double scale =
+                            scale_s_host *
+                            (dynamic_q ? q_scale_host(b_idx, i_h, i_q + query_offset) : 1.f);
+                        lse_error_bounds bounds;
+                        if(init_sink_value != 0)
+                            bounds.add(sink_host(i_h), 0);
+                        for(ck_tile::index_t i_k = 0; i_k < real_seqlen_k; ++i_k)
+                        {
+                            const double s = masked_s_host_ref(i_h, i_q, i_k);
+                            if(std::isinf(s))
+                                continue;
+                            double a = 0;
+                            for(ck_tile::index_t i_d = 0; i_d < hdim_q; ++i_d)
+                                a = std::max<double>(
+                                    a,
+                                    std::abs(
+                                        ck_tile::type_convert<float>(q_host_ref(i_h, i_q, i_d)) *
+                                        ck_tile::type_convert<float>(k_host_ref(i_h, i_k, i_d))));
+                            a = 0 < a ? std::exp2(std::floor(std::log2(a))) : 0;
+                            bounds.add(s, eps * scale * a);
+                        }
+                        const double o = lse_host_result(idx), r = lse_host_ref(idx);
+                        const bool ok = bounds.contains(o, r);
+                        if(!ok && err_count++ < 16)
+                            std::cerr << "LSE Error: Incorrect results! out[" << i_h << "," << i_q
+                                      << "] != ref: " << std::setprecision(7) << o << " != " << r
+                                      << " (fp8 WMMA bounds " << bounds.lo() << ", " << bounds.hi()
+                                      << ")" << std::endl;
+                        cur_pass = cur_pass && ok;
+                    });
+                }
+                else
+                    cur_pass = ck_tile::check_err(lse_host_result,
+                                                  lse_host_ref,
+                                                  "LSE Error: Incorrect results!",
+                                                  1e-4,
+                                                  1e-4,
+                                                  /* allow_infinity_ref = */ true);
 
                 pass &= cur_pass;
                 if(!cur_pass)

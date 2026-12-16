@@ -93,6 +93,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdm
     // (seqlen_q == 1), so they all take the mask of row 0.
     static constexpr bool kMaskRow0  = Problem::kMergeNumHeadGroupsSeqLenQ && FmhaMask::IsMasking;
     static constexpr index_t kMaskM0 = kMaskRow0 ? 1 : kM0;
+    static_assert(!Problem::kMergeSeqLenQ, "qr_tdm split-kv merges seqlen_q 1 only");
 
     // FmhaFwdSplitKVKernel has no name-based fallback (unlike fmha_fwd_kernel.hpp),
     // so both must be declared: V is stepped by {kN0, 0}, which needs the
@@ -1156,7 +1157,8 @@ struct BlockFmhaFwdSplitKVRangeProblem : Problem_
 {
     using FmhaMask              = SplitKVAttentionMask<typename Problem_::FmhaMask,
                                                        Problem_::kMergeNumHeadGroupsSeqLenQ,
-                                                       SplitCountMdiv>;
+                                                       SplitCountMdiv,
+                                                       Problem_::kMergeSeqLenQ>;
     using RandValOutputDataType = uint8_t;
 
     static constexpr bool kHasDropout     = false;
@@ -1182,6 +1184,8 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
     static_assert(!Problem::kIsPagedKV && !detail::is_kv_vectorized_layout_v<Problem> &&
                       !Problem::kHasSink && !Problem::kDoFp8StaticQuant,
                   "qr_tdm_pingpong split-kv supports neither paged kv, sink nor fp8 static quant");
+    // its merged rows take the mask of row 0 (kMaskRow0)
+    static_assert(!Problem::kMergeSeqLenQ, "qr_tdm_pingpong split-kv merges seqlen_q 1 only");
     // operator() takes the split count with the host's magic numbers, which group mode has not
     static_assert(!Problem::kIsGroupMode, "qr_tdm_pingpong split-kv is batch mode only");
 
@@ -1261,7 +1265,8 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV
         return Base::LoadQ(q_dram_block_window_tmp);
     }
 
-    // q_dram_block_window_tmp: the Q window, or what LoadQ returned for it
+    // q_dram_block_window_tmp: the Q window, or what LoadQ returned for it; seqlen_q_mdiv: the
+    // magic numbers of seqlen_q, read with Problem::kMergeSeqLenQ only
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowLengths,
               typename KPageBlockNavigator,
@@ -1289,7 +1294,8 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV
                                         const BlockIndices&,
                                         index_t, // kv_l2p_offset, unused
                                         void* smem_ptr,
-                                        float sink_v) const
+                                        float sink_v,
+                                        const mdiv2& seqlen_q_mdiv = {}) const
     {
         // K and V share one navigator; the windows start on a page and the pipeline turns the
         // pages
@@ -1302,7 +1308,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV
                 k_page_block_navigator.make_v_page_view(0), Nav::v_page_lengths(), {0, 0}),
             bias_dram_block_window_tmp,
             lse_acc_dram_block_window_tmp,
-            typename Base::FmhaMask{mask, num_splits, i_split},
+            typename Base::FmhaMask{mask, num_splits, i_split, seqlen_q_mdiv},
             position_encoding,
             scale_s,
             smem_ptr,

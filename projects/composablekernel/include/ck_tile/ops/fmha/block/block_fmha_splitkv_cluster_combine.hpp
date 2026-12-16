@@ -9,7 +9,9 @@ namespace ck_tile {
 
 // How the workgroups of a split-KV tile combine the partial results of its splits themselves,
 // for split kernels launched in workgroup clusters (see FmhaFwdSplitKVKernel). seqlen_q is 1, so
-// a row is a Q head of the tile's head group.
+// a row is a Q head of the tile's head group; with kMergedQueries, row r is query token
+// r % seqlen_q of Q head r / seqlen_q (the split kernel's merged rows), and a Q head's rows are
+// seq_stride apart.
 //
 // A split leaves its O, divided by the row sum and in the output's type FinalODataType, in the
 // leading bytes of its rows of the O workspace, and the LSE of its rows in the LSE workspace.
@@ -23,7 +25,8 @@ template <typename OaccDataType_,
           typename FinalODataType_,
           typename LSEDataType_,
           index_t kM0_,
-          index_t kNumThreads_>
+          index_t kNumThreads_,
+          bool kMergedQueries_ = false>
 struct BlockFmhaSplitKVClusterCombine
 {
     using OaccDataType   = remove_cvref_t<OaccDataType_>;
@@ -32,6 +35,7 @@ struct BlockFmhaSplitKVClusterCombine
 
     static constexpr index_t kM0         = kM0_;
     static constexpr index_t kNumThreads = kNumThreads_;
+    static constexpr bool kMergedQueries = kMergedQueries_;
     // workgroups of a cluster, and so shares of a tile's rows, at most
     static constexpr index_t kMaxShares = 16;
     // A row is combined by kThreadsPerRow threads, each with a 16-byte store of kDimsPerThread
@@ -40,8 +44,18 @@ struct BlockFmhaSplitKVClusterCombine
     static constexpr index_t kDimsPerThread = 16 / sizeof(FinalODataType);
     static constexpr index_t kMaxHeadDim    = kThreadsPerRow * kDimsPerThread;
 
+    // with kMergedQueries, the stride of a query token in a Q head's rows
+    using SeqStride = std::conditional_t<kMergedQueries, index_t, null_type>;
+    // with kMergedQueries, seqlen_q and its magic numbers
+    struct MergedQueries
+    {
+        index_t seqlen_q;
+        mdiv2 seqlen_q_mdiv;
+    };
+    using Queries = std::conditional_t<kMergedQueries, MergedQueries, null_type>;
+
     // The workspace of the tile's head group: row 0 of split 0. Strides in elements of
-    // OaccDataType and of LSEDataType.
+    // OaccDataType and of LSEDataType; with kMergedQueries, the row strides are a Q head's.
     struct Partials
     {
         OaccDataType* o;
@@ -50,6 +64,8 @@ struct BlockFmhaSplitKVClusterCombine
         index_t row_stride_lse;
         index_t split_stride_o;
         index_t split_stride_lse;
+        CK_TILE_NO_UNIQUE_ADDRESS SeqStride seq_stride_o   = {};
+        CK_TILE_NO_UNIQUE_ADDRESS SeqStride seq_stride_lse = {};
     };
 
     // The outputs of the tile's head group: row 0. lse is null without an LSE output.
@@ -59,6 +75,8 @@ struct BlockFmhaSplitKVClusterCombine
         LSEDataType* lse;
         index_t row_stride_o;
         index_t row_stride_lse;
+        CK_TILE_NO_UNIQUE_ADDRESS SeqStride seq_stride_o   = {};
+        CK_TILE_NO_UNIQUE_ADDRESS SeqStride seq_stride_lse = {};
     };
 
 #if defined(__gfx125__)
@@ -71,7 +89,8 @@ struct BlockFmhaSplitKVClusterCombine
                                        index_t i_split,
                                        index_t num_splits,
                                        index_t num_group_rows,
-                                       index_t hdim_v)
+                                       index_t hdim_v,
+                                       const Queries& queries = {})
     {
         if(num_splits > 1)
             cluster_sync_memory();
@@ -87,8 +106,17 @@ struct BlockFmhaSplitKVClusterCombine
         // the splits padded to a power of two, so that a thread's loads are a constant count
         const auto combine = [&](auto n) {
             constexpr index_t kParts = decltype(n)::value;
-            CombineRows<kParts, kParts, false, true>(
-                parts, out, i_m0, 0, 1, num_splits, i_split, num_splits, num_group_rows, hdim_v);
+            CombineRows<kParts, kParts, false, true>(parts,
+                                                     out,
+                                                     i_m0,
+                                                     0,
+                                                     1,
+                                                     num_splits,
+                                                     i_split,
+                                                     num_splits,
+                                                     num_group_rows,
+                                                     hdim_v,
+                                                     queries);
         };
         if(num_splits <= 2)
             combine(number<2>{});
@@ -115,7 +143,8 @@ struct BlockFmhaSplitKVClusterCombine
                                                index_t num_group_rows,
                                                index_t hdim_v,
                                                int32_t* counters,
-                                               void* smem)
+                                               void* smem,
+                                               const Queries& queries = {})
     {
         constexpr index_t kShares = kMaxShares;
         const index_t count       = group_splits;
@@ -123,7 +152,7 @@ struct BlockFmhaSplitKVClusterCombine
         const index_t i_first     = i_split - i_local;
         cluster_sync_memory();
         CombineRows<kShares, kShares, false, false>(
-            parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
+            parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v, queries);
 
         // The last cluster reads the rows at device scope (SCOPE_DEV) with no release / acquire
         // around the count (their global_wb / global_inv cost more than the combine). That holds
@@ -153,8 +182,17 @@ struct BlockFmhaSplitKVClusterCombine
             return;
         const auto combine = [&](auto n) {
             constexpr index_t kParts = decltype(n)::value;
-            CombineRows<kParts, kShares, true, true>(
-                parts, out, i_m0, 0, count, clusters, i_local, count, num_group_rows, hdim_v);
+            CombineRows<kParts, kShares, true, true>(parts,
+                                                     out,
+                                                     i_m0,
+                                                     0,
+                                                     count,
+                                                     clusters,
+                                                     i_local,
+                                                     count,
+                                                     num_group_rows,
+                                                     hdim_v,
+                                                     queries);
         };
         if(clusters <= 2)
             combine(number<2>{});
@@ -184,7 +222,8 @@ struct BlockFmhaSplitKVClusterCombine
                                            index_t i_share,
                                            index_t num_shares,
                                            index_t num_group_rows,
-                                           index_t hdim_v)
+                                           index_t hdim_v,
+                                           const Queries& queries)
     {
         constexpr index_t kDims    = kDimsPerThread;
         constexpr index_t kThreads = kThreadsPerRow;
@@ -214,6 +253,17 @@ struct BlockFmhaSplitKVClusterCombine
         const index_t i_d      = (get_thread_id() % kThreads) * kDims;
         if(i_d >= hdim_v || row0 + i_slot >= row_end)
             return;
+        // the offset of row i_row of the head group, in elements
+        const auto row_at = [&](auto i_row, index_t row_stride, [[maybe_unused]] auto seq_stride) {
+            if constexpr(kMergedQueries)
+            {
+                const auto i_head = static_cast<decltype(i_row)>(
+                    queries.seqlen_q_mdiv.div(static_cast<uint32_t>(i_row)));
+                return i_head * row_stride + (i_row - i_head * queries.seqlen_q) * seq_stride;
+            }
+            else
+                return i_row * row_stride;
+        };
 
         using OaccVec = ext_vector_t<OaccDataType, kDims>;
         using PartVec = thread_buffer<FinalODataType, kDims>;
@@ -229,10 +279,13 @@ struct BlockFmhaSplitKVClusterCombine
             static_for<0, kParts, 1>{}([&](auto s) {
                 const index_t i_s = min(index_t{s}, num_parts - 1);
                 lse_at[j][s] =
-                    (i_s * lse_step + i_row * parts.row_stride_lse) * sizeof(LSEDataType);
+                    (i_s * lse_step + row_at(i_row, parts.row_stride_lse, parts.seq_stride_lse)) *
+                    sizeof(LSEDataType);
                 // the thread's dims in the row of partial i_s
-                o_at[j][s] = (i_s * o_step + i_row * parts.row_stride_o) * kOaccBytes +
-                             i_d * sizeof(FinalODataType);
+                o_at[j][s] =
+                    (i_s * o_step + row_at(i_row, parts.row_stride_o, parts.seq_stride_o)) *
+                        kOaccBytes +
+                    i_d * sizeof(FinalODataType);
             });
         });
         __builtin_amdgcn_sched_barrier(0);
@@ -297,12 +350,18 @@ struct BlockFmhaSplitKVClusterCombine
                 static_for<0, kDims, 1>{}([&](auto d) {
                     o_row[d] = type_convert<FinalODataType>(acc[decltype(d)::value] * rcp);
                 });
-                __builtin_memcpy(out.o + static_cast<long_index_t>(i_row) * out.row_stride_o + i_d,
+                __builtin_memcpy(out.o +
+                                     row_at(static_cast<long_index_t>(i_row),
+                                            out.row_stride_o,
+                                            out.seq_stride_o) +
+                                     i_d,
                                  o_row,
                                  sizeof(o_row));
 
                 if(out.lse != nullptr && i_d == 0)
-                    out.lse[static_cast<long_index_t>(i_row) * out.row_stride_lse] = lse_row();
+                    out.lse[row_at(
+                        static_cast<long_index_t>(i_row), out.row_stride_lse, out.seq_stride_lse)] =
+                        lse_row();
             }
             else
             {
@@ -317,14 +376,19 @@ struct BlockFmhaSplitKVClusterCombine
                 amd_buffer_store_impl<FinalODataType, kDims, amd_buffer_coherence_enum::DEVICE>(
                     v,
                     o_acc_res,
-                    i_row * parts.row_stride_o * kOaccBytes + i_d * sizeof(FinalODataType),
+                    row_at(i_row, parts.row_stride_o, parts.seq_stride_o) * kOaccBytes +
+                        i_d * sizeof(FinalODataType),
                     0);
                 if(i_d == 0)
                 {
                     thread_buffer<LSEDataType, 1> l;
                     l[number<0>{}] = lse_row();
                     amd_buffer_store_impl<LSEDataType, 1, amd_buffer_coherence_enum::DEVICE>(
-                        l, lse_acc_res, i_row * parts.row_stride_lse * sizeof(LSEDataType), 0);
+                        l,
+                        lse_acc_res,
+                        row_at(i_row, parts.row_stride_lse, parts.seq_stride_lse) *
+                            sizeof(LSEDataType),
+                        0);
                 }
             }
         });

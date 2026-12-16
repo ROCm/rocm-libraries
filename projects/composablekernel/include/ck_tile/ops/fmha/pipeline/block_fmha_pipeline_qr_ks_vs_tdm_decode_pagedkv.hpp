@@ -100,10 +100,11 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     static constexpr bool kKLoadOnce = true;
 
     static_assert(std::is_same_v<QDataType, fp8_t> && std::is_same_v<KDataType, fp8_t> &&
-                      std::is_same_v<VDataType, fp8_t> && kFp8P && kN0 == 64 && kQKHeaddim == 128 &&
-                      kSubQKHeaddim == kQKHeaddim && kK0 == kQKHeaddim && kN1 == kQKHeaddim &&
-                      kK1 == kN0 && !Problem::kIsGroupMode,
-                  "qr_tdm decode pagedkv: fp8 d128 batch mode, one 64-token page per tile");
+                      std::is_same_v<VDataType, fp8_t> && kFp8P && kN0 == 64 &&
+                      (kQKHeaddim == 64 || kQKHeaddim == 128) && kSubQKHeaddim == kQKHeaddim &&
+                      kK0 == kQKHeaddim && kN1 == kQKHeaddim && kK1 == kN0 &&
+                      !Problem::kIsGroupMode,
+                  "qr_tdm decode pagedkv: fp8 d64 or d128 batch mode, one 64-token page per tile");
     static_assert(kIsVectorizedLayout && kNWarp > 1,
                   "qr_tdm decode pagedkv: vectorized paged kv, the gemm_0 warps on N");
     static_assert(!kHasSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kHasLogitsSoftCap &&
