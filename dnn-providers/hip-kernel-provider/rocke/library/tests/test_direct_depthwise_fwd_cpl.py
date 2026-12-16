@@ -18,6 +18,7 @@ Run:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import unittest
 
@@ -248,6 +249,11 @@ class TestDepthwiseSpatialSpecs(unittest.TestCase):
         self.assertIsNone(_dw_win_policy_reason(caps, {"mfma": True}, "gfx950"))
         self.assertIsNone(
             _dw_win_policy_reason(caps, {"mfma": True}, "gfx1250", wave_size=32)
+        )
+        # The wave32 scope stops at 9x9: the 11x11 'same'-padded cell is refused.
+        big = dataclasses.replace(caps, KH=11, PAD=5)
+        self.assertIsNotNone(
+            _dw_win_policy_reason(big, {"mfma": True}, "gfx1250", wave_size=32)
         )
 
 
