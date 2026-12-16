@@ -904,10 +904,13 @@ TEST(TestFlydslSdpaBwdMergedKernel, EN3ServesAGqaPackedObjectOnlyAGroupedQueryGr
     EXPECT_FALSE(serves(baseSpec(), packed));
     // A grouped graph is served unpacked too.
     EXPECT_TRUE(serves(specOf(grouped), plainRow()));
-    // Packing is dense only: padded varlen is served unpacked.
+    // Padded varlen without dropout is packed; padded varlen with dropout is served unpacked.
     const auto paddedVarlen = specOf(grouped).withEdit([](SdpaBwdGraph& g) { addSeqLens(g); });
-    EXPECT_FALSE(serves(paddedVarlen, packed));
-    EXPECT_TRUE(serves(paddedVarlen, plainRow()));
+    EXPECT_TRUE(serves(paddedVarlen, packed));
+    const auto paddedDropout = paddedVarlen.withEdit(
+        [](SdpaBwdGraph& g) { addDropout(g, 0.2F, DataType::INT64, false); });
+    EXPECT_FALSE(serves(paddedDropout, packed));
+    EXPECT_TRUE(serves(paddedDropout, plainRow()));
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel, C2PackedRowServesOnlyATileWithinThePackBound)
@@ -1080,9 +1083,8 @@ TEST(TestFlydslSdpaBwdMergedKernel,
             g.tensor("stats").strides = {HEADS * headStride, headStride, 1, 1};
         });
     };
-    ASSERT_TRUE(graphMatch(stats(PAD)).has_value());
-    EXPECT_FALSE(serves(stats(PAD), packed));
-    EXPECT_TRUE(serves(stats(PAD), plainRow()));
+    // Dense strided stats route to sdpa_bwd_split; compact dense stats serve merged.
+    EXPECT_FALSE(graphMatch(stats(PAD)).has_value());
     EXPECT_TRUE(serves(stats(SEQ), packed));
 }
 

@@ -28,7 +28,7 @@ from ._instances import SDPA_BWD_TARGET
 from ._manifest import FLYDSL_DIR, sha256
 
 ROLE = "split_reduce"
-DTYPES = ("f16", "bf16")
+DTYPES = ("f16", "bf16", "fp32")
 ARCHES = (SDPA_BWD_TARGET, "gfx942", "gfx90a", "gfx11-generic", "gfx12-generic")
 _GATED_ARCHES = (SDPA_BWD_TARGET, "gfx942", "gfx90a")
 SYMBOL = "fmha_bwd_dkdv_split_reduce_kernel_0"

@@ -108,6 +108,8 @@ constexpr const char* DKDV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv.disp
 constexpr const char* DKDV_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch";
 constexpr const char* DKDV_SPLIT_Q_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch";
+constexpr const char* DKDV_U2_SPLIT_Q_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch";
 constexpr const char* DQ_LAUNCH = "dq";
 constexpr const char* DKDV_LAUNCH = "dkdv";
 constexpr const char* DVONLY_LAUNCH = "dvonly";
@@ -450,11 +452,27 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
     }
     for(const auto& pack : slotOf(set, "dkdv").packs)
     {
-        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
+        const bool hasU2SplitQ = std::any_of(
+            pack.kernels.begin(), pack.kernels.end(), [](const KernelDescriptor& kernel) {
+                return isU2Row(kernel) && isSplitQRow<KernelDescriptor>(kernel);
+            });
+        const bool hasU2Only = std::any_of(
+            pack.kernels.begin(), pack.kernels.end(), [](const KernelDescriptor& kernel) {
+                return isU2Row(kernel) && !isSplitQRow<KernelDescriptor>(kernel);
+            });
+        const bool hasSplitQOnly = std::any_of(
+            pack.kernels.begin(), pack.kernels.end(), [](const KernelDescriptor& kernel) {
+                return !isU2Row(kernel) && isSplitQRow<KernelDescriptor>(kernel);
+            });
+        if(hasU2SplitQ)
+        {
+            expectedDispatches.insert(DKDV_U2_SPLIT_Q_DISPATCH);
+        }
+        if(hasU2Only)
         {
             expectedDispatches.insert(DKDV_U2_DISPATCH);
         }
-        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isSplitQRow<KernelDescriptor>))
+        if(hasSplitQOnly)
         {
             expectedDispatches.insert(DKDV_SPLIT_Q_DISPATCH);
         }
@@ -588,13 +606,29 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     if(slotName == "dkdv")
                     {
                         const bool splitQ = isSplitQRow(kernel);
-                        EXPECT_EQ(packDispatch,
-                                  splitQ ? DKDV_SPLIT_Q_DISPATCH
-                                         : (role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH))
-                            << kernel.name;
-                        // dK-only + dV-only on a V-head row; dkdv + split_reduce on a split_q row.
+                        const char* wantDispatch = DKDV_DISPATCH;
+                        if(role == "dk" && splitQ)
+                        {
+                            wantDispatch = DKDV_U2_SPLIT_Q_DISPATCH;
+                        }
+                        else if(splitQ)
+                        {
+                            wantDispatch = DKDV_SPLIT_Q_DISPATCH;
+                        }
+                        else if(role == "dk")
+                        {
+                            wantDispatch = DKDV_U2_DISPATCH;
+                        }
+                        EXPECT_EQ(packDispatch, wantDispatch) << kernel.name;
                         EXPECT_EQ(!kernel.sources.empty(), role == "dk" || splitQ) << kernel.name;
-                        if(role == "dk")
+                        if(role == "dk" && splitQ)
+                        {
+                            EXPECT_EQ(kernel.sources.size(), 3U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(DVONLY_LAUNCH), 1U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(SPLIT_REDUCE_LAUNCH), 1U) << kernel.name;
+                        }
+                        else if(role == "dk")
                         {
                             EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
                             EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
@@ -947,9 +981,13 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
     const auto dkdvSplitQ = expand(
         join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTail),
              {{"by_value", 4, 1}, {"by_value", 8, 2}}));
+    const auto dkdvU2SplitQ = expand(
+        join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTailU2),
+             {{"by_value", 4, 1}, {"by_value", 8, 2}}));
     const auto dqSplitKv = expand(
         join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail),
              {{"by_value", 4, 1}, {"by_value", 8, 1}}));
+    // Tracks on-disk DVC split_reduce companions (14 args) until Phase 1S regen updates them to 19 args.
     const auto splitReduce
         = expand({{"global_buffer", 8, 2}, {"by_value", 4, 5}, {"by_value", 8, 7}});
     // `_PARAMS["tailzero"]`: the dQ, dK and dV pointers, the two length pointers, seven i32
@@ -1008,7 +1046,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 const bool splitQ = slotName == "dkdv" && isSplitQRow(kernel);
                 const bool splitKv = slotName == "dq" && isSplitKvRow(kernel);
                 const Signature* expectedSlots = slotName == "dkdv" ? &dkdv : &dq;
-                if(u2)
+                if(u2 && splitQ)
+                {
+                    expectedSlots = &dkdvU2SplitQ;
+                }
+                else if(u2)
                 {
                     expectedSlots = slotName == "dkdv" ? &dkdvU2 : &dqU2;
                 }
@@ -1040,20 +1082,19 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
+                    expectSignature(kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
+                    if(u2)
+                    {
+                        expectSignature(kernel.name + " dvonly",
+                                        kernel.sources.at(DVONLY_LAUNCH),
+                                        *expectedSlots);
+                    }
                     if(splitQ)
                     {
-                        expectSignature(
-                            kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
                         expectSignature(kernel.name + " split_reduce",
                                         kernel.sources.at(SPLIT_REDUCE_LAUNCH),
                                         splitReduce);
-                        continue;
                     }
-                    // A dkdv row of V heads of its own: the dK-only and dV-only launches take
-                    // one list.
-                    expectSignature(kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
-                    expectSignature(
-                        kernel.name + " dvonly", kernel.sources.at(DVONLY_LAUNCH), *expectedSlots);
                     continue;
                 }
                 // A multi-launch kernel: the dQ launch has the dq slot's argument list, the
@@ -1282,12 +1323,11 @@ std::optional<std::string> verdictDisagreement(const VerdictRow& row,
             const auto* selected = selectedOf(match.matched[slot]);
             if(selected != nullptr && slotLabel == "dkdv" && isSplitQRow(*selected))
             {
-                if(row.varlen != "none" || row.dropout != 0 || row.dbias != 0)
+                if(row.dropout != 0)
                 {
                     return slotLabel + " selected split_q row " + selected->name
-                           + " despite violated split_q preconditions (varlen=" + row.varlen
-                           + ", dropout=" + std::to_string(row.dropout)
-                           + ", dbias=" + std::to_string(row.dbias) + ")";
+                           + " despite violated split_q preconditions (dropout="
+                           + std::to_string(row.dropout) + ")";
                 }
                 const auto* tile = tryGetMetadataField<int64_t>(selected->metadata, "head_dim");
                 const int64_t maxDim = std::max(row.dqk, row.dv);

@@ -795,6 +795,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch",
     };
 #else

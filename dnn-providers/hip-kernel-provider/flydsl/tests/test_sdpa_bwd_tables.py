@@ -48,7 +48,7 @@ DOMAIN = {
     "gqa_pack": {-1, 1},
     "sink": {-1, 1},
     "vec_tail": {-1, 1},
-    "bias_stage": {"auto", "direct"},
+    "bias_stage": {"auto", "direct", "lds"},
     "role_order": {"auto", "concat", "lpt"},
     "bias_f32": {-1, 1},
     "u2": {"auto", "dk", "dv", "dq"},

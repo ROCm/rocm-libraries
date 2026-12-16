@@ -235,6 +235,7 @@ KNOBS_GENERIC_F32 = {
         "waves_per_eu",
         "sched_strategy",
         "dump",
+        "split_q",
     ),
     "dq": (
         "num_waves",
@@ -315,6 +316,7 @@ FP32_KNOBS = {
             "block_q": (16, 32),
             "num_stream_buffers": (1,),
             "schedule": ("pw", "ds"),
+            "split_q": (1,),
         },
         "dq": {"block_m": (16, 32), "block_n": (16,)},
     },
@@ -329,6 +331,7 @@ FP32_KNOBS = {
             "waves_per_eu": (1, 2, 3, 4),
             "sched_strategy": SCHED_STRATEGIES,
             "dump": (1,),
+            "split_q": (1,),
         },
         "dq": {
             "num_waves": (4, 8),
@@ -367,6 +370,13 @@ U2_SYMBOLS = {
 for _arch in ("gfx12-generic", *CDNA9_ARCHES):
     U2_SYMBOLS[_arch, "dkdv"] = U2_SYMBOLS["gfx11-generic", "dkdv"]
     U2_SYMBOLS[_arch, "dq"] = U2_SYMBOLS["gfx11-generic", "dq"]
+
+U2_SPLIT_Q_SYMBOLS = {
+    GFX950: "fmha_bwd_dkdv_u2_splitq_gfx950_kernel_0",
+    "gfx11-generic": "bwd_dkdv_u2_splitq_kernel_0",
+}
+for _arch in ("gfx12-generic", *CDNA9_ARCHES):
+    U2_SPLIT_Q_SYMBOLS[_arch] = U2_SPLIT_Q_SYMBOLS["gfx11-generic"]
 
 ALL_KNOBS = tuple(dict.fromkeys(k for ks in KNOBS.values() for k in ks))
 # Every knob field of a Spec, either arch.
@@ -611,10 +621,8 @@ class Spec:
                         "vec_tail applies to padded prep objects of gfx942 and gfx90a only"
                     )
                 if k == "split_q":
-                    if self.u2 is not None or self.gqa_pack:
-                        bad("split_q applies to dkdv objects without u2 or gqa_pack")
-                    if self.dtype == FP32:
-                        bad("split_q applies to 16-bit dkdv objects only")
+                    if self.gqa_pack:
+                        bad("split_q applies to dkdv objects without gqa_pack")
                 if k == "split_kv":
                     if self.cls != "plain" or self.u2 is not None:
                         bad("split_kv applies to plain dq objects without u2")

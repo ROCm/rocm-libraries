@@ -76,7 +76,7 @@ def feature_rows(arch: str, specs: list[Spec]) -> list[Spec]:
     rows, orphans = [], []
     for kernel in ("dkdv", "dq"):
         for feature in specs_for(kernel, SDPA_BWD_GFX11_TARGET):
-            if not (feature.bias_f32 or feature.u2) or feature.split_q:
+            if not (feature.bias_f32 or feature.u2):
                 continue
             sibling = siblings.get((kernel, *feature.functional[1:10]))
             if sibling is None:
@@ -84,7 +84,10 @@ def feature_rows(arch: str, specs: list[Spec]) -> list[Spec]:
                 continue
             pins = {k: v for k, v in sibling.knobs.items() if k != "store_db"}
             pins.update(
-                {k: getattr(feature, k) for k in ("bias_f32", "u2", "store_db")}
+                {
+                    k: getattr(feature, k)
+                    for k in ("bias_f32", "u2", "store_db", "split_q")
+                }
             )
             rows.append(
                 Spec(

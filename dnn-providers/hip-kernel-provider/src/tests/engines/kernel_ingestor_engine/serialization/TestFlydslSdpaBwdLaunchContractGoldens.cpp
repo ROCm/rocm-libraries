@@ -56,14 +56,22 @@ constexpr std::string_view SPLIT_PREP_SINK_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1";
 constexpr std::string_view SPLIT_PREP_SINK_V2_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v2";
+constexpr std::string_view SPLIT_PREP_SINK_V3_SAMPLE_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v3";
 constexpr std::string_view SPLIT_DKDV_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch.v1";
 constexpr std::string_view SPLIT_DKDV_SPLIT_Q_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v1";
+constexpr std::string_view SPLIT_DKDV_SPLIT_Q_V2_SAMPLE_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v2";
+constexpr std::string_view SPLIT_DKDV_U2_SPLIT_Q_SAMPLE_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch.v1";
 constexpr std::string_view SPLIT_DQ_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch.v1";
 constexpr std::string_view SPLIT_DQ_SPLIT_KV_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v1";
+constexpr std::string_view SPLIT_DQ_SPLIT_KV_V2_SAMPLE_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v2";
 constexpr std::string_view SPLIT_DQ_REDUCE_SAMPLE_DISPATCH
     = "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch.v1";
 constexpr std::string_view SPLIT_DKDV_U2_SAMPLE_DISPATCH
@@ -4883,6 +4891,97 @@ TEST(TestFlydslSdpaBwdLaunchContractGoldens, SplitDqSplitKvV1SampleStillReadsAsI
     EXPECT_EQ(launch.blockThreads, 256);
     EXPECT_EQ(launch.blockM, 64);
     EXPECT_EQ(launch.grid, "qheads_by_qblocks_by_seqs");
+}
+
+TEST(TestFlydslSdpaBwdLaunchContractGoldens, NewBwdSplitContractsRoundTrip)
+{
+    {
+        auto prepValues = sample::withRow(sample::prepRowValues());
+        prepValues["sink.uid"] = SAMPLE_SINK_UID;
+        prepValues["dsink.uid"] = SAMPLE_DSINK_UID;
+        prepValues["sink_element_bytes"] = int64_t{4};
+        const auto encoded = serialization::encodeIngestorPlan(
+            samplePayload(std::string(SPLIT_PREP_SINK_V3_SAMPLE_DISPATCH), std::move(prepValues)));
+        const auto decoded = serialization::decodeIngestorPlan(encoded.data(), encoded.size());
+        const SavedLaunchInputs inputs{decoded.dispatchSymbol, decoded.launchValues};
+        ASSERT_EQ(inputs.dispatchSymbol, SPLIT_PREP_SINK_V3_SAMPLE_DISPATCH);
+        const auto launch = readFlydslSdpaBwdPrepSinkV3LaunchInputs(inputs);
+        EXPECT_EQ(launch.problem.sinkUid, SAMPLE_SINK_UID);
+        EXPECT_EQ(launch.problem.dsinkUid, SAMPLE_DSINK_UID);
+    }
+    {
+        auto dkdvLaunch = sample::dkdvInputs();
+        dkdvLaunch.problem.elementBytes = 4;
+        dkdvLaunch.problem.paddingMask = true;
+        dkdvLaunch.problem.seqLenQUid = 501;
+        dkdvLaunch.problem.seqLenKvUid = 502;
+        dkdvLaunch.problem.dbiasUid = 504;
+        dkdvLaunch.problem.dropoutP = 0.0F;
+        dkdvLaunch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+        dkdvLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+        dkdvLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+        dkdvLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+        dkdvLaunch.scalars.seed = 0;
+        dkdvLaunch.scalars.offset = 0;
+        dkdvLaunch.numSplits = 4;
+        const auto encoded = serialization::encodeIngestorPlan(
+            samplePayload(std::string(SPLIT_DKDV_SPLIT_Q_V2_SAMPLE_DISPATCH),
+                          flydslSdpaBwdDkdvSplitQV2LaunchValues(dkdvLaunch)));
+        const auto decoded = serialization::decodeIngestorPlan(encoded.data(), encoded.size());
+        const SavedLaunchInputs inputs{decoded.dispatchSymbol, decoded.launchValues};
+        ASSERT_EQ(inputs.dispatchSymbol, SPLIT_DKDV_SPLIT_Q_V2_SAMPLE_DISPATCH);
+        const auto launch = readFlydslSdpaBwdDkdvSplitQV2LaunchInputs(inputs);
+        EXPECT_EQ(launch.numSplits, 4);
+        EXPECT_EQ(launch.problem.elementBytes, 4);
+        EXPECT_TRUE(launch.problem.paddingMask);
+        EXPECT_EQ(launch.problem.dbiasUid, 504);
+
+        auto u2Launch = sample::dkdvU2Inputs();
+        u2Launch.numSplits = 4;
+        const auto u2Encoded = serialization::encodeIngestorPlan(
+            samplePayload(std::string(SPLIT_DKDV_U2_SPLIT_Q_SAMPLE_DISPATCH),
+                          flydslSdpaBwdDkdvU2SplitQLaunchValues(u2Launch)));
+        const auto u2Decoded
+            = serialization::decodeIngestorPlan(u2Encoded.data(), u2Encoded.size());
+        const SavedLaunchInputs u2Inputs{u2Decoded.dispatchSymbol, u2Decoded.launchValues};
+        ASSERT_EQ(u2Inputs.dispatchSymbol, SPLIT_DKDV_U2_SPLIT_Q_SAMPLE_DISPATCH);
+        const auto u2Read = readFlydslSdpaBwdDkdvU2SplitQLaunchInputs(u2Inputs);
+        EXPECT_EQ(u2Read.numSplits, 4);
+        EXPECT_EQ(u2Read.problem.numVHeads, u2Launch.problem.numVHeads);
+    }
+    {
+        auto dqLaunch = sample::dqInputs();
+        dqLaunch.problem.headDimQk = 16;
+        dqLaunch.problem.headDimV = 16;
+        dqLaunch.headDim = 16;
+        dqLaunch.problem.elementBytes = 4;
+        dqLaunch.problem.paddingMask = true;
+        dqLaunch.problem.seqLenQUid = 501;
+        dqLaunch.problem.seqLenKvUid = 502;
+        dqLaunch.problem.masked = false;
+        dqLaunch.problem.biasUid = flydsl_sdpa_bwd::NO_UID;
+        dqLaunch.problem.dbiasUid = flydsl_sdpa_bwd::NO_UID;
+        dqLaunch.problem.biasBroadcastBatch = false;
+        dqLaunch.problem.biasBroadcastHead = false;
+        dqLaunch.problem.dropoutP = 0.0F;
+        dqLaunch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+        dqLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+        dqLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+        dqLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+        dqLaunch.scalars.seed = 0;
+        dqLaunch.scalars.offset = 0;
+        dqLaunch.numSplits = 8;
+        const auto encoded = serialization::encodeIngestorPlan(
+            samplePayload(std::string(SPLIT_DQ_SPLIT_KV_V2_SAMPLE_DISPATCH),
+                          flydslSdpaBwdDqSplitKvV2LaunchValues(dqLaunch)));
+        const auto decoded = serialization::decodeIngestorPlan(encoded.data(), encoded.size());
+        const SavedLaunchInputs inputs{decoded.dispatchSymbol, decoded.launchValues};
+        ASSERT_EQ(inputs.dispatchSymbol, SPLIT_DQ_SPLIT_KV_V2_SAMPLE_DISPATCH);
+        const auto launch = readFlydslSdpaBwdDqSplitKvV2LaunchInputs(inputs);
+        EXPECT_EQ(launch.numSplits, 8);
+        EXPECT_EQ(launch.problem.elementBytes, 4);
+        EXPECT_TRUE(launch.problem.paddingMask);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -187,6 +187,7 @@ class BwdDkDvKnobs:
     lds_bytes: int
     legal: bool
     illegal_reason: str = ""
+    split_q: bool = False
 
     @property
     def geometry(self):
@@ -208,6 +209,7 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         "waves_per_eu",
         "sched_strategy",
         "dump",
+        "split_q",
     }
     if unknown:
         raise ValueError(f"unknown fp32 dkdv knob(s) {sorted(unknown)}")
@@ -255,4 +257,5 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         lds_bytes=lds,
         legal=not why,
         illegal_reason="; ".join(why),
+        split_q=bool(pins.get("split_q", False)),
     )

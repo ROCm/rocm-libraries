@@ -1389,7 +1389,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
     ASSERT_EQ(payload.stages.size(), 3U);
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3);
     EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
@@ -1443,7 +1443,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkAndABroadcast
     ASSERT_EQ(payload.stages.size(), 3U);
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3);
     EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
@@ -1513,7 +1513,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithAnF32SinkBesideAHal
     ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3);
     EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("element_bytes")), 2);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 4);
@@ -1546,7 +1546,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAFloat32GraphWithADsink)
     ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("element_bytes")), 4);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 4);
 
@@ -1574,7 +1574,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQ)
     ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
     const auto* dkdv = stageOf(payload, "dkdv");
     ASSERT_NE(dkdv, nullptr);
-    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2);
     EXPECT_EQ(launchNamesOfStage(*dkdv), (std::vector<std::string>{"dkdv", "split_reduce"}));
     EXPECT_GT(std::get<int64_t>(dkdv->launchValues.at("num_splits")), 1);
 }
@@ -1596,14 +1596,20 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequal
     ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
     const auto* dkdv = stageOf(payload, "dkdv");
     ASSERT_NE(dkdv, nullptr);
-    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2);
     EXPECT_EQ(launchNamesOfStage(*dkdv), (std::vector<std::string>{"dkdv", "split_reduce"}));
     const auto numSplits = std::get<int64_t>(dkdv->launchValues.at("num_splits"));
     EXPECT_GT(numSplits, 1);
     EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("head_dim_qk")), 60);
     EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("head_dim_v")), 44);
-    const auto expectedSplitWs = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(
-        static_cast<int32_t>(numSplits), c.batch, c.kvHeads, c.seqKv, c.headDim, c.headDimV);
+    const auto expectedSplitWs
+        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(static_cast<int32_t>(numSplits),
+                                                       c.batch,
+                                                       c.kvHeads,
+                                                       c.kvHeads,
+                                                       c.seqKv,
+                                                       c.headDim,
+                                                       c.headDimV);
     ASSERT_TRUE(expectedSplitWs.has_value());
     EXPECT_GE(payload.workspaceBytes, *expectedSplitWs);
 }
@@ -1629,7 +1635,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDqSplitKv)
     ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
     const auto* dq = stageOf(payload, "dq");
     ASSERT_NE(dq, nullptr);
-    EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2);
     EXPECT_EQ(launchNamesOfStage(*dq), (std::vector<std::string>{"dq", "split_reduce"}));
     EXPECT_GT(std::get<int64_t>(dq->launchValues.at("num_splits")), 1);
 }
