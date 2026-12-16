@@ -12,7 +12,7 @@ There are two interchangeable lowering engines that emit byte-identical AMDGPU L
 
 The backend emits AMDGPU LLVM IR text directly. Benefits:
 
-- very fast iteration vs hipcc / template instantiation (typical end-to-end build under 30 ms warm);
+- very fast iteration vs amdclang++ / template instantiation (typical end-to-end build under 30 ms warm);
 - primitives map closely to AMDGPU intrinsics;
 - generated text can be inspected, disassembled, and diffed;
 - no external compiler frontend needed.
@@ -33,11 +33,11 @@ target datalayout = (clang-emitted gfx950 string; see _DATALAYOUT in core/lower_
 
 `_DATALAYOUT` was copied verbatim from `clang -target amdgcn-amd-amdhsa -mcpu=gfx950 -emit-llvm -S`. The datalayout/triple are now served per target by an ISA backend (`core/isa/backend.py::backend_for(arch)`), keyed off the chosen gfx; the supported CDNA and RDNA targets share this clang-verified layout/triple on the ROCm releases targeted, but other ISA details (buffer-resource word3, `s_waitcnt` encoding, MFMA vs WMMA matrix ops) diverge per backend. If you bump the ROCm version or move to a different target, regenerate the datalayout. Mismatched datalayouts produce subtle codegen drift; the comgr stage rarely flags them.
 
-The default `compile_kernel` ISA is `amdgcn-amd-amdhsa--gfx950`, and gfx950 (MI355X) is the default-target / byte-identical baseline. The lowerer also supports gfx942 (CDNA, wave64) and the RDNA targets gfx1151 (RDNA3/3.5) and gfx1201 (RDNA4) — wave32 WMMA, including attention. The CDNA targets use MFMA atoms where the chosen shape exists (16x16x16, 32x32x8, 4x4x4); the K-packed atoms (16x16x32, 32x32x16) are gfx950-only. RDNA targets use WMMA atoms (`core/isa/backend.py`) instead of MFMA.
+The default `compile_kernel` ISA is `amdgcn-amd-amdhsa--gfx950`, and gfx950 is the default-target / byte-identical baseline. The lowerer also supports gfx942 (CDNA, wave64) and the RDNA targets gfx1151 (RDNA3/3.5) and gfx1201 (RDNA4) — wave32 WMMA, including attention. The CDNA targets use MFMA atoms where the chosen shape exists (16x16x16, 32x32x8, 4x4x4); the K-packed atoms (16x16x32, 32x32x16) are gfx950-only. RDNA targets use WMMA atoms (`core/isa/backend.py`) instead of MFMA.
 
 ## LLVM Intrinsic Flavor
 
-rocKE separates a **compiler lane** from an **emission profile**. A lane records a qualified compiler major; a profile records the structural LLVM IR that rocKE emits: datalayout generation, declaration ABI, call shapes, and admitted target operations. The qualified lanes are `llvm20`, `llvm22`, `llvm23`, and `llvm24`, enumerated by `LLVM_FLAVORS` in `core/llvm_profile.py` and mirrored by the neutral C++ profile registry in `cpp/core/llvm_profile.cpp`. LLVM24 retains LLVM23's datalayout and target-op surface, but qualification found one structural delta: named-barrier pointer declarations and calls use addrspace(15) instead of addrspace(3).
+rocKE separates a **compiler lane** from an **emission profile**. A lane records a qualified compiler major; a profile records the structural LLVM IR that rocKE emits: datalayout generation, declaration ABI, call shapes, and admitted target operations. The qualified lanes are `llvm20`, `llvm22`, `llvm23`, and `llvm24`, enumerated by `LLVM_FLAVORS` in `core/llvm_profile.py` and mirrored by the neutral C++ profile registry in `cpp/core/llvm_profile.cpp`. LLVM24 retains LLVM23's target-op surface but differs in two structural ways: named-barrier pointer declarations and calls use addrspace(15) instead of addrspace(3), and its datalayout no longer sizes address space 12 (upstream `b1d84248e1d8` reserves it).
 
 The profiles capture these differences:
 

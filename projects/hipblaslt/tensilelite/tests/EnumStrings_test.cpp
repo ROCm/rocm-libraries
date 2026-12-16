@@ -102,6 +102,7 @@ TEST(EnumStringsTest, OutOfRangeValuesThrow)
                   "Invalid CustomGridSize value: "
                       + std::to_string(static_cast<int>(CustomGridSize::CustomGridSize_Count)));
     }
+    EXPECT_THROW(toString(static_cast<CustomGridSize>(-1)), std::runtime_error);
     EXPECT_THROW(toString(CustomWorkspaceType::CustomWorkspaceType_Count), std::runtime_error);
     EXPECT_THROW(toString(CustomArgSemantic::COUNT), std::runtime_error);
 }
