@@ -489,6 +489,10 @@ _defaultProblemType = {
     "ScaleZeroPointA": False,
     # Int4 weight encoding; UnsignedBias8 uses implicit zero-point 8 when symmetric.
     "Int4EncodingA": "Signed",
+    # W4A4: A and B hold signed int4 pairs (element 2j in the low nibble of byte j) along K.
+    # Kernels treat them as int8 bytes (K, lda, ldb in bytes) and issue two iu4 WMMAs per
+    # byte-wise MI; requires DataType I8, ComputeDataType S and K-contiguous A and B.
+    "PackedInt4AB": False,
     "UseScaleCD": False,  # =True use scaleC, scaleD
     # 1/2/3 support M/N/MN vectors; gfx1250 may add 0x4 (5/6/7) for device scalar support.
     # Scalar-only mode 4 is reserved; capable kernels retain the vector epilogue.
@@ -1475,6 +1479,15 @@ class ProblemType(Mapping):
       print("Index01B:  %s" % state["Index01B"])
     #unrollDimStrideGreaterThanTileDimStrideA = TLUA = !transA = fast
     #!unrollDimStrideLessThanTileDimStrideB   = TLUB =  transB = fast
+    if state.get("PackedInt4AB", False):
+      # A byte holds two K elements, so K must be the contiguous dim of both operands.
+      if not (state["DataTypeA"].isInt8() and state["DataTypeB"].isInt8()
+              and state["MacDataTypeA"].isInt8() and state["MacDataTypeB"].isInt8()):
+        raise Exception("PackedInt4AB requires DataType I8 (int4 pairs stored as bytes)")
+      if not state["ComputeDataType"].isSingle() or not state["HighPrecisionAccumulate"]:
+        raise Exception("PackedInt4AB requires ComputeDataType S and HighPrecisionAccumulate")
+      if state["TLUA"] or state["TLUB"] or state["Sparse"]:
+        raise Exception("PackedInt4AB requires K-contiguous (TN) dense A and B")
     state["AssignedDerivedParameters"] = True
 
     if state["Sparse"]:
@@ -1518,6 +1531,9 @@ class ProblemType(Mapping):
                 self["DestDataType"].toChar(), self["ComputeDataType"].toChar())
     if gemmType in _HPATypes:
       name[-1] += "".join([self["DestDataType"].toChar(), self["ComputeDataType"].toChar()])
+
+    if self["PackedInt4AB"]:
+      name.append("I4P")
 
     if not self["F32XdlMathOp"].isSingle() and self["DataType"].isSingle():
       name.append("".join(["M", self["F32XdlMathOp"].toChar()]))

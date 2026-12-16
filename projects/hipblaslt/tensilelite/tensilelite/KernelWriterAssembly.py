@@ -15128,6 +15128,19 @@ class KernelWriterAssembly(KernelWriter):
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0_0, b=src1_1, **acc2_args, neg=neg_flag,\
                                         comment="src0_h*src1_l, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+              elif kernel["ProblemType"].get("PackedInt4AB", False):
+                # The int8 MI holds 16 K-bytes (32 int4) per lane in 4 VGPRs; issue two
+                # signed iu4 WMMAs (8 bytes each) into the same int32 accumulator.
+                assert vgprPerInputA == 4 and vgprPerInputB == 4, "PackedInt4AB needs 16 K-bytes per lane"
+                base0 = aStr_base if tPB["tile01Idx"] else bStr_base
+                base1 = bStr_base if tPB["tile01Idx"] else aStr_base
+                if kernel["SourceSwap"]:
+                  base0, base1 = base1, base0
+                for half in range(2):
+                  imod.add(MFMAInstruction(instType=InstType.INST_U4, accType=InstType.INST_I32, variant=variant, mfma1k=mfma_1k, \
+                                        acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
+                                        a=vgpr(base0 + "+%u" % (2*half), 2), b=vgpr(base1 + "+%u" % (2*half), 2), **acc2_args, neg=True, \
+                                        comment="iu4 K-bytes %u-%u, left value = %s[%u+%u:%u+%u]" % (8*half, 8*half+7, accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
               elif kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
                 if kernel["ProblemType"]["MXBlockA"]:
                   self._emitMxSplatBeforeWmma(kernel, tPA["MX"], mxsaIdx, innerUnroll, vregSetIdx,

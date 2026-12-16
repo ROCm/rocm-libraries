@@ -5166,6 +5166,13 @@ class Solution(collections.abc.Mapping):
              "A2ASubRounds > 1 requires DepthU*bpeB %% 128 == 0; got DepthU=%d" % state["DepthU"])
       return
 
+    # PackedInt4AB maps one 16x16x16 int8 MI onto two gfx11 v_wmma_i32_16x16x16_iu4.
+    if state["ProblemType"].get("PackedInt4AB", False):
+      if isa[0] != 11 or state["KernelLanguage"] != "Assembly" or not state.get("EnableMatrixInstruction", False) \
+          or tuple(state.get("MatrixInstruction", [])[:3]) != (16, 16, 16):
+        reject(state, printRejectionReason, "PackedInt4AB needs gfx11 assembly with MI 16x16x16")
+        return
+
     # Some restrictions for float4 and 6bitFloat:
     # TODO: remove this if edge and tail are supported for fp4/fp6/bf6
     isFloat4 = state["ProblemType"]["DataTypeA"].isFloat4() or state["ProblemType"]["DataTypeB"].isFloat4()

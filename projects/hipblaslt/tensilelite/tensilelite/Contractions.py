@@ -326,6 +326,12 @@ class ProblemType:
         rv.scaleBlockSizesA = tuple(sorted(set(groups)))
         rv.scaleZeroPointA = bool(d.get('ScaleZeroPointA', False))
         rv.int4EncodingA = d.get('Int4EncodingA', 'Signed')
+        # W4A4: storage stays int8 bytes; the int4 compute input type keeps these
+        # kernels apart from int8 ones in the TypesEqual predicate.
+        rv.packedInt4AB = bool(d.get('PackedInt4AB', False))
+        if rv.packedInt4AB:
+            rv.computeInputTypeA = DataType('Int4')
+            rv.computeInputTypeB = DataType('Int4')
         rv.useScaleCD = False
         if 'UseScaleCD' in d:
             rv.useScaleCD = d['UseScaleCD']
@@ -500,6 +506,10 @@ class ProblemType:
                     predicates.append(ProblemPredicate("ScaleBlockSizeA", value=self.scaleBlockSizesA[0]))
                 predicates.append(ProblemPredicate("ScaleZeroPointA", value=self.scaleZeroPointA))
                 predicates.append(ProblemPredicate("Int4EncodingA", value=self.int4EncodingA))
+            elif getattr(self, "packedInt4AB", False):
+                # int4 x int4 has no group scales and only signed int4.
+                predicates.append(ProblemPredicate("ScaleBlockSizeA", value=0))
+                predicates.append(ProblemPredicate("Int4EncodingA", value="Signed"))
             predicates.append(ProblemPredicate("UseScaleCD", value=self.useScaleCD))
             predicates.append(ProblemPredicate("UseScaleAlphaVec", value=self.useScaleAlphaVec))
             predicates.append(ProblemPredicate("Sparse", value=self.sparse))

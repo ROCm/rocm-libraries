@@ -790,6 +790,46 @@ namespace
         return table;
     }
 
+    /// int4 x int4 (W4A4, TN only): the kernels read A and B as int8 bytes holding two K
+    /// elements and accumulate with iu4 WMMA. Returns the problem in that byte view (K,
+    /// lda, ldb and A/B batch strides halved, fp32 epilogue); other problems unchanged.
+    inline bool isPackedInt4AB(const RocblasltContractionProblem& prob)
+    {
+        return prob.a_type == HIP_R_4I && prob.b_type == HIP_R_4I;
+    }
+
+    inline const RocblasltContractionProblem&
+        packedInt4View(const RocblasltContractionProblem& prob,
+                       std::optional<RocblasltContractionProblem>& view)
+    {
+        if(!isPackedInt4AB(prob))
+            return prob;
+        auto& storage          = view.emplace(prob);
+        storage.a_type         = HIP_R_8I;
+        storage.b_type         = HIP_R_8I;
+        storage.k              = prob.k / 2;
+        storage.col_stride_a   = prob.col_stride_a / 2;
+        storage.batch_stride_a = prob.batch_stride_a / 2;
+        storage.batch_offset_a = prob.batch_offset_a / 2;
+        storage.col_stride_b   = prob.col_stride_b / 2;
+        storage.batch_stride_b = prob.batch_stride_b / 2;
+        storage.batch_offset_b = prob.batch_offset_b / 2;
+        storage.compute_type   = rocblaslt_compute_f32;
+        return storage;
+    }
+
+    inline void setPackedInt4ComputeInputTypes(const RocblasltContractionProblem&   prob,
+                                               TensileLite::ContractionProblemGemm& tensileProblem)
+    {
+        if(!isPackedInt4AB(prob))
+            return;
+        tensileProblem.setComputeInputTypeA(rocisa::DataType::Int4);
+        tensileProblem.setComputeInputTypeB(rocisa::DataType::Int4);
+        // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT; the kernels only match Signed.
+        tensileProblem.setInt4EncodingA(
+            static_cast<TensileLite::ContractionProblemGemm::Int4Encoding>(prob.int4EncodingA));
+    }
+
     /// Shared scale-mode mapping for problem construction and updates.
     inline void setTensileScaleAB(const RocblasltContractionProblem&   prob,
                                   TensileLite::ContractionProblemGemm& tensileProblem)
@@ -1321,6 +1361,13 @@ namespace
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
                                || problem.a().dataType() == rocisa::DataType::ComplexDouble);
         const char* int4Encoding = benchInt4Encoding(problem);
+        // int4 x int4 runs as int8 bytes holding two K elements; log the user's int4 problem.
+        const bool    packedInt4 = problem.computeInputTypeA() == rocisa::DataType::Int4
+                                && problem.a().dataType() == rocisa::DataType::Int8;
+        const size_t  kMul       = packedInt4 ? 2 : 1;
+        const auto    abType     = [&](rocisa::DataType t) {
+            return packedInt4 ? HIP_R_4I : tensile2HipType(t);
+        };
         auto s = log_str(
             __func__,
             "--api_method",
@@ -1330,11 +1377,11 @@ namespace
             "-n",
             problem.c().sizes()[1],
             "-k",
-            problem.a().sizes()[problem.boundIndices()[0].a],
+            problem.a().sizes()[problem.boundIndices()[0].a] * kMul,
             "--lda",
-            problem.a().strides()[1],
+            problem.a().strides()[1] * kMul,
             "--ldb",
-            problem.b().strides()[1],
+            problem.b().strides()[1] * kMul,
             "--ldc",
             problem.c().strides()[1],
             "--ldd",
@@ -1347,9 +1394,9 @@ namespace
                       problem.tensor(TensileLite::ContractionProblemGemm::TENSOR::E).strides()[1])
                 : "",
             "--stride_a",
-            problem.a().strides()[2],
+            problem.a().strides()[2] * kMul,
             "--stride_b",
-            problem.b().strides()[2],
+            problem.b().strides()[2] * kMul,
             "--stride_c",
             problem.c().strides()[2],
             "--stride_d",
@@ -1396,9 +1443,9 @@ namespace
 			problem.useBias() ? "--bias_stride" : "",
 			problem.useBias() ? std::to_string((problem.bias().strides())[2]) : "",
             "--a_type",
-            hipDataType_to_bench_string(tensile2HipType(problem.a().dataType())),
+            hipDataType_to_bench_string(abType(problem.a().dataType())),
             "--b_type",
-            hipDataType_to_bench_string(tensile2HipType(problem.b().dataType())),
+            hipDataType_to_bench_string(abType(problem.b().dataType())),
             "--c_type",
             hipDataType_to_bench_string(tensile2HipType(problem.c().dataType())),
             "--d_type",
@@ -1415,7 +1462,7 @@ namespace
             problem.getParams().wgm() ? "--wgm" : "",
             problem.getParams().wgm() ? std::to_string(problem.getParams().wgm()) : "",
             "--compute_type",
-            tensileComputeInputType_to_bench_string(problem.computeType(),
+            packedInt4 ? "f32_r" : tensileComputeInputType_to_bench_string(problem.computeType(),
                                                     problem.f32XdlMathOp(),
                                                     problem.computeInputTypeA(),
                                                     problem.computeInputTypeB(),
@@ -2164,8 +2211,10 @@ namespace
     /****************************************************************
  * Construct a Tensile Problem from a RocblasltContractionProblem *
  ****************************************************************/
-    auto ConstructTensileProblem(const RocblasltContractionProblem& prob)
+    auto ConstructTensileProblem(const RocblasltContractionProblem& userProb)
     {
+        std::optional<RocblasltContractionProblem> packedStorage;
+        const RocblasltContractionProblem& prob = packedInt4View(userProb, packedStorage);
         auto a_type       = hipDataType_to_tensile_type(prob.a_type);
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
@@ -2313,6 +2362,7 @@ namespace
             roc2TensileComputeInputTypeA(a_type, b_type, prob.compute_type));
         tensileProblem.setComputeInputTypeB(
             roc2TensileComputeInputTypeB(a_type, b_type, prob.compute_type));
+        setPackedInt4ComputeInputTypes(userProb, tensileProblem);
 
         bool isComplexInput = (a_type == rocisa::DataType::ComplexFloat
                                || a_type == rocisa::DataType::ComplexDouble);
@@ -2564,9 +2614,11 @@ namespace
         return tensileProblem;
     }
 
-    void updateTensileProblem(const RocblasltContractionProblem&   prob,
+    void updateTensileProblem(const RocblasltContractionProblem&   userProb,
                               TensileLite::ContractionProblemGemm& tensileProblem)
     {
+        std::optional<RocblasltContractionProblem> packedStorage;
+        const RocblasltContractionProblem& prob = packedInt4View(userProb, packedStorage);
         auto a_type       = hipDataType_to_tensile_type(prob.a_type);
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
@@ -2674,6 +2726,7 @@ namespace
             roc2TensileComputeInputTypeA(a_type, b_type, prob.compute_type));
         tensileProblem.setComputeInputTypeB(
             roc2TensileComputeInputTypeB(a_type, b_type, prob.compute_type));
+        setPackedInt4ComputeInputTypes(userProb, tensileProblem);
 
         bool isComplexInput = (a_type == rocisa::DataType::ComplexFloat
                                || a_type == rocisa::DataType::ComplexDouble);
@@ -2982,8 +3035,10 @@ namespace
     /***************************************************************
  * Construct the inputs to a Tensile ContractionProblemGemm        *
  ***************************************************************/
-    auto GetTensileInputs(const RocblasltContractionProblem& prob)
+    auto GetTensileInputs(const RocblasltContractionProblem& userProb)
     {
+        std::optional<RocblasltContractionProblem> packedStorage;
+        const RocblasltContractionProblem& prob = packedInt4View(userProb, packedStorage);
         auto compute_type = roc2TensileType(prob.compute_type, false);
 
         // Structure describing the inputs (A, B, C, D, alpha, beta)
