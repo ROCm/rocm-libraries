@@ -315,7 +315,7 @@ TEST(TestGfx942AttentionUnified2DGeometry, NoLayoutExistsForATableTheKernelCanno
         gfx942Unified2DWorkspaceLayout(std::numeric_limits<int64_t>::max(), 16, 16).has_value());
 }
 
-/// The exact bytes launch() copies, for a batch of 3 with Sq != Skv: Sq 32 over Skv 64 at
+/// The exact bytes launch() writes, for a batch of 3 with Sq != Skv: Sq 32 over Skv 64 at
 /// block 16, so 4 blocks a sequence. A wrong identity table gives wrong numerics with no
 /// fault: sequence 1 would read sequence 0's keys, or a query_start_len stepping by Skv would
 /// hand sequence 1 the wrong query rows.
@@ -362,20 +362,29 @@ TEST(TestGfx942AttentionUnified2DGeometry, NoImageExistsWhereNoLayoutDoes)
 // Decode handoff
 // =============================================================================
 
-/// The split-KV gfx942 engine ships GQA ratios 1, 2, 4, 8 and 16; decode at those is its, and
-/// any other group (or a non-dividing pair, which has none) stays with this engine's matcher.
-/// Both engines read gfx942Unified3dServesGqaGroup, so this pins the one shared rule.
-TEST(TestGfx942AttentionUnified2DGeometry, TheSplitKvEngineServesDecodeAtTheRatiosItShips)
+/// The split-KV gfx942 engine serves every whole GQA group from 1 to 16 (rocKE's
+/// `supports_tiled_3d`); decode at those is its, and a group past 16 or a non-dividing pair
+/// (which has no group) stays with this engine's matcher, which declines both. Both engines
+/// read gfx942Unified3dServesGqaGroup, so this pins the one shared rule.
+TEST(TestGfx942AttentionUnified2DGeometry, TheSplitKvEngineServesDecodeAtEveryGroupFromOneTo16)
 {
     for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
-            {8, 8}, {16, 8}, {32, 8}, {64, 8}, {128, 8}, {24, 6}, {16, 1}})
+            {8, 8}, {16, 8}, {24, 8}, {40, 8}, {48, 8}, {28, 4}, {12, 1}, {128, 8}, {16, 1}})
     {
         EXPECT_TRUE(gfx942Unified3dServesGqaGroup(hq, hkv)) << "Hq " << hq << " Hkv " << hkv;
     }
-    for(const auto& [hq, hkv] :
-        std::vector<std::pair<int64_t, int64_t>>{{24, 8}, {40, 8}, {12, 1}, {9, 2}, {8, 0}})
+    for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
+            {17, 1}, {34, 2}, {256, 8}, {12, 8}, {9, 2}, {8, 0}})
     {
         EXPECT_FALSE(gfx942Unified3dServesGqaGroup(hq, hkv)) << "Hq " << hq << " Hkv " << hkv;
+    }
+    for(int64_t ratio = 1; ratio <= 16; ++ratio)
+    {
+        EXPECT_TRUE(gfx942Unified3dServesGqaRatio(ratio)) << ratio;
+    }
+    for(const int64_t ratio : {0, -1, 17, 32})
+    {
+        EXPECT_FALSE(gfx942Unified3dServesGqaRatio(ratio)) << ratio;
     }
 }
 

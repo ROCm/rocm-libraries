@@ -33,8 +33,10 @@
  *
  *  - the window: rocKE admits a bottom-right sliding window; no shipped variant carries a
  *    sliding_window, and the scorer's split rule holds only without one;
- *  - head sizes other than 64, 128 and 256: rocKE also admits 192;
- *  - GQA ratios outside {1, 2, 4, 8, 16}: rocKE admits every ratio from 1 to 16.
+ *  - head sizes other than 64, 128 and 256: rocKE also admits 192.
+ *
+ * GQA ratios are not an exception: graph match serves every ratio from 1 to 16, as rocKE
+ * admits, so the 12-over-4 rows (a group of 3) are accepted and the 32-over-1 rows refused.
  *
  * Those rows are asserted refused, and the test also asserts rocKE does admit some of each,
  * so every exception stays visible rather than vacuous.
@@ -124,12 +126,13 @@ TEST(TestGfx942AttentionUnified3dAdmission, TableCoversThePlannedGrid)
     EXPECT_EQ(std::size(ADMISSION_TABLE), 3U * 7U * 2U * 5U * 5U * 2U * 4U);
 }
 
-/// The head sizes and GQA ratios the v1 catalog ships.
+/// The head sizes the v1 catalog ships; every whole GQA group from 1 to 16 is served (the
+/// rows past 16 rocKE refuses as well).
 bool shippedByV1(const AdmissionRow& row)
 {
     const bool headSize = row.headSize == 64 || row.headSize == 128 || row.headSize == 256;
     const int64_t ratio = row.hq % row.hkv == 0 ? row.hq / row.hkv : 0;
-    const bool gqa = ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
+    const bool gqa = ratio >= 1 && ratio <= 16;
     return headSize && gqa;
 }
 
@@ -162,7 +165,7 @@ TEST(TestGfx942AttentionUnified3dAdmission, GraphMatchAgreesWithRocKeExceptForV1
         << "rocKE no longer admits any windowed row: the documented window exception is "
            "vacuous and this test should be revisited";
     EXPECT_GT(unshippedAdmittedByRocKe, 0U)
-        << "rocKE no longer admits any head size or GQA ratio outside the v1 catalog: the "
+        << "rocKE no longer admits any head size outside the v1 catalog: the "
            "documented scope exception is vacuous and this test should be revisited";
 }
 

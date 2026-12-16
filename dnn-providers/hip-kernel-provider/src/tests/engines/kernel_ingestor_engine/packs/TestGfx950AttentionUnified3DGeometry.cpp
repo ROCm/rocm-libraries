@@ -200,7 +200,7 @@ TEST(TestGfx950AttentionUnified3DGeometry, RefusesAWorkspaceItCannotLayOut)
     EXPECT_FALSE(gfx950Unified3DWorkspaceLayout(4096, 1, 256, 16, 128, 256, 128).has_value());
 }
 
-/// The bytes launch() copies, for a batch above one: B3, Skv 64, block 16 is four blocks per
+/// The bytes launch() writes, for a batch above one: B3, Skv 64, block 16 is four blocks per
 /// sequence. Sequence b owns blocks 4b..4b+3, every sequence has 64 keys, and with one query
 /// token each query_start_len counts 0, 1, 2, 3. A table that restarted at 0 per sequence, or
 /// a query_start_len stepping by Skv, would read the wrong sequence's keys with no fault.
