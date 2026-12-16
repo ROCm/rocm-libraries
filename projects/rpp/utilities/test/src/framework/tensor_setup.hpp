@@ -29,6 +29,7 @@ SOFTWARE.
 
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -126,6 +127,23 @@ inline std::vector<RpptROI> make_roi(const RpptDesc& d, Roi mode) {
         roi[i] = r;
     }
     return roi;
+}
+
+// How a test hands its XYWH ROIs to the op: as they are, converted to LTRB, or as a null ROI
+// tensor, which means the full image.
+enum class RoiForm { Xywh, Ltrb, Null };
+
+inline std::string roi_form_name(RoiForm f) {
+    return f == RoiForm::Ltrb ? "ltrb" : f == RoiForm::Null ? "null_roi" : "xywh";
+}
+
+inline RpptROI to_ltrb(const RpptROI& xywh) {
+    RpptROI r{};
+    r.ltrbROI.lt.x = xywh.xywhROI.xy.x;
+    r.ltrbROI.lt.y = xywh.xywhROI.xy.y;
+    r.ltrbROI.rb.x = xywh.xywhROI.xy.x + xywh.xywhROI.roiWidth - 1;
+    r.ltrbROI.rb.y = xywh.xywhROI.xy.y + xywh.xywhROI.roiHeight - 1;
+    return r;
 }
 
 // ---- element addressing ----------------------------------------------------

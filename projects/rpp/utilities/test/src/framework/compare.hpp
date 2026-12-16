@@ -30,6 +30,7 @@ SOFTWARE.
 
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -118,6 +119,15 @@ template <typename T>
                                          named_coord({{"n", n}, {"c", c}, {"row", j}, {"col", i}}));
                     });
     return mismatches.result();
+}
+
+// Ops read the caller's ROI tensor and must leave it as it was.
+inline ::testing::AssertionResult rois_unchanged(const RpptROI* after,
+                                                 const std::vector<RpptROI>& before) {
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (std::memcmp(&after[i], &before[i], sizeof(RpptROI)) != 0)
+            return ::testing::AssertionFailure() << "the op modified ROI " << i;
+    return ::testing::AssertionSuccess();
 }
 
 // ---- ND (generic tensor) domain --------------------------------------------
