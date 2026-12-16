@@ -37,7 +37,7 @@ HipKernelEngine
 
 | Engine | Graphs | Availability |
 | --- | --- | --- |
-| `hipkernel:StandalonePointwise` (`4178892485795623278`, `0x39fe68933a65b16e`) | Exactly one pointwise node: 25 unary, binary and select modes, including parameterized/leaky ReLU and scalar operands. Not normalization fusion. | `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (off by default), with the production standalone pack shipped for the target architecture. |
+| `hipkernel:StandalonePointwise` (`4178892485795623278`, `0x39fe68933a65b16e`) | Exactly one pointwise node: 25 unary, binary and select modes, including parameterized/leaky ReLU and scalar operands. Not normalization fusion. | `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (on by default), with the production standalone pack shipped for the target architecture. |
 
 The [standalone pack contract](src/engines/kernel_ingestor_engine/descriptors/hip/standalone_pointwise/README.md)
 lists exact modes, parameter defaults and accepted dtype signatures. It supports
@@ -49,7 +49,8 @@ scalars. Runtime pass-by-value plans cannot be saved.
 
 Support claims use the standalone engine's ID, `hipkernel:StandalonePointwise`.
 On `gfx90a/linux`, the existing `Pointwise/{Default,Activation,Binary}` bundles
-and 83 `quick/StandalonePointwise` cases are CPU-reference verified and claimed.
+and 72 `StandalonePointwise` cases (27 `quick`, 45 `standard`) are CPU-reference
+verified and claimed.
 Other architectures/platforms require their own verification before adding
 claims. See [running integration tests](../integration-tests/docs/running-tests.md)
 and [rendering the current support matrix](../integration-tests/docs/support-matrix.md);
