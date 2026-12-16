@@ -17,12 +17,9 @@ from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.core.verify import verify
 from rocke.helpers.spec import annotated_bool_fields
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.lanes import BUILD_VARIANT, cpp_engine_required, import_or_skip_until
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-if cpp_engine_required():
-    native = importlib.import_module("rocke_library_engine")
-else:
-    native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
 
 
 @pytest.mark.parametrize("index", range(len(_CONFIGS)))

@@ -156,8 +156,12 @@
         "rocke_library_attention_bwd_hipdnn_pytest",
         "rocke_library_attention_pytest"
       ],
+      "one gfx942 pybind11 run of the four standard shards at b10fe865e92 in the CI container": [
+        "rocke_library_engine_parity_pytest"
+      ],
       "two gfx942 runs of the four standard shards at 4929a97f965 in the CI container, 2026-12-13, each shard run twice by CI's retry": [
         "rocke_library_attention_bias_gpu_pytest",
+        "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_gpu_pytest",
@@ -173,10 +177,8 @@
         "rocke_attention_dense_gfx942_spec",
         "rocke_gfx942_attention_dense_builder_host"
       ],
-      "Local Linux unsharded current selections, 2026-12-15; CPU/builder entry wall times (LLVM22); engine conservative aggregate (LLVM20): full entry with one selector timeout plus exact full selector-grid smoke; not CI-runner measurements": [
-        "rocke_library_attention_cpu_pytest",
-        "rocke_library_gfx942_dense_builder_pytest",
-        "rocke_library_engine_parity_pytest"
+      "Linux x64 installed CI-mode run (WSL2, no pybind, shared librocke.so), all four standard shards with pytest --durations=0 --durations-min=0, 2026-12-16": [
+        "rocke_library_gfx942_dense_builder_pytest"
       ]
     },
     "seconds": {
@@ -251,7 +253,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 671.24,
+      "rocke_library_attention_cpu_pytest": 90.91,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 9.31,
       "rocke_library_attention_pytest": 28.74,
@@ -262,9 +264,9 @@
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
-      "rocke_library_engine_parity_pytest": 1156.00,
+      "rocke_library_engine_parity_pytest": 109.99,
       "rocke_library_gdn_pytest": 60.13,
-      "rocke_library_gfx942_dense_builder_pytest": 51.24,
+      "rocke_library_gfx942_dense_builder_pytest": 26.91,
       "rocke_library_gfx950_dense_builder_pytest": 9.17,
       "rocke_library_gpu_pytest": 506.6,
       "rocke_library_host_pytest": 5.8,
@@ -894,14 +896,14 @@
       "rocke_differential_golden_ll": 18170,
       "rocke_golden_static": 238,
       "rocke_hip_lowering_parity": 832,
-      "rocke_hip_source_identity": 143,
+      "rocke_hip_source_identity": 144,
       "rocke_library_attention_bias_gpu_pytest": 270,
       "rocke_library_attention_builds_pytest": 132,
       "rocke_library_attention_bwd_cpu_pytest": 5725,
       "rocke_library_attention_bwd_gpu_pytest": 427,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
-      "rocke_library_attention_cpu_pytest": 6452,
+      "rocke_library_attention_cpu_pytest": 6454,
       "rocke_library_attention_dense_bias_gpu_pytest": 550,
       "rocke_library_attention_gpu_pytest": 821,
       "rocke_library_attention_pytest": 1053,
@@ -912,7 +914,7 @@
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,
-      "rocke_library_engine_parity_pytest": 1426,
+      "rocke_library_engine_parity_pytest": 441,
       "rocke_library_gdn_pytest": 1357,
       "rocke_library_gfx942_dense_builder_pytest": 165,
       "rocke_library_gfx950_dense_builder_pytest": 112,
@@ -948,6 +950,7 @@
       "rocke_library_attention_pytest",
       "rocke_library_attention_strided_gpu_pytest",
       "rocke_library_engine_parity_pytest",
+      "rocke_library_gfx942_dense_builder_pytest",
       "rocke_library_gfx950_dense_builder_pytest",
       "rocke_library_gpu_pytest",
       "rocke_library_mla_pytest",

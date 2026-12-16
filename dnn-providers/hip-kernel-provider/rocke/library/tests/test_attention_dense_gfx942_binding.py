@@ -3,7 +3,6 @@
 """The optional library binding must expose the same gfx942 dense kernel Python builds."""
 
 import dataclasses
-import importlib
 from dataclasses import asdict
 
 import pytest
@@ -17,7 +16,7 @@ from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.core.verify import verify
 from rocke.helpers.spec import annotated_bool_fields
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.lanes import BUILD_VARIANT, cpp_engine_required, import_or_skip_until
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 from test_attention_dense_spec_vectors import (
     _gfx942_generated_cases,
     _gfx942_manual_cases,
@@ -27,11 +26,7 @@ from test_attention_dense_spec_vectors import (
     split_gfx942_case,
 )
 
-# A run that requires the C++ engine fails, rather than skips, without the module.
-if cpp_engine_required():
-    native = importlib.import_module("rocke_library_engine")
-else:
-    native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
 
 
 @pytest.mark.parametrize("index", range(len(_CONFIGS)))

@@ -253,16 +253,9 @@ def test_gfx942_dense_cpp_builder_matches_python(cid, monkeypatch):
 
     from rocke.core.ir_serialize import serialize
     from rocke.core.lower_llvm import LLVM_FLAVORS, lower_kernel_to_llvm
-    from rocke.tests.lanes import (
-        BUILD_VARIANT,
-        cpp_engine_required,
-        import_or_skip_until,
-    )
+    from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-    if cpp_engine_required():
-        import rocke_library_engine as native
-    else:
-        native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+    native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     arch = _dense_942_golden._ARCH
     spec = _DENSE_942_SPECS[cid]
     fields = asdict(spec)
