@@ -1741,6 +1741,25 @@ TEST_F(PrecondItilu0, sync_split_infinite_correction_is_a_breakdown_with_the_res
     EXPECT_EQ(out.nmaxiter, 1);
 }
 
+// A complex update with finite parts is kept even if its modulus overflows: from the exact
+// factor A = ilu0 = [FLT_MAX + i FLT_MAX], the zero residual stops after one sweep.
+TEST_F(PrecondItilu0, sync_split_complex_update_with_an_overflowing_modulus_is_kept)
+{
+    const float                         big = std::numeric_limits<float>::max();
+    csr_matrix<rocsparse_float_complex> a;
+    a.n   = 1;
+    a.ptr = {0, 1};
+    a.ind = {0};
+    a.val = {rocsparse_float_complex(big, big)};
+    itilu0_run<rocsparse_float_complex> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_residual, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_EQ(out.nmaxiter, 1);
+    EXPECT_EQ(to_host(r.dilu), a.val);
+}
+
 // A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
 // [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
 // correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).

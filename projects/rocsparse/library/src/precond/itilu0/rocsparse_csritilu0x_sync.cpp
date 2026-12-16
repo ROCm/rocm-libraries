@@ -32,6 +32,23 @@
 
 namespace rocsparse
 {
+    template <typename T>
+    __device__ __forceinline__ bool is_finite_update(T s)
+    {
+        return !std::isinf(s) && !std::isnan(s);
+    }
+
+    // The modulus of a finite complex value can overflow: check both parts.
+    __device__ __forceinline__ bool is_finite_update(rocsparse_float_complex s)
+    {
+        return is_finite_update(std::real(s)) && is_finite_update(std::imag(s));
+    }
+
+    __device__ __forceinline__ bool is_finite_update(rocsparse_double_complex s)
+    {
+        return is_finite_update(std::real(s)) && is_finite_update(std::imag(s));
+    }
+
     template <int BLOCKSIZE, int WFSIZE, typename T, typename I, typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
     void kernel_nrm_residual(const J m_,
@@ -289,8 +306,7 @@ namespace rocsparse
                         //
                         // Assign; the next iterate is separate, so keep the value if not finite.
                         //
-                        auto       ss     = std::abs(s);
-                        const bool finite = !std::isinf(ss) && !std::isnan(ss);
+                        const bool finite = rocsparse::is_finite_update(s);
                         if(!finite && rejected_ != nullptr)
                         {
                             rocsparse::atomic_store(
