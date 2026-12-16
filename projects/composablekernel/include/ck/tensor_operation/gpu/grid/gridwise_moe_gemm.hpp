@@ -171,7 +171,7 @@ template <typename ALayout,
           typename LDSTypeB                           = BDataType,
           bool RuntimeSwigluLimit                     = false,
           // False leaves out the per-token and per-tensor scaling, so its code takes no
-          // registers; the A and B scale pointers are then never read.
+          // registers; CheckValidity then requires null A and B scale pointers.
           bool HasScales = true>
 struct GridwiseMoeGemm : public GridwiseGemm_xdl_cshuffle_base<
                              ALayout,
@@ -337,11 +337,18 @@ struct GridwiseMoeGemm : public GridwiseGemm_xdl_cshuffle_base<
     // to inf for large negative x, which gives 0 without the range checks of the library exp.
     __device__ static float fast_gelu_tanh(float x)
     {
+#if defined(__gfx125__)
+        // FastGelu uses the hardware tanh on gfx125.
+        float y;
+        tensor_operation::element_wise::FastGelu{}(y, x);
+        return y;
+#else
         constexpr float log2e = 1.4426950408889634f;
         constexpr float c1    = -2.0f * 0.035677f * log2e;
         constexpr float c2    = -2.0f * 0.797885f * log2e;
         const float e         = __builtin_amdgcn_exp2f(x * (c1 * x * x + c2));
         return x * math::rcp(1.0f + e);
+#endif
     }
 
     using mfma_selector =
@@ -1127,6 +1134,19 @@ struct GridwiseMoeGemm : public GridwiseGemm_xdl_cshuffle_base<
         static_assert((MPerBlock % (MPerXdl * MXdlPerWave) == 0) &&
                           (NPerBlock % (NXdlPerWave * NPerXdl)) == 0,
                       "Invalid tuning param!");
+
+        if constexpr(!HasScales)
+        {
+            if(karg.p_ds_grid[I0] != nullptr || karg.p_ds_grid[I1] != nullptr)
+            {
+#if DEBUG_LOG
+                std::cout << "Arg has an A or B scale pointer, but HasScales is false! " << __FILE__
+                          << ":" << __LINE__ << ", in function: " << __func__ << std::endl;
+
+#endif // DEBUG_LOG
+                return false;
+            }
+        }
 
         if constexpr(!(GemmSpec == tensor_operation::device::GemmSpecialization::MPadding ||
                        GemmSpec == tensor_operation::device::GemmSpecialization::MNPadding ||
