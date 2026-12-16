@@ -47,7 +47,7 @@ def _generate(gfx950_iim, assembler, monkeypatch, mi, trimFromTheStart=False, de
         return generate(self, kernel)
 
     monkeypatch.setattr(KernelWriterAssembly, "_getKernelSource", recorded)
-    sol = solve(gfx950_iim, assembler, mi, depth_u=128, StreamK=3, **over)
+    sol = solve(gfx950_iim, assembler, mi, depth_u=128, PrefetchGlobalRead=2, StreamK=3, **over)
     assert sol.get("Valid") and sol.get("_DualPeriodMXFP8")
     assert sol["PostLoopStoreInNll"] == over.get("PostLoopStoreInNll", True)
     with preserve_rocisa_kernel_state():
