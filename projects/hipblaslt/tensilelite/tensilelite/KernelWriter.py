@@ -9403,7 +9403,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Epilogue scratch must not alias a TDM/PAP token: otherwise scheduling
     # its LDS stores drains unrelated prefetched tensor loads.
     self.states.memTokenEpilogue = self.states.memTokenLdsBuffer0
-    if kernel.get("_SeparateEpilogueLds", False):
+    if kernel.get("_SeparateEpilogueLds", False) or kernel.get("_TDMStoreEpilogueToken", False):
       usedTokens = set(range(self.states.numLDSBlk)) | {self.states.memTokenLdsBufferMeta}
       usedTokens.update(token for row in self.states.memTokenLdsSplit for token in row)
       if self.states.dcpTokenGate:
