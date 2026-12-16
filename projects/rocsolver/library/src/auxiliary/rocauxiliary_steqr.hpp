@@ -401,6 +401,8 @@ __device__ void run_steqr(const I tid,
 
     while(l1 < n && iters < max_iters)
     {
+        // all threads must have read the shared loop state before thread 0 updates it
+        __syncthreads();
         if(tid == 0)
         {
             // Determine submatrix indices
@@ -452,6 +454,7 @@ __device__ void run_steqr(const I tid,
             // QL iteration
             while(el <= lend && iters < max_iters)
             {
+                __syncthreads();
                 if(tid == 0)
                 {
                     // Find small subdiagonal element
@@ -542,6 +545,7 @@ __device__ void run_steqr(const I tid,
             // QR iteration
             while(el >= lend && iters < max_iters)
             {
+                __syncthreads();
                 if(tid == 0)
                 {
                     // Find small subdiagonal element
@@ -672,7 +676,7 @@ __device__ void run_steqr(const I tid,
 
             if(m != el)
             {
-                for(I j = 0; j < n; j++)
+                for(I j = tid; j < n; j += tid_inc)
                     swap(C[j + el * ldc], C[j + m * ldc]);
             }
             __syncthreads();
@@ -841,9 +845,12 @@ rocblas_status rocsolver_steqr_template(rocblas_handle handle,
         else
         {
             const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
+            const I warp = props->warpSize;
+            const I nthreads
+                = std::max(warp, ((std::min(n, (I)STEQR_MAX_THREADS) - 1) / warp + 1) * warp);
 
-            ROCSOLVER_LAUNCH_KERNEL((steqr_kernel<T>), dim3(1, batch_count), dim3(props->warpSize),
-                                    0, stream, n, D + shiftD, strideD, E + shiftE, strideE, C, shiftC,
+            ROCSOLVER_LAUNCH_KERNEL((steqr_kernel<T>), dim3(1, batch_count), dim3(nthreads), 0,
+                                    stream, n, D + shiftD, strideD, E + shiftE, strideE, C, shiftC,
                                     ldc, strideC, info, (S*)work_stack, 30 * n, eps, ssfmin, ssfmax);
         }
     }

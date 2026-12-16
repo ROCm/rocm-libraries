@@ -306,6 +306,20 @@
 #define xxGST_BLOCKSIZE 256
 #endif
 
+/****************************** steqr ******************************************
+*******************************************************************************/
+/*! \brief Determines the maximum number of threads per thread-block used by the
+   STEQR kernel when computing eigenvectors on the GPU.
+
+    \details One thread-block works on each matrix of the batch. Its threads
+   apply the plane rotations to the rows of the eigenvector matrix, so the
+   block size is min(STEQR_MAX_THREADS, n) rounded up to a multiple of the
+   wavefront size. Using a single wavefront makes the kernel latency bound and
+   can keep it running for seconds on small GPUs (e.g. APUs). */
+#ifndef STEQR_MAX_THREADS
+#define STEQR_MAX_THREADS ROCSOLVER_ASAN_VALUE(256, 1024)
+#endif
+
 /****************************** stedc ******************************************
 *******************************************************************************/
 /*! \brief Determines the minimum size required for the eigenvectors of an
