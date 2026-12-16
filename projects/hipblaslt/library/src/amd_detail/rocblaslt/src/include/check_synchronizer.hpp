@@ -143,7 +143,7 @@ inline void hipblaslt_check_synchronizer_scan(rocblaslt_handle handle,
     void* streamKFlags = nullptr;
     static_cast<void>(handle->streamKFlagsForStream(stream, 0, &streamKFlags));
 
-    if(!handle->Synchronizer && !streamKFlags)
+    if(!handle->Synchronizer.get() && !streamKFlags)
         return;
 
     constexpr size_t gsuCount = _rocblaslt_handle::c_syncGsuTotalElements;
@@ -159,6 +159,6 @@ inline void hipblaslt_check_synchronizer_scan(rocblaslt_handle handle,
     }
 
     hipblaslt_check_synchronizer_detail::scan_region(
-        label, "Synchronizer", handle->Synchronizer, gsuCount);
+        label, "Synchronizer", handle->Synchronizer.get(), gsuCount);
     hipblaslt_check_synchronizer_detail::scan_region(label, "StreamKFlags", streamKFlags, skCount);
 }

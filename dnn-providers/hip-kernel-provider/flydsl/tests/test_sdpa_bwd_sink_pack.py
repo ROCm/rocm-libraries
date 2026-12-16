@@ -29,8 +29,12 @@ ARCH = "gfx950"
 PREP, DSINK = "sdpa_bwd_prep", "sdpa_bwd_dsink_reduce"
 TWIN_SYMBOL = "fmha_bwd_prep_sink_gfx950_kernel_0"
 DSINK_SYMBOL = "fmha_bwd_dsink_reduce_gfx950_kernel_0"
-# The sweep's pins of the two dSink reduce objects (``tests/data/sdpa_bwd_reference.csv``): spec hash by dtype.
-DSINK_FILES = {"bf16": "34902dd91db1.hsaco", "f16": "185bcc2fd31d.hsaco"}
+# The sweep's pins of the three dSink reduce objects (``tests/data/sdpa_bwd_reference.csv``): spec hash by dtype.
+DSINK_FILES = {
+    "bf16": "34902dd91db1.hsaco",
+    "f16": "185bcc2fd31d.hsaco",
+    "fp32": "2e574bf6bb32.hsaco",
+}
 
 
 def _blob(name: str) -> bytes:
@@ -71,6 +75,7 @@ PREP_ROWS = [
     _prep_row("plain_bf16", "bf16", 0),
     _prep_row("twin_bf16", "bf16", 1),
     _prep_row("twin_f16", "f16", 1),
+    _prep_row("twin_fp32", "fp32", 1),
 ]
 
 
@@ -97,7 +102,7 @@ def stubbed(monkeypatch):
 
 
 def _entries(
-    tmp_path: Path, dsink_dtypes: tuple[str, ...] = ("bf16", "f16")
+    tmp_path: Path, dsink_dtypes: tuple[str, ...] = ("bf16", "f16", "fp32")
 ) -> list[gd.KernelEntry]:
     _write(tmp_path, PREP, copy.deepcopy(PREP_ROWS))
     if dsink_dtypes:
@@ -118,7 +123,11 @@ def test_the_dsink_reduce_op_is_no_slot_row_and_a_twin_row_names_the_object_of_i
     assert {e.op for e in entries} == {PREP}
     by_name = {e.record["name"]: e for e in entries}
     assert by_name["plain_bf16"].companions is None
-    for name, dtype in (("twin_bf16", "bf16"), ("twin_f16", "f16")):
+    for name, dtype in (
+        ("twin_bf16", "bf16"),
+        ("twin_f16", "f16"),
+        ("twin_fp32", "fp32"),
+    ):
         launch = by_name[name].companions[gd.DSINK_REDUCE_ROLE]
         assert launch["file"] == f"../../{DSINK}/{ARCH}/{DSINK_FILES[dtype]}"
         assert launch["symbol"] == DSINK_SYMBOL
@@ -146,19 +155,24 @@ def test_the_twin_rows_are_the_sink_pack_and_the_plain_row_stays_one_launch(
         "sources" not in plain and plain["kernel_source"]["file"] == "plain_bf16.hsaco"
     )
     sink = pack[f"{ARCH}.sink.kdp.json"]
-    assert [k["name"] for k in sink["kernelDescriptors"]] == ["twin_bf16", "twin_f16"]
+    assert [k["name"] for k in sink["kernelDescriptors"]] == [
+        "twin_bf16",
+        "twin_f16",
+        "twin_fp32",
+    ]
     for kernel in sink["kernelDescriptors"]:
         assert "kernel_source" not in kernel
         # Launch order: the twin writes the sink terms, the reduce folds them.
         assert list(kernel["sources"]) == ["prep", gd.DSINK_REDUCE_ROLE]
         assert kernel["sources"]["prep"]["symbol"] == TWIN_SYMBOL
-    bf16, f16 = sink["kernelDescriptors"]
+    bf16, f16, fp32 = sink["kernelDescriptors"]
     assert bf16["sources"][gd.DSINK_REDUCE_ROLE] == {
         "kind": "hsaco",
         "file": f"../../{DSINK}/{ARCH}/{DSINK_FILES['bf16']}",
         "symbol": DSINK_SYMBOL,
     }
     assert f16["sources"][gd.DSINK_REDUCE_ROLE]["file"].endswith(DSINK_FILES["f16"])
+    assert fp32["sources"][gd.DSINK_REDUCE_ROLE]["file"].endswith(DSINK_FILES["fp32"])
     assert (sink["slot"], sink["version"]) == ("prep", "1.1")
 
 

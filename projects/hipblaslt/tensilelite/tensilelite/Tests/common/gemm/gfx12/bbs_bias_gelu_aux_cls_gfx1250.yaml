@@ -69,6 +69,7 @@ BenchmarkProblems:
         - LdsBlockSizePerPadB: [0]
         - WavefrontSize: [32]
         - CompactLoopStore: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

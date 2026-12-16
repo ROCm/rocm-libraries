@@ -119,6 +119,95 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/unified_attention_scalar_lower_
                rocke_unified_attention_scalar_lower_to_llvm)
 endif()
 
+# UnifiedAttentionProblem C port: field defaults, the @property helpers, and
+# the selectors' explicit arch argument.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_unified_problem_test.cpp")
+  add_executable(rocke_attention_unified_problem
+                 instances/attention_unified_problem_test.cpp)
+  target_link_libraries(rocke_attention_unified_problem PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_unified_problem PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_unified_problem
+           COMMAND rocke_attention_unified_problem)
+  set_tests_properties(rocke_attention_unified_problem
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name
+                                rocke_attention_unified_problem)
+  set_target_properties(rocke_attention_unified_problem
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_unified_problem
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_unified_problem)
+endif()
+
+# Tiled-2D selectors pinned to the values the Python selectors return.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_unified_selectors_test.cpp")
+  add_executable(rocke_attention_unified_selectors
+                 instances/attention_unified_selectors_test.cpp)
+  target_link_libraries(rocke_attention_unified_selectors PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_unified_selectors PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_unified_selectors
+           COMMAND rocke_attention_unified_selectors)
+  set_tests_properties(rocke_attention_unified_selectors
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name
+                                rocke_attention_unified_selectors)
+  set_target_properties(rocke_attention_unified_selectors
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_unified_selectors
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_unified_selectors)
+endif()
+
+# Unified-attention 2D/3D routing and the scalar / tiled-3D coverage gates.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_unified_routing_test.cpp")
+  add_executable(rocke_attention_unified_routing
+                 instances/attention_unified_routing_test.cpp)
+  target_link_libraries(rocke_attention_unified_routing PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_unified_routing PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_unified_routing
+           COMMAND rocke_attention_unified_routing)
+  set_tests_properties(rocke_attention_unified_routing
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name
+                                rocke_attention_unified_routing)
+  set_target_properties(rocke_attention_unified_routing
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_unified_routing
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_unified_routing)
+endif()
+
+# The gfx942 4-warp GQA lower-to-LLVM entry: output, ownership and refusals.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/gfx942_attention_4warp_gqa_lower_to_llvm.cpp")
+  add_executable(rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+                 instances/gfx942_attention_4warp_gqa_lower_to_llvm.cpp)
+  target_link_libraries(rocke_gfx942_attention_4warp_gqa_lower_to_llvm PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_gfx942_attention_4warp_gqa_lower_to_llvm PRIVATE m)
+  endif()
+  add_test(NAME rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+           COMMAND rocke_gfx942_attention_4warp_gqa_lower_to_llvm)
+  set_tests_properties(rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name
+                                rocke_gfx942_attention_4warp_gqa_lower_to_llvm)
+  set_target_properties(rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_gfx942_attention_4warp_gqa_lower_to_llvm)
+endif()
+
 # Spec-validation parity for the two C++ fused-MoE mega builders: the
 # whole-kernel LDS budget, the scaled-f8f6f4 arch gate and the fp8 wave-size
 # gate. The byte-identity gate only compares specs both engines accept, so an
@@ -141,6 +230,28 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/moe_fused_mega_spec_guards.cpp"
           RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_moe_fused_mega_spec_guards)
+endif()
+
+# gfx942 tiled-attention spec guards: same acceptance-divergence blind spot as
+# above, for the 2D/3D __post_init__ ports and supports_tiled_2d.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_tiled_2d_gfx942_spec_guards.cpp")
+  add_executable(rocke_attention_tiled_2d_gfx942_spec_guards
+                 instances/attention_tiled_2d_gfx942_spec_guards.cpp)
+  target_link_libraries(rocke_attention_tiled_2d_gfx942_spec_guards PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_tiled_2d_gfx942_spec_guards PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_tiled_2d_gfx942_spec_guards
+           COMMAND rocke_attention_tiled_2d_gfx942_spec_guards)
+  set_tests_properties(rocke_attention_tiled_2d_gfx942_spec_guards
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_attention_tiled_2d_gfx942_spec_guards)
+  set_target_properties(rocke_attention_tiled_2d_gfx942_spec_guards
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_tiled_2d_gfx942_spec_guards
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_tiled_2d_gfx942_spec_guards)
 endif()
 
 # Universal GEMM gfx1250 rules (fp8/bf8 storage, the Tensor Data Mover, the TDM
@@ -299,4 +410,59 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/wmma_fmha_decode_host.cpp")
           RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_wmma_fmha_decode_host)
+endif()
+
+# A C spec is a plain struct: a caller can edit a field after *_spec_init, or
+# skip init. The unified, dense and dense-dQ validators re-run __post_init__,
+# so a misspelled page_mode / persist_decode is refused instead of normalised.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_bwd_spec_reinit.cpp")
+  add_executable(rocke_attention_bwd_spec_reinit instances/attention_bwd_spec_reinit.cpp)
+  target_link_libraries(rocke_attention_bwd_spec_reinit PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_bwd_spec_reinit PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_bwd_spec_reinit COMMAND rocke_attention_bwd_spec_reinit)
+  set_tests_properties(rocke_attention_bwd_spec_reinit PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_attention_bwd_spec_reinit)
+  set_target_properties(rocke_attention_bwd_spec_reinit
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_bwd_spec_reinit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_bwd_spec_reinit)
+endif()
+
+# The ring slot schedule's C entry refuses an unknown path or a depth below 1
+# instead of reading it as the register path.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_bwd_ring_slot_schedule.cpp")
+  add_executable(rocke_attention_bwd_ring_slot_schedule instances/attention_bwd_ring_slot_schedule.cpp)
+  target_link_libraries(rocke_attention_bwd_ring_slot_schedule PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_bwd_ring_slot_schedule PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_bwd_ring_slot_schedule COMMAND rocke_attention_bwd_ring_slot_schedule)
+  set_tests_properties(rocke_attention_bwd_ring_slot_schedule PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_attention_bwd_ring_slot_schedule)
+  set_target_properties(rocke_attention_bwd_ring_slot_schedule
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_bwd_ring_slot_schedule RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_bwd_ring_slot_schedule)
+endif()
+
+# DmaSlabLayout sizes and offsets are 64-bit (Python's ints never wrap):
+# the case past 2^31 bytes a 32-bit build returned as -57.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_bwd_dma_slab_int64.cpp")
+  add_executable(rocke_attention_bwd_dma_slab_int64 instances/attention_bwd_dma_slab_int64.cpp)
+  target_link_libraries(rocke_attention_bwd_dma_slab_int64 PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_bwd_dma_slab_int64 PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_bwd_dma_slab_int64 COMMAND rocke_attention_bwd_dma_slab_int64)
+  set_tests_properties(rocke_attention_bwd_dma_slab_int64 PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_attention_bwd_dma_slab_int64)
+  set_target_properties(rocke_attention_bwd_dma_slab_int64
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_bwd_dma_slab_int64 RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_bwd_dma_slab_int64)
 endif()
