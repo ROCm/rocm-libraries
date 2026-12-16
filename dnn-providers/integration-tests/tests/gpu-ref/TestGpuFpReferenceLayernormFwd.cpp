@@ -516,6 +516,50 @@ TEST(TestGpuLayernormFwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacit
     }
 }
 
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRefBatchExceedingMaxGrid)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t BATCH_COUNT = 65537;
+    Tensor<float> x({BATCH_COUNT, 2});
+    Tensor<float> scale({1, 2});
+    Tensor<float> bias({1, 2});
+    Tensor<float> yCpu({BATCH_COUNT, 2});
+    Tensor<float> yGpu({BATCH_COUNT, 2});
+    Tensor<float> meanCpu({BATCH_COUNT, 1});
+    Tensor<float> meanGpu({BATCH_COUNT, 1});
+    Tensor<float> rstdCpu({BATCH_COUNT, 1});
+    Tensor<float> rstdGpu({BATCH_COUNT, 1});
+
+    auto* xHost = x.memory().hostData();
+    for(int64_t b = 0; b < BATCH_COUNT; ++b)
+    {
+        const float base = static_cast<float>((b % 11) - 5) * 0.1f;
+        xHost[2 * b] = base;
+        xHost[(2 * b) + 1] = base + 1.0f;
+    }
+    x.memory().markHostModified();
+
+    auto* scaleHost = scale.memory().hostData();
+    scaleHost[0] = 1.25f;
+    scaleHost[1] = -0.75f;
+    scale.memory().markHostModified();
+
+    auto* biasHost = bias.memory().hostData();
+    biasHost[0] = 0.1f;
+    biasHost[1] = -0.2f;
+    bias.memory().markHostModified();
+
+    CpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanCpu, &rstdCpu);
+    GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanGpu, &rstdGpu);
+
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllClose(meanCpu, meanGpu, getTolerance<float>());
+    assertAllClose(rstdCpu, rstdGpu, getTolerance<float>());
+}
+
 TEST(TestGpuLayernormFwdRefParity, LargeOffsetAndLargeExtentMatchDoubleAccumulation)
 {
     SKIP_IF_NO_DEVICES();
@@ -975,20 +1019,6 @@ TEST(TestGpuLayernormFwdRefEdgeCaseValidation, DISABLED_OuterSizeAtMaxBlocksSucc
 
     EXPECT_NO_THROW(
         GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3));
-}
-
-TEST(TestGpuLayernormFwdRefEdgeCaseValidation, DISABLED_OuterSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t outerSize = getMaxOuterSizeForCurrentDevice() + 1;
-    Tensor<float> x({outerSize, 1, 1, 1});
-    Tensor<float> scale({1, 1, 1, 1});
-    Tensor<float> bias({1, 1, 1, 1});
-    Tensor<float> y({outerSize, 1, 1, 1});
-
-    EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3),
-        std::runtime_error);
 }
 
 TEST(TestGpuLayernormFwdRefEdgeCaseValidation, DISABLED_BeyondInt32InnerSizeIfMemoryAllows)

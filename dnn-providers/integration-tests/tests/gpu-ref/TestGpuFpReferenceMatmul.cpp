@@ -166,6 +166,56 @@ TEST(TestGpuMatmulRefValidation, AcceptsLargeBatchGridStrideMatchesCpu)
     assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_batch");
 }
 
+TEST(TestGpuMatmulRefValidation, AcceptsLargeMExceedingMaxGridXMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 2097153 = 65536 * 32 + 1 -> 65537 M-tiles > 65535 gridDim.x hardware limit
+    constexpr int64_t M = 2097153;
+    Tensor<float> a({M, 1});
+    Tensor<float> b({1, 1});
+    Tensor<float> cCpu({M, 1});
+    Tensor<float> cGpu({M, 1});
+
+    auto* aHost = a.memory().hostData();
+    for(int64_t i = 0; i < M; ++i)
+    {
+        aHost[i] = static_cast<float>((i % 13) - 6) * 0.25f;
+    }
+    a.memory().markHostModified();
+    b.memory().hostData()[0] = 1.5f;
+    b.memory().markHostModified();
+
+    CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+    GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+    assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_m");
+}
+
+TEST(TestGpuMatmulRefValidation, AcceptsLargeNExceedingMaxGridYMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 2097153 = 65536 * 32 + 1 -> 65537 N-tiles > 65535 gridDim.y hardware limit
+    constexpr int64_t N = 2097153;
+    Tensor<float> a({1, 1});
+    Tensor<float> b({1, N});
+    Tensor<float> cCpu({1, N});
+    Tensor<float> cGpu({1, N});
+
+    a.memory().hostData()[0] = 1.5f;
+    a.memory().markHostModified();
+    auto* bHost = b.memory().hostData();
+    for(int64_t i = 0; i < N; ++i)
+    {
+        bHost[i] = static_cast<float>((i % 13) - 6) * 0.25f;
+    }
+    b.memory().markHostModified();
+
+    CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+    GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+    assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_n");
+}
+
 TEST(TestGpuMatmulRefValidation, ThrowsOnInputRankMismatch)
 {
     SKIP_IF_NO_DEVICES();

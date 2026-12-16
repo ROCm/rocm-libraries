@@ -99,6 +99,25 @@ TEST(TestGpuFpReferenceRmsValidationReduction, NanAnywhereFails)
     EXPECT_FALSE(GpuFpReferenceRmsValidation<float>(1e30f).allClose(ref, impl));
 }
 
+TEST(TestGpuFpReferenceRmsValidationReduction, TailMismatchPastMaxGridBlocksIsDetected)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 16,777,217 > 65535 * 256 (16,776,960): final index is only reached on wrap iteration 2.
+    constexpr int64_t ELEMENT_COUNT = 16777217;
+    Tensor<fp8_e4m3> ref({ELEMENT_COUNT});
+    Tensor<fp8_e4m3> impl({ELEMENT_COUNT});
+    fill(ref, 1.0f);
+    fill(impl, 1.0f);
+
+    EXPECT_TRUE(GpuFpReferenceRmsValidation<fp8_e4m3>(0.0f).allClose(ref, impl));
+
+    impl.memory().hostData()[ELEMENT_COUNT - 1] = static_cast<fp8_e4m3>(4.0f);
+    impl.markHostModified();
+
+    EXPECT_FALSE(GpuFpReferenceRmsValidation<fp8_e4m3>(1e-4f).allClose(ref, impl));
+}
+
 // Strided tensors: only logical elements count. The padding between N slices holds
 // values that would dominate the ratio if the kernel walked the buffer linearly.
 TEST(TestGpuFpReferenceRmsValidationReduction, StridedPaddingIsNotCompared)

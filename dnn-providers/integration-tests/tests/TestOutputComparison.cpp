@@ -1403,6 +1403,33 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol
         << "no threshold decided this failure; reporting one would name a check that did not run";
 }
 
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesOmitsMatchingInfinitiesFromReport)
+{
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
+
+    const float posInf = std::numeric_limits<float>::infinity();
+    const auto expected = floatTensor3(attrs, posInf, 2.0f, 3.0f);
+    const auto actual = floatTensor3(attrs, posInf, 2.5f, 3.0f);
+
+    const auto mismatch
+        = compareTensor(K_UID_B,
+                        attrs,
+                        *expected,
+                        *actual,
+                        ComparisonTolerance::allCloseMatchingInfinities(1e-3f, 1e-3f),
+                        ValidationSite::HOST,
+                        "b");
+
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_NE(mismatch->report.find("Mismatched:     1"), std::string::npos) << mismatch->report;
+    EXPECT_EQ(mismatch->report.find("Mismatched:     2"), std::string::npos) << mismatch->report;
+    EXPECT_NE(mismatch->report.find("Max abs diff:   5.000000e-01"), std::string::npos)
+        << mismatch->report;
+}
+
 // Ragged Stats compare within one storage layout: [H,T] (L7a) and [T,H] (L7b) each match the
 // same logical data and report a single differing in-block element. A pair whose layouts
 // differ (origins, lengths or strides) is reported as a ragged layout mismatch.

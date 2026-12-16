@@ -527,6 +527,51 @@ TEST(TestGpuRMSNormBwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
     assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
 }
 
+TEST(TestGpuRMSNormBwdRefParity, MatchesCpuRefBatchExceedingMaxGrid)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t LEAD_COUNT = 65537;
+    Tensor<float> dy({LEAD_COUNT, 2});
+    Tensor<float> x({LEAD_COUNT, 2});
+    Tensor<float> scale({1, 2});
+    Tensor<double> invRms({LEAD_COUNT, 1});
+    Tensor<float> dxCpu({LEAD_COUNT, 2});
+    Tensor<float> dxGpu({LEAD_COUNT, 2});
+    Tensor<float> dscaleCpu({1, 2});
+    Tensor<float> dscaleGpu({1, 2});
+
+    auto* dyHost = dy.memory().hostData();
+    auto* xHost = x.memory().hostData();
+    auto* invRmsHost = invRms.memory().hostData();
+    for(int64_t b = 0; b < LEAD_COUNT; ++b)
+    {
+        const float dyBase = static_cast<float>((b % 7) - 3) * 0.1f;
+        const float xBase = static_cast<float>((b % 11) - 5) * 0.1f;
+        dyHost[2 * b] = dyBase;
+        dyHost[(2 * b) + 1] = -dyBase + 0.2f;
+        xHost[2 * b] = xBase;
+        xHost[(2 * b) + 1] = xBase + 1.0f;
+        invRmsHost[b] = 0.5 + (static_cast<double>(b % 9) * 0.1);
+    }
+    dy.memory().markHostModified();
+    x.memory().markHostModified();
+    invRms.memory().markHostModified();
+
+    auto* scaleHost = scale.memory().hostData();
+    scaleHost[0] = 1.25f;
+    scaleHost[1] = -0.75f;
+    scale.memory().markHostModified();
+
+    CpuFpReferenceRMSNorm::backward<float, float, float, float, double>(
+        dy, x, scale, invRms, dxCpu, dscaleCpu);
+    GpuFpReferenceRMSNorm::bprop<float, float, float, float, double>(
+        dy, x, scale, invRms, dxGpu, dscaleGpu);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, 1e-4f);
+}
+
 TEST(TestGpuRMSNormBwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacity)
 {
     SKIP_IF_NO_DEVICES();
@@ -1060,23 +1105,6 @@ TEST(TestGpuRMSNormBwdRefEdgeCaseValidation, DISABLED_DgradOuterSizeAtMaxBlocksS
     EXPECT_NO_THROW(GpuFpReferenceRMSNorm::bprop<float>(dy, x, scale, invRms, dx, dscale));
 }
 
-TEST(TestGpuRMSNormBwdRefEdgeCaseValidation, DISABLED_DgradOuterSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t outerSize
-        = getMaxGridSizeForCurrentDevice<GpuFpReferenceRMSNorm::BLOCK_SIZE>() + 1;
-
-    Tensor<float> dy({outerSize, 1, 1, 1});
-    Tensor<float> x({outerSize, 1, 1, 1});
-    Tensor<float> scale({1, 1, 1, 1});
-    Tensor<double> invRms({outerSize, 1, 1, 1});
-    Tensor<float> dx({outerSize, 1, 1, 1});
-    Tensor<float> dscale({1, 1, 1, 1});
-
-    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop<float>(dy, x, scale, invRms, dx, dscale),
-                 std::runtime_error);
-}
-
 // Wgrad: grid dim = ceil(innerSize / BLOCK_SIZE). Picking innerSize
 // such that ceil(innerSize / BLOCK_SIZE) = maxGridSize.
 
@@ -1121,24 +1149,6 @@ TEST(TestGpuRMSNormBwdRefEdgeCaseValidation, DISABLED_WgradInnerSizeAtMaxBlocksS
     Tensor<float> dscale({1, 1, 1, innerSize});
 
     EXPECT_NO_THROW(GpuFpReferenceRMSNorm::bprop<float>(dy, x, scale, invRms, dx, dscale));
-}
-
-TEST(TestGpuRMSNormBwdRefEdgeCaseValidation, DISABLED_WgradInnerSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t numBlocks
-        = getMaxGridSizeForCurrentDevice<GpuFpReferenceRMSNorm::BLOCK_SIZE>() + 1;
-    const int64_t innerSize = getInnerSizeForWgrad(numBlocks);
-
-    Tensor<float> dy({1, 1, 1, innerSize});
-    Tensor<float> x({1, 1, 1, innerSize});
-    Tensor<float> scale({1, 1, 1, innerSize});
-    Tensor<double> invRms({1, 1, 1, 1});
-    Tensor<float> dx({1, 1, 1, innerSize});
-    Tensor<float> dscale({1, 1, 1, innerSize});
-
-    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop<float>(dy, x, scale, invRms, dx, dscale),
-                 std::runtime_error);
 }
 
 TEST(TestGpuRMSNormBwdRefEdgeCaseValidation, DISABLED_BeyondInt32InnerSizeIfMemoryAllows)

@@ -303,7 +303,7 @@ The names are the `PointwiseMode` values of the serialized graph. The frontend s
 CPU reference uses, after it has checked that the mode is one the kernels implement
 (`isGpuPointwiseMode` in `GpuPointwisePlan.hpp`). There is no per-tuple list: `in0`, `in1`, `in2`, the output
 and the compute type are each checked against a family chosen by the mode's class (`pointwiseModeClass`).
-Pointwise operands may be FP64 (the only operation that takes FP64 tensors), so the pointwise float storage
+Pointwise operands may be FP64 (alongside Convolution storage and RMSNorm `inv_rms`), so the pointwise float storage
 types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide" compute is FP32 or FP64.
 
 | Mode class | GPU modes | Operand and output types | Compute type |

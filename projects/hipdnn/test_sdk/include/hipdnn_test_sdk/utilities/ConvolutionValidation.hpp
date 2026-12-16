@@ -27,6 +27,24 @@ constexpr bool isSupportedConvMode(hipdnn_flatbuffers_sdk::data_objects::ConvMod
 namespace conv_validation_detail
 {
 
+inline bool tensorElementCountFitsInInt64(const std::vector<int64_t>& dims)
+{
+    int64_t product = 1;
+    for(const int64_t dim : dims)
+    {
+        if(dim <= 0)
+        {
+            return false;
+        }
+        if(dim > std::numeric_limits<int64_t>::max() / product)
+        {
+            return false;
+        }
+        product *= dim;
+    }
+    return true;
+}
+
 inline bool checkConvolutionParamsImpl(const std::vector<int64_t>& xDims,
                                        const std::vector<int64_t>& wDims,
                                        const std::vector<int64_t>& yDims,
@@ -76,6 +94,21 @@ inline bool checkConvolutionParamsImpl(const std::vector<int64_t>& xDims,
         {
             return fail("Output tensor dimensions must be positive");
         }
+    }
+
+    if(!tensorElementCountFitsInInt64(xDims))
+    {
+        return fail("Input tensor element count overflows int64_t");
+    }
+
+    if(!tensorElementCountFitsInInt64(wDims))
+    {
+        return fail("Weight tensor element count overflows int64_t");
+    }
+
+    if(!tensorElementCountFitsInInt64(yDims))
+    {
+        return fail("Output tensor element count overflows int64_t");
     }
 
     if(yDims[0] != xDims[0])

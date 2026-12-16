@@ -692,6 +692,50 @@ TEST(TestGpuLayernormBwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacit
     }
 }
 
+TEST(TestGpuLayernormBwdRefParity, MatchesCpuRefBatchExceedingMaxGrid)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t BATCH_COUNT = 65537;
+    Tensor<float> dy({BATCH_COUNT, 2});
+    Tensor<float> x({BATCH_COUNT, 2});
+    Tensor<float> scale({1, 2});
+    Tensor<float> dxCpu({BATCH_COUNT, 2});
+    Tensor<float> dxGpu({BATCH_COUNT, 2});
+    Tensor<float> dscaleCpu({1, 2});
+    Tensor<float> dscaleGpu({1, 2});
+    Tensor<float> dbiasCpu({1, 2});
+    Tensor<float> dbiasGpu({1, 2});
+
+    auto* dyHost = dy.memory().hostData();
+    auto* xHost = x.memory().hostData();
+    for(int64_t b = 0; b < BATCH_COUNT; ++b)
+    {
+        const float dyBase = static_cast<float>((b % 7) - 3) * 0.1f;
+        const float xBase = static_cast<float>((b % 11) - 5) * 0.1f;
+        dyHost[2 * b] = dyBase;
+        dyHost[(2 * b) + 1] = -dyBase + 0.2f;
+        xHost[2 * b] = xBase;
+        xHost[(2 * b) + 1] = xBase + 1.0f;
+    }
+    dy.memory().markHostModified();
+    x.memory().markHostModified();
+
+    auto* scaleHost = scale.memory().hostData();
+    scaleHost[0] = 1.25f;
+    scaleHost[1] = -0.75f;
+    scale.memory().markHostModified();
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+    GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, 1e-4f);
+    assertAllClose(dbiasCpu, dbiasGpu, 1e-4f);
+}
+
 TEST(TestGpuLayernormBwdRefParity, LargeOffsetAndLargeExtentMatchDoubleAccumulation)
 {
     SKIP_IF_NO_DEVICES();
@@ -1358,23 +1402,6 @@ TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_OuterSizeAtMaxBlocksSucc
 
     EXPECT_NO_THROW((GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
         dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)));
-}
-
-TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_OuterSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t outerSize = getMaxOuterSizeForCurrentDevice() + 1;
-    Tensor<float> dy({outerSize, 1, 1, 1});
-    Tensor<float> x({outerSize, 1, 1, 1});
-    Tensor<float> scale({1, 1, 1, 1});
-    Tensor<float> dx({outerSize, 1, 1, 1});
-    Tensor<float> dscale({1, 1, 1, 1});
-    Tensor<float> dbias({1, 1, 1, 1});
-
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::runtime_error);
 }
 
 TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_BeyondInt32InnerSizeIfMemoryAllows)

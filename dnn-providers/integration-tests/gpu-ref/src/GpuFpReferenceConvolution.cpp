@@ -180,7 +180,7 @@ void GpuFpReferenceConvolution::launchFprop1d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 2D kernel launcher ---
@@ -235,7 +235,7 @@ void GpuFpReferenceConvolution::launchFprop2d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2] * yDims[3];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 3D kernel launcher ---
@@ -296,7 +296,7 @@ void GpuFpReferenceConvolution::launchFprop3d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2] * yDims[3] * yDims[4];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- Nd fprop kernel launcher ---
@@ -399,7 +399,7 @@ void GpuFpReferenceConvolution::launchDgrad1d(void* dxPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 2D dgrad kernel launcher ---
@@ -454,7 +454,7 @@ void GpuFpReferenceConvolution::launchDgrad2d(void* dxPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2] * dxDims[3];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 3D dgrad kernel launcher ---
@@ -515,7 +515,7 @@ void GpuFpReferenceConvolution::launchDgrad3d(void* dxPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2] * dxDims[3] * dxDims[4];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- Nd dgrad kernel launcher ---
@@ -618,7 +618,7 @@ void GpuFpReferenceConvolution::launchWgrad1d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 2D wgrad kernel launcher ---
@@ -673,7 +673,7 @@ void GpuFpReferenceConvolution::launchWgrad2d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2] * dwDims[3];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- 3D wgrad kernel launcher ---
@@ -734,7 +734,7 @@ void GpuFpReferenceConvolution::launchWgrad3d(const void* xPtr,
     args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2] * dwDims[3] * dwDims[4];
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    detail::launchGridStride1d(kernel.function(), totalElements, &args, sizeof(args));
 }
 
 // --- Nd wgrad kernel launcher ---

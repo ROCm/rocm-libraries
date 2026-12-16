@@ -706,3 +706,61 @@ TEST(TestComputeTensorDiff, NonFiniteValuesAndMatchingInfinitiesHandledCleanly)
         EXPECT_DOUBLE_EQ(summary.worstMismatches[2].absDiff, 2.0);
     }
 }
+
+TEST(TestComputeTensorDiff, WorstMismatchesEvictsSmallerFiniteDiffsForNonFinite)
+{
+    const float posInf = std::numeric_limits<float>::infinity();
+    const float qNan = std::numeric_limits<float>::quiet_NaN();
+
+    Tensor<float> ref({6});
+    Tensor<float> actual({6});
+
+    ref.setHostValue(0.0f, 0);
+    actual.setHostValue(1.0f, 0);
+    ref.setHostValue(0.0f, 1);
+    actual.setHostValue(5.0f, 1);
+    ref.setHostValue(0.0f, 2);
+    actual.setHostValue(2.0f, 2);
+    ref.setHostValue(0.0f, 3);
+    actual.setHostValue(3.0f, 3);
+    ref.setHostValue(1.0f, 4);
+    actual.setHostValue(posInf, 4);
+    ref.setHostValue(1.0f, 5);
+    actual.setHostValue(qNan, 5);
+
+    const auto summary
+        = computeTensorDiff<float>(ref, actual, 0.0f, 0.0f, 3, MatchingInfinities::REJECTED);
+
+    EXPECT_EQ(summary.mismatchCount, 6u);
+    ASSERT_EQ(summary.worstMismatches.size(), 3u);
+    EXPECT_TRUE(std::isnan(summary.worstMismatches[0].absDiff));
+    EXPECT_TRUE(std::isinf(summary.worstMismatches[1].absDiff));
+    EXPECT_DOUBLE_EQ(summary.worstMismatches[2].absDiff, 5.0);
+}
+
+TEST(TestComputeTensorDiff, SixtyFourBitSignedToleranceBoundaries)
+{
+    // Negative threshold rejects even equal values.
+    {
+        Tensor<int64_t> ref({2});
+        Tensor<int64_t> actual({2});
+        ref.setHostValue(42LL, 0);
+        actual.setHostValue(42LL, 0);
+        ref.setHostValue(-7LL, 1);
+        actual.setHostValue(-7LL, 1);
+
+        const auto summary = computeTensorDiff<int64_t>(ref, actual, -1.0f, 0.0f);
+        EXPECT_EQ(summary.mismatchCount, 2u);
+    }
+
+    // Threshold >= 2^64 accepts even INT64_MIN vs INT64_MAX.
+    {
+        Tensor<int64_t> ref({1});
+        Tensor<int64_t> actual({1});
+        ref.setHostValue(std::numeric_limits<int64_t>::min(), 0);
+        actual.setHostValue(std::numeric_limits<int64_t>::max(), 0);
+
+        const auto summary = computeTensorDiff<int64_t>(ref, actual, 1e20f, 0.0f);
+        EXPECT_EQ(summary.mismatchCount, 0u);
+    }
+}

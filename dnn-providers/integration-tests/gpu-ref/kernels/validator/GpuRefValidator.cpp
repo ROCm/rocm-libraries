@@ -193,65 +193,73 @@ __device__ inline bool isWorseExactMismatch(const MismatchRecord& a, const Misma
 // Sets failureFlag to 1 atomically if any element fails.
 extern "C" __global__ void validateAllClose(ValidatorArgs args)
 {
-    const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if(idx >= args.totalElements)
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < args.totalElements;
+        idx += gridStride)
     {
-        return;
-    }
+        if(*args.failureFlag != 0)
+        {
+            return;
+        }
 
-    if(*args.failureFlag != 0)
-    {
-        return;
-    }
+        long long refIdx = idx;
+        long long implIdx = idx;
+        computeValidatorOffsets(idx, args, refIdx, implIdx);
 
-    long long refIdx = idx;
-    long long implIdx = idx;
-    computeValidatorOffsets(idx, args, refIdx, implIdx);
+        const auto refVal
+            = toAccum(loadSubByteElement<DATA_TYPE, REF_PACKED>(args.reference, refIdx));
+        const auto implVal
+            = toAccum(loadSubByteElement<DATA_TYPE, IMPL_PACKED>(args.implementation, implIdx));
 
-    const auto refVal = toAccum(loadSubByteElement<DATA_TYPE, REF_PACKED>(args.reference, refIdx));
-    const auto implVal
-        = toAccum(loadSubByteElement<DATA_TYPE, IMPL_PACKED>(args.implementation, implIdx));
+        if(args.matchInfinities != 0 && isinf(refVal) && isinf(implVal)
+           && ((__builtin_signbit(refVal) != 0) == (__builtin_signbit(implVal) != 0)))
+        {
+            continue;
+        }
 
-    if(args.matchInfinities != 0 && isinf(refVal) && isinf(implVal)
-       && ((__builtin_signbit(refVal) != 0) == (__builtin_signbit(implVal) != 0)))
-    {
-        return;
-    }
+        if(isnan(refVal) || isnan(implVal) || isinf(refVal) || isinf(implVal))
+        {
+            atomicMax(args.failureFlag, 1);
+            return;
+        }
 
-    if(isnan(refVal) || isnan(implVal) || isinf(refVal) || isinf(implVal))
-    {
-        atomicMax(args.failureFlag, 1);
-        return;
-    }
+        const auto absDiff = fabs(implVal - refVal);
+        const auto threshold = static_cast<COMPUTE_TYPE>(args.absoluteTolerance)
+                               + static_cast<COMPUTE_TYPE>(args.relativeTolerance) * fabs(refVal);
 
-    const auto absDiff = fabs(implVal - refVal);
-    const auto threshold = static_cast<COMPUTE_TYPE>(args.absoluteTolerance)
-                           + static_cast<COMPUTE_TYPE>(args.relativeTolerance) * fabs(refVal);
-
-    if(absDiff > threshold)
-    {
-        atomicMax(args.failureFlag, 1);
+        if(absDiff > threshold)
+        {
+            atomicMax(args.failureFlag, 1);
+            return;
+        }
     }
 }
 
 // Top-N mismatch collection kernel for floating-point allClose (launched only on failure).
 extern "C" __global__ void collectAllCloseMismatches(ValidatorArgs args)
 {
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+
     if(args.totalElements <= static_cast<long long>(args.maxRecords))
     {
-        const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if(idx >= args.totalElements)
+        for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                            + static_cast<long long>(threadIdx.x);
+            idx < args.totalElements;
+            idx += gridStride)
         {
-            return;
-        }
-        MismatchRecord rec{};
-        if(evalAllCloseElement(idx, args, rec))
-        {
-            atomicAdd(args.totalMismatchCount, 1ULL);
-            const unsigned int slot = atomicAdd(args.recordedCount, 1u);
-            if(slot < static_cast<unsigned int>(args.maxRecords))
+            MismatchRecord rec{};
+            if(evalAllCloseElement(idx, args, rec))
             {
-                args.mismatchRecords[slot] = rec;
+                atomicAdd(args.totalMismatchCount, 1ULL);
+                const unsigned int slot = atomicAdd(args.recordedCount, 1u);
+                if(slot < static_cast<unsigned int>(args.maxRecords))
+                {
+                    args.mismatchRecords[slot] = rec;
+                }
             }
         }
         return;
@@ -261,22 +269,34 @@ extern "C" __global__ void collectAllCloseMismatches(ValidatorArgs args)
     __shared__ int hasBest[LOCAL_SIZE];
 
     const unsigned int lid = threadIdx.x;
-    const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
 
     MismatchRecord localRec{};
     int localHas = 0;
-    if(idx < args.totalElements && evalAllCloseElement(idx, args, localRec))
-    {
-        localHas = 1;
-        atomicAdd(args.totalMismatchCount, 1ULL);
+    const unsigned int halfCap = static_cast<unsigned int>(args.maxRecords) / 2u;
 
-        const unsigned int halfCap = static_cast<unsigned int>(args.maxRecords) / 2u;
-        if(halfCap > 0u)
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < args.totalElements;
+        idx += gridStride)
+    {
+        MismatchRecord rec{};
+        if(evalAllCloseElement(idx, args, rec))
         {
-            const unsigned int slot = atomicAdd(&args.recordedCount[0], 1u);
-            if(slot < halfCap)
+            atomicAdd(args.totalMismatchCount, 1ULL);
+
+            if(halfCap > 0u)
             {
-                args.mismatchRecords[slot] = localRec;
+                const unsigned int slot = atomicAdd(&args.recordedCount[0], 1u);
+                if(slot < halfCap)
+                {
+                    args.mismatchRecords[slot] = rec;
+                }
+            }
+
+            if(localHas == 0 || isWorseAllCloseMismatch(rec, localRec))
+            {
+                localRec = rec;
+                localHas = 1;
             }
         }
     }
@@ -323,29 +343,32 @@ extern "C" __global__ void validateExact(ValidatorArgs args)
                  || __is_same(DATA_TYPE, unsigned char) || __is_same(DATA_TYPE, int)
                  || __is_same(DATA_TYPE, long long))
     {
-        const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if(idx >= args.totalElements)
-        {
-            return;
-        }
-
-        if(*args.failureFlag != 0)
-        {
-            return;
-        }
-
         const auto* ref = static_cast<const DATA_TYPE*>(args.reference);
         const auto* impl = static_cast<const DATA_TYPE*>(args.implementation);
+        const long long gridStride
+            = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
 
-        long long refIdx = idx;
-        long long implIdx = idx;
-        computeValidatorOffsets(idx, args, refIdx, implIdx);
-
-        const auto refVal = ref[refIdx];
-        const auto implVal = impl[implIdx];
-        if(isIntegerSentinel(refVal) || isIntegerSentinel(implVal) || refVal != implVal)
+        for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                            + static_cast<long long>(threadIdx.x);
+            idx < args.totalElements;
+            idx += gridStride)
         {
-            atomicMax(args.failureFlag, 1);
+            if(*args.failureFlag != 0)
+            {
+                return;
+            }
+
+            long long refIdx = idx;
+            long long implIdx = idx;
+            computeValidatorOffsets(idx, args, refIdx, implIdx);
+
+            const auto refVal = ref[refIdx];
+            const auto implVal = impl[implIdx];
+            if(isIntegerSentinel(refVal) || isIntegerSentinel(implVal) || refVal != implVal)
+            {
+                atomicMax(args.failureFlag, 1);
+                return;
+            }
         }
     }
 }
@@ -398,21 +421,26 @@ extern "C" __global__ void collectExactMismatches(ValidatorArgs args)
             return true;
         };
 
+        const long long gridStride
+            = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+
         if(args.totalElements <= static_cast<long long>(args.maxRecords))
         {
-            const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if(idx >= args.totalElements)
+            for(long long idx
+                = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                  + static_cast<long long>(threadIdx.x);
+                idx < args.totalElements;
+                idx += gridStride)
             {
-                return;
-            }
-            MismatchRecord rec{};
-            if(evalElement(idx, rec))
-            {
-                atomicAdd(args.totalMismatchCount, 1ULL);
-                const unsigned int slot = atomicAdd(args.recordedCount, 1u);
-                if(slot < static_cast<unsigned int>(args.maxRecords))
+                MismatchRecord rec{};
+                if(evalElement(idx, rec))
                 {
-                    args.mismatchRecords[slot] = rec;
+                    atomicAdd(args.totalMismatchCount, 1ULL);
+                    const unsigned int slot = atomicAdd(args.recordedCount, 1u);
+                    if(slot < static_cast<unsigned int>(args.maxRecords))
+                    {
+                        args.mismatchRecords[slot] = rec;
+                    }
                 }
             }
             return;
@@ -422,22 +450,34 @@ extern "C" __global__ void collectExactMismatches(ValidatorArgs args)
         __shared__ int hasBest[LOCAL_SIZE];
 
         const unsigned int lid = threadIdx.x;
-        const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
 
         MismatchRecord localRec{};
         int localHas = 0;
-        if(idx < args.totalElements && evalElement(idx, localRec))
-        {
-            localHas = 1;
-            atomicAdd(args.totalMismatchCount, 1ULL);
+        const unsigned int halfCap = static_cast<unsigned int>(args.maxRecords) / 2u;
 
-            const unsigned int halfCap = static_cast<unsigned int>(args.maxRecords) / 2u;
-            if(halfCap > 0u)
+        for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                            + static_cast<long long>(threadIdx.x);
+            idx < args.totalElements;
+            idx += gridStride)
+        {
+            MismatchRecord rec{};
+            if(evalElement(idx, rec))
             {
-                const unsigned int slot = atomicAdd(&args.recordedCount[0], 1u);
-                if(slot < halfCap)
+                atomicAdd(args.totalMismatchCount, 1ULL);
+
+                if(halfCap > 0u)
                 {
-                    args.mismatchRecords[slot] = localRec;
+                    const unsigned int slot = atomicAdd(&args.recordedCount[0], 1u);
+                    if(slot < halfCap)
+                    {
+                        args.mismatchRecords[slot] = rec;
+                    }
+                }
+
+                if(localHas == 0 || isWorseExactMismatch(rec, localRec))
+                {
+                    localRec = rec;
+                    localHas = 1;
                 }
             }
         }
@@ -495,18 +535,22 @@ extern "C" __global__ void validateRms(RmsValidatorArgs args)
     __shared__ double maxImplMagnitude[LOCAL_SIZE];
 
     const unsigned int lid = threadIdx.x;
-    const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
 
     double diffSquared = 0.0;
     double absRef = 0.0;
     double absImpl = 0.0;
 
-    // Out-of-range threads still take part in the reduction below, contributing zeros.
-    if(idx < args.totalElements)
-    {
-        const auto* ref = static_cast<const DATA_TYPE*>(args.reference);
-        const auto* impl = static_cast<const DATA_TYPE*>(args.implementation);
+    const auto* ref = static_cast<const DATA_TYPE*>(args.reference);
+    const auto* impl = static_cast<const DATA_TYPE*>(args.implementation);
 
+    // Out-of-range threads still take part in the reduction below, contributing zeros.
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < args.totalElements;
+        idx += gridStride)
+    {
         long long refIdx = idx;
         long long implIdx = idx;
         computeValidatorOffsets(idx, args, refIdx, implIdx);
@@ -521,9 +565,9 @@ extern "C" __global__ void validateRms(RmsValidatorArgs args)
         else
         {
             const double diff = refVal - implVal;
-            diffSquared = diff * diff;
-            absRef = fabs(refVal);
-            absImpl = fabs(implVal);
+            diffSquared += diff * diff;
+            absRef = fmax(absRef, fabs(refVal));
+            absImpl = fmax(absImpl, fabs(implVal));
         }
     }
 

@@ -6,6 +6,7 @@
 #include "ConvShapeCatalog.hpp"
 #include "QuickCases.hpp"
 
+#include <hipdnn-gpu-ref/GpuIntReferenceValidation.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 
@@ -783,6 +784,43 @@ TEST(TestGpuConvFwdRefInt8, Int8ToFloat)
             ASSERT_NEAR(y[ho * 2 + wo], expected, 1e-5f)
                 << "Int8->Float mismatch at (" << ho << "," << wo << ")";
         }
+    }
+}
+
+TEST(TestGpuConvFwdRefInt8, GridStrideExceedsMaxBlocksMatchesCpu1d)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 65537 * 257 = 16,843,009 > 65535 * 256 (16,776,960) elements
+    constexpr int64_t N = 65537;
+    constexpr int64_t WI = 257;
+    constexpr int64_t TOTAL_ELEMENTS = N * WI;
+
+    Tensor<int8_t> x({N, 1, WI});
+    Tensor<int8_t> w({1, 1, 1});
+    Tensor<int8_t> yCpu({N, 1, WI});
+    Tensor<int8_t> yGpu({N, 1, WI});
+
+    auto* xHost = x.memory().hostData();
+    for(int64_t i = 0; i < TOTAL_ELEMENTS; ++i)
+    {
+        xHost[i] = static_cast<int8_t>((i % 7) - 3);
+    }
+    x.memory().markHostModified();
+    w.memory().hostData()[0] = 2;
+    w.memory().markHostModified();
+
+    CpuFpReferenceConvolution::fprop<int8_t, int8_t, int8_t, int32_t>(x, w, yCpu, {1}, {1}, {0});
+    GpuFpReferenceConvolution::fprop<int8_t, int8_t, int8_t, int32_t>(x, w, yGpu, {1}, {1}, {0});
+
+    const GpuIntReferenceValidation<int8_t> validator;
+    EXPECT_TRUE(validator.allClose(yCpu, yGpu));
+
+    const auto* yGpuHost = yGpu.memory().hostData();
+    for(const int64_t tailIdx : {int64_t{16776960}, int64_t{16777216}, TOTAL_ELEMENTS - 1})
+    {
+        EXPECT_EQ(yGpuHost[tailIdx], static_cast<int8_t>(2 * xHost[tailIdx]))
+            << "Mismatch at tail element " << tailIdx;
     }
 }
 

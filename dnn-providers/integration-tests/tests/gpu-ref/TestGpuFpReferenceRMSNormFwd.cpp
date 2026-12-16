@@ -387,6 +387,39 @@ TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
     assertAllClose(invRmsCpu, invRmsGpu, getTolerance<double>());
 }
 
+TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRefBatchExceedingMaxGrid)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t LEAD_COUNT = 65537;
+    Tensor<float> x({LEAD_COUNT, 2});
+    Tensor<float> scale({1, 2});
+    Tensor<float> yCpu({LEAD_COUNT, 2});
+    Tensor<float> yGpu({LEAD_COUNT, 2});
+    Tensor<double> invRmsCpu({LEAD_COUNT, 1});
+    Tensor<double> invRmsGpu({LEAD_COUNT, 1});
+
+    auto* xHost = x.memory().hostData();
+    for(int64_t b = 0; b < LEAD_COUNT; ++b)
+    {
+        const float base = static_cast<float>((b % 11) - 5) * 0.1f;
+        xHost[2 * b] = base;
+        xHost[(2 * b) + 1] = base + 1.0f;
+    }
+    x.memory().markHostModified();
+
+    auto* scaleHost = scale.memory().hostData();
+    scaleHost[0] = 1.25f;
+    scaleHost[1] = -0.75f;
+    scale.memory().markHostModified();
+
+    CpuFpReferenceRMSNorm::forward<float, float, float, double>(x, scale, yCpu, 1e-5, &invRmsCpu);
+    GpuFpReferenceRMSNorm::fprop<float, float, float, double>(x, scale, yGpu, 1e-5, &invRmsGpu);
+
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllClose(invRmsCpu, invRmsGpu, getTolerance<double>());
+}
+
 TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacity)
 {
     SKIP_IF_NO_DEVICES();
@@ -826,18 +859,6 @@ TEST(TestGpuRMSNormFwdRefEdgeCaseValidation, DISABLED_OuterSizeAtMaxBlocksSuccee
     Tensor<float> y({outerSize, 1, 1, 1});
 
     EXPECT_NO_THROW(GpuFpReferenceRMSNorm::fprop<float>(x, scale, y));
-}
-
-TEST(TestGpuRMSNormFwdRefEdgeCaseValidation, DISABLED_OuterSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t outerSize
-        = getMaxGridSizeForCurrentDevice<GpuFpReferenceRMSNorm::BLOCK_SIZE>() + 1;
-    Tensor<float> x({outerSize, 1, 1, 1});
-    Tensor<float> scale({1, 1, 1, 1});
-    Tensor<float> y({outerSize, 1, 1, 1});
-
-    EXPECT_THROW(GpuFpReferenceRMSNorm::fprop<float>(x, scale, y), std::runtime_error);
 }
 
 TEST(TestGpuRMSNormFwdRefEdgeCaseValidation, DISABLED_BeyondInt32InnerSizeIfMemoryAllows)

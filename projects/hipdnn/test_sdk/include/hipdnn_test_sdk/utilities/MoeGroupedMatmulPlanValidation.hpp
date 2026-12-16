@@ -33,6 +33,13 @@ inline bool
             return false;
         }
     }
+    for(const int64_t stride : *tensor->strides())
+    {
+        if(stride < 0)
+        {
+            return false;
+        }
+    }
     return true;
 }
 

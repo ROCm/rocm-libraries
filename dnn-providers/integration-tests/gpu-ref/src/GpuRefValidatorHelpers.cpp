@@ -45,13 +45,12 @@ std::vector<int64_t> decomposeLinearIndex(long long linearIdx, const std::vector
 
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args)
 {
-    launchKernelForElements(
-        function, totalElements, &args, sizeof(ValidatorArgs), VALIDATOR_BLOCK_SIZE);
+    launchGridStride1d(function, totalElements, &args, sizeof(ValidatorArgs), VALIDATOR_BLOCK_SIZE);
 }
 
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args)
 {
-    launchKernelForElements(
+    launchGridStride1d(
         function, totalElements, &args, sizeof(RmsValidatorArgs), VALIDATOR_BLOCK_SIZE);
 }
 

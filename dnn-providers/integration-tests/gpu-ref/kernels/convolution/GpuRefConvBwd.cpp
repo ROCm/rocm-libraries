@@ -16,100 +16,28 @@ extern "C" __global__ void convBwdRef1d(ConvBwdArgs1d args)
     auto* w = static_cast<const W_TYPE*>(args.w);
     auto* dy = static_cast<const Y_TYPE*>(args.dy);
 
-    long long totalElements = args.N * args.C * args.Wi;
-    long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-                    + static_cast<long long>(threadIdx.x);
-    if(idx >= totalElements)
+    const long long totalElements = args.N * args.C * args.Wi;
+    const long long kPerGroup = args.K / args.groups;
+    const long long cPerGroup = args.C / args.groups;
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < totalElements;
+        idx += gridStride)
     {
-        return;
-    }
+        // Decompose linear index into (n, c, wi)
+        long long wi = idx % args.Wi;
+        long long tmp = idx / args.Wi;
+        long long c = tmp % args.C;
+        long long n = tmp / args.C;
 
-    // Decompose linear index into (n, c, wi)
-    long long wi = idx % args.Wi;
-    long long tmp = idx / args.Wi;
-    long long c = tmp % args.C;
-    long long n = tmp / args.C;
+        // Group parameters
+        long long g = c * args.groups / args.C;
+        long long localC = c - g * cPerGroup;
 
-    // Group parameters
-    long long kPerGroup = args.K / args.groups;
-    long long cPerGroup = args.C / args.groups;
-    long long g = c * args.groups / args.C;
-    long long localC = c - g * cPerGroup;
-
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-
-    for(long long kw = 0; kw < args.Kw; ++kw)
-    {
-        long long effKw = args.flipFilter ? (args.Kw - 1 - kw) : kw;
-        long long tmpW = wi + args.padW - effKw * args.dilW;
-        if(tmpW < 0 || tmpW % args.strideW != 0)
-        {
-            continue;
-        }
-        long long wo = tmpW / args.strideW;
-        if(wo >= args.Wo)
-        {
-            continue;
-        }
-
-        for(long long k = 0; k < kPerGroup; ++k)
-        {
-            long long kIdx = g * kPerGroup + k;
-
-            long long dyIdx = n * args.dyStr.s[0] + kIdx * args.dyStr.s[1] + wo * args.dyStr.s[2];
-            long long wIdx = kIdx * args.wStr.s[0] + localC * args.wStr.s[1] + kw * args.wStr.s[2];
-
-            acc += toAccum(dy[dyIdx]) * toAccum(w[wIdx]);
-        }
-    }
-
-    long long dxIdx = n * args.dxStr.s[0] + c * args.dxStr.s[1] + wi * args.dxStr.s[2];
-    writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
-}
-
-extern "C" __global__ void convBwdRef2d(ConvBwdArgs2d args)
-{
-    auto* dx = static_cast<X_TYPE*>(args.dx);
-    auto* w = static_cast<const W_TYPE*>(args.w);
-    auto* dy = static_cast<const Y_TYPE*>(args.dy);
-
-    long long totalElements = args.N * args.C * args.Hi * args.Wi;
-    long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-                    + static_cast<long long>(threadIdx.x);
-    if(idx >= totalElements)
-    {
-        return;
-    }
-
-    // Decompose linear index into (n, c, hi, wi)
-    long long wi = idx % args.Wi;
-    long long tmp = idx / args.Wi;
-    long long hi = tmp % args.Hi;
-    tmp = tmp / args.Hi;
-    long long c = tmp % args.C;
-    long long n = tmp / args.C;
-
-    // Group parameters
-    long long kPerGroup = args.K / args.groups;
-    long long cPerGroup = args.C / args.groups;
-    long long g = c * args.groups / args.C;
-    long long localC = c - g * cPerGroup;
-
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-
-    for(long long kh = 0; kh < args.Kh; ++kh)
-    {
-        long long effKh = args.flipFilter ? (args.Kh - 1 - kh) : kh;
-        long long tmpH = hi + args.padH - effKh * args.dilH;
-        if(tmpH < 0 || tmpH % args.strideH != 0)
-        {
-            continue;
-        }
-        long long ho = tmpH / args.strideH;
-        if(ho >= args.Ho)
-        {
-            continue;
-        }
+        COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
 
         for(long long kw = 0; kw < args.Kw; ++kw)
         {
@@ -129,66 +57,50 @@ extern "C" __global__ void convBwdRef2d(ConvBwdArgs2d args)
             {
                 long long kIdx = g * kPerGroup + k;
 
-                long long dyIdx = n * args.dyStr.s[0] + kIdx * args.dyStr.s[1]
-                                  + ho * args.dyStr.s[2] + wo * args.dyStr.s[3];
-                long long wIdx = kIdx * args.wStr.s[0] + localC * args.wStr.s[1]
-                                 + kh * args.wStr.s[2] + kw * args.wStr.s[3];
+                long long dyIdx
+                    = n * args.dyStr.s[0] + kIdx * args.dyStr.s[1] + wo * args.dyStr.s[2];
+                long long wIdx
+                    = kIdx * args.wStr.s[0] + localC * args.wStr.s[1] + kw * args.wStr.s[2];
 
                 acc += toAccum(dy[dyIdx]) * toAccum(w[wIdx]);
             }
         }
-    }
 
-    long long dxIdx
-        = n * args.dxStr.s[0] + c * args.dxStr.s[1] + hi * args.dxStr.s[2] + wi * args.dxStr.s[3];
-    writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
+        long long dxIdx = n * args.dxStr.s[0] + c * args.dxStr.s[1] + wi * args.dxStr.s[2];
+        writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
+    }
 }
 
-extern "C" __global__ void convBwdRef3d(ConvBwdArgs3d args)
+extern "C" __global__ void convBwdRef2d(ConvBwdArgs2d args)
 {
     auto* dx = static_cast<X_TYPE*>(args.dx);
     auto* w = static_cast<const W_TYPE*>(args.w);
     auto* dy = static_cast<const Y_TYPE*>(args.dy);
 
-    long long totalElements = args.N * args.C * args.Di * args.Hi * args.Wi;
-    long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
-                    + static_cast<long long>(threadIdx.x);
-    if(idx >= totalElements)
+    const long long totalElements = args.N * args.C * args.Hi * args.Wi;
+    const long long kPerGroup = args.K / args.groups;
+    const long long cPerGroup = args.C / args.groups;
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < totalElements;
+        idx += gridStride)
     {
-        return;
-    }
+        // Decompose linear index into (n, c, hi, wi)
+        long long wi = idx % args.Wi;
+        long long tmp = idx / args.Wi;
+        long long hi = tmp % args.Hi;
+        tmp = tmp / args.Hi;
+        long long c = tmp % args.C;
+        long long n = tmp / args.C;
 
-    // Decompose linear index into (n, c, di, hi, wi)
-    long long wi = idx % args.Wi;
-    long long tmp = idx / args.Wi;
-    long long hi = tmp % args.Hi;
-    tmp = tmp / args.Hi;
-    long long di = tmp % args.Di;
-    tmp = tmp / args.Di;
-    long long c = tmp % args.C;
-    long long n = tmp / args.C;
+        // Group parameters
+        long long g = c * args.groups / args.C;
+        long long localC = c - g * cPerGroup;
 
-    // Group parameters
-    long long kPerGroup = args.K / args.groups;
-    long long cPerGroup = args.C / args.groups;
-    long long g = c * args.groups / args.C;
-    long long localC = c - g * cPerGroup;
-
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-
-    for(long long kd = 0; kd < args.Kd; ++kd)
-    {
-        long long effKd = args.flipFilter ? (args.Kd - 1 - kd) : kd;
-        long long tmpD = di + args.padD - effKd * args.dilD;
-        if(tmpD < 0 || tmpD % args.strideD != 0)
-        {
-            continue;
-        }
-        long long do_ = tmpD / args.strideD;
-        if(do_ >= args.Do)
-        {
-            continue;
-        }
+        COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
 
         for(long long kh = 0; kh < args.Kh; ++kh)
         {
@@ -223,21 +135,117 @@ extern "C" __global__ void convBwdRef3d(ConvBwdArgs3d args)
                     long long kIdx = g * kPerGroup + k;
 
                     long long dyIdx = n * args.dyStr.s[0] + kIdx * args.dyStr.s[1]
-                                      + do_ * args.dyStr.s[2] + ho * args.dyStr.s[3]
-                                      + wo * args.dyStr.s[4];
+                                      + ho * args.dyStr.s[2] + wo * args.dyStr.s[3];
                     long long wIdx = kIdx * args.wStr.s[0] + localC * args.wStr.s[1]
-                                     + kd * args.wStr.s[2] + kh * args.wStr.s[3]
-                                     + kw * args.wStr.s[4];
+                                     + kh * args.wStr.s[2] + kw * args.wStr.s[3];
 
                     acc += toAccum(dy[dyIdx]) * toAccum(w[wIdx]);
                 }
             }
         }
-    }
 
-    long long dxIdx = n * args.dxStr.s[0] + c * args.dxStr.s[1] + di * args.dxStr.s[2]
-                      + hi * args.dxStr.s[3] + wi * args.dxStr.s[4];
-    writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
+        long long dxIdx = n * args.dxStr.s[0] + c * args.dxStr.s[1] + hi * args.dxStr.s[2]
+                          + wi * args.dxStr.s[3];
+        writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
+    }
+}
+
+extern "C" __global__ void convBwdRef3d(ConvBwdArgs3d args)
+{
+    auto* dx = static_cast<X_TYPE*>(args.dx);
+    auto* w = static_cast<const W_TYPE*>(args.w);
+    auto* dy = static_cast<const Y_TYPE*>(args.dy);
+
+    const long long totalElements = args.N * args.C * args.Di * args.Hi * args.Wi;
+    const long long kPerGroup = args.K / args.groups;
+    const long long cPerGroup = args.C / args.groups;
+    const long long gridStride
+        = static_cast<long long>(gridDim.x) * static_cast<long long>(blockDim.x);
+
+    for(long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                        + static_cast<long long>(threadIdx.x);
+        idx < totalElements;
+        idx += gridStride)
+    {
+        // Decompose linear index into (n, c, di, hi, wi)
+        long long wi = idx % args.Wi;
+        long long tmp = idx / args.Wi;
+        long long hi = tmp % args.Hi;
+        tmp = tmp / args.Hi;
+        long long di = tmp % args.Di;
+        tmp = tmp / args.Di;
+        long long c = tmp % args.C;
+        long long n = tmp / args.C;
+
+        // Group parameters
+        long long g = c * args.groups / args.C;
+        long long localC = c - g * cPerGroup;
+
+        COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
+
+        for(long long kd = 0; kd < args.Kd; ++kd)
+        {
+            long long effKd = args.flipFilter ? (args.Kd - 1 - kd) : kd;
+            long long tmpD = di + args.padD - effKd * args.dilD;
+            if(tmpD < 0 || tmpD % args.strideD != 0)
+            {
+                continue;
+            }
+            long long do_ = tmpD / args.strideD;
+            if(do_ >= args.Do)
+            {
+                continue;
+            }
+
+            for(long long kh = 0; kh < args.Kh; ++kh)
+            {
+                long long effKh = args.flipFilter ? (args.Kh - 1 - kh) : kh;
+                long long tmpH = hi + args.padH - effKh * args.dilH;
+                if(tmpH < 0 || tmpH % args.strideH != 0)
+                {
+                    continue;
+                }
+                long long ho = tmpH / args.strideH;
+                if(ho >= args.Ho)
+                {
+                    continue;
+                }
+
+                for(long long kw = 0; kw < args.Kw; ++kw)
+                {
+                    long long effKw = args.flipFilter ? (args.Kw - 1 - kw) : kw;
+                    long long tmpW = wi + args.padW - effKw * args.dilW;
+                    if(tmpW < 0 || tmpW % args.strideW != 0)
+                    {
+                        continue;
+                    }
+                    long long wo = tmpW / args.strideW;
+                    if(wo >= args.Wo)
+                    {
+                        continue;
+                    }
+
+                    for(long long k = 0; k < kPerGroup; ++k)
+                    {
+                        long long kIdx = g * kPerGroup + k;
+
+                        long long dyIdx = n * args.dyStr.s[0] + kIdx * args.dyStr.s[1]
+                                          + do_ * args.dyStr.s[2] + ho * args.dyStr.s[3]
+                                          + wo * args.dyStr.s[4];
+                        long long wIdx = kIdx * args.wStr.s[0] + localC * args.wStr.s[1]
+                                         + kd * args.wStr.s[2] + kh * args.wStr.s[3]
+                                         + kw * args.wStr.s[4];
+
+                        acc += toAccum(dy[dyIdx]) * toAccum(w[wIdx]);
+                    }
+                }
+            }
+        }
+
+        long long dxIdx = n * args.dxStr.s[0] + c * args.dxStr.s[1] + di * args.dxStr.s[2]
+                          + hi * args.dxStr.s[3] + wi * args.dxStr.s[4];
+        writeConvOutput(dx[dxIdx], acc, args.alpha, args.beta);
+    }
 }
 
 extern "C" __global__ void convBwdRefNd(ConvNdArgs args)

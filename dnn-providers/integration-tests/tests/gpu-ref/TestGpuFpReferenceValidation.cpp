@@ -1629,4 +1629,53 @@ TEST(TestGpuMismatchDiagnostics, LargeTensorSurfacesWorstMismatchFromLastBlock)
         << msgs[2];
 }
 
+TEST(TestGpuGridStrideValidation, ExactTailMismatchPastMaxGridBlocksIsDetected)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 16,777,217 > 65535 * 256 (16,776,960): final index is only reached on wrap iteration 2.
+    constexpr int64_t ELEMENT_COUNT = 16777217;
+    Tensor<int8_t> ref({ELEMENT_COUNT});
+    Tensor<int8_t> impl({ELEMENT_COUNT});
+    ref.fillWithValue(int8_t{1});
+    impl.fillWithValue(int8_t{1});
+
+    const GpuIntReferenceValidation<int8_t> validator(/*maxMismatchesToReport=*/5);
+    EXPECT_TRUE(validator.allClose(ref, impl));
+
+    impl.memory().hostData()[ELEMENT_COUNT - 1] = int8_t{7};
+    impl.markHostModified();
+
+    const ScopedErrorLogCapture capture;
+    EXPECT_FALSE(validator.allClose(ref, impl));
+    const auto& msgs = capture.messages();
+    ASSERT_FALSE(msgs.empty());
+    EXPECT_NE(msgs[0].find("[16777216]"), std::string::npos) << msgs[0];
+}
+
+TEST(TestGpuGridStrideValidation, AllCloseTailMismatchPastMaxGridBlocksIsDetected)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 16,777,217 > 65535 * 256 (16,776,960): final index is only reached on wrap iteration 2.
+    constexpr int64_t ELEMENT_COUNT = 16777217;
+    Tensor<fp8_e4m3> ref({ELEMENT_COUNT});
+    Tensor<fp8_e4m3> impl({ELEMENT_COUNT});
+    ref.fillWithValue(fp8_e4m3(1.0f));
+    impl.fillWithValue(fp8_e4m3(1.0f));
+
+    const GpuFpReferenceValidation<fp8_e4m3> validator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/5);
+    EXPECT_TRUE(validator.allClose(ref, impl));
+
+    impl.memory().hostData()[ELEMENT_COUNT - 1] = fp8_e4m3(4.0f);
+    impl.markHostModified();
+
+    const ScopedErrorLogCapture capture;
+    EXPECT_FALSE(validator.allClose(ref, impl));
+    const auto& msgs = capture.messages();
+    ASSERT_FALSE(msgs.empty());
+    EXPECT_NE(msgs[0].find("[16777216]"), std::string::npos) << msgs[0];
+}
+
 } // namespace

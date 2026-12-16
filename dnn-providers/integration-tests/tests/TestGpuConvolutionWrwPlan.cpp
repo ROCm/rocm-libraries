@@ -454,6 +454,81 @@ TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableAcceptsQuantizedAndRank6AndDe
     }
 }
 
+TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableDeclinesElementCountOverflow)
+{
+    constexpr int64_t POW2_30 = int64_t{1} << 30;
+    const GpuConvolutionWrwPlanBuilder patient;
+
+    // dy overflows int64_t (x and dw fit).
+    {
+        const std::vector<int64_t> xDims = {POW2_30, 1, POW2_30};
+        const std::vector<int64_t> dwDims = {POW2_30, 1, 1};
+        const std::vector<int64_t> dyDims = {POW2_30, POW2_30, POW2_30};
+        const auto graphBuilder = createConvWrwGraph(X_UID,
+                                                     DY_UID,
+                                                     DW_UID,
+                                                     xDims,
+                                                     dyDims,
+                                                     dwDims,
+                                                     {POW2_30, POW2_30, 1},
+                                                     {1, 1, 1},
+                                                     {1, 1, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // x overflows int64_t (dw and dy fit).
+    {
+        const std::vector<int64_t> xDims = {POW2_30, POW2_30, 32};
+        const std::vector<int64_t> dwDims = {1, POW2_30, 1};
+        const std::vector<int64_t> dyDims = {POW2_30, 1, 32};
+        const auto graphBuilder = createConvWrwGraph(X_UID,
+                                                     DY_UID,
+                                                     DW_UID,
+                                                     xDims,
+                                                     dyDims,
+                                                     dwDims,
+                                                     {1, 1, 1},
+                                                     {32, 32, 1},
+                                                     {POW2_30, 1, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // dw overflows int64_t (x and dy fit).
+    {
+        const std::vector<int64_t> xDims = {1, POW2_30, 32};
+        const std::vector<int64_t> dwDims = {POW2_30, POW2_30, 32};
+        const std::vector<int64_t> dyDims = {1, POW2_30, 1};
+        const auto graphBuilder = createConvWrwGraph(X_UID,
+                                                     DY_UID,
+                                                     DW_UID,
+                                                     xDims,
+                                                     dyDims,
+                                                     dwDims,
+                                                     {POW2_30 * 32, 32, 1},
+                                                     {POW2_30, 1, 1},
+                                                     {1, 1, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+}
+
 // ============================================================================
 // FP32 plan execution tests. Other type combinations, and the node's compute type, are
 // checked against the CPU executor in TestGpuConvolutionWrwDataTypeParity.cpp.

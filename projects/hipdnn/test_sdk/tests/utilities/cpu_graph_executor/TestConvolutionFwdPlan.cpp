@@ -277,6 +277,66 @@ TEST(TestConvolutionFwdPlanBuilder, IsApplicableAcceptsAndDeclinesModesAndShapes
     }
 }
 
+TEST(TestConvolutionFwdPlanBuilder, IsApplicableDeclinesElementCountOverflow)
+{
+    const ConvolutionFwdPlanBuilder patient;
+
+    const auto buildConv1dGraph = [](const std::vector<int64_t>& xDims,
+                                     const std::vector<int64_t>& wDims,
+                                     const std::vector<int64_t>& yDims) {
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<int64_t> xStrides = {xDims[1] * xDims[2], xDims[2], 1};
+        const std::vector<int64_t> wStrides = {wDims[1] * wDims[2], wDims[2], 1};
+        const std::vector<int64_t> yStrides = {yDims[1] * yDims[2], yDims[2], 1};
+        const std::vector<int64_t> ones = {1};
+        const std::vector<int64_t> zeros = {0};
+
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 1, "x", DataType::FLOAT, &xStrides, &xDims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 2, "w", DataType::FLOAT, &wStrides, &wDims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 3, "y", DataType::FLOAT, &yStrides, &yDims));
+
+        const auto convAttrs = CreateConvolutionFwdAttributesDirect(
+            builder, 1, 2, 3, &zeros, &zeros, &ones, &ones, ConvMode::CROSS_CORRELATION);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "conv_fwd",
+                                         DataType::FLOAT,
+                                         NodeAttributes::ConvolutionFwdAttributes,
+                                         convAttrs.Union()));
+        builder.Finish(CreateGraphDirect(
+            builder, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+        return builder;
+    };
+
+    constexpr int64_t POW2_32 = int64_t{1} << 32;
+    constexpr int64_t POW2_30 = int64_t{1} << 30;
+
+    // y overflows int64_t (x and w fit).
+    {
+        const auto g = buildConv1dGraph({POW2_32, 1, 1}, {POW2_32, 1, 1}, {POW2_32, POW2_32, 1});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // x overflows int64_t (w and y fit).
+    {
+        const auto g = buildConv1dGraph({POW2_30, POW2_30, 32}, {1, POW2_30, 1}, {POW2_30, 1, 32});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // w overflows int64_t (x and y fit).
+    {
+        const auto g = buildConv1dGraph({1, POW2_30, 32}, {POW2_30, POW2_30, 32}, {1, POW2_30, 1});
+        const GraphWrapper wrap(g.GetBufferPointer(), g.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
 TEST_F(TestConvolutionFwdPlan, ExecutePlanConvolutionModeAndQuantized)
 {
     // Verify ConvMode::CONVOLUTION flips filter in plan execution, and quantized INT8/UINT8+INT32 works

@@ -183,3 +183,23 @@ TEST(TestGpuRefLaunch, LaunchForElementsThrowsOnNonPositiveElementCount)
     EXPECT_THROW(detail::launchKernelForElements(nullFunction, -1, &dummyArgs, sizeof(int)),
                  std::runtime_error);
 }
+
+TEST(TestGpuRefLaunch, LaunchGridStride1dThrowsOnNonPositiveBlockSize)
+{
+    SKIP_IF_NO_DEVICES();
+
+    EXPECT_THROW(detail::launchGridStride1d(nullFunction, 1024, &dummyArgs, sizeof(int), 0),
+                 std::runtime_error);
+    EXPECT_THROW(detail::launchGridStride1d(nullFunction, 1024, &dummyArgs, sizeof(int), -8),
+                 std::runtime_error);
+}
+
+TEST(TestGpuRefLaunch, LaunchGridStride1dThrowsOnNonPositiveWorkItemCount)
+{
+    SKIP_IF_NO_DEVICES();
+
+    EXPECT_THROW(detail::launchGridStride1d(nullFunction, 0, &dummyArgs, sizeof(int)),
+                 std::runtime_error);
+    EXPECT_THROW(detail::launchGridStride1d(nullFunction, -1, &dummyArgs, sizeof(int)),
+                 std::runtime_error);
+}

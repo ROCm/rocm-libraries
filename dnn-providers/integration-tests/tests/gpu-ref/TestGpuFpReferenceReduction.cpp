@@ -240,6 +240,30 @@ TEST(TestGpuReductionRefValidation, PropagatesNanAtBoundariesMatchesCpu)
     runNanBoundaryParityTest<BFloat16Type>();
 }
 
+TEST(TestGpuReductionRefValidation, MatchesCpuRefOutputExceedingMaxGrid)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t OUTPUT_COUNT = 65537;
+    Tensor<float> x({OUTPUT_COUNT, 2});
+    Tensor<float> yCpu({OUTPUT_COUNT, 1});
+    Tensor<float> yGpu({OUTPUT_COUNT, 1});
+
+    auto* xHost = x.memory().hostData();
+    for(int64_t i = 0; i < OUTPUT_COUNT; ++i)
+    {
+        const float base = static_cast<float>((i % 11) - 5) * 0.25f;
+        xHost[2 * i] = base;
+        xHost[(2 * i) + 1] = base + 0.5f;
+    }
+    x.memory().markHostModified();
+
+    CpuFpReferenceReduction::reduce<float, float, double>(x, yCpu, ReductionMode::ADD);
+    GpuFpReferenceReduction::reduce<float, float, double>(x, yGpu, ReductionMode::ADD);
+
+    assertAllClose(yCpu, yGpu, reduction::getTolerance<float>());
+}
+
 TEST(TestGpuReductionRefValidation, ThrowsOnOutputRankMismatch)
 {
     SKIP_IF_NO_DEVICES();
