@@ -1118,6 +1118,48 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
     return enable_register_pv(p, arch);
 }
 
+/* Python: _enable_2d_exp2_fast(problem, arch). gfx950 tiled 2D takes P and alpha
+ * through the single-instruction exp2_fast for the cohorts an on-silicon A/B put
+ * ahead, chosen by the resolved spec body and never by sequence length:
+ *   - head size 128, bf16 / fp16: the single-sequence softmax-MFMA interleave body
+ *     (sliding window included);
+ *   - head size 64, bf16: every 2D body, sinks and sliding window included;
+ *   - head sizes 128 and 256, bf16: the register-P body (short decode).
+ * Off for head size 128 multi-sequence prefill, head size 256 prefill, every other
+ * dtype or head size, and any spec with softcap, ALiBi, QQ bias, additive bias,
+ * FP8 K/V storage or an LSE output. */
+bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
+                                            const char* arch)
+{
+    if(!arch_is(arch, "gfx950"))
+    {
+        return false;
+    }
+    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8
+       || rocke_unified_attn_kv_storage_dtype(p) != NULL || p->emit_lse)
+    {
+        return false;
+    }
+    const bool bf16 = strcmp(p->dtype, "bf16") == 0;
+    if(p->head_size == 64)
+    {
+        return bf16;
+    }
+    if(p->head_size == 128)
+    {
+        if(enable_softmax_mfma_interleave(p, arch))
+        {
+            return bf16 || strcmp(p->dtype, "fp16") == 0;
+        }
+        return bf16 && enable_register_pv(p, arch);
+    }
+    if(p->head_size == 256)
+    {
+        return bf16 && !d256_gfx950_fast(p, arch) && enable_register_pv(p, arch);
+    }
+    return false;
+}
+
 bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,
                                                   const char* arch)
 {
@@ -1326,6 +1368,7 @@ static rocke_attention_tiled_2d_spec_t
     }
     s.causal_top_left = p->causal_top_left;
     s.right_bound = p->right_bound;
+    s.use_exp2_fast = rocke_unified_attn_enable_2d_exp2_fast(p, arch);
 
     /* D256 bf16 prefill fast route: pin the 32x32 transposed stack, the
      * direct-to-register Q gather, the mask phase split, the K-slab LDS pad and

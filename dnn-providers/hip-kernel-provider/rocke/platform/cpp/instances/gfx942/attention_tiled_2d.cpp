@@ -200,6 +200,13 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
+    /* The gfx942 Python spec has no exp2_fast field. */
+    if(s->use_exp2_fast)
+    {
+        rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "use_exp2_fast is not implemented on gfx942 yet");
+        return false;
+    }
+
     /* transposed orientation legal only in the x8 pairing. */
     if(s->use_transposed_qk_32x32 && !s->use_mfma_32x32x8)
     {

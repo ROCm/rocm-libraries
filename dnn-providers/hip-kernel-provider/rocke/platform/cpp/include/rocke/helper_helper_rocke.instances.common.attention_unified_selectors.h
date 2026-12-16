@@ -164,6 +164,13 @@ bool rocke_unified_attn_enable_transposed_half_local_pv(const rocke_unified_atte
 bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem_t* p,
                                            const char* arch);
 
+/* Python: _enable_2d_exp2_fast(problem, arch) -- gfx950 tiled 2D: P and alpha take
+ * the single-instruction exp2_fast for the measured cohorts (d128 single-sequence
+ * interleave body bf16/fp16, d64 bf16, d128/d256 register-P bf16), never for
+ * softcap / bias / FP8 K/V / LSE specs. */
+bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
+                                            const char* arch);
+
 /* Python: _enable_single_batch_combo(problem, arch) -- single-batch (num_seqs==1)
  * d128/d64 prefill full-combo cohort. */
 bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,
