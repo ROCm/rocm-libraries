@@ -450,7 +450,26 @@ std::string py_KdaChunkPrepSpec_kernel_name(const rocke_gfx950_kda_chunk_prep_sp
         }
         if(self->lower_bound != (-5.0))
         {
-            std::string e_6 = std::string("lb") + py::fmt_g(self->lower_bound);
+            std::string tok;
+            if(std::isnan(self->lower_bound))
+            {
+                tok = "nan";
+            }
+            else
+            {
+                char buf[64];
+                int n = snprintf(buf, sizeof(buf), "%.6g", self->lower_bound);
+                if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+                    throw ckc::ValueError("lower_bound token: buffer overflow");
+                if(strtod(buf, nullptr) != self->lower_bound)
+                {
+                    n = snprintf(buf, sizeof(buf), "%.17g", self->lower_bound);
+                    if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+                        throw ckc::ValueError("lower_bound token: buffer overflow");
+                }
+                tok.assign(buf, static_cast<size_t>(n));
+            }
+            std::string e_6 = std::string("lb") + tok;
             parts.push_back(e_6);
         }
     }

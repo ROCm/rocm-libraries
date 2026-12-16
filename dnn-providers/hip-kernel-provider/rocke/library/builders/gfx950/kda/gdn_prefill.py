@@ -246,10 +246,11 @@ def _validate_prefill_inputs(scan, prep, q, k, v, a, beta, a_log, dt_bias, h0):
             )
     if h0 is not None and tuple(h0.shape) != (B, Hv, DK, DV):
         raise ValueError(f"h0 must be {(B, Hv, DK, DV)}; got {tuple(h0.shape)}")
-    if prep.kv_group != max(Hv // Hk, 1):
+    if Hk <= 0 or Hv % Hk != 0 or prep.kv_group != Hv // Hk:
         raise ValueError(
             f"kv_group {prep.kv_group} disagrees with the tensors "
-            f"(Hv {Hv} / Hk {Hk}); the GQA gather would read the wrong key-head"
+            f"(Hv {Hv} / Hk {Hk}; Hv must be a multiple of Hk); the GQA gather "
+            "would read past q/k"
         )
     check_i32_index_span(
         batch=B,

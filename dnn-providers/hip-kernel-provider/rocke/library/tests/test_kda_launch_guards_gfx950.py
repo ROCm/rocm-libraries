@@ -328,3 +328,28 @@ def test_direct_raw_run_prep_refuses_wrong_dtype_and_short_buffers():
             nc=NC,
             dt_bias=_dev_stub((H,), "fp32", 4),
         )
+
+
+def test_gdn_prefill_and_span_refuse_non_divisible_kv_group():
+    """Hv=5, Hk=2, kv_group=2 would index key-head 4//2=2 past Hk=2."""
+    from builders.gfx950.kda import gdn_prefill
+    from kernels.common.kda_i32_span import check_i32_index_span
+
+    with pytest.raises(ValueError, match="not a multiple of kv_group"):
+        check_i32_index_span(
+            batch=1, heads=5, tseq=32, chunk=32, head_k=128, head_v=128, kv_group=2
+        )
+    scan, prep = gdn_prefill.gdn_specs(128, 128, 2, False)
+    B, T, Hk, Hv, DK, DV = 1, scan.tile.chunk, 2, 5, scan.head_k, scan.head_v
+    with pytest.raises(ValueError, match="multiple of Hk"):
+        gdn_prefill.GdnPrefillLaunch(
+            scan,
+            prep,
+            _stub((B, T, Hk, DK), np.uint16),
+            _stub((B, T, Hk, DK), np.uint16),
+            _stub((B, T, Hv, DV), np.uint16),
+            _stub((B, T, Hv), np.float32),
+            _stub((B, T, Hv), np.float32),
+            _stub((Hv,), np.float32),
+            _stub((Hv,), np.float32),
+        )

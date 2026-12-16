@@ -445,7 +445,20 @@ class KdaChunkPrepSpec:
             if self.has_dt_bias:
                 parts.append("db")
             if self.lower_bound != -5.0:
-                parts.append(f"lb{self.lower_bound:g}")
+                short = f"{self.lower_bound:g}"
+                tok = (
+                    short
+                    if (
+                        not math.isnan(self.lower_bound)
+                        and float(short) == self.lower_bound
+                    )
+                    else (
+                        f"{self.lower_bound:.17g}"
+                        if not math.isnan(self.lower_bound)
+                        else "nan"
+                    )
+                )
+                parts.append(f"lb{tok}")
         if self.gate_kind != "kda":
             parts.append(self.gate_kind)
         if self.kv_group != 1:

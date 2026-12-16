@@ -145,6 +145,11 @@ def check_i32_index_span(
     raw_complete = batch is not None and heads is not None and tseq is not None
     if raw_complete:
         b_i, h_i, t_i = batch, heads, tseq
+        if h_i % kv_group_i:
+            raise ValueError(
+                f"check_i32_index_span: heads={h_i} is not a multiple of "
+                f"kv_group={kv_group_i}; the GQA gather would read past q/k"
+            )
         hk_i = h_i // kv_group_i
         spans["raw q/k"] = b_i * t_i * hk_i * dk
         spans["raw beta/a"] = b_i * t_i * h_i

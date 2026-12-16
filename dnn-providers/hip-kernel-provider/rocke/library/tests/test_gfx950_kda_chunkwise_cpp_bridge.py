@@ -333,3 +333,18 @@ def test_concurrent_python_backend_override_does_not_mutate_env(monkeypatch):
         t.join()
     assert not errors, f"concurrent backend override errors: {errors!r}"
     assert os.environ["ROCKE_BACKEND"] == "cpp"
+
+
+def test_kda_prep_lower_bound_names_stay_distinct_beyond_six_digits():
+    """lower_bound=-5.0000001 and -5.0000002 must not collide on ':g' in either engine."""
+    s1 = KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=-5.0000001)
+    s2 = KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=-5.0000002)
+    assert s1.kernel_name() != s2.kernel_name()
+    for s in (s1, s2):
+        py_res = lower_kda_chunk_prep(s, arch="gfx950", backend="python")
+        cpp_res = lower_kda_chunk_prep(s, arch="gfx950", backend="cpp")
+        assert py_res.llvm_text == cpp_res.llvm_text
+    assert (
+        lower_kda_chunk_prep(s1, arch="gfx950", backend="cpp").llvm_text
+        != lower_kda_chunk_prep(s2, arch="gfx950", backend="cpp").llvm_text
+    )
