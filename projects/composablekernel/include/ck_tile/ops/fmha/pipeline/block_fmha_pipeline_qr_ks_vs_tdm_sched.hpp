@@ -1241,8 +1241,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         if constexpr(kEnableVirtualSink)
         {
             // Each arm only fills the per-row output scale and LSE; one multiply after the join
-            // normalizes every row, as finalize_real_tokens does, so a null sink matches the
-            // nsink code. The sink is wave-uniform: no sink pointer, or a -inf scalar sink.
+            // normalizes every row, as FinalizeRealTokens does (RealTokenLse / RealTokenScale), so
+            // a null sink matches the nsink code. The sink is wave-uniform: no sink pointer, or a
+            // -inf scalar sink.
             auto lse_acc   = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
             auto row_scale = make_static_distributed_tensor<float>(m.get_tile_distribution());
             const bool null_sink = [&]() {

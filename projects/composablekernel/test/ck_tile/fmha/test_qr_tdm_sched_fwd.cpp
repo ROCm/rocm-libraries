@@ -1477,9 +1477,40 @@ constexpr int kPreFollowupCaseCount = static_cast<int>(
     kSchedM128GridCases.size() + kSchedM128MultiTileCases.size() + kSinkTwinCases.size() +
     kFiniteSinkCases.size() + kPingpongCases.size());
 
-constexpr int kCaseCount =
-    static_cast<int>(kPreFollowupCaseCount + kD192CausalSelectorCases.size() +
-                     kD128N256SelectorCases.size() + kDenseLongKAndUnshadowedCases.size());
+// Sink twin and finite-sink cases on the four dense long-K group tiles of develop (D64 / D128
+// M64xN256, D192 M64xN128, D192 M128xN96). Counted after kPreFollowupCaseCount so that the row
+// sampling of those long-K shapes applies.
+constexpr auto kNewTileSinkCases = [] {
+    std::array<ForwardCase, 8> cases{kDenseLongKAndUnshadowedCases[0],
+                                     kDenseLongKAndUnshadowedCases[1],
+                                     kDenseLongKAndUnshadowedCases[2],
+                                     kDenseLongKAndUnshadowedCases[3],
+                                     kDenseLongKAndUnshadowedCases[0],
+                                     kDenseLongKAndUnshadowedCases[1],
+                                     kDenseLongKAndUnshadowedCases[2],
+                                     kDenseLongKAndUnshadowedCases[3]};
+    constexpr std::array<const char*, 8> names{"D64GroupM64N256SchedSinkTwin",
+                                               "D128GroupM64N256SchedSinkTwin",
+                                               "D192GroupM64N128SchedSinkTwin",
+                                               "D192GroupM128N96SchedSinkTwin",
+                                               "D64GroupM64N256SchedFiniteSink",
+                                               "D128GroupM64N256SchedFiniteSink",
+                                               "D192GroupM64N128SchedFiniteSink",
+                                               "D192GroupM128N96SchedFiniteSink"};
+    for(std::size_t i = 0; i < cases.size(); ++i)
+    {
+        cases[i].name = names[i];
+        if(i < 4)
+            cases[i].sink_twin = true;
+        else
+            cases[i].finite_sink = true;
+    }
+    return cases;
+}();
+
+constexpr int kCaseCount = static_cast<int>(
+    kPreFollowupCaseCount + kD192CausalSelectorCases.size() + kD128N256SelectorCases.size() +
+    kDenseLongKAndUnshadowedCases.size() + kNewTileSinkCases.size());
 
 const ForwardCase& GetCase(int index)
 {
@@ -1524,7 +1555,10 @@ const ForwardCase& GetCase(int index)
     index -= static_cast<int>(kD192CausalSelectorCases.size());
     if(index < static_cast<int>(kD128N256SelectorCases.size()))
         return kD128N256SelectorCases[index];
-    return kDenseLongKAndUnshadowedCases[index - kD128N256SelectorCases.size()];
+    index -= static_cast<int>(kD128N256SelectorCases.size());
+    if(index < static_cast<int>(kDenseLongKAndUnshadowedCases.size()))
+        return kDenseLongKAndUnshadowedCases[index];
+    return kNewTileSinkCases[index - kDenseLongKAndUnshadowedCases.size()];
 }
 
 // Packed GQA folds R = query_heads / kv_heads logical heads into one dispatched head.
@@ -2413,7 +2447,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     // On < 256-CU partitions (such as 96-CU DPX), also execute cases sized for 256-CU wave limits
     // under ScopedFmhaFwdTestTopologyOverride{256u, 8u} so their target expected_n tiles run on
     // GPU.
-    if(properties.multiProcessorCount < 256 && !c.virtual_sink &&
+    if(properties.multiProcessorCount < 256 && !SinkFallsBack(c) &&
        actual_key_tile != static_cast<std::size_t>(c.expected_n) &&
        value_pattern == ValuePattern::Signed)
     {

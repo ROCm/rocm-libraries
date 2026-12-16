@@ -2673,8 +2673,26 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     and k.F_pipeline.F_sink == "f"
                     and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
                     and k.F_dtype in SINK_ALIAS_DTYPES
+                    and not (tag == "qr_tdm_sched" and k.F_tile.F_bm0 == 256)
                 ]
                 self.assertEqual(nsink_blobs, [])
+                # M256 has no sink twin: its dense nsink slot is a blob of its own that rejects a sink_ptr.
+                m256_dense = [
+                    k
+                    for k in kernels
+                    if tag == "qr_tdm_sched"
+                    and k.F_tile.F_bm0 == 256
+                    and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                ]
+                if tag == "qr_tdm_sched":
+                    self.assertTrue(m256_dense)
+                for k in m256_dense:
+                    self.assertEqual(k.F_pipeline.F_sink, "f", k.filename)
+                    trait = k.api_trait()
+                    self.assertFalse(trait.sink_alias, k.filename)
+                    self.assertIn(
+                        "a.sink_ptr == nullptr", trait.constraint.bool_expr, k.filename
+                    )
 
     def test_d64_dense_qr_tdm_bm128_is_dropped_only_behind_its_shadows(self):
         # The plain dense D64 qr_tdm bm128 npad/pssk key (sink twin and its nsink slot) is unreachable behind the
@@ -5437,6 +5455,52 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1, window_size_right=16,
             )
             self.assertEqual(by_id[sel_shifted[0]].F_pipeline.tag, "qr_tdm")
+
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_d128_m256_n128_skipped_by_a_sink_call(self):
+        # M256 has no sink path: a dense call with a sink (trait or finite sink_ptr) runs the two-slot
+        # 128x128 sink twin, a null-pointer nsink call still selects M256.
+        pool, kernels = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d128_bf16_*_nlogits_nbias_*_ndropout_nskip_nqscale_*",
+            receipt=0,
+            optdim_list=[128],
+            mask_impl="simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        by_id = {idx: k for k, idx in dispatch.kernel_ids}
+
+        def selected(**kwargs):
+            sel = dispatch.run(
+                hdim_q=128,
+                hdim_v=128,
+                num_cus=256,
+                group=0,
+                batch=32,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=256,
+                max_seqlen_q=256,
+                seqlen_k=16384,
+                mask=0,
+                **kwargs,
+            )
+            k = by_id[sel[0]]
+            return (
+                k.F_pipeline.tag,
+                k.F_tile.F_bm0,
+                k.F_tile.F_bn0,
+                k.F_pipeline.F_sink,
+            )
+
+        self.assertEqual(selected(sink=0), ("qr_tdm_sched", 256, 128, "f"))
+        for kwargs in (
+            dict(sink=0, has_sink_ptr=1),
+            dict(sink=1, has_sink_ptr=1),
+            dict(sink=1, has_sink_ptr=0),
+        ):
+            with self.subTest(**kwargs):
+                self.assertEqual(selected(**kwargs), ("qr_tdm_sched", 128, 128, "t"))
 
     @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
     def test_d128_m256_n128_dispatch_boundaries_and_seqtune(self):

@@ -2789,8 +2789,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
 
             if problem_ctx.hdim == 128 and kernel_ctx.tile.F_bm0 == 256:
                 # M256xN128 serves unmasked Dense and top-left/bottom-right Causal/wide-SWA
-                # (qr_tdm_sched is only emitted with F_sink == "f"); generic-window (mg) traits
-                # cannot match mask_top_left/bottom_right.
+                # (the sink twin is rejected below); generic-window (mg) traits cannot match
+                # mask_top_left/bottom_right.
                 if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
                     return False
                 if kernel_ctx.pipeline.F_sink == "t":

@@ -77,7 +77,8 @@ tokens), and their nsink slots call those instances, so they accept a null or a 
 runtime `sink_ptr`. Masked keys have no sink instance; their nsink slots require a null
 runtime `sink_ptr`, and a finite virtual-sink logit uses the existing `qr_tdm` fallback.
 The runtime pointer is independent of the compile-time sink flag. M256 (`256x128`,
-three K/V LDS slots) has no sink instance and requires a null `sink_ptr`. In `-m generic` builds, the non-local
+three K/V LDS slots) has no sink instance: a call with a sink (`has_sink` or a finite `sink_ptr`)
+skips M256 and runs the two-slot tile (the sink twin). In `-m generic` builds, the non-local
 `CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
 lower-left attention windows (`window_size_left >= 0`) across all `fmha_fwd`
 pipelines (`FmhaFwdKernel`) in `IsSupportedArgument` (returning `-1` from
