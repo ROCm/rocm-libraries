@@ -23,6 +23,20 @@ namespace gemm {
 using cache_hit_rates_t = std::tuple<double, double, double, double>;
 
 /**
+ * @brief A resolved kernel launch: the grid and what follows from it.
+ *
+ * The latency model reads the grid only through these values, so a caller that wants to price a
+ * specific grid builds one with finalize_launch() and passes it to compute_total_latency_for_launch().
+ */
+struct ORIGAMI_EXPORT launch_parameters_t {
+  reduction_t reduction_strategy = reduction_t::none;
+  size_t num_wgs                 = 0;  ///< Workgroups launched (after any uniform-order or cluster re-cut).
+  size_t num_active_cus          = 0;  ///< min(num_wgs, usable CUs).
+  size_t num_timesteps           = 0;  ///< Waves of workgroups through the CUs.
+  size_t splitting_factor        = 0;  ///< ceil(num_wgs / scheduled tiles): the K split of a tile.
+};
+
+/**
  * @brief Context for kernel execution.
  *
  * Holds derived/computed values for a GEMM kernel execution.
@@ -91,6 +105,20 @@ struct ORIGAMI_EXPORT context_t {
    * @param config Kernel configuration.
    */
   context_t(const problem_t& problem, const hardware_t& hardware, const config_t& config);
+
+  /**
+   * @brief Constructor from an explicit launch.
+   *
+   * Same as the constructor above, except the grid is the one given instead of the one
+   * select_launch() picks with config.grid_selection.  It never calls select_grid_size, so a grid
+   * selection algorithm can price its candidates with it (@see compute_total_latency_for_launch).
+   *
+   * @param launch A launch from select_launch() or finalize_launch().
+   */
+  context_t(const problem_t& problem,
+            const hardware_t& hardware,
+            const config_t& config,
+            const launch_parameters_t& launch);
 
   /**
    * @brief Check if the context is valid.
@@ -206,6 +234,35 @@ ORIGAMI_EXPORT std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_l
     const hardware_t& hardware,
     const config_t& config,
     grid_selection_t grid_selection);
+
+/**
+ * @brief The launch the kernel makes when the grid is chosen by grid_selection: the reduction and
+ *        grid select_reduction and select_grid_size pick, then finalize_launch().
+ *
+ * compute_launch_parameters() returns the same values as a tuple.
+ */
+ORIGAMI_EXPORT launch_parameters_t select_launch(const problem_t& problem,
+                                                 const hardware_t& hardware,
+                                                 const config_t& config,
+                                                 grid_selection_t grid_selection);
+
+/**
+ * @brief The launch of a given reduction and grid.
+ *
+ * Applies what the launch does to a selected grid: under uniform summation order a static
+ * two-tile launch is snapped onto a row-uniform grid and parallel reduction is demoted to tree
+ * when the grid leaves fewer than two workgroups per tile; a cluster kernel re-cuts the grid into
+ * whole clusters.  Then the timesteps, active CUs and K split follow.  Does not call
+ * select_grid_size, so a grid selection algorithm may call it for each candidate.
+ *
+ * @param reduction Reduction strategy before the launch's own adjustments (none for stream_k == 0).
+ * @param num_wgs   Requested workgroup count (not clamped; the caller owns feasibility).
+ */
+ORIGAMI_EXPORT launch_parameters_t finalize_launch(const problem_t& problem,
+                                                   const hardware_t& hardware,
+                                                   const config_t& config,
+                                                   reduction_t reduction,
+                                                   size_t num_wgs);
 
 /**
  * @brief Workgroups per cluster of a kernel (Cs along M by Ck along N); 1 where the hardware
@@ -742,6 +799,21 @@ ORIGAMI_EXPORT double compute_parallel_reduction_latency(const problem_t& proble
 ORIGAMI_EXPORT double compute_total_latency(const problem_t& problem,
                                             const hardware_t& hardware,
                                             const config_t& config);
+
+/**
+ * @brief compute_total_latency for an explicit launch instead of the one config.grid_selection picks.
+ *
+ * Use it to price a candidate grid (@see finalize_launch).  The launch is ignored by the paths that
+ * do not model a grid: the simulation prediction mode and W4A16 decode kernels, which return the
+ * same latency for any launch, and rejected configs, which return the maximum.
+ *
+ * @param launch A launch from finalize_launch() or select_launch().
+ * @return double Latency in cycles.
+ */
+ORIGAMI_EXPORT double compute_total_latency_for_launch(const problem_t& problem,
+                                                       const hardware_t& hardware,
+                                                       const config_t& config,
+                                                       const launch_parameters_t& launch);
 
 }  // namespace gemm
 }  // namespace origami

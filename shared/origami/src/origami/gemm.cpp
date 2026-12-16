@@ -108,7 +108,16 @@ static size_t kernel_valu_cycles(const hardware_t& hardware, const config_t& con
 /* ---------------------------------------------------------------------------------------- */
 /* context_t constructor                                                                    */
 /* ---------------------------------------------------------------------------------------- */
-context_t::context_t(const problem_t& problem, const hardware_t& hardware, const config_t& config) {
+context_t::context_t(const problem_t& problem, const hardware_t& hardware, const config_t& config)
+    : context_t(problem,
+                hardware,
+                config,
+                select_launch(problem, hardware, config, config.grid_selection)) {}
+
+context_t::context_t(const problem_t& problem,
+                     const hardware_t& hardware,
+                     const config_t& config,
+                     const launch_parameters_t& launch) {
   // Effective usable CU count. Decided once here and consumed across the model
   // (launch params, occupancy, cache/epilogue/reduction estimates). A non-zero
   // problem.num_cus caps the count; 0 falls back to the full hardware count.
@@ -134,13 +143,11 @@ context_t::context_t(const problem_t& problem, const hardware_t& hardware, const
   grid_n           = math::safe_ceil_div(N, MT_N);
   num_output_tiles = grid_m * grid_n * batch;
 
-  auto [reduction, wgs, cus, timesteps, split] =
-      compute_launch_parameters(problem, hardware, config, config.grid_selection);
   tile_schedule      = streamk::select_hybrid_mode(problem, hardware, config, problem.num_cus);
-  reduction_strategy = reduction;
-  num_wgs            = wgs;
-  num_timesteps      = timesteps;
-  splitting_factor   = split;
+  reduction_strategy = launch.reduction_strategy;
+  num_wgs            = launch.num_wgs;
+  num_timesteps      = launch.num_timesteps;
+  splitting_factor   = launch.splitting_factor;
   k_per_split        = math::safe_ceil_div(problem.size.k, splitting_factor);
   k_iters            = math::safe_ceil_div(k_per_split, config.mt.k);
 
@@ -154,7 +161,7 @@ context_t::context_t(const problem_t& problem, const hardware_t& hardware, const
                                                   : heuristic_defaults_t::DRAM_SECTOR_BYTES);
 
   // Hardware-derived values
-  active_cus           = cus;
+  active_cus           = launch.num_active_cus;
   mem_bw_limited       = compute_mem_bw_from_occupancy(hardware, active_cus);
   write_mem_bw_limited = compute_mem_bw_from_occupancy(hardware, num_output_tiles);
 
@@ -594,12 +601,11 @@ static spatial_streamk_launch_t spatial_streamk_launch(const problem_t& problem,
   return {std::min(clusters, blocks) * c, padded, reduction_t::tree};
 }
 
-// Compute the launch parameters for the kernel.
-std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameters(
-    const problem_t& problem,
-    const hardware_t& hardware,
-    const config_t& config,
-    grid_selection_t grid_selection) {
+// The launch the kernel makes when the grid is chosen by grid_selection.
+launch_parameters_t select_launch(const problem_t& problem,
+                                  const hardware_t& hardware,
+                                  const config_t& config,
+                                  grid_selection_t grid_selection) {
   const size_t num_mts = streamk::compute_number_of_output_tiles(
       config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
   size_t num_wgs                 = num_mts;
@@ -610,7 +616,35 @@ std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameter
     auto config_with_reduction               = config;
     config_with_reduction.reduction_strategy = reduction_strategy;
     num_wgs = streamk::select_grid_size(problem, hardware, config_with_reduction, grid_selection);
+  }
+  return finalize_launch(problem, hardware, config, reduction_strategy, num_wgs);
+}
 
+// Compute the launch parameters for the kernel.
+std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameters(
+    const problem_t& problem,
+    const hardware_t& hardware,
+    const config_t& config,
+    grid_selection_t grid_selection) {
+  const launch_parameters_t launch = select_launch(problem, hardware, config, grid_selection);
+  return std::make_tuple(launch.reduction_strategy,
+                         launch.num_wgs,
+                         launch.num_active_cus,
+                         launch.num_timesteps,
+                         launch.splitting_factor);
+}
+
+// The launch of a given reduction and grid.
+launch_parameters_t finalize_launch(const problem_t& problem,
+                                    const hardware_t& hardware,
+                                    const config_t& config,
+                                    reduction_t reduction,
+                                    size_t num_wgs) {
+  const size_t num_mts = streamk::compute_number_of_output_tiles(
+      config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
+  reduction_t reduction_strategy = reduction;
+
+  if (config.stream_k > 0) {
     // hipBLASLt's launch of the selected grid (ContractionSolution::getPersistentGridImpl and
     // resolveStreamKSettings): under uniform summation order, a static two-tile launch
     // (StreamK=3, or StreamK=5 resolving to its static sub-mode) keeps a grid below the tile
@@ -679,8 +713,13 @@ std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameter
   const size_t num_active_cus   = num_wgs < usable_cus ? num_wgs : usable_cus;
   const size_t splitting_factor = math::safe_ceil_div(num_wgs, scheduled_tiles);
 
-  return std::make_tuple(
-      reduction_strategy, num_wgs, num_active_cus, num_timesteps, splitting_factor);
+  launch_parameters_t launch;
+  launch.reduction_strategy = reduction_strategy;
+  launch.num_wgs            = num_wgs;
+  launch.num_active_cus     = num_active_cus;
+  launch.num_timesteps      = num_timesteps;
+  launch.splitting_factor   = splitting_factor;
+  return launch;
 }
 
 // Check if MT fits in LDS
@@ -3423,9 +3462,13 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   return L_total;
 }
 
-double compute_total_latency(const problem_t& problem,
-                             const hardware_t& hardware,
-                             const config_t& config) {
+// compute_total_latency for the launch config.grid_selection picks (launch == nullptr), or for an
+// explicit launch.  The launch is read only through context_t: the grid never reaches the model
+// any other way.
+static double compute_total_latency_impl(const problem_t& problem,
+                                         const hardware_t& hardware,
+                                         const config_t& config,
+                                         const launch_parameters_t* launch) {
   if (!config.is_valid()) return std::numeric_limits<double>::max();
 
   // Heuristic-driven kernel rejection (e.g. subtile kernels with small K).
@@ -3458,7 +3501,8 @@ double compute_total_latency(const problem_t& problem,
   }
 
   // 1) Setup context (computes grid dims, launch params, WGM, etc.)
-  context_t context(problem, hardware, config);
+  context_t context = launch ? context_t(problem, hardware, config, *launch)
+                             : context_t(problem, hardware, config);
 
   // 2) Compute latency of a timestep
   double L_timestep = compute_timestep_latency(problem, hardware, config, context);
@@ -3524,6 +3568,19 @@ double compute_total_latency(const problem_t& problem,
   }
 
   return total_latency;
+}
+
+double compute_total_latency(const problem_t& problem,
+                             const hardware_t& hardware,
+                             const config_t& config) {
+  return compute_total_latency_impl(problem, hardware, config, nullptr);
+}
+
+double compute_total_latency_for_launch(const problem_t& problem,
+                                        const hardware_t& hardware,
+                                        const config_t& config,
+                                        const launch_parameters_t& launch) {
+  return compute_total_latency_impl(problem, hardware, config, &launch);
 }
 
 static double compute_formocast_latency(const problem_t& problem,

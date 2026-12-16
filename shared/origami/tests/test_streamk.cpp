@@ -1066,3 +1066,149 @@ TEST_CASE("Origami streamk: compute_context_launch packs the context's launch",
   REQUIRE(whole > 0);
   REQUIRE(not_streamk > 0);
 }
+
+namespace {
+
+// A K-heavy problem with few output tiles: 4 tiles of 128x128, 256 K iterations each.
+struct few_tiles_t {
+  origami::hardware_t hw = make_hardware(950);
+  origami::problem_t p   = make_problem(256, 256, 16384, origami::transpose_t::N, origami::transpose_t::T);
+  origami::config_t c    = make_config(128, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 3);
+  size_t tiles           = 4;
+
+  few_tiles_t() {
+    c.workspace_size            = std::numeric_limits<size_t>::max();
+    c.workspace_size_per_elem_c = 4;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("Origami streamk: an explicit launch reaches the latency model",
+          "[origami][streamk][launch][analytical]") {
+  few_tiles_t t;
+  const auto reduction = origami::reduction_t::tree;
+
+  // The model reads the grid only through the launch, so different grids price differently.
+  const auto one = origami::gemm::finalize_launch(t.p, t.hw, t.c, reduction, t.tiles);
+  const auto two = origami::gemm::finalize_launch(t.p, t.hw, t.c, reduction, 2 * t.tiles);
+  REQUIRE(one.num_wgs == t.tiles);
+  REQUIRE(two.num_wgs == 2 * t.tiles);
+  REQUIRE(one.splitting_factor == 1);
+  REQUIRE(two.splitting_factor == 2);
+  REQUIRE(origami::gemm::compute_total_latency_for_launch(t.p, t.hw, t.c, one) !=
+          origami::gemm::compute_total_latency_for_launch(t.p, t.hw, t.c, two));
+}
+
+TEST_CASE("Origami streamk: the explicit launch path preserves the default one",
+          "[origami][streamk][launch][analytical]") {
+  const auto hw = make_hardware(950);
+  lcg_t rnd{11};
+  for (int i = 0; i < 300; ++i) {
+    const size_t mt = size_t{32} << rnd(4), mt_k = size_t{32} << rnd(2);
+    auto p = make_problem(1 + rnd(8192), 1 + rnd(8192), 1 + rnd(16384), origami::transpose_t::N,
+                          origami::transpose_t::T, rnd(4) ? 1 : 1 + rnd(4));
+    auto c = make_config(mt, mt, mt_k, 16, 16, 16, false, 1, 1, 0, 0, rnd(2) ? 3 : 5);
+    c.workspace_size            = std::numeric_limits<size_t>::max();
+    c.workspace_size_per_elem_c = 4;
+    p.uniform_summation_order   = rnd(2) != 0;
+
+    // select_launch is what context_t and compute_launch_parameters launch.
+    const auto launch = origami::gemm::select_launch(p, hw, c, c.grid_selection);
+    const auto tuple  = origami::gemm::compute_launch_parameters(p, hw, c, c.grid_selection);
+    REQUIRE(std::get<0>(tuple) == launch.reduction_strategy);
+    REQUIRE(std::get<1>(tuple) == launch.num_wgs);
+    REQUIRE(std::get<2>(tuple) == launch.num_active_cus);
+    REQUIRE(std::get<3>(tuple) == launch.num_timesteps);
+    REQUIRE(std::get<4>(tuple) == launch.splitting_factor);
+
+    const origami::gemm::context_t ctx(p, hw, c);
+    REQUIRE(ctx.num_wgs == launch.num_wgs);
+    REQUIRE(ctx.reduction_strategy == launch.reduction_strategy);
+    REQUIRE(ctx.num_timesteps == launch.num_timesteps);
+    REQUIRE(ctx.splitting_factor == launch.splitting_factor);
+    REQUIRE(ctx.active_cus == launch.num_active_cus);
+
+    REQUIRE(origami::gemm::compute_total_latency(p, hw, c) ==
+            origami::gemm::compute_total_latency_for_launch(p, hw, c, launch));
+  }
+}
+
+TEST_CASE("Origami streamk: select_grid_size(analytical) is the best explicit grid",
+          "[origami][streamk][analytical]") {
+  few_tiles_t t;
+  const auto reduction = origami::streamk::select_reduction(
+      t.p, t.hw, t.c, origami::grid_selection_t::analytical);
+
+  // Independent argmin over the same candidates: tiles * split, with the split bounded by the CUs
+  // and by MIN_ITERS_PER_CU iterations each.
+  const size_t iters = (t.p.size.k + t.c.mt.k - 1) / t.c.mt.k;
+  const size_t max_split =
+      std::min<size_t>({t.hw.N_CU / t.tiles, iters / origami::streamk::MIN_ITERS_PER_CU});
+  REQUIRE(max_split > 1);
+  size_t best_split = 1;
+  double best       = std::numeric_limits<double>::infinity();
+  for (size_t s = 1; s <= max_split; ++s) {
+    const auto launch = origami::gemm::finalize_launch(t.p, t.hw, t.c, reduction, s * t.tiles);
+    const double lat  = origami::gemm::compute_total_latency_for_launch(t.p, t.hw, t.c, launch);
+    if (lat < best) {
+      best       = lat;
+      best_split = s;
+    }
+  }
+
+  auto sel               = t.c;
+  sel.reduction_strategy = reduction;
+  REQUIRE(origami::streamk::select_grid_size(t.p, t.hw, sel, origami::grid_selection_t::analytical) ==
+          best_split * t.tiles);
+}
+
+TEST_CASE("Origami streamk: analytical and k_split_aware pick the same reduction",
+          "[origami][streamk][analytical]") {
+  // Tree reduction loses to parallel once many workgroups share a tile, so both K-split modes
+  // gate parallel reduction the same way.
+  const auto hw = make_hardware(950);
+  lcg_t rnd{3};
+  int parallel = 0, tree = 0;
+  for (int i = 0; i < 2000; ++i) {
+    const size_t mt = size_t{16} << rnd(5), mt_k = size_t{32} << rnd(3);
+    auto p = make_problem(1 + rnd(rnd(2) ? 20000 : 1000), 1 + rnd(rnd(2) ? 20000 : 1000),
+                          1 + rnd(1000000), origami::transpose_t::N, origami::transpose_t::T,
+                          rnd(4) ? 1 : 1 + rnd(4));
+    auto c = make_config(mt, mt, mt_k, 16, 16, 16, false, 1, 1, 0, 0, 3);
+    p.num_cus = rnd(3) ? 0 : 1 + rnd(256);
+    const auto r = origami::streamk::select_reduction(p, hw, c, origami::grid_selection_t::k_split_aware);
+    REQUIRE(r == origami::streamk::select_reduction(p, hw, c, origami::grid_selection_t::analytical));
+    // Every other mode keeps tree.
+    REQUIRE(origami::streamk::select_reduction(p, hw, c, origami::grid_selection_t::data_parallel) ==
+            origami::reduction_t::tree);
+    (r == origami::reduction_t::parallel ? parallel : tree)++;
+  }
+  REQUIRE(parallel > 50);
+  REQUIRE(tree > 50);
+}
+
+TEST_CASE("Origami streamk: analytical grid honours the workspace budget",
+          "[origami][streamk][analytical]") {
+  few_tiles_t t;
+  // No room for partial tiles: only the data-parallel grid is admissible.
+  t.c.workspace_size = 0;
+  auto sel           = t.c;
+  sel.reduction_strategy = origami::reduction_t::tree;
+  REQUIRE(origami::streamk::select_grid_size(t.p, t.hw, sel, origami::grid_selection_t::analytical) ==
+          t.tiles);
+}
+
+TEST_CASE("Origami streamk: analytical grid selection does not recurse",
+          "[origami][streamk][analytical]") {
+  few_tiles_t t;
+  // grid_analytical prices candidates with explicit launches, so a config that selects the
+  // analytical grid itself still evaluates.
+  t.c.grid_selection = origami::grid_selection_t::analytical;
+  const double latency = origami::gemm::compute_total_latency(t.p, t.hw, t.c);
+  REQUIRE(latency > 0.0);
+  REQUIRE(latency < std::numeric_limits<double>::max());
+  const origami::gemm::context_t ctx(t.p, t.hw, t.c);
+  REQUIRE(ctx.num_wgs % t.tiles == 0);
+  REQUIRE(ctx.num_wgs >= t.tiles);
+}

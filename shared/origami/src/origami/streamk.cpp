@@ -5,10 +5,12 @@
 #include "origami/gemm.hpp"
 #include "origami/hardware.hpp"
 #include "origami/heuristics.hpp"
+#include "origami/logger.hpp"
 #include "origami/math.hpp"
 #include "origami/types.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace origami {
@@ -152,7 +154,10 @@ reduction_t select_reduction(const problem_t& problem,
                              grid_selection_t algorithm) {
   reduction_t reduction_strategy = reduction_t::tree;
 
-  if (algorithm == grid_selection_t::k_split_aware) {
+  // Both K-split modes choose the reduction the same way: tree reduction slows down once many
+  // workgroups share a tile (gfx1250: from a split of about 5-10, up to 8x slower at the largest
+  // splits), so few tiles with a long K use parallel reduction.
+  if (algorithm == grid_selection_t::k_split_aware || algorithm == grid_selection_t::analytical) {
     size_t tiles = compute_number_of_output_tiles(
         config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
     size_t cu_count       = resolve_num_cus(problem.num_cus, hardware.N_CU);
@@ -286,46 +291,69 @@ size_t grid_data_parallel(const problem_t& problem, const config_t& config) {
       config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
 }
 
-size_t grid_analytical(const problem_t& problem,
-                       const hardware_t& hardware,
-                       const config_t& config,
-                       size_t biggest_allowable_split) {
-  // Extract parameters from structured types
-  size_t M     = problem.size.m;
-  size_t N     = problem.size.n;
-  size_t batch = problem.batch;
-
-  size_t MT_M = config.mt.m;
-  size_t MT_N = config.mt.n;
-
-  // compute how many 32×32 tiles are needed in each dim,
-  // then multiply to get total grid size:
-  size_t grid = ((M + MT_M - 1) / MT_M) * ((N + MT_N - 1) / MT_N) * batch;
+/**
+ * @brief Grid that minimises the modelled latency over K splits of the output tiles.
+ *
+ * Candidates are whole multiples of the output-tile count, tiles * split.  A split keeps the grid
+ * within one wave of the usable CUs, leaves each workgroup at least MIN_ITERS_PER_CU iterations,
+ * and (above 1) fits its partial tiles in config.workspace_size, as grid_k_split_aware does.
+ * Each candidate is priced with the launch it would make (gemm::finalize_launch) and the
+ * reduction select_reduction picks for this mode, which is what hipBLASLt launches.  The model reads the grid only
+ * through that launch, so the candidates differ.  Split 1 (data parallel) wins ties.
+ */
+static size_t grid_analytical(const problem_t& problem,
+                              const hardware_t& hardware,
+                              const config_t& config,
+                              size_t biggest_allowable_split) {
+  const size_t tiles = compute_number_of_output_tiles(
+      config.mt.m, config.mt.n, problem.size.m, problem.size.n, problem.batch);
+  if (tiles == 0) return 0;
 
   // Honor the caller's CU budget (problem.num_cus); 0 means use all CUs.
   const size_t cu_count = resolve_num_cus(problem.num_cus, hardware.N_CU);
-  size_t max_hw_split = std::floor(cu_count / grid);
-  size_t MAX_SPLIT    = std::min(biggest_allowable_split, max_hw_split);
+  const size_t iters_per_tile =
+      std::max(size_t(1), num_iters_per_tile(config.mt.k, problem.size.k));
+
+  const size_t max_split = std::max<size_t>(
+      1,
+      std::min({biggest_allowable_split, cu_count / tiles, iters_per_tile / MIN_ITERS_PER_CU}));
+
+  const reduction_t reduction =
+      select_reduction(problem, hardware, config, grid_selection_t::analytical);
 
   size_t best_split   = 1;
   double best_latency = std::numeric_limits<double>::infinity();
 
-  for (size_t split = 1; split <= MAX_SPLIT; ++split) {
-    double latency = gemm::compute_total_latency(problem, hardware, config);
+  for (size_t split = 1; split <= max_split; ++split) {
+    const size_t grid = tiles * split;
+    // Partial tiles grow with the grid, so every larger split is over budget too.
+    if (split > 1 && partial_tile_bytes(config.mt.m,
+                                        config.mt.n,
+                                        config.workspace_size_per_elem_c,
+                                        grid) > config.workspace_size) {
+      break;
+    }
+
+    const gemm::launch_parameters_t launch =
+        gemm::finalize_launch(problem, hardware, config, reduction, grid);
+    const double latency = gemm::compute_total_latency_for_launch(problem, hardware, config, launch);
+    OLOG_DEBUG("grid_analytical: split=" << split << " grid=" << launch.num_wgs
+                                         << " latency=" << latency);
+
+    // A model that returns a non-finite or non-positive latency was given an incomplete problem
+    // or config (for example no output type); such a candidate is not comparable.
+    if (!std::isfinite(latency) || latency <= 0.0) {
+      OLOG_WARNING("grid_analytical: skipping split " << split << ", latency " << latency);
+      continue;
+    }
 
     if (latency < best_latency) {
       best_latency = latency;
       best_split   = split;
     }
-    best_latency = latency;
-    best_split   = split;
   }
 
-  size_t best_grid = best_split * grid;
-
-  // you now have both `grid` and `best_split`—
-  // return whichever is appropriate (here we stick with split):
-  return best_grid;
+  return tiles * best_split;
 }
 
 static size_t correct_sk_grid_for_partial_tiles(size_t sk_grid,
@@ -560,7 +588,9 @@ size_t select_grid_size(const problem_t& problem,
     case grid_selection_t::data_parallel: return streamk::grid_data_parallel(problem, config);
 
     case grid_selection_t::analytical:
-      return streamk::grid_analytical(problem, hardware, config, 10);
+      // The CU count and MIN_ITERS_PER_CU bound the split, so it needs no cap of its own.
+      return streamk::grid_analytical(
+          problem, hardware, config, std::numeric_limits<size_t>::max());
 
     case grid_selection_t::k_split_aware:
       return streamk::grid_k_split_aware(problem, hardware, config, cu_count, cu_budget);

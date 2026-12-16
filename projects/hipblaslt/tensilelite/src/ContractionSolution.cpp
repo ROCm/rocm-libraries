@@ -6198,8 +6198,12 @@ namespace TensileLite
         }
         else
         {
-            if(static_cast<origami::grid_selection_t>(pAMDGPU->persistentDynamicGrid)
-               != origami::grid_selection_t::k_split_aware)
+            // Only the K-split modes choose a reduction (origami::streamk::select_reduction);
+            // every other grid mode keeps tree.
+            const auto gridMode
+                = static_cast<origami::grid_selection_t>(pAMDGPU->persistentDynamicGrid);
+            if(gridMode != origami::grid_selection_t::k_split_aware
+               && gridMode != origami::grid_selection_t::analytical)
             {
                 return reductionStrat;
             }
@@ -7498,8 +7502,14 @@ namespace TensileLite
                                                     : origami::transpose_t::N,
                     .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
                     .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
+                    // The analytical grid prices each candidate with the latency model, which
+                    // reads the output types (store and reduction-kernel cost).
+                    .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
+                    .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
                     .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
                 };
+                if(problem.f32XdlMathOp() == rocisa::DataType::XFloat32)
+                    origami_problem.mi_dtype = origami::data_type_t::XFloat32;
                 setOrigamiMXBlockSizes(origami_problem, problem);
                 if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
                 {
