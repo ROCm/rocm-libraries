@@ -151,6 +151,19 @@ inline constexpr std::string_view RNG_DUMP_TOKEN = "flydsl_sdpa_rdna.rng_dump.ui
 /// 0 or 1: whether the object drops attention probabilities (AOTriton's ENABLE_DROPOUT). Baked,
 /// so a graph that drops and one that does not each select their own object; absent is 0.
 inline constexpr std::string_view HAS_DROPOUT_FIELD = "has_dropout";
+/// When an object is preferred over its class's default: while the graph's
+/// `prefer_feature` -- "rows" (batch x query heads x query length) or "seq_q" (the query
+/// length) -- lies in [`prefer_min`, `prefer_max`), a `prefer_max` of 0 being unbounded.
+/// "none" for an object with no preference, which ranks by its priority alone.
+inline constexpr std::string_view PREFER_FEATURE_FIELD = "prefer_feature";
+inline constexpr std::string_view PREFER_MIN_FIELD = "prefer_min";
+inline constexpr std::string_view PREFER_MAX_FIELD = "prefer_max";
+inline constexpr std::string_view PREFER_ROWS = "rows";
+inline constexpr std::string_view PREFER_SEQ_Q = "seq_q";
+/// Added to a preferred object's priority: strictly below the smallest inter-tier priority gap
+/// (5 on AIW dmax80 vs dmax64, 10 on RDNA dmax96 vs dmax64), so a preferred tile outranks its
+/// own tier's default without crossing into a narrower or exact tier.
+inline constexpr double PREFERRED_BONUS = 2.5;
 
 /// A float's bits as a bound token (BoundTokens carry int64_t), and back.
 inline int64_t floatToken(float value)
@@ -1119,6 +1132,32 @@ inline bool familyMatches(const MatchContext& context,
 
     const auto causal = tryGetBoundInt(bound, CAUSAL_TOKEN);
     return causal.has_value() && integerMetadata(kernel, CAUSAL_FIELD) == *causal;
+}
+
+/// Whether the graph lies in the range @p kernel declares it is preferred for.
+inline bool isPreferredFor(const SdpaProblem& problem, const KernelDefinition& kernel)
+{
+    const auto feature = stringMetadata(kernel, PREFER_FEATURE_FIELD);
+    const auto low = integerMetadata(kernel, PREFER_MIN_FIELD);
+    const auto high = integerMetadata(kernel, PREFER_MAX_FIELD);
+    if(!feature.has_value() || !low.has_value() || !high.has_value())
+    {
+        return false;
+    }
+    std::optional<int64_t> value;
+    if(*feature == PREFER_ROWS)
+    {
+        value = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
+    }
+    else if(*feature == PREFER_SEQ_Q)
+    {
+        value = problem.seqLenQ;
+    }
+    if(!value.has_value())
+    {
+        return false;
+    }
+    return *value >= *low && (*high == 0 || *value < *high);
 }
 
 /// One operand's (batch, sequence, head) element strides, in the kernel's argument order.
