@@ -102,6 +102,11 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
          * _EXPECTED_REJECTIONS pins the reason). */
         s->use_exp2_fast = true;
         break;
+    case 12:
+        /* use_boundary_tile_mask: refused by the wrapper in both engines (the .py's
+         * _EXPECTED_REJECTIONS pins the reason). */
+        s->use_boundary_tile_mask = true;
+        break;
     default:
         return -1;
     }
