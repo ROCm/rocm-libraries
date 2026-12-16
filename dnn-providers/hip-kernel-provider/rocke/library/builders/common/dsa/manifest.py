@@ -56,10 +56,9 @@ def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
     ``seqlen_q`` therefore reaches ``round_up(seqlen_q, 16) - 1``, up to 15 past
     the last real row.
 
-    This used to be ``I32_MAX - (seqlen_q - 1)``, and its docstring claimed the
-    kernel formed only ``q_pos_base + (seqlen_q - 1)``. At the admitted ceiling
-    with an unaligned seqlen_q that add overflowed, and ``add nsw`` makes the
-    result poison rather than merely wrong.
+    So the ceiling is not ``I32_MAX - (seqlen_q - 1)``, which only bounds the
+    last real row: at that ceiling an unaligned seqlen_q overflows the tile's
+    add, and ``add nsw`` makes the result poison rather than merely wrong.
     """
     rounded = -(-max(int(seqlen_q), 1) // _Q_TILE) * _Q_TILE
     hi = I32_MAX - (rounded - 1)
@@ -109,11 +108,9 @@ def make_lightning_indexer_manifest(
 ) -> Dict[str, Any]:
     """Emit a v1 manifest the remote ``run_manifest`` path can execute."""
     # Fail fast on a causal base that would wrap i32 before baking it into the manifest.
-    # Both checks read the shape that will be launched, not the spec's. They
-    # used to disagree, exactly as the top-k copy did: q_pos_base was checked
-    # against spec.seqlen_q while the offsets were checked against
-    # default_shape, so a larger default_shape passed the base check and then
-    # overflowed on device.
+    # Both checks read default_shape, the shape that will be launched, and not
+    # the spec's: a default_shape with a larger seqlen_q than the spec must not
+    # pass the causal-base check against the smaller one.
     Q, Sk, HI = (int(x) for x in default_shape)
     _validate_q_pos_base(q_pos_base, Q)
     note = notes or (

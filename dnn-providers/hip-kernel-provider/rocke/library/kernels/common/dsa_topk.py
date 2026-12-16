@@ -61,6 +61,7 @@ from numbers import Integral
 from typing import Tuple
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType
+from rocke.core.lower_llvm import SMEM_POOL_ALIGN
 from rocke.helpers.spec import SignatureBuilder, kernel_name_join
 
 from ._dsa_topk_body import (
@@ -91,30 +92,28 @@ from ._dsa_topk_body import (
 # to be written.
 TOPK_SENTINEL = -1
 # Declared coverage, exported so a dispatch candidate states what it serves by
-# importing this rather than transcribing it. The score matrix the indexer emits
-# is f32; the selection itself is dtype-neutral beyond reading those scores.
+# importing this. The score matrix the indexer emits is f32; the selection
+# itself is dtype-neutral beyond reading those scores.
 TOPK_SCORE_DTYPES: Tuple[str, ...] = ("f32",)
 # Slots in the broadcast scratch buffer: the radix pass writes the settled
 # prefix and the remaining tie budget there for every lane to read back.
 # Named so lds_bytes() and the allocation cannot drift apart.
 _LDS_MISC_SLOTS = 2
-#: Alignment of the single ``addrspace(3)`` pool, imported rather than re-typed:
-#: lds_bytes() must round to whatever the lowerer actually uses, and a local 16
-#: would silently stop agreeing if that changed.
-from rocke.core.lower_llvm import SMEM_POOL_ALIGN as _LDS_POOL_ALIGN
+# Alignment of the single ``addrspace(3)`` pool. The lowerer's own constant
+# rather than a local 16: lds_bytes() must round to whatever the lowerer uses.
+_LDS_POOL_ALIGN = SMEM_POOL_ALIGN
 
 # Digit widths that are actually built, recorded in the golden and run on GPU.
-# 32 % w == 0 admits 1, 2, 16 and 32 as well, and the kernel would lower them,
-# but nothing compiles or runs those, so admitting them let dispatch hand back a
-# tile no gate had ever seen. Exported so a candidate states this rather than
-# transcribing it. Widen it by adding golden and numeric cases first.
+# 32 % w == 0 holds for 1, 2, 16 and 32 as well, and the kernel would lower
+# them, but nothing compiles or runs those, so admitting them would let
+# dispatch hand back a tile no gate has seen. Exported so a candidate states
+# this by importing it. Widen it by adding golden and numeric cases first.
 TOPK_BITS_PER_PASS: Tuple[int, ...] = (4, 8)
 # Block sizes that are actually built, recorded in the golden and run on GPU.
-# "Multiple of wave_size and a power of two" admitted 128 and 512 as well, so
-# dispatch could hand back (128, 4), (512, 4), (512, 8) or (1024, 4) with no
-# golden and no numeric case behind them. The golden and numeric tile tables
-# are derived from the cross product of this and TOPK_BITS_PER_PASS, so
-# widening either here is what adds the coverage, not a separate edit.
+# Any wave-multiple power of two would lower, 128 and 512 included, but only
+# these three have a golden and a numeric case behind them. The golden and
+# numeric tile tables are derived from the cross product of this and
+# TOPK_BITS_PER_PASS, so widening either here is what adds the coverage.
 TOPK_BLOCK_SIZES: Tuple[int, ...] = (64, 256, 1024)
 # Width of the key the radix passes consume. f32 maps to a 32-bit
 # order-preserving unsigned key (see ``f32_to_sortable_u32`` in the host oracle).
@@ -181,10 +180,11 @@ class TopkSpec:
 
         ``seqlen_q``, ``seqlen_k`` and ``k`` are runtime kernel arguments, so
         they must stay out: without this method the dispatch layer hashes every
-        dataclass field, which put the problem shape into ``compile_key``. That
-        key is documented as problem-independent, and a decode step that grows
-        the cache by one would have changed it every step, defeating the cache
-        for the one workload the runtime-argument design exists to serve.
+        dataclass field, which would put the problem shape into
+        ``compile_key``. That key is documented as problem-independent, and a
+        decode step that grows the cache by one would change it every step,
+        defeating the cache for the one workload the runtime-argument design
+        exists to serve.
         """
         return {
             "name": self.name,
@@ -205,10 +205,9 @@ class TopkSpec:
         The sum of the three is not what gets reserved. The lowerer emits one
         ``addrspace(3)`` pool aligned to :data:`_LDS_POOL_ALIGN`, so the real
         figure is that sum rounded up, 8 bytes more on every tile this instance
-        admits (each sum lands at 8 mod 16). Charging only the buffers made
-        every budget check optimistic by that much, and the test that was
-        supposed to catch it re-derived this same expression instead of reading
-        the emitted pool.
+        admits (each sum lands at 8 mod 16). Charging only the buffers would
+        make every budget check optimistic by that much. The test reads the
+        emitted pool out of the IR, so it does not depend on this expression.
         """
         raw = 4 * (self.tile.num_bins + self.tile.block_size + _LDS_MISC_SLOTS)
         align = _LDS_POOL_ALIGN
@@ -222,24 +221,22 @@ def validate_causal_base(
 
     ``q_pos_base`` is a launch offset, not a selection dimension, so it is
     deliberately absent from ``TopkRequest`` and no candidate gate can reject
-    it. That left it with no validated home at all: the manifest checked it and
-    a production caller going through the dispatcher checked nothing. It lives
-    here, beside the kernel whose arithmetic it bounds, so any launch path can
-    call it.
+    it. This function is its validated home, beside the kernel whose arithmetic
+    it bounds, so any launch path can call it: the manifest does, and a
+    production caller behind the dispatcher must.
 
     The bound is on ``q_pos_base + q + 1``, not on ``q_pos_base + q``. The
     candidate count is the position *plus one*, so the last row needs
     ``q_pos_base + seqlen_q`` to fit i32, one tighter than the position alone.
 
-    The indexer's bound is not shared, and not because it is one looser, which
-    is what this said before and is wrong. Its MFMA body forms
-    ``q_pos_base + q_tile_base + 15`` on a ceiling grid, so it reaches
+    The indexer's bound is deliberately not shared with this one. Its MFMA body
+    forms ``q_pos_base + q_tile_base + 15`` on a ceiling grid, so it reaches
     ``round_up(seqlen_q, 16) - 1`` past the base, which for an unaligned
     seqlen_q is *tighter* than this one. Two kernels, two largest positions,
     two bounds.
 
-    The device clamps its base before the add and so no longer *depends* on
-    this check. It is still worth running: a clamped launch silently computes
+    The device clamps its base before the add, so memory safety does not depend
+    on this check. It is still worth running: a clamped launch silently computes
     something other than what the caller asked for, and a caller would rather
     hear about it than read a plausible wrong answer.
 
@@ -247,8 +244,9 @@ def validate_causal_base(
     device clamp it is asserting. The upper bound still applies either way: no
     clamp recovers a base that wrapped before the kernel saw it.
     """
-    # Same gate as validate_runtime_dims. Without it "5", 1.9 and True all
-    # passed as bases, and a seqlen_q of 8.9 or "8" survived max(int(...), 1).
+    # Same type gate as validate_runtime_dims. Without it "5", 1.9 and True
+    # would pass as bases, and a seqlen_q of 8.9 or "8" would survive
+    # max(int(...), 1).
     bad = int_field_errors(q_pos_base=q_pos_base, seqlen_q=seqlen_q)
     if bad:
         return False, bad
@@ -269,12 +267,9 @@ def int_field_errors(**fields) -> str:
     because it is an Integral subclass but a flag, never a count or a
     dimension.
 
-    Public, and the single home for this rule. Every validator here, the
-    dispatch request check and both DSA manifests call it. It was held one
-    place at a time, then copied into a "local twin" in ``launch_common`` on
-    the stated grounds that importing across the layer boundary would be
-    worse. That was simply wrong: ``builders`` imports ``kernels`` already,
-    and ``topk_manifest`` imports this very module.
+    Public, and the single home for this rule: every validator here, the
+    dispatch request check and both DSA manifests call it, so the layers cannot
+    disagree about what counts as an integer.
     """
     for name, value in fields.items():
         if isinstance(value, bool) or not isinstance(value, Integral):
@@ -282,7 +277,9 @@ def int_field_errors(**fields) -> str:
     return ""
 
 
-def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, str]:
+def validate_runtime_dims(
+    seqlen_q: int, seqlen_k: int, k: int, block_size: int = max(TOPK_BLOCK_SIZES)
+) -> Tuple[bool, str]:
     """Check the three dimensions that ride in as runtime kernel arguments.
 
     Separate from :func:`is_valid_spec` because these three are the only gates a
@@ -292,18 +289,18 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
     or any caller that reuses a binary at a new sequence length, can hand the
     device dimensions the spec never saw.
 
-    ``is_valid_spec`` calls this, and so does the manifest's launch path, which
-    is the point. Both used to carry their own transcription of the arithmetic,
-    and a fix to one would have missed the other.
+    ``is_valid_spec`` calls this, and so does the manifest's launch path, so the
+    two cannot disagree about the arithmetic.
+
+    ``block_size`` is needed for the loop-headroom bound. It defaults to the
+    widest admitted tile, so a caller that does not know the tile gets the
+    strictest check rather than none. That bound must live here and not in
+    ``is_valid_spec``: only this function sees the launched dims.
     """
-    # Reject, never coerce. int() used to run here, so a spec built directly
-    # (not through dispatch, which does check) with seqlen_k=1024.9 or k=True
-    # passed every gate: the validator saw the truncated value while
-    # dsa_topk_grid and the kernarg packer saw the raw one. Integral rather
-    # than int so a numpy integer still passes, and bool excluded because it is
-    # an Integral subclass but a flag, never a count. Same rule as
-    # dispatch/dsa/topk.py, which can no longer be the only place that holds
-    # it.
+    # Reject, never coerce. Coercing with int() would let a spec built directly
+    # (not through dispatch, which checks its own request) pass every gate with
+    # seqlen_k=1024.9 or k=True: the validator would see the truncated value
+    # while dsa_topk_grid and the kernarg packer see the raw one.
     bad = int_field_errors(seqlen_q=seqlen_q, seqlen_k=seqlen_k, k=k)
     if bad:
         return False, bad
@@ -322,6 +319,7 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
     # as the DimRelation on the dispatch candidate, plus a manifest-level
     # guard so a benchmark cannot silently time the identity case. This
     # validator answers only "will the kernel run this correctly".
+    #
     # Element offsets are i32. Reject shapes whose largest offset would overflow
     # 2**31 (a silent wrap into an OOB load/store): the score read index is
     # q*seqlen_k + s, and the output write index is q*k + slot.
@@ -332,14 +330,27 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
             f"overflows the i32 score-matrix offset; 64-bit offsets are a later "
             f"change, not a hardware limit",
         )
-    # Reachable, and only since the dense-fallback refusal moved out: while
-    # seqlen_k > k was assumed here, seqlen_q*k was always below
-    # seqlen_q*seqlen_k and the gate above fired first.
+    # Not implied by the gate above: this validator admits seqlen_k <= k, so
+    # seqlen_q*k can exceed seqlen_q*seqlen_k and overflow on its own.
     if seqlen_q * k >= 2**31:
         return False, (
             "NOT_YET_IMPLEMENTED: seqlen_q*k overflows the i32 topk_idx offset; "
             "64-bit offsets are a later change, not a hardware limit"
         )
+    # Loop headroom. The radix and compaction loops walk to seqlen_k and the
+    # tail fill walks to k, each stepping by block_size with `add nsw i32`, so
+    # the induction variable overshoots its bound by up to one block before the
+    # compare ends the loop. Both dims therefore need block_size of headroom
+    # below i32. The offset products can both fit while a single dim still
+    # sits too close to the ceiling, so this is a separate bound.
+    for name, dim in (("seqlen_k", seqlen_k), ("k", k)):
+        if dim > (2**31 - 1) - block_size:
+            return (
+                False,
+                f"NOT_YET_IMPLEMENTED: {name} {dim} leaves less than "
+                f"block_size {block_size} of headroom below i32; the loop's "
+                f"final add nsw would overshoot. i64 loop counters lift this",
+            )
     return True, ""
 
 
@@ -361,10 +372,11 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
         return False, str(e)
     if arch not in ("gfx942", "gfx950"):
         return False, f"dsa top-k supports gfx942/gfx950 (got {arch!r})"
-    # The tile fields were never type-checked here, so block_size=256.0
-    # returned (True, "ok") and build_dsa_topk then raised TypeError, and
-    # bits_per_pass=8.0 died inside `1 << 8.0`. Dispatch refuses both, but a
-    # caller that builds a spec directly bypasses dispatch entirely.
+    # Type-check the tile fields before anything compares them. A float
+    # block_size would pass every range check below and then raise TypeError
+    # inside the builder, and a float bits_per_pass would die in `1 << bits`.
+    # Dispatch refuses both, but a caller that builds a spec directly bypasses
+    # dispatch entirely.
     bad = int_field_errors(
         block_size=spec.tile.block_size, bits_per_pass=spec.tile.bits_per_pass
     )
@@ -376,9 +388,6 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
             f"f32 has a key mapping, and the order-preserving trick is "
             f"format-specific"
         )
-    ok, why = validate_runtime_dims(spec.seqlen_q, spec.seqlen_k, spec.k)
-    if not ok:
-        return False, why
     bs = spec.tile.block_size
     wave = target.wave_size
     if bs <= 0 or bs > 1024:
@@ -404,19 +413,15 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
             f"check but is not built or tested; supported widths are "
             f"{TOPK_BLOCK_SIZES}",
         )
+    # After the tile's own gates, so a block_size outside the admitted set is
+    # reported as that and not as a headroom failure computed from it.
+    ok, why = validate_runtime_dims(
+        spec.seqlen_q, spec.seqlen_k, spec.k, spec.tile.block_size
+    )
+    if not ok:
+        return False, why
     # The bin scan is single-block: block_exclusive_scan_i32 refuses a length
     # greater than block_size, and no multi-pass scan exists to fall back on.
-    # The chunk loops step by block_size with `add nsw i32`, so the induction
-    # variable can overshoot past seqlen_k by up to one block even when both
-    # offset products fit. Recording this in known_gaps left an admitted shape
-    # with undefined behaviour, which is worse than a refusal.
-    if spec.seqlen_k > (2**31 - 1) - bs:
-        return (
-            False,
-            f"NOT_YET_IMPLEMENTED: seqlen_k {spec.seqlen_k} leaves less than "
-            f"block_size {bs} of headroom below i32; the chunk loop's final "
-            f"add nsw would overshoot. i64 loop counters would lift this",
-        )
     if spec.tile.num_bins > bs:
         return (
             False,
@@ -428,7 +433,8 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     if spec.lds_bytes() > target.lds_capacity_bytes:
         return (
             False,
-            f"lds_bytes {spec.lds_bytes()} exceeds {target.lds_capacity_bytes} on {arch}",
+            f"lds_bytes {spec.lds_bytes()} exceeds "
+            f"{target.lds_capacity_bytes} on {arch}",
         )
     return True, "ok"
 
@@ -498,23 +504,23 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
     # Capping the base at ``seqlen_k - 1 - q`` makes the sum at most seqlen_k,
     # which is a valid i32 by construction, so the high side cannot overflow.
     # The low side cannot either: adding a non-negative q and 1 to a negative
-    # base only moves it toward zero, where the floor catches it. That also
-    # makes the old outer ``smin(seqlen_k, ...)`` redundant, so it is gone.
+    # base only moves it toward zero, where the floor catches it. No separate
+    # ``smin(seqlen_k, ...)`` on the sum is needed.
     base_capped = b.smin(q_pos_base, b.sub(b.sub(seqlen_k, c_one), q))
     n_valid = b.smax(c_zero, b.add(b.add(base_capped, q), c_one))
 
-    # seqlen_q rides in the ABI and used to be declared and then discarded, so
-    # a grid launched wider than the extent (a padded or fused launch) had every
-    # surplus workgroup write a full row of topk_idx and a topk_count past the
-    # end of both tensors. dsa_topk_grid returns exactly seqlen_q workgroups, so
-    # no caller in tree can do that today, but the ABI does not say so and the
-    # next caller is the one that pads.
+    # seqlen_q is read on device, not just carried in the ABI. Without it, a
+    # grid launched wider than the extent (a padded or fused launch) would have
+    # every surplus workgroup write a full row of topk_idx and a topk_count
+    # past the end of both tensors. dsa_topk_grid returns exactly seqlen_q
+    # workgroups, so no caller in tree pads today, but the ABI does not say so.
     #
     # Zeroing the two loop bounds is what disarms the row, not a branch around
     # the body: the compaction walks to n_valid and the tail fill walks to k, so
     # both run zero iterations and neither store is reached. The barriers stay
-    # on the all-lanes path, which a wrapped body would not have guaranteed. The
-    # predicate is workgroup-uniform, so there is no divergence either way.
+    # on the all-lanes path, which wrapping the body in a branch would not
+    # guarantee. The predicate is workgroup-uniform, so there is no divergence
+    # either way.
     in_grid = b.cmp_lt(q, seqlen_q)
     n_valid = b.select(in_grid, n_valid, c_zero)
     k = b.select(in_grid, k, c_zero)
@@ -581,11 +587,11 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
 def topk_tile_space() -> Tuple[Tuple[int, int], ...]:
     """Every ``(block_size, bits_per_pass)`` the validator admits, in order.
 
-    The golden and the GPU numeric tables are built from this rather than
-    hand-curated beside it. They used to be curated, and covered 4 of the 8
-    tiles admission allowed, so a tile could become dispatchable without
-    gaining a recorded lowering or a single run. Deriving them means widening
-    ``TOPK_BLOCK_SIZES`` or ``TOPK_BITS_PER_PASS`` is what adds the coverage.
+    The golden tile table is built from this rather than curated beside it, and
+    a test requires a GPU numeric shape for every tile listed here. A tile
+    therefore cannot become dispatchable without a recorded lowering and a run:
+    widening ``TOPK_BLOCK_SIZES`` or ``TOPK_BITS_PER_PASS`` is what adds the
+    coverage.
 
     Combinations the validator refuses for a structural reason are filtered
     out, not listed: (64, 8) needs 256 bins through a 64-wide single-block

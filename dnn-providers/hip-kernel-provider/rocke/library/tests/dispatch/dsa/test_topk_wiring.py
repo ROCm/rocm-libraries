@@ -171,12 +171,10 @@ class TestTopkRefusals(unittest.TestCase):
     def test_the_declared_relation_filters_before_support_runs(self):
         """The DimRelation must do the filtering it is presented as doing.
 
-        ``is_valid_spec`` used to refuse seqlen_k <= k as well, so deleting the
-        relation left every wiring and spec test passing and the relation
-        pinned by nothing. The validator no longer carries that opinion, which
-        makes this relation the only dispatch-side gate on the shape. The capability prefilter runs before ``support()``
-        and is what lets a request be rejected without building a spec, so it
-        is checked here on its own.
+        ``is_valid_spec`` admits seqlen_k <= k, so this relation is the only
+        dispatch-side gate on the shape. The capability prefilter runs before
+        ``support()`` and is what lets a request be rejected without building a
+        spec, so it is checked here on its own.
         """
         (cand,) = topk_candidates()
         ok, why = cand.capability.check(_req(seqlen_k=256, k=256))
@@ -188,9 +186,9 @@ class TestTopkRefusals(unittest.TestCase):
     def test_non_integer_request_fields_are_rejected_not_coerced(self):
         """bool and float must be refused at the trust boundary.
 
-        ``int()`` used to coerce them, so ``bits_per_pass=True`` became 1 and
-        silently selected a 32-pass binary, and a float dim was truncated into
-        a different launch than the caller asked for.
+        Coerced with ``int()``, ``bits_per_pass=True`` would become 1 and
+        silently select a 32-pass binary, and a float dim would be truncated
+        into a different launch than the caller asked for.
         """
         (cand,) = topk_candidates()
         for field, bad in (
@@ -205,17 +203,16 @@ class TestTopkRefusals(unittest.TestCase):
                 self.assertIn(field, why)
                 self.assertIn("must be an int", why)
 
-    def test_a_non_integer_request_is_refused_before_anything_else(self):
-        """The dispatch gate specifically, which a mutation sweep found nothing
-        failing without: the wiring tests all pass well-formed requests, and
-        the kernel-side gate would catch these a layer later with a different
-        message."""
+    def test_a_request_naming_another_candidate_is_refused(self):
+        """The selector check in ``support``, which a sweep relies on: a family
+        with several candidates asks for one by algorithm or spec_id, and the
+        others must decline rather than all admit."""
         (cand,) = topk_candidates()
-        for field, bad in (("seqlen_k", 4096.0), ("k", True)):
+        for field in ("algorithm", "spec_id"):
             with self.subTest(field=field):
-                ok, why = cand.admits(_req(**{field: bad}))
+                ok, why = cand.admits(_req(**{field: "not_this_one"}))
                 self.assertFalse(ok)
-                self.assertIn(f"{field} must be an int", why)
+                self.assertIn("radix_select_v1", why)
 
     def test_dense_fallback_shape_is_refused(self):
         """seqlen_k <= k selects everything, so it routes to dense, not here."""

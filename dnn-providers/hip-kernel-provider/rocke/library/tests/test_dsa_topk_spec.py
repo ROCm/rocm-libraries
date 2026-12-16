@@ -4,8 +4,9 @@
 """Host-level contract tests for DSA top-k: the spec validator and the oracle.
 
 Level 1 (host unit and contract) per TESTING.md 5.0.3, so these run on CPU with
-no GPU, no comgr and no lowering. They pin three things the later stages build
-on:
+no GPU and no comgr. A few lower a kernel to IR text through the Python engine
+to assert on what is emitted, and none compiles or launches. They pin three
+things the later stages build on:
 
 * the validator's refusals and the launch gates, including the dense-fallback
   boundary, which a benchmark or a numeric test that forgot it would silently
@@ -30,6 +31,7 @@ from builders.common.dsa.hostpack import (
     ref_topk_select,
 )
 from kernels.common.dsa_topk import (
+    TOPK_BLOCK_SIZES,
     TOPK_KEY_BITS,
     TopkSpec,
     TopkTileSpec,
@@ -73,8 +75,8 @@ def test_the_validator_admits_the_dense_fallback_shape() -> None:
     """seqlen_k <= k is a valid shape for this kernel, just a pointless one.
 
     ``k_eff = smin(k, n_valid)`` makes it compute correctly: every candidate is
-    selected. Refusing it here used to put a routing opinion in the functional
-    validator. Two other layers still refuse it, for their own reasons: the
+    selected. Refusing it here would put a routing opinion in the functional
+    validator. Two other layers refuse it, for their own reasons: the
     dispatch candidate's DimRelation, because a request like this belongs on
     the dense path, and the manifest, because timing it would measure an
     identity. Both are tested where they live.
@@ -97,10 +99,10 @@ def test_the_validator_admits_the_dense_fallback_shape() -> None:
         # validator must not hand dispatch a tile no gate has seen.
         (dict(bits_per_pass=2), "NOT_YET_IMPLEMENTED: bits_per_pass 2"),
         # A multiple of wave_size but not in the built set: it clears the wave
-        # check and used to be admitted.
+        # check, which alone would admit it.
         (dict(block_size=192), "NOT_YET_IMPLEMENTED: block_size 192"),
-        # A power of two and a wave multiple, so the old gate let it through,
-        # but no golden records it and no GPU case runs it.
+        # A power of two and a wave multiple, so it would lower, but no golden
+        # records it and no GPU case runs it.
         (dict(block_size=512), "NOT_YET_IMPLEMENTED: block_size 512"),
     ],
 )
@@ -137,13 +139,12 @@ def test_runtime_shape_is_not_in_the_kernel_name() -> None:
 def test_lds_bytes_matches_the_pool_the_lowerer_emits() -> None:
     """Compare against the emitted pool, not against the same expression.
 
-    This used to assert ``lds_bytes() == 4 * (num_bins + block_size)``, which
-    is what ``lds_bytes()`` itself computed, so it could only ever pass. It
-    missed two things in turn: the 2-slot broadcast scratch, and then the
-    16-byte alignment of the single ``addrspace(3)`` pool the lowerer emits.
-    Both made the budget optimistic, the second by 8 bytes on every admitted
-    tile. Reading the pool out of the IR is what gives the test somewhere
-    independent to stand.
+    Asserting ``lds_bytes()`` against a formula would re-derive what the
+    method itself computes and could only pass. It would miss a buffer left out
+    of the sum, such as the 2-slot broadcast scratch, and it would miss the
+    16-byte alignment of the single ``addrspace(3)`` pool the lowerer emits,
+    which is 8 bytes on every admitted tile. Reading the pool out of the IR is
+    what gives the test somewhere independent to stand.
     """
     from rocke.helpers.compile import _lower_llvm_via_backend
 
@@ -198,10 +199,9 @@ def test_signature_carries_runtime_shape_and_k() -> None:
 # Launch-time gates
 #
 # These bound the three runtime kernel arguments and the causal base, the only
-# inputs a launch can breach after the binary exists. They had no tests at all
-# while the indexer's equivalents did, which is how the causal ceiling shipped
-# one too loose: the arithmetic was transcribed from a kernel that adds no
-# "+ 1", and nothing asserted the boundary either side.
+# inputs a launch can breach after the binary exists. Each boundary is pinned
+# on both sides, because an off-by-one in a ceiling is invisible to a test that
+# checks a single value.
 # --------------------------------------------------------------------------
 
 
@@ -222,8 +222,9 @@ def test_causal_base_ceiling_is_tight_against_the_count_not_the_position() -> No
     ok, why = validate_causal_base(hi + 1, seqlen_q)
     assert not ok, "one past the ceiling makes the last row's count wrap"
     assert "q_pos_base" in why
-    # The looser ceiling this used to carry, inherited from the indexer, whose
-    # kernel adds no "+ 1". It must now be refused.
+    # The ceiling for the last row's *position*, which is one looser than the
+    # ceiling for its count and is the tempting bound to write. It must be
+    # refused.
     assert not validate_causal_base((2**31 - 1) - (seqlen_q - 1), seqlen_q)[0]
 
 
@@ -258,18 +259,16 @@ def test_runtime_dim_gates_refuse_a_launch_shape(dims, needle) -> None:
 
 
 def test_the_topk_idx_offset_gate_is_live() -> None:
-    """``seqlen_q * k`` can now overflow on its own, and must be refused.
+    """``seqlen_q * k`` can overflow on its own, and must be refused.
 
-    This gate used to be unreachable: while ``seqlen_k > k`` was refused in the
-    same function, ``seqlen_q*k`` was always below ``seqlen_q*seqlen_k`` and
-    the score-matrix gate fired first. Review proposed deleting it as dead
-    code. Moving the dense-fallback refusal out to dispatch and the manifest,
-    where the routing opinion belongs, is what brought it to life instead, so
-    it is kept and now has a shape that reaches it.
+    The gate is not implied by the score-matrix one. This validator admits
+    ``seqlen_k <= k``, so ``seqlen_q*k`` can exceed ``seqlen_q*seqlen_k``. If a
+    ``seqlen_k > k`` refusal were ever added to this function, this gate would
+    become unreachable and this test is what would say so.
     """
     from kernels.common.dsa_topk import validate_runtime_dims
 
-    # seqlen_k <= k, which the validator now admits, with a k wide enough that
+    # seqlen_k <= k, which the validator admits, with a k wide enough that
     # the output offset overflows while the score offset does not.
     ok, why = validate_runtime_dims(2**20, 1024, 2**11)
     assert not ok
@@ -277,7 +276,7 @@ def test_the_topk_idx_offset_gate_is_live() -> None:
 
 
 def test_the_manifest_refuses_to_time_the_identity_shape() -> None:
-    """The measurement guard the validator handed over.
+    """The measurement guard, which lives in the harness and not the validator.
 
     ``seqlen_k <= k`` computes correctly, so the kernel validator admits it,
     but every candidate is selected and a run would time an identity. The
@@ -312,12 +311,11 @@ def test_the_cap_precedes_the_add_in_the_emitted_ir() -> None:
     """The ordering the clamp's whole correctness argument rests on.
 
     ``q_pos_base + q + 1`` is ``add nsw``, so capping the *sum* leaves poison
-    and only capping the *base* is sound. Nothing could fail on that: the host
+    and only capping the *base* is sound. No launch can show that: the host
     and manifest validators refuse every base above the ceiling, even with the
-    negative escape, so no launch reaches the overflow regime and moving the
-    cap after the add passes every numeric case with only the golden hash
-    moving. The golden would catch it, but as an unexplained hash change
-    rather than as this.
+    negative escape, so no numeric case reaches the overflow regime, and moving
+    the cap after the add would pass all of them. The golden would catch it,
+    but as an unexplained hash change rather than as this.
 
     So the ordering is asserted directly: the ``smin`` that caps the base must
     consume ``%q_pos_base`` itself, and both ``add nsw`` must consume the
@@ -338,7 +336,7 @@ def test_the_cap_precedes_the_add_in_the_emitted_ir() -> None:
     capped = cap.group(1)
     add = re.search(rf"%\S+ = add nsw i32 {re.escape(capped)}, ", ir)
     assert add, (
-        f"the first add does not consume {capped}; the cap no longer precedes "
+        f"the first add does not consume {capped}; the cap does not precede "
         f"the add, so an out-of-range base makes the sum poison"
     )
     # And the raw argument must not reach an add at all.
@@ -347,11 +345,11 @@ def test_the_cap_precedes_the_add_in_the_emitted_ir() -> None:
     ), "an add consumes q_pos_base directly, bypassing the cap"
 
 
-def test_manifest_flags_and_dims_are_refused_not_coerced() -> None:
-    """The writer and runner guards, neither of which had a test.
+def test_a_manifest_flag_must_be_a_json_boolean() -> None:
+    """``bool("false")`` is ``True``, so a flag is type-checked, not coerced.
 
-    Each was added in response to review and each could be deleted with every
-    DSA test still green, which is the same hole the guards exist to close.
+    A stringified flag would otherwise switch on a test-only mode, such as the
+    negative causal base, in a manifest that reads as if it left it off.
     """
     from builders.common.dsa.topk_manifest import _flag
 
@@ -375,8 +373,9 @@ def test_manifest_flags_and_dims_are_refused_not_coerced() -> None:
 def test_a_directly_built_spec_is_type_checked(over, needle) -> None:
     """Dispatch refuses these, but a caller building a spec by hand bypasses it.
 
-    ``block_size=256.0`` used to return ``(True, "ok")`` and then raise
-    TypeError inside the builder, and ``bits_per_pass=8.0`` died in ``1 << 8.0``.
+    Unchecked, ``block_size=256.0`` would pass every range comparison and then
+    raise TypeError inside the builder, and ``bits_per_pass=8.0`` would die in
+    ``1 << 8.0``.
     """
     ok, why = is_valid_spec(_spec(**over))
     assert not ok, f"{over} should be refused"
@@ -384,12 +383,11 @@ def test_a_directly_built_spec_is_type_checked(over, needle) -> None:
 
 
 # --------------------------------------------------------------------------
-# Guards that a mutation sweep found nothing failing without.
+# One negative test per guard.
 #
-# A guard no test fails without can be deleted silently, which is the defect
-# class this instance kept re-introducing: each review round added a guard and
-# not the test that pins it. These came out of mutating every guard in the diff
-# rather than the ones a reviewer happened to name.
+# A guard no test fails without can be deleted silently. Each test below fails
+# when its guard is removed, and the two guards that deliberately have no such
+# test (the LDS budget gate and select's re-check of admits) say so in place.
 # --------------------------------------------------------------------------
 
 
@@ -570,8 +568,8 @@ def test_resolve_shape_type_checks_the_launched_dims(shape, needle) -> None:
 
 
 def test_resolve_shape_falls_back_when_the_manifest_carries_no_shape() -> None:
-    """The indexer's copy had this fallback and folding the two together
-    dropped it, so a manifest without the key started raising."""
+    """A manifest without ``default_shape`` runs at the caller's default rather
+    than raising, which the indexer's manifests rely on."""
     from builders.common.dsa.launch_common import resolve_shape
 
     got = resolve_shape({}, None, kind="x", dims="Q, Sk, HI", default=(8, 64, 4))
@@ -579,17 +577,17 @@ def test_resolve_shape_falls_back_when_the_manifest_carries_no_shape() -> None:
 
 
 def test_the_delta_table_count_matches_its_rows() -> None:
-    """The stated count has disagreed with the table in three review rounds.
+    """The count stated above the Delta table must equal its row count.
 
-    It was written beside the table and updated by hand each time a row was
-    added. Deriving the assertion from the file is the only thing that stops
-    that recurring.
+    The count is prose written beside the table, so adding a row without
+    updating it goes unnoticed. Deriving the assertion from the file is what
+    keeps the two in step.
     """
     from rocke.assets import dsl_docs_dir
     from rocke.tests.source_tree import require_dsl_docs
 
-    # The installed tree ships no dsl_docs, and this entry is standard-tier, so
-    # reading the doc unconditionally failed wherever installed rocKE tests run.
+    # The installed tree ships no dsl_docs, so this skips there rather than
+    # failing wherever installed rocKE tests run.
     require_dsl_docs()
     doc = (dsl_docs_dir() / "instances" / "dsa_topk.md").read_text()
     start = doc.index("## Delta from DESIGN.md")
@@ -643,9 +641,9 @@ def test_the_builder_refuses_what_the_validator_refuses(over, arch) -> None:
 
     ``test_a_directly_built_spec_is_type_checked`` reads ``is_valid_spec``'s
     return value, which says nothing about whether ``build_dsa_topk`` consults
-    it. A float tile field used to pass the validator and then die inside the
-    builder with a ``TypeError``, so "the validator refused it" and "the
-    builder refused it" are separate claims and this pins the second.
+    it. "The validator refuses it" and "the builder refuses it" are separate
+    claims, and this pins the second: without the preflight a float tile field
+    would die inside the builder with a ``TypeError`` instead.
     """
     from kernels.common.dsa_topk import build_dsa_topk
 
@@ -665,8 +663,8 @@ def test_the_host_sentinel_is_the_kernel_constant() -> None:
 
 
 def test_a_malformed_default_shape_is_refused_by_both_layers() -> None:
-    """Length, not just element types. Both the writer and resolve_shape check
-    it, and neither check had a test."""
+    """Length, not just element types: a two-element default_shape is refused
+    by resolve_shape, and so is a missing one with no fallback."""
     from builders.common.dsa.launch_common import resolve_shape
 
     with pytest.raises(ValueError, match="default_shape must be"):
@@ -692,8 +690,8 @@ def test_the_manifest_writer_refuses_a_default_shape_of_the_wrong_length() -> No
 
 # --------------------------------------------------------------------------
 # Benchmark argument handling. It is a measurement tool rather than a shipped
-# path, which is why it had no tests, but its guards exist to stop a run
-# quietly measuring something other than what the header says.
+# path, but its guards exist to stop a run quietly measuring something other
+# than what the header says, so they are pinned like any other.
 # --------------------------------------------------------------------------
 
 
@@ -709,7 +707,8 @@ def _bench_parser():
 
 
 def test_the_benchmark_rejects_reps_below_one() -> None:
-    """It used to coerce to 1 while the header printed the value given."""
+    """Rejected, not coerced to 1: the header prints the value given, so a
+    coerced run would report a rep count it did not use."""
     from benchmarks.common.dsa import benchmark_topk
 
     with pytest.raises(SystemExit):
@@ -754,6 +753,155 @@ def test_the_benchmark_refuses_a_device_it_does_not_serve() -> None:
             benchmark_topk.main([])
     finally:
         hip.get_device_arch = saved
+
+
+_I32_MAX = 2**31 - 1
+
+
+def _headroom_dims(dim: str, value: int) -> tuple:
+    # seqlen_q stays 1 so neither offset product can be the gate that fires.
+    return (1, value, 64) if dim == "seqlen_k" else (1, 4096, value)
+
+
+@pytest.mark.parametrize("block", TOPK_BLOCK_SIZES)
+@pytest.mark.parametrize("dim", ["seqlen_k", "k"])
+def test_loop_headroom_is_bounded_by_the_block_it_is_given(block, dim) -> None:
+    """Both loops step by block_size with ``add nsw``, so both bounds need it.
+
+    The radix and compaction loops walk to ``seqlen_k`` and the tail fill walks
+    to ``k``, and the induction variable overshoots its bound by up to one
+    block before the compare ends the loop. Both sides of the boundary are
+    pinned, and at every admitted block size: at the widest block the bound
+    coincides with the default, so only a narrower block shows that the
+    argument is honoured rather than ignored.
+    """
+    from kernels.common.dsa_topk import validate_runtime_dims
+
+    refused = _I32_MAX - block + 1
+    admitted = _I32_MAX - block
+    ok, why = validate_runtime_dims(*_headroom_dims(dim, refused), block)
+    assert not ok, f"{dim}={refused} must be refused at block {block}"
+    assert f"block_size {block} of headroom" in why, why
+    ok, why = validate_runtime_dims(*_headroom_dims(dim, admitted), block)
+    assert ok, f"{dim}={admitted} must be admitted at block {block}: {why}"
+
+
+@pytest.mark.parametrize("block,bits", [(64, 4), (256, 8)])
+def test_is_valid_spec_forwards_its_tile_to_the_headroom_bound(block, bits) -> None:
+    """A narrow tile admits a ``seqlen_k`` the default (widest) block refuses,
+    so this passes only if ``is_valid_spec`` hands its own block_size on."""
+    admitted = _spec(
+        seqlen_q=1,
+        seqlen_k=_I32_MAX - block,
+        k=64,
+        block_size=block,
+        bits_per_pass=bits,
+    )
+    ok, why = is_valid_spec(admitted)
+    assert ok, why
+    refused = _spec(
+        seqlen_q=1,
+        seqlen_k=_I32_MAX - block + 1,
+        k=64,
+        block_size=block,
+        bits_per_pass=bits,
+    )
+    ok, why = is_valid_spec(refused)
+    assert not ok
+    assert f"block_size {block} of headroom" in why, why
+
+
+def test_the_manifest_forwards_the_launched_tile_to_the_headroom_bound(
+    monkeypatch,
+) -> None:
+    """All three manifest sites: the helper, the writer and the runner.
+
+    Each is exercised at block 64 with a ``seqlen_k`` the default block would
+    refuse, so a site that drops the argument fails here. The runner allocates
+    the score matrix once validation passes, which at this size is several GiB,
+    so ``make_scores`` is replaced by a sentinel that proves validation was
+    passed without doing the allocation.
+    """
+    from builders.common.dsa import topk_manifest as tm
+    from kernels.common.dsa_topk import TopkSpec, TopkTileSpec, dsa_topk_signature
+
+    block, bits = 64, 4
+    sk_ok, sk_bad = _I32_MAX - block, _I32_MAX - block + 1
+
+    tm._validate_offsets(1, sk_ok, 64, block)
+    with pytest.raises(ValueError, match=f"block_size {block} of headroom"):
+        tm._validate_offsets(1, sk_bad, 64, block)
+
+    spec = TopkSpec(
+        seqlen_q=1,
+        seqlen_k=sk_ok,
+        k=64,
+        tile=TopkTileSpec(block_size=block, bits_per_pass=bits),
+    )
+    monkeypatch.setattr(tm, "make_simple_op_manifest", lambda **kw: kw)
+    tm.make_dsa_topk_manifest(
+        artifact=None,
+        spec=spec,
+        args_signature=dsa_topk_signature(spec),
+        q_pos_base=0,
+        default_shape=(1, sk_ok, 64),
+    )
+    with pytest.raises(ValueError, match=f"block_size {block} of headroom"):
+        tm.make_dsa_topk_manifest(
+            artifact=None,
+            spec=spec,
+            args_signature=dsa_topk_signature(spec),
+            q_pos_base=0,
+            default_shape=(1, sk_bad, 64),
+        )
+
+    class _ValidationPassed(Exception):
+        pass
+
+    def _stop(*_a, **_k):
+        raise _ValidationPassed
+
+    monkeypatch.setattr(tm, "make_scores", _stop)
+    manifest = _manifest(
+        default_shape=[1, sk_ok, 64],
+        threads_per_block=block,
+        block_size=block,
+        bits_per_pass=bits,
+        q_pos_base=0,
+    )
+    with pytest.raises(_ValidationPassed):
+        tm.run_dsa_topk_manifest_problem(manifest, None, verify=False)
+    with pytest.raises(ValueError, match=f"block_size {block} of headroom"):
+        tm.run_dsa_topk_manifest_problem(manifest, (1, sk_bad, 64), verify=False)
+
+
+@pytest.mark.parametrize(
+    "over,needle",
+    [
+        # Each is the half of a compound condition that no other case reaches:
+        # the positivity check pairs seqlen_q with seqlen_k, the block range
+        # pairs 0 with 1024, and the digit width pairs 0 with "divides 32".
+        (dict(seqlen_k=0), "must be positive"),
+        (dict(block_size=0), "outside (0, 1024]"),
+        (dict(bits_per_pass=0), f"must divide {TOPK_KEY_BITS}"),
+    ],
+)
+def test_each_half_of_a_compound_refusal_is_reachable(over, needle) -> None:
+    ok, why = is_valid_spec(_spec(**over))
+    assert not ok, f"{over} should be refused"
+    assert needle in why, why
+
+
+def test_an_all_zero_shape_means_the_manifest_default() -> None:
+    """The remote CLI passes ``(0, 0, 0)`` for an omitted ``--shape`` rather
+    than omitting the key, so that sentinel must resolve to the default and not
+    be launched as three zero dimensions."""
+    from builders.common.dsa.launch_common import resolve_shape
+
+    got = resolve_shape(
+        {"default_shape": [8, 1024, 64]}, (0, 0, 0), kind="x", dims="Q, Sk, k"
+    )
+    assert got == (8, 1024, 64)
 
 
 # --------------------------------------------------------------------------

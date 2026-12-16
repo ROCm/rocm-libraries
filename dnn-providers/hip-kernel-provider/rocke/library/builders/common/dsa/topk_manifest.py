@@ -69,26 +69,32 @@ def _validate_q_pos_base(
 
     The bound lives with the kernel, in
     :func:`kernels.common.dsa_topk.validate_causal_base`, and is not restated
-    here. It used to be, and the transcription is how it inherited the
-    indexer's looser ceiling.
+    here, so the two cannot disagree about what a legal launch is.
     """
     ok, why = validate_causal_base(q_pos_base, seqlen_q, allow_negative=allow_negative)
     if not ok:
         raise ValueError(why)
 
 
-def _validate_offsets(seqlen_q: int, seqlen_k: int, k: int) -> None:
+def _validate_offsets(
+    seqlen_q: int, seqlen_k: int, k: int, block_size: int | None = None
+) -> None:
     """Raise if the launched shape breaches a runtime-dimension gate.
 
-    The gates themselves live with the kernel, in
+    The gates live with the kernel, in
     :func:`kernels.common.dsa_topk.validate_runtime_dims`, and are not restated
-    here. They used to be, and the transcription is how the two drifted: a fix
-    to one copy left the other admitting a shape it should refuse. The manifest
-    runs them because ``--shape`` can replace the shape the spec was validated
-    against, so passing ``is_valid_spec`` at build time says nothing about the
-    dimensions the device actually receives.
+    here. The manifest runs them because ``--shape`` can replace the shape the
+    spec was validated against, so passing ``is_valid_spec`` at build time says
+    nothing about the dimensions the device actually receives.
+
+    ``block_size`` is the launched tile, forwarded so the loop-headroom bound
+    is checked against the block the binary uses. Omitted, the gate uses the
+    widest admitted tile, which is stricter.
     """
-    ok, why = validate_runtime_dims(seqlen_q, seqlen_k, k)
+    if block_size is None:
+        ok, why = validate_runtime_dims(seqlen_q, seqlen_k, k)
+    else:
+        ok, why = validate_runtime_dims(seqlen_q, seqlen_k, k, block_size)
     if not ok:
         raise ValueError(why)
     # A measurement guard, not a correctness one: the kernel handles
@@ -182,18 +188,16 @@ def make_dsa_topk_manifest(
     ``allow_negative_q_pos_base`` is for the device clamp's own test and nothing
     else. See :func:`_validate_q_pos_base`.
     """
-    # Both checks read the shape that will actually be launched, not the spec's.
-    # They used to disagree: q_pos_base was checked against spec.seqlen_q while
-    # the offsets were checked against default_shape, so a default_shape with a
-    # larger seqlen_q than the spec passed the base check and then overflowed on
-    # device. The launch path at _run_and_check validates the same two against
-    # the resolved shape again, because --shape can replace it there.
-    # Type-checked, not coerced, at the writer. The runner has its own gate on
-    # the same fields, because --shape can replace them after this runs. The
-    # writer used to run int() over default_shape and bool() over every flag,
-    # so 1024.9 became a dimension and the string "false" became True, which
-    # could switch off the causal lower bound in a manifest that read as if it
-    # left it on.
+    # Both checks below read default_shape, the shape that will be launched,
+    # and not the spec's: a default_shape with a larger seqlen_q than the spec
+    # must not pass the causal-base check against the smaller one.
+    # run_dsa_topk_manifest_problem validates the same two again against the
+    # resolved shape, because --shape can replace it there.
+    #
+    # Inputs are type-checked, not coerced. int() over default_shape would turn
+    # 1024.9 into a dimension, and bool() over a flag would turn the string
+    # "false" into True, which could switch off the causal lower bound in a
+    # manifest that reads as if it left it on.
     if len(tuple(default_shape)) != 3:
         raise ValueError(
             f"{KIND} default_shape must be [Q, Sk, k], got {default_shape!r}"
@@ -207,10 +211,9 @@ def make_dsa_topk_manifest(
     )
     if bad:
         raise ValueError(f"{KIND} manifest: {bad}")
-    # int() AFTER the gate, not instead of it. The gate admits numpy integers
-    # on purpose, and the extras are json.dumps'd, where an np.int64 raises
-    # "not JSON serializable". Dropping the coercion with the gate took that
-    # out, which is a narrowing the gate never intended.
+    # The extras below are stored through int(), after the gate rather than
+    # instead of it: the gate admits numpy integers on purpose, and the
+    # manifest is json.dumps'd, where an np.int64 is not serializable.
     for _name, _value in (
         ("ties", ties),
         ("signed_zeros", signed_zeros),
@@ -223,7 +226,7 @@ def make_dsa_topk_manifest(
             )
     Q, Sk, K = (int(x) for x in default_shape)
     _validate_q_pos_base(q_pos_base, Q, allow_negative=allow_negative_q_pos_base)
-    _validate_offsets(Q, Sk, K)
+    _validate_offsets(Q, Sk, K, int(spec.tile.block_size))
     note = notes or (
         "DSA top-k selection. --shape is seqlen_q,seqlen_k,k; pack/check live in "
         f"{RUNNER_MODULE}."
@@ -342,22 +345,22 @@ def run_dsa_topk_manifest_problem(
         Q,
         allow_negative=_flag(manifest, "allow_negative_q_pos_base"),
     )
-    _validate_offsets(Q, Sk, K)
     threads = int(manifest["threads_per_block"])
     bits = int(manifest["bits_per_pass"])
-    # block_size and bits_per_pass are compiled into the binary, so a shape
-    # that would need a different one is a wrong launch, not a reshape. The
-    # manifest carried "block_size" for this and nothing read it, which left
-    # the claim in make_dsa_topk_manifest's comment unenforced.
     # The binary was built for one tile, and the runner is the last place that
-    # can say so before a launch. Re-applying the admitted set here costs
-    # nothing and catches a manifest written against a tile the validator no
-    # longer admits.
+    # can say so before a launch. Re-applying the admitted set here catches a
+    # manifest written against a tile the validator does not admit.
     if (threads, bits) not in topk_tile_space():
         raise ValueError(
             f"{KIND}: (block_size={threads}, bits_per_pass={bits}) is not an "
             f"admitted tile; built tiles are {topk_tile_space()}"
         )
+    # After the tile check, so the headroom bound is computed against a block
+    # size known to be an admitted one.
+    _validate_offsets(Q, Sk, K, threads)
+    # block_size is compiled into the binary, so a manifest whose block_size
+    # disagrees with the threads_per_block it launches at is a wrong launch,
+    # not a reshape.
     declared_block = manifest.get("block_size")
     if declared_block is not None and int(declared_block) != threads:
         raise ValueError(
@@ -420,7 +423,7 @@ def run_dsa_topk_manifest_problem(
     # Only the causally valid prefix of each row is ever read, so charging the
     # full matrix would overstate the traffic by the masked fraction. At a small
     # q_pos_base that fraction is nearly everything, and the derived bandwidth
-    # came out above what the hardware can physically deliver.
+    # would exceed what the hardware can physically deliver.
     valid_elems = int(
         np.minimum(Sk, q_pos_base + np.arange(Q, dtype=np.int64) + 1).clip(0).sum()
     )
@@ -439,9 +442,10 @@ def run_dsa_topk_manifest_problem(
         c_dev = rt.alloc(nbytes(topk_count) + nbytes(guard_count))
         rt.memcpy_h2d(s_dev, as_u8_buffer(scores), nbytes(scores))
         # Prefill with a byte pattern the kernel never writes (0x7F7F7F7F).
-        # Zero-filling hid missing writes: zero is a valid index and a valid
-        # count, so a slot the kernel never touched read back as a plausible
-        # answer and the exact-match gate could pass on an unwritten buffer.
+        # Zero-filling would hide missing writes: zero is a valid index and a
+        # valid count, so a slot the kernel never touched would read back as a
+        # plausible answer and the exact-match gate could pass on an unwritten
+        # buffer.
         rt.memset(i_dev, 0x7F, nbytes(topk_idx) + nbytes(guard_idx))
         rt.memset(c_dev, 0x7F, nbytes(topk_count) + nbytes(guard_count))
         ptrs = (s_dev, i_dev, c_dev)

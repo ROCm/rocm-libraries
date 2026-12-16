@@ -211,13 +211,15 @@ Grid is `(seqlen_q, 1, 1)`, one workgroup per query row; block is
 
 ## Known limitations
 
-These are implementation shortcuts, not hardware limits. Each is refused with a
-`NOT_YET_IMPLEMENTED:` prefix so a caller can tell "we have not built this yet"
-from "this cannot work".
+These are implementation shortcuts, not hardware limits. Every refusal below
+carries a `NOT_YET_IMPLEMENTED:` prefix so a caller can tell "we have not built
+this yet" from "this cannot work". The last row is a scope limit rather than a
+refusal: there is no fused form to ask for.
 
 | Limit | Why | What lifting it costs |
 |---|---|---|
-| `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. Both gates are live: the write-offset one became reachable when the dense-fallback refusal moved out to dispatch, and it is now the only guard against a wrapped `topk_idx` offset |
+| `seqlen_q * seqlen_k < 2^31` and `seqlen_q * k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device. The two are separate gates, since the validator admits `seqlen_k <= k` and so neither product bounds the other | 64-bit offsets through the index arithmetic |
+| `seqlen_k` and `k` each at most `2^31 - 1 - block_size` | The radix and compaction loops walk to `seqlen_k` and the tail fill walks to `k`, stepping by `block_size` with `add nsw i32`, so the induction variable overshoots its bound by up to one block before the loop ends. Checked in `validate_runtime_dims` against the launched block size | i64 loop counters |
 | `bits_per_pass` in (4, 8) | `32 % w == 0` also admits 1, 2, 16 and 32, and the kernel would lower them, but nothing records or runs those | Golden and GPU numeric cases for the new width, then widening `TOPK_BITS_PER_PASS` |
 | Block size must be one of `TOPK_BLOCK_SIZES = (64, 256, 1024)` | Any multiple of wave_size clears the wave check, so 128, 512 and 192 all reach the validator, but only the three listed widths have a recorded lowering and a GPU case | A golden and a GPU numeric shape for the new width, then widening `TOPK_BLOCK_SIZES`. `test_every_admitted_tile_has_a_gpu_case` fails until the shape exists |
 | `(64, 8)` is refused even though both halves are admitted | 8 bits is 256 bins and the bin scan is single-block, so `block_exclusive_scan_i32` refuses a length above `block_size` | A multi-pass scan. The five remaining tiles are the cross product minus this one |

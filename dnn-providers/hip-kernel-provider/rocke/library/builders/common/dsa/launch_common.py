@@ -17,10 +17,9 @@ of them.
 * Top-k's candidate count is the position *plus one* and it has no tile, so it
   reaches ``q_pos_base + seqlen_q``.
 
-Both bounds were wrong before, and in the same way: each was written as
-``I32_MAX - (seqlen_q - 1)``, the ceiling for the last *real* query row, which
-is neither kernel's largest position. Top-k inherited it by transcription from
-the indexer. Each now lives beside the kernel whose arithmetic it bounds, in
+Neither is ``I32_MAX - (seqlen_q - 1)``, the ceiling for the last *real* query
+row, which is the tempting bound and is neither kernel's largest position. Each
+bound lives beside the kernel whose arithmetic it limits, in
 ``kernels.common.dsa_topk.validate_causal_base`` and in this package's
 ``manifest._validate_q_pos_base``.
 """
@@ -71,15 +70,13 @@ def resolve_shape(
     name the manifest and its three dimensions in the error.
 
     ``default`` is the shape to use when the manifest carries no
-    ``default_shape`` at all. The indexer's copy of this had such a fallback
-    and the top-k one did not, and folding the two together dropped it, so a
-    manifest without the key started raising where it used to run. That was a
-    behaviour change, not the pure de-duplication it was described as, and it
-    is restored here as an explicit argument rather than a hidden constant.
+    ``default_shape`` at all. Each caller passes its own, so a manifest without
+    the key still runs, and the fallback is an explicit argument rather than a
+    constant hidden in here. With no ``default`` either, a missing key raises.
 
     Dimensions are type-checked, not coerced, the same way
-    ``kernels.common.dsa_topk`` does it: ``--shape 1024.9`` used to truncate
-    and ``True`` used to pass as 1.
+    ``kernels.common.dsa_topk`` does it: a ``--shape`` of ``1024.9`` must not
+    truncate and ``True`` must not pass as 1.
     """
     if shape is None or shape == (0, 0, 0):
         ds = manifest.get("default_shape", default)

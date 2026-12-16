@@ -380,8 +380,8 @@ header change is a conscious decision when a `ROCKE_ADDR_BUFFER` producer lands.
 The DSA top-k family has **no C++ twin** of its kernel builder, `TopkSpec`,
 `is_valid_spec`, `TopkRequest`, the `DimRelation` or the candidate
 registration. It is built and selected in Python only, following the gfx942
-MLA prefill family (§6) and `attention_dense` (§7). The instance doc said only
-"no C++ builder mirror", which understated the spec and dispatch halves.
+MLA prefill family (§6) and `attention_dense` (§7). The gap covers the spec and
+dispatch halves as well as the builder.
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
 against the Python lowerer runs on every top-k golden case at every
@@ -394,28 +394,29 @@ is re-recorded.
 
 **What is NOT gated, and is follow-up work:**
 
-1. **Loop-induction overshoot.** `validate_runtime_dims` bounds
-   `seqlen_q*seqlen_k` and `seqlen_q*k` below `2**31`, but the chunk loops do
-   `add nsw i32 chunk, block_size`, so a single row near `I32_MAX` can reach
-   poison without either product overflowing. Reaching it needs a score matrix
-   of roughly 8 GiB, so it is a bound to tighten (`seqlen_k` at
-   `I32_MAX - block_size`, or i64 loop counters) rather than a live defect.
-2. **Indexer-side type discipline.** The reject-not-coerce rule now holds
-   across the top-k validators, both manifests' shape handling and the top-k
-   dispatch request. The indexer's own `_validate_q_pos_base`,
-   `_validate_offsets` and `IndexerRequest` still coerce, so `'5'`, `1.9` and
-   `True` are accepted there. `resolve_shape` is shared, so the indexer's
-   launched dims are already checked.
-3. **A C++ twin** of the builder, spec and dispatch, if per-family mirrors are
+1. **A C++ twin** of the builder, spec and dispatch, if per-family mirrors are
    restored.
+2. **Indexer-side type discipline.** The reject-not-coerce rule holds across
+   the top-k validators, both manifests' shape handling and the top-k dispatch
+   request. The indexer's own `_validate_q_pos_base`, `_validate_offsets` and
+   `IndexerRequest` coerce, so `'5'`, `1.9` and `True` are accepted there.
+   `resolve_shape` is shared, so the indexer's launched dims are checked.
 
-Until then, keep emission changes gated by the two tests above, and run the
-guard mutation sweep rather than trusting that a new guard is covered. Two
-sweeps over this family's diff found 18 guards deletable with every test
-still green, and the first sweep's enumeration was itself incomplete, which
-is why the second was needed. Two remain uncovered on purpose: the LDS
-budget gate, unreachable with the admitted tiles and pinned as such, and
-`select`'s re-check of `admits`, which is defensive and named in place.
+Until then, keep emission changes gated by the two tests above.
+
+**Guard coverage.** A guard here needs a negative test that fails when the
+guard is deleted, and a compound condition needs one per half: several guards
+in this family were covered only on one side of an `or` and read as tested.
+Deleting the guard and re-running the DSA tests is the check that the test is
+real, and it is worth doing rather than assuming.
+
+Three guards deliberately have no such test, each stated in place: the LDS
+budget gate in `is_valid_spec`, which no admitted tile can breach and whose
+unreachability is itself pinned by a test, `select`'s re-check of `admits`,
+and the `isinstance` assertion in `_spec`. The last two are defensive, reached
+only by a caller that bypasses the check in front of them.
+The loop-headroom bound on `seqlen_k` and `k` must stay in
+`validate_runtime_dims`, because only that function sees the launched dims.
 
 ---
 

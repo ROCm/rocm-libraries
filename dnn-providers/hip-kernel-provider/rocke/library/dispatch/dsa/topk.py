@@ -151,6 +151,10 @@ _selector_matches = selector_matches
 
 
 def _spec(req: OperatorRequest) -> TopkSpec:
+    # Defensive, and no test fails without it: every caller reaches _spec
+    # behind _request_errors, which refuses a non-TopkRequest by type. It is
+    # kept so a future caller that skips that check fails here rather than on
+    # a missing attribute.
     assert isinstance(req, TopkRequest)
     # No int() coercion: _request_errors runs first and refuses anything that
     # is not an Integral, so a cast here could only hide a malformed request
@@ -185,6 +189,8 @@ def make_topk_candidate() -> KernelCandidate:
         assert isinstance(req, TopkRequest)
         ok, why = _selector_matches(req, candidate)
         if not ok:
+            # Reached by a request naming another algorithm or spec_id, which
+            # is how a sweep asks for one candidate out of a family.
             return False, why
         return is_valid_spec(_spec(req), arch=req.arch)
 

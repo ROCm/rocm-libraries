@@ -45,9 +45,9 @@ _SHAPES = [
     (4, 256, 32, 256, 8, 1024, True, "ties_at_threshold"),
     (4, 256, 32, 256, 4, 1024, False, "bits_per_pass_4"),
     (4, 256, 32, 64, 4, 1024, False, "single_wave_block"),
-    # The fifth admitted tile. It had no golden and no GPU case until the tile
-    # tables were derived from the admitted set rather than curated beside it,
-    # yet dispatch would hand it back.
+    # The widest block at the narrow digit, the fifth admitted tile. Every
+    # admitted tile needs a shape here: test_every_admitted_tile_has_a_gpu_case
+    # fails otherwise.
     (4, 512, 128, 1024, 4, 4096, False, "wide_block_narrow_digit"),
     (2, 64, 48, 256, 8, 0, False, "k_near_seqlen_k_causal"),
     # The size the models actually ship: k=2048 over a long context, at the
@@ -151,10 +151,8 @@ def test_a_causal_base_before_the_sequence_start_selects_nothing(arch):
 def test_device_ranks_a_positive_nan_above_every_score(arch):
     """A positive NaN must be selected first, then the normal top ``k - 1``.
 
-    This asserts a PASS. It used to assert a nonzero mismatch count, and the
-    name and prose below described that version long after the assertion
-    changed, which is the opposite reading: someone following the old text
-    would have treated a correct pass as a regression.
+    A correct kernel passes this test. NaN is out of contract, so a pass here
+    is not an endorsement of NaN scores, it pins what the device does with one.
 
     Scores are finite by contract and the kernel runs no ``fcmp uno``, so it
     neither rejects nor keeps NaN. A positive NaN keeps its bits through the
@@ -187,12 +185,12 @@ def test_device_ranks_a_positive_nan_above_every_score(arch):
 
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_surplus_workgroups_write_nothing(arch):
-    """The in_grid guard, reached on device for the first time.
+    """The in_grid guard, exercised on device.
 
     ``seqlen_q`` rides in the ABI and the kernel zeroes both loop bounds when
     ``q >= seqlen_q``, so a grid launched wider than the extent writes neither
-    output. Nothing could reach that: ``dsa_topk_grid`` returns exactly
-    ``seqlen_q`` workgroups, so deleting the guard passed every test.
+    output. An ordinary launch cannot reach that guard, because
+    ``dsa_topk_grid`` returns exactly ``seqlen_q`` workgroups.
 
     The manifest takes a test-only ``grid_pad`` that launches surplus
     workgroups, and sizes a guard region past each output's real extent,
