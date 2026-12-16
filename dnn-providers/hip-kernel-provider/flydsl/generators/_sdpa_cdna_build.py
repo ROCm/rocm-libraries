@@ -126,6 +126,10 @@ _PARAMS = {
         ("stride_v_h", "i32"),
         ("sink_stride", "i32"),
         ("sink_on", "i32"),
+        ("stride_lse_b", "i32"),
+        ("stride_lse_h", "i32"),
+        ("stride_lse_n", "i32"),
+        ("varlen_flags", "i32"),
     ),
     "generic": (
         ("Q", "tensor"),

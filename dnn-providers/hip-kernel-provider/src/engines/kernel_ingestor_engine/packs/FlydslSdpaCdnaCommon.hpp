@@ -141,9 +141,8 @@ inline constexpr std::string_view DIAG_OFFSET_TOKEN = "flydsl_sdpa_cdna.diag_off
 inline constexpr std::string_view WINDOW_TOKEN = "flydsl_sdpa_cdna.window_lo";
 /// The uid of the softmax-statistics (LSE) output, or NO_STATS when the graph wants none.
 inline constexpr std::string_view STATS_TOKEN = "flydsl_sdpa_cdna.stats.uid";
-/// 1 when the LSE output is the packed [B, H, Sq] the dual-wave kernel writes (or there is
-/// none); 0 when it has strides of its own, which only the generic kernel takes
-/// (vendored-kernel modification 20).
+/// 1 when the LSE output is packed [B, H, Sq] (or there is none); 0 when it has strides of
+/// its own, served by both the generic and dual-wave kernels.
 inline constexpr std::string_view STATS_PACKED_TOKEN = "flydsl_sdpa_cdna.stats.packed";
 /// 1 when V's strides differ from K's at an equal head dim. The generic kernel's
 /// direct-to-LDS path reads V through K's descriptor, so only the objects built on its
@@ -1548,7 +1547,9 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
     }
     const int64_t cu = computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS;
     const int64_t totalGrid = std::max<int64_t>(1, (*grid)[0]) * std::max<int64_t>(1, (*grid)[2]);
-    if(totalGrid >= 2 * cu)
+    const int64_t noSplitGridLimit
+        = (problem.seqLenQ == 1 && effectiveKvLen >= 2048) ? (4 * cu) : (2 * cu);
+    if(totalGrid >= noSplitGridLimit)
     {
         return 1;
     }
@@ -1567,6 +1568,10 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
     const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
     const int64_t splitCap = (problem.seqLenQ == 1) ? 32 : 16;
     int64_t splits = std::min({byDevice, byWork, splitCap});
+    if(problem.seqLenQ == 1 && effectiveKvLen >= 2048 && totalGrid < 4 * cu)
+    {
+        splits = std::min({std::max<int64_t>(splits, 2), byWork, splitCap});
+    }
     if(problem.seqLenQ > 1)
     {
         constexpr size_t MAX_CHUNKED_WORKSPACE_BYTES = size_t{32} * 1024 * 1024;
@@ -1761,9 +1766,18 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
+    const auto& varlenTokens = cdnaVarlenTokens();
+    const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
+    const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
+    if(!seqLenQ.has_value() || !bottomRight.has_value())
+    {
+        return false;
+    }
+    const bool padded = *seqLenQ != NO_SEQ_LEN;
     const auto anyDiagonal = familyKnob(kernel, ANY_DIAGONAL_FIELD, family);
     if(!anyDiagonal.has_value()
-       || (*anyDiagonal == 0 && (*diagOffset != 0 || *windowLo != NO_WINDOW)))
+       || (*anyDiagonal == 0
+           && (*diagOffset != 0 || *windowLo != NO_WINDOW || (padded && *boundCausal != 0))))
     {
         return false;
     }
@@ -1776,20 +1790,10 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // Padding runs on the generic kernel, whose objects read per-batch lengths (vendored-
-    // kernel modification 32); the dual-wave kernel takes none. The split decode objects
-    // keep the plain causal compare, so under padding they serve a bottom-right diagonal
-    // only, held inside the keys above and so inside every batch's own; a top-left one
-    // passes the keys of any batch with more queries than keys.
-    const auto& varlenTokens = cdnaVarlenTokens();
-    const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
-    const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
-    if(!seqLenQ.has_value() || !bottomRight.has_value())
-    {
-        return false;
-    }
-    const bool padded = *seqLenQ != NO_SEQ_LEN;
-    if(padded && (tile->dualwave || (tile->splitKv && *boundCausal != 0 && *bottomRight == 0)))
+    // Both generic and dual-wave kernels read per-batch lengths under padding; dual-wave and
+    // split decode objects keep the plain causal compare, so under padding they serve a
+    // bottom-right diagonal only (top-left passes the keys when a batch has Sq_b > Skv_b).
+    if(padded && (tile->dualwave || tile->splitKv) && *boundCausal != 0 && *bottomRight == 0)
     {
         return false;
     }
@@ -1848,14 +1852,13 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA or an LSE
-    // with strides of its own (modification 20).
+    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA.
     if(tile->dualwave && *windowLo != NO_WINDOW && (*boundCausal == 0 || *anyDiagonal == 0))
     {
         return false;
     }
     const auto statsPacked = tryGetBoundInt(bound, STATS_PACKED_TOKEN);
-    if(!statsPacked.has_value() || (*statsPacked == 0 && tile->dualwave))
+    if(!statsPacked.has_value())
     {
         return false;
     }
@@ -1994,8 +1997,10 @@ inline FlydslLayout4 bshdLayout(int64_t batch, int64_t sequence, int64_t heads, 
  * seq_len_kv, stride_q_n, stride_kv_n, head_dim_runtime, block_table_stride,
  * bias_stride0, alibi_stride_b (i32); sm_scale (f32); num_heads_q, num_heads_kv, lse_on,
  * diag_offset, then the strides stride_q_b, stride_q_h, stride_o_b, stride_o_n,
- * stride_o_h, stride_kv_b, stride_kv_h, stride_bias_b, stride_bias_h (i32); its bias
- * row stride is bias_stride0. Generic (flash_attn_generic.py): Q, K, V, O,
+ * stride_o_h, stride_kv_b, stride_kv_h, stride_bias_b, stride_bias_h, window_lo,
+ * stride_v_n, stride_v_b, stride_v_h, sink_stride, sink_on, stride_lse_b, stride_lse_h,
+ * stride_lse_n, varlen_flags (i32); its bias row stride is bias_stride0. Generic
+ * (flash_attn_generic.py): Q, K, V, O,
  * LSE; seq_len, seq_len_kv (i32); SeqLenQ, SeqLenKv (upstream's cu_seqlens slots, a padded
  * launch's per-batch lengths), BlockTable; varlen_flags (the page-table stride's slot; i32);
  * sm_scale (f32); num_heads_q, num_heads_kv, stride_q_n, stride_kv_n, lse_on, diag_offset
@@ -2043,7 +2048,7 @@ inline std::vector<KernelArgument> signatureOf(std::initializer_list<ArgumentRun
 
 inline const std::vector<KernelArgument>& dualwaveSignature()
 {
-    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {28, false}});
+    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {32, false}});
     return s_signature;
 }
 
@@ -2762,10 +2767,10 @@ public:
                           qLayout, // read for its pointer only
                           o, // DebugCounts
                           qLayout,
-                          o, // CuSeqQ
-                          qLayout,
-                          o, // CuSeqKv
-                          qLayout,
+                          seqLensQ,
+                          qLayout, // read for its pointer only
+                          seqLensKv,
+                          qLayout, // read for its pointer only
                           o, // BlockTable
                           qLayout,
                           bias,
@@ -2801,7 +2806,11 @@ public:
                           i32(strides.v.batch),
                           i32(strides.v.head),
                           sinkStride,
-                          sinkOn);
+                          sinkOn,
+                          i32(strides.lse.batch),
+                          i32(strides.lse.head),
+                          i32(strides.lse.sequence),
+                          varlenFlags);
             return;
         }
         kernel.launch(handle.getStream(),

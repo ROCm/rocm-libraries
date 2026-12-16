@@ -1754,6 +1754,8 @@ SDPA_CDNA_BUCKET_TIERS: dict[str, dict[tuple[int, int], tuple[CdnaTier, ...]]] =
             CdnaTier(_DW, 128, waves_per_eu=1),
         ),
     }
+    | {(160, causal): _bucket(CdnaTier(_GEN, 128, waves_per_eu=1)) for causal in (0, 1)}
+    | {(224, causal): _bucket(CdnaTier(_GEN, 128, waves_per_eu=1)) for causal in (0, 1)}
     | {
         (256, causal): _bucket(CdnaTier(_GEN, 128, waves_per_eu=1)) for causal in (0, 1)
     },
@@ -1777,7 +1779,9 @@ SDPA_CDNA_BUCKET_TIERS: dict[str, dict[tuple[int, int], tuple[CdnaTier, ...]]] =
         )
         for causal in (0, 1)
     }
+    | {(160, causal): _bucket(CdnaTier(_GEN, 128)) for causal in (0, 1)}
     | {(192, causal): _bucket(CdnaTier(_GEN, 128)) for causal in (0, 1)}
+    | {(224, causal): _bucket(CdnaTier(_GEN, 64, kv_gpfetch=0)) for causal in (0, 1)}
     # At 256 the masks' selects tip the tile into spills: 128 rows always, 64 rows while
     # the next K tile is carried in registers (KV global prefetch).
     | {(256, causal): _bucket(CdnaTier(_GEN, 64, kv_gpfetch=0)) for causal in (0, 1)},
