@@ -117,4 +117,36 @@ inline bool hasSpatialRankTwo(const flatbuffers::Vector<int64_t>* values)
     return values != nullptr && values->size() == 2;
 }
 
+
+/// A conv whose filter covers its whole unpadded input (H = Y, W = X, no padding, no
+/// dilation, more than one tap) has a 1x1 output, and in NCHW / KCYX storage its operands are
+/// the same bytes as a 1x1 conv on C * H * W channels (filter [K, C/G * Y * X, 1, 1], groups
+/// unchanged): a view, no copy. The extents that view plans with.
+struct FullWindowView
+{
+    int64_t channels;         ///< X's (dX's) channel count, C * H * W
+    int64_t channelsPerGroup; ///< the filter's channels per group, C/G * Y * X
+};
+
+/// The FullWindowView of a conv over [N, @p c, @p h, @p w] with a filter [K, @p cpg, @p y,
+/// @p x], when it applies: @p xLayout and @p wLayout are the layouts of the activation and
+/// the filter (both must be NCHW-contiguous, which a 1x1-image or one-channel tensor is
+/// under either name), no padding, dilation 1, h == y, w == x, y * x > 1. A grouped conv
+/// (@p cpg != @p c) is viewed only when @p groupedOk.
+inline std::optional<FullWindowView> fullWindowView(
+    int64_t c, int64_t h, int64_t w, int64_t cpg, int64_t y, int64_t x, int64_t padH, int64_t padW,
+    int64_t dilationH, int64_t dilationW, bool activationNchw, bool filterNchw, bool groupedOk)
+{
+    if(!groupedOk && cpg != c)
+    {
+        return std::nullopt;
+    }
+    if(h != y || w != x || y * x <= 1 || padH != 0 || padW != 0 || dilationH != 1
+       || dilationW != 1 || !activationNchw || !filterNchw)
+    {
+        return std::nullopt;
+    }
+    return FullWindowView{c * h * w, cpg * y * x};
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
