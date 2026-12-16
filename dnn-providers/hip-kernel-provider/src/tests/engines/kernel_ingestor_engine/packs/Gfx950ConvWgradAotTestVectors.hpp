@@ -1231,4 +1231,25 @@ inline const std::vector<FullPlan>& fullPlans()
     return s_plans;
 }
 
+/// Per plan ABI code (PLAN_ABI_CODES): its kernel arguments as the adapter's
+/// gfx950_conv_wgrad_aot_step_signature names them, name:p (device pointer) or
+/// name:i (by-value i32), separated by ';'.
+struct StepSignature
+{
+    int64_t abi;
+    const char* arguments;
+};
+
+inline const std::vector<StepSignature>& stepSignatures()
+{
+    static const std::vector<StepSignature> s_signatures{
+        {0, "dY:p;X:p;dW:p;dY_bytes:i;X_bytes:i;dW_bytes:i;p_N:i;p_Hi:i;p_Wi:i;p_C:i;p_K:i;p_Y:i;p_X:i;p_sH:i;p_sW:i;p_pH:i;p_pW:i;p_dH:i;p_dW:i;p_groups:i;p_Ho:i;p_Wo:i;p_cpg:i;p_kpg:i;p_wg_M:i;p_wg_N:i;p_wg_K:i;p_dY_stride_n:i;p_dY_stride_ho:i;p_dY_stride_wo:i;p_X_stride_n:i;p_X_stride_hi:i;p_X_stride_wi:i;p_dW_stride_k:i;p_dW_stride_y:i;p_dW_stride_x:i;p_magic_k_Ho_mult:i;p_magic_k_Ho_shift:i;p_magic_k_Wo_mult:i;p_magic_k_Wo_shift:i;p_magic_n_X_mult:i;p_magic_n_X_shift:i;p_magic_n_cpg_mult:i;p_magic_n_cpg_shift:i;p_num_pid_m:i;p_num_pid_n:i;ks:i;ks_count:i"},
+        {1, "A:p;B:p;D:p;A_bytes:i;B_bytes:i;D_bytes:i;p_N:i;p_Hi:i;p_Wi:i;p_Ho:i;p_Wo:i;p_groups:i;p_total_c:i;p_total_k:i;p_dY_stride_n:i;p_dY_stride_ho:i;p_dY_stride_wo:i;p_X_stride_n:i;p_X_stride_hi:i;p_X_stride_wi:i"},
+        {2, "A:p;D:p;A_bytes:i;D_bytes:i;parts:i;channels:i"},
+        {3, "dY:p;X:p;dW:p;dY_bytes:i;X_bytes:i;dW_bytes:i;p_N:i;p_Hi:i;p_Wi:i;p_C:i;p_K:i;p_Y:i;p_X:i;p_sH:i;p_sW:i;p_pH:i;p_pW:i;p_dH:i;p_dW:i;p_groups:i;p_Ho:i;p_Wo:i;p_cpg:i;p_kpg:i;p_wg_M:i;p_wg_N:i;p_wg_K:i;p_dY_stride_n:i;p_dY_stride_ho:i;p_dY_stride_wo:i;p_X_stride_n:i;p_X_stride_hi:i;p_X_stride_wi:i;p_dW_stride_k:i;p_dW_stride_y:i;p_dW_stride_x:i;p_magic_k_Ho_mult:i;p_magic_k_Ho_shift:i;p_magic_k_Wo_mult:i;p_magic_k_Wo_shift:i;p_magic_n_X_mult:i;p_magic_n_X_shift:i;p_magic_n_cpg_mult:i;p_magic_n_cpg_shift:i;p_num_pid_m:i;p_num_pid_n:i;ws_ptr:p;ws_bytes:i;ks:i;ks_count:i"},
+        {4, "ws_ptr:p;dw_ptr:p;wg_M:i;wg_N:i;ws_bytes:i;dw_bytes:i;groups:i"},
+    };
+    return s_signatures;
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::gfx950_wgrad_test_vectors

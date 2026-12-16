@@ -68,6 +68,14 @@ using conv_aot::wideProduct;
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
+
+/// The replica count a two-stage instance recording @p wsReplicas runs at: the value, or
+/// DEFAULT_WS_REPLICAS when unset (0). kernels.common.conv_implicit_gemm_wgrad's
+/// wgrad_ws_replicas.
+constexpr int64_t effectiveWsReplicas(int64_t wsReplicas)
+{
+    return wsReplicas != 0 ? wsReplicas : DEFAULT_WS_REPLICAS;
+}
 /// The reduce helper's replica count an fp32-dW direct_wgrad_tiled instance casts its
 /// workspace with (the adapter's TILED_CAST_WS_REPLICAS): one slab, a pure cast.
 constexpr int64_t TILED_CAST_WS_REPLICAS = 1;
@@ -409,8 +417,7 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
     int64_t reduceWsReplicas = 0;
     if(instance.implicit)
     {
-        reduceWsReplicas = instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
-                                                              : DEFAULT_WS_REPLICAS;
+        reduceWsReplicas = effectiveWsReplicas(instance.implicit->wsReplicas);
     }
     else if(instance.direct && castsFp32Dw(*instance.direct))
     {
@@ -986,8 +993,7 @@ inline std::optional<int64_t>
     {
         SplitKReduction reduction{};
         reduction.workspace = true;
-        reduction.workspaceCopies
-            = instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS;
+        reduction.workspaceCopies = effectiveWsReplicas(instance.wsReplicas);
         reduction.atomicBytesPerLatency = split_k_cost_model::ATOMIC_BYTES_PER_LATENCY_FP32;
         reduction.maxSplitK = 0;
         return selectSplitKDegree(m,
@@ -1193,8 +1199,7 @@ inline std::optional<Step>
 
 /// _implicit_two_stage_plan: Stage 1 (this instance, f32-atomic-adding partials into a
 /// scratch workspace) + Stage 2 (the reduce helper, folding the workspace's replicas and
-/// casting into dW). ws_replicas defaults to DEFAULT_WS_REPLICAS when the instance's own
-/// field is 0 (ws_replicas or _wgrad._DEFAULT_WS_REPLICAS). The workspace is
+/// casting into dW), at effectiveWsReplicas(instance.wsReplicas) replicas. The workspace is
 /// groups * ws_replicas * wg_M * wg_N * 4 bytes (wgrad_workspace_nbytes) -- NOT split_k-
 /// scaled: a group's K-slices atomic-add on top of each other across its R scratch slabs.
 inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
@@ -1213,7 +1218,7 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     {
         return std::nullopt;
     }
-    const auto wsReplicas = instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS;
+    const auto wsReplicas = effectiveWsReplicas(instance.wsReplicas);
     const auto wsBytesOpt = wgradWorkspaceBytes(p.groups, wsReplicas, gemm->m, gemm->n);
     if(!wsBytesOpt)
     {
@@ -1917,16 +1922,15 @@ inline std::optional<std::string_view> launchBuffersError(const std::array<uintp
 
 // ---- the deterministic fallback order -----------------------------------------------
 
-/// Deterministic order among the instances serving one problem, used only when nothing is
-/// benchmarked, recorded or trained; higher is better. Mirrors ConvDgradAotGeometry.hpp's
-/// planScore shape: direct families outrank implicit GEMM (whose N tile -- Y*X*cpg -- is
-/// mostly idle for small filters/channel counts), the fold-helper families scored the same
-/// as their own compute pass (the fold is bookkeeping, not a separate candidate), and
-/// implicit GEMM by how well its grid fills a 256-CU device, wider vectors breaking ties.
-/// NOT cross-checked against the adapter's own fallback policy (it has none written down
-/// yet beyond "first in catalog order" -- see dispatch.grouped_convolution's
-/// _SET_SEMANTICS_DIRECTIONS treatment of wgrad as a sorted set); a follow-up pass should
-/// confirm this ranking once real sweep data exists.
+/// The engine's fallback order among the instances serving one problem (the score symbol),
+/// used only when the ranker its UED binds does not load; higher is better. Mirrors
+/// ConvDgradAotGeometry.hpp's planScore shape: every direct family outranks implicit GEMM
+/// (whose N tile -- Y*X*cpg -- is mostly idle for small filters/channel counts), the
+/// folded families scored as their compute pass (the fold is bookkeeping, not a separate
+/// candidate), and implicit GEMM by how well its grid fills a 256-CU device. A stated
+/// policy, not a measured one: no sweep backs "direct before implicit", and the rocKE
+/// dispatcher has no fallback order of its own to cross-check (it treats wgrad as a sorted
+/// set). FallbackScoreRanksDirectAboveImplicit pins it on the golden problems.
 inline double planScore(const AotInstance& instance, const Plan& plan)
 {
     constexpr double CU_COUNT = 256.0;
@@ -2016,6 +2020,66 @@ constexpr std::array<std::string_view, 6> IMPLICIT_GEMM_KERNARG_NAMES_TAIL{"p_ma
                                                                            "p_magic_n_cpg_shift",
                                                                            "p_num_pid_m",
                                                                            "p_num_pid_n"};
+
+/// One kernel argument of a step's ABI: its recorded name, and whether it is a device
+/// pointer (else a by-value i32).
+struct StepArgument
+{
+    std::string_view name;
+    bool pointer;
+};
+
+/// The kernel arguments a step of @p abi launches with, in kernarg order: the native pack's
+/// stepSignature, and gfx950_conv_wgrad_aot_step_signature (convolution_backward_filter.py)
+/// on the Python side; the golden vectors' STEP_SIGNATURES pin the two equal.
+inline std::vector<StepArgument> stepArguments(Abi abi)
+{
+    std::vector<StepArgument> arguments;
+    const auto leading = [&](std::array<std::string_view, 6> names) {
+        for(size_t i = 0; i < names.size(); ++i)
+        {
+            arguments.push_back({names[i], i < 3});
+        }
+    };
+    const auto values = [&](const auto& names) {
+        for(const auto name : names)
+        {
+            arguments.push_back({name, false});
+        }
+    };
+    switch(abi)
+    {
+    case Abi::IMPLICIT:
+    case Abi::IMPLICIT_TWO_STAGE:
+        leading({"dY", "X", "dW", "dY_bytes", "X_bytes", "dW_bytes"});
+        values(IMPLICIT_GEMM_KERNARG_NAMES);
+        values(IMPLICIT_GEMM_KERNARG_NAMES_TAIL);
+        if(abi == Abi::IMPLICIT_TWO_STAGE)
+        {
+            arguments.push_back({"ws_ptr", true});
+            arguments.push_back({"ws_bytes", false});
+        }
+        arguments.push_back({"ks", false});
+        arguments.push_back({"ks_count", false});
+        break;
+    case Abi::DIRECT_WGRAD:
+        leading({"A", "B", "D", "A_bytes", "B_bytes", "D_bytes"});
+        values(DIRECT_WGRAD_KERNARG_NAMES);
+        break;
+    case Abi::FOLD:
+        // build_dw_wgrad_fold (conv_direct_dw_wgrad.py): A, D, A_bytes, D_bytes, then
+        // FOLD_KERNARG_NAMES -- no B slot at all, unlike the main direct kernels.
+        arguments = {{"A", true}, {"D", true}, {"A_bytes", false}, {"D_bytes", false}};
+        values(FOLD_KERNARG_NAMES);
+        break;
+    case Abi::WGRAD_REDUCE:
+    default:
+        arguments = {{"ws_ptr", true}, {"dw_ptr", true}};
+        values(REDUCE_KERNARG_NAMES);
+        break;
+    }
+    return arguments;
+}
 
 // ---- KMD parsing (parseAotInstance) -----------------------------------------------------
 
@@ -2354,6 +2418,17 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             // supports_gfx950_conv_wgrad_aot: a single-stage binary bakes a plain store or the
             // packed-atomic epilogue; auto would launch the atomic at degree 1 unzeroed.
+            return std::nullopt;
+        }
+        // wgrad_group_merge_available: group_merge is 1 or one of _GROUP_MERGE_DEGREES
+        // (2, 4, ..., 64), and a merged tile cannot use the packed-atomic split-K epilogue
+        // (it cannot drop an off-diagonal group pair, so it would add into a live dW
+        // element): a merged single-stage instance must not split.
+        const bool mergeDegree = instance.groupMerge == 1
+                                 || (instance.groupMerge >= 2 && instance.groupMerge <= 64
+                                     && (instance.groupMerge & (instance.groupMerge - 1)) == 0);
+        if(!mergeDegree || (instance.groupMerge > 1 && !instance.twoStage && instance.splitK > 1))
+        {
             return std::nullopt;
         }
         if(usesPacked16BitAtomic(instance) && *epilogue != "cshuffle")

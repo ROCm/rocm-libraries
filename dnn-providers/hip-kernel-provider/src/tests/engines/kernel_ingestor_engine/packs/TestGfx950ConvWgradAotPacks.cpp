@@ -46,8 +46,8 @@
  * arguments, in src/tests/CMakeLists.txt beside hkp_verify_embedded_sources().
  *
  * Laid out as IngestorGenerator emits it for the sibling conv AOT engines; the inventory is
- * rendered from this bundle's KDPs. Unlike them it has no native-score-symbol case: the
- * engine's ranker is a trained UHD bound in its UED, not a registered score symbol.
+ * rendered from this bundle's KDPs. The engine ranks with a trained UHD bound in its UED;
+ * its registered score symbol (planScore) is the fallback when that model does not load.
  */
 namespace
 {
@@ -679,6 +679,13 @@ TEST_F(TestGfx950ConvWgradAotPacks, EveryKernelDeclaresTheEmittedRuntimeSourceKi
                 << "source kind than this bundle ships";
         }
     }
+}
+
+/// The pack registers its score symbol (planScore, the fallback order when the bound ranker
+/// does not load); a descriptor naming an unregistered one is dropped.
+TEST_F(TestGfx950ConvWgradAotPacks, RegistersItsScoreSymbol)
+{
+    EXPECT_TRUE(ingestor::ScoreRegistry::isRegistered("hipkernel.gfx950_conv_wgrad_aot.score"));
 }
 
 TEST_F(TestGfx950ConvWgradAotPacks, DeclaresTheConfiguredSdkVersion)

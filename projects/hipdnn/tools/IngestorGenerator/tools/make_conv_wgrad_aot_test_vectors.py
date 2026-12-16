@@ -15,7 +15,9 @@ and writes, for the C++ tests:
 * the problems, and per problem the instances of its dtype that serve it with one
   digest folding the digest (``Gfx950ConvWgradPlan.digest``) of each one's plan;
 * a few plans in full (``Gfx950ConvWgradPlan.serialize``), one of each kind, so a
-  mismatch can be read rather than only detected.
+  mismatch can be read rather than only detected;
+* each plan ABI's kernel-argument names and kinds
+  (``gfx950_conv_wgrad_aot_step_signature``), which the plan digest does not fold.
 
 Regenerate after a catalog or adapter change::
 
@@ -360,6 +362,30 @@ def _fold(digests) -> int:
     return fnv1a64(digests)
 
 
+def _step_signatures() -> list:
+    """``(abi code, "name:p;name:i;...")`` per plan ABI: the adapter's
+    ``gfx950_conv_wgrad_aot_step_signature`` names, each a device pointer
+    (``p``) or a by-value i32 (``i``), for the C++ ``stepArguments``."""
+    from builders.common.convolution_backward_filter import (
+        PLAN_ABI_CODES,
+        gfx950_conv_wgrad_aot_step_signature,
+    )
+
+    rows = []
+    for abi, code in sorted(PLAN_ABI_CODES.items(), key=lambda item: item[1]):
+        arguments = []
+        for argument in gfx950_conv_wgrad_aot_step_signature(abi, "fp16"):
+            kind = argument["type"]
+            if kind.startswith("ptr<"):
+                arguments.append(f"{argument['name']}:p")
+            elif kind == "i32":
+                arguments.append(f"{argument['name']}:i")
+            else:
+                raise ValueError(f"{abi}: unexpected kernarg type {kind!r}")
+        rows.append((code, ";".join(arguments)))
+    return rows
+
+
 def render(specs, problems) -> str:
     from builders.common.convolution_backward_filter import gfx950_conv_wgrad_aot_plan
 
@@ -486,6 +512,26 @@ def render(specs, problems) -> str:
     out += [
         "    };",
         "    return s_plans;",
+        "}",
+        "",
+        "/// Per plan ABI code (PLAN_ABI_CODES): its kernel arguments as the adapter's",
+        "/// gfx950_conv_wgrad_aot_step_signature names them, name:p (device pointer) or",
+        "/// name:i (by-value i32), separated by ';'.",
+        "struct StepSignature",
+        "{",
+        "    int64_t abi;",
+        "    const char* arguments;",
+        "};",
+        "",
+        "inline const std::vector<StepSignature>& stepSignatures()",
+        "{",
+        "    static const std::vector<StepSignature> s_signatures{",
+    ]
+    for code, arguments in _step_signatures():
+        out.append(f'        {{{code}, "{arguments}"}},')
+    out += [
+        "    };",
+        "    return s_signatures;",
         "}",
         "",
         f"}} // namespace hip_kernel_provider::kernel_ingestor_engine::{_NAMESPACE}",

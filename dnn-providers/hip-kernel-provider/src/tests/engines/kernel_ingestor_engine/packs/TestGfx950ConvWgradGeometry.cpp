@@ -146,6 +146,80 @@ TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
     }
 }
 
+// The launch signature is load-bearing by NAME (every problem argument is a by-value i32, so
+// kind and size cannot tell p_Hi from p_Wi) and the plan digest folds only values: each ABI's
+// argument names and kinds are compared with the adapter's gfx950_conv_wgrad_aot_step_signature,
+// as the generator recorded them (STEP_SIGNATURES), so a reordered or renamed kernarg fails on
+// the host instead of at a kpack load.
+TEST(TestGfx950ConvWgradGeometry, StepArgumentsMatchTheAdaptersSignatures)
+{
+    ASSERT_EQ(vectors::stepSignatures().size(), 5U);
+    for(const auto& signature : vectors::stepSignatures())
+    {
+        std::vector<std::string> expected;
+        std::string_view rest(signature.arguments);
+        while(!rest.empty())
+        {
+            const auto end = rest.find(';');
+            expected.emplace_back(rest.substr(0, end));
+            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+        }
+        std::vector<std::string> actual;
+        for(const auto& argument : wgrad::stepArguments(static_cast<wgrad::Abi>(signature.abi)))
+        {
+            actual.push_back(std::string(argument.name) + (argument.pointer ? ":p" : ":i"));
+        }
+        EXPECT_EQ(actual, expected) << "abi " << signature.abi;
+    }
+}
+
+// planScore is the engine's fallback order, used only when the bound ranker does not load. It is
+// a stated policy, not a measured one (see its comment): every direct plan ranks above every
+// implicit-GEMM plan of the same problem, and implicit GEMM orders by how well its grid fills
+// the device. Pinned on every golden problem that both kinds serve, so a change to the policy
+// is a deliberate edit here.
+TEST(TestGfx950ConvWgradGeometry, FallbackScoreRanksDirectAboveImplicit)
+{
+    size_t mixed = 0;
+    for(const auto& row : vectors::servedMatrix())
+    {
+        const auto problem = catalog::toProblem(row.problem);
+        double bestImplicit = -1.0;
+        double worstDirect = 1e30;
+        for(const auto& entry : catalog::catalog(row.dtype))
+        {
+            if(entry.isHelper())
+            {
+                continue;
+            }
+            const auto plan = wgrad::instancePlan(problem, *entry.instance);
+            if(!plan)
+            {
+                continue;
+            }
+            const auto score = wgrad::planScore(*entry.instance, *plan);
+            if(entry.instance->direct)
+            {
+                EXPECT_GE(score, 3.0) << entry.text("instance_id");
+                EXPECT_LE(score, 3.49) << entry.text("instance_id");
+                worstDirect = std::min(worstDirect, score);
+            }
+            else
+            {
+                EXPECT_GT(score, 0.0) << entry.text("instance_id");
+                EXPECT_LE(score, 1.0) << entry.text("instance_id");
+                bestImplicit = std::max(bestImplicit, score);
+            }
+        }
+        if(bestImplicit >= 0.0 && worstDirect < 1e30)
+        {
+            ++mixed;
+            EXPECT_LT(bestImplicit, worstDirect) << describe(problem);
+        }
+    }
+    EXPECT_GT(mixed, 0U) << "no golden problem is served by both kinds";
+}
+
 // The 16-bit atomic opt-out is the atomic_16bit_split_k knob: pinning it to 0 drops exactly
 // the single-stage split_k > 1 instances (usesPacked16BitAtomic) and keeps the two-stage
 // ones, so both kinds must serve golden problems and every instance must state the field as
@@ -303,6 +377,9 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
     const Mutations implicitMutations{{"tile_m", PAST_I32},
                                       {"warp_n", PAST_I32},
                                       {"group_merge", PAST_I32},
+                                      // wgrad_group_merge_available: 1 or 2..64, powers of two.
+                                      {"group_merge", int64_t{3}},
+                                      {"group_merge", int64_t{128}},
                                       {"vector_size_a", PAST_I32},
                                       {"warp_tile_m", int64_t{0}},
                                       {"warp_tile_k", PAST_I32},
@@ -366,6 +443,31 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
             EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
                 << entry->text("direct_variant") << " " << field;
         }
+    }
+}
+
+// wgrad_group_merge_available: a merged tile cannot use the packed-atomic split-K epilogue, so
+// a single-stage instance that splits refuses group_merge > 1, while a two-stage one (whose
+// scratch atomic masks the off-diagonal group pairs) takes it.
+TEST(TestGfx950ConvWgradGeometry, MergedSingleStageSplitKIsRefused)
+{
+    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
+               && e.integer("split_k") > 1;
+    });
+    const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
+    });
+    ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{single.fields}));
+    ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{twoStage.fields}));
+    for(const int64_t merge : {2, 4, 64})
+    {
+        auto fields = single.fields;
+        fields["group_merge"] = merge;
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << merge;
+        fields = twoStage.fields;
+        fields["group_merge"] = merge;
+        EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << merge;
     }
 }
 
@@ -829,6 +931,46 @@ TEST(TestGfx950ConvWgradGeometry, ProblemOperandsOutsideTheirBoundsAreRefused)
         },
         "dilated filter wider than the padded input");
     refused([](wgrad::Problem& p) { p.n = 0; }, "empty batch");
+
+    // Every extent, stride and dilation of wgrad_abi_errors' positive-i32 loop: 1 admitted
+    // (on a problem it keeps valid), 0, -1 and one past INT32_MAX refused. A stride or
+    // dilation of INT32_MAX itself is admitted (with a 1x1 filter for the dilations); an
+    // extent of INT32_MAX is refused by the tensor byte counts, not this check.
+    using Field = int64_t wgrad::Problem::*;
+    const std::vector<std::pair<const char*, Field>> fields{
+        {"N", &wgrad::Problem::n},
+        {"Hi", &wgrad::Problem::hi},
+        {"Wi", &wgrad::Problem::wi},
+        {"C", &wgrad::Problem::c},
+        {"K", &wgrad::Problem::k},
+        {"Y", &wgrad::Problem::y},
+        {"X", &wgrad::Problem::x},
+        {"sH", &wgrad::Problem::strideH},
+        {"sW", &wgrad::Problem::strideW},
+        {"dH", &wgrad::Problem::dilationH},
+        {"dW", &wgrad::Problem::dilationW}};
+    for(const auto& [name, field] : fields)
+    {
+        auto p = base;
+        p.*field = 1;
+        EXPECT_TRUE(wgrad::deriveGeometry(p)) << name << " = 1";
+        for(const int64_t value : {int64_t{0}, int64_t{-1}, I32_MAX + 1})
+        {
+            p.*field = value;
+            EXPECT_FALSE(wgrad::deriveGeometry(p)) << name << " = " << value;
+        }
+    }
+    for(const auto field : {&wgrad::Problem::strideH,
+                            &wgrad::Problem::strideW,
+                            &wgrad::Problem::dilationH,
+                            &wgrad::Problem::dilationW})
+    {
+        auto p = base;
+        p.y = 1;
+        p.x = 1;
+        p.*field = I32_MAX;
+        EXPECT_TRUE(wgrad::deriveGeometry(p));
+    }
 }
 
 // The two-stage workspace is groups * replicas fp32 slabs of dW's GEMM extent, addressed

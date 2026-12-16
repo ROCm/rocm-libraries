@@ -429,54 +429,25 @@ void requireBindings(const BoundTokens& bound, const Binding& binding)
     }
 }
 
-using conv_aot::directArguments;
+/// The signature of @p abi as KernelArguments (wgrad::stepArguments, laid out by
+/// kernelSignature).
+std::vector<KernelArgument> buildStepSignature(wgrad::Abi abi)
+{
+    std::vector<conv_aot::ArgumentSpec> arguments;
+    for(const auto& argument : wgrad::stepArguments(abi))
+    {
+        arguments.push_back({argument.name, argument.pointer});
+    }
+    return kernelSignature(arguments);
+}
 
 const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
 {
-    static const auto s_implicit = [] {
-        auto arguments = directArguments({"dY", "X", "dW", "dY_bytes", "X_bytes", "dW_bytes"},
-                                         wgrad::IMPLICIT_GEMM_KERNARG_NAMES);
-        for(const auto name : wgrad::IMPLICIT_GEMM_KERNARG_NAMES_TAIL)
-        {
-            arguments.push_back({name, false});
-        }
-        arguments.push_back({"ks", false});
-        arguments.push_back({"ks_count", false});
-        return kernelSignature(arguments);
-    }();
-    static const auto s_implicitTwoStage = [] {
-        auto arguments = directArguments({"dY", "X", "dW", "dY_bytes", "X_bytes", "dW_bytes"},
-                                         wgrad::IMPLICIT_GEMM_KERNARG_NAMES);
-        for(const auto name : wgrad::IMPLICIT_GEMM_KERNARG_NAMES_TAIL)
-        {
-            arguments.push_back({name, false});
-        }
-        arguments.push_back({"ws_ptr", true});
-        arguments.push_back({"ws_bytes", false});
-        arguments.push_back({"ks", false});
-        arguments.push_back({"ks_count", false});
-        return kernelSignature(arguments);
-    }();
-    static const auto s_direct = kernelSignature(directArguments(
-        {"A", "B", "D", "A_bytes", "B_bytes", "D_bytes"}, wgrad::DIRECT_WGRAD_KERNARG_NAMES));
-    // build_dw_wgrad_fold (conv_direct_dw_wgrad.py): A, D, A_bytes, D_bytes, then
-    // FOLD_KERNARG_NAMES (parts, channels) -- no B slot at all (unlike the main direct
-    // kernels' A/B/D triple), so this does not go through directArguments()'s 6-slot
-    // leading array: a "" placeholder there still emits a (wrongly) named pointer/int
-    // argument instead of omitting the slot.
-    static const auto s_fold = kernelSignature({{"A", true},
-                                                {"D", true},
-                                                {"A_bytes", false},
-                                                {"D_bytes", false},
-                                                {wgrad::FOLD_KERNARG_NAMES[0], false},
-                                                {wgrad::FOLD_KERNARG_NAMES[1], false}});
-    static const auto s_reduce = kernelSignature({{"ws_ptr", true},
-                                                  {"dw_ptr", true},
-                                                  {wgrad::REDUCE_KERNARG_NAMES[0], false},
-                                                  {wgrad::REDUCE_KERNARG_NAMES[1], false},
-                                                  {wgrad::REDUCE_KERNARG_NAMES[2], false},
-                                                  {wgrad::REDUCE_KERNARG_NAMES[3], false},
-                                                  {wgrad::REDUCE_KERNARG_NAMES[4], false}});
+    static const auto s_implicit = buildStepSignature(wgrad::Abi::IMPLICIT);
+    static const auto s_implicitTwoStage = buildStepSignature(wgrad::Abi::IMPLICIT_TWO_STAGE);
+    static const auto s_direct = buildStepSignature(wgrad::Abi::DIRECT_WGRAD);
+    static const auto s_fold = buildStepSignature(wgrad::Abi::FOLD);
+    static const auto s_reduce = buildStepSignature(wgrad::Abi::WGRAD_REDUCE);
     switch(abi)
     {
     case wgrad::Abi::IMPLICIT:
