@@ -30,6 +30,7 @@
 #include "definitions.h"
 #include "emulation.hpp"
 #include "handle.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
@@ -272,7 +273,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     size_t clamped_ws = native_workspace_bytes;
     if(algo)
     {
-        clamped_ws = std::min<size_t>(native_workspace_bytes, algo->max_workspace_bytes);
+        clamped_ws = std::min<size_t>(native_workspace_bytes, rocblaslt::algo::maxWorkspaceBytes(*algo));
     }
 
     void*                  streamKFlags = nullptr;
@@ -1943,5 +1944,9 @@ std::string rocblaslt_get_solution_name_from_algo(rocblaslt_handle             h
 uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handle,
                                               const rocblaslt_matmul_algo& algo)
 {
+    // An algo from an older build, or one built by writing only bytes 0-3,
+    // records no UID, so its index is looked up.
+    if(const uint64_t stored = rocblaslt::algo::uid(algo))
+        return stored;
     return getSolutionUidFromAlgoIndex(handle, algo);
 }

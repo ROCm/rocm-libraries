@@ -176,6 +176,32 @@ struct rocfft_field_t
     rocfft_field_t reinterpret_as(rocfft_array_type new_array_type) const;
 
     /**
+     * @brief Extracts the field describing the same data as a set of lower-dimensional
+     * transforms over the selected length axes, all other length axes becoming batch
+     * axes (see `data_set_t::get_data_set_for_len_axes`). Bricks keep their
+     * locations and precision, and their array type unless @p len_dims selects fewer
+     * axes than this field has: Hermitian bricks then get the complex counterpart.
+     *
+     * @note Subsets of a Hermitian field are relabeled complex because the original
+     * conjugate symmetry would otherwise couple length and batch axes, violating the
+     * convention that elements with different batch coordinates are independent.
+     *
+     * @param[in] len_dims indices of the length axes to be kept as length axes.
+     *
+     * @throw std::invalid_argument if @p len_dims is empty or has out-of-bounds indices.
+     */
+    rocfft_field_t get_field_for_len_axes(const std::set<size_t>& len_dims) const;
+
+    /**
+     * @return This field if its bricks are not embedded (see
+     * `data_set_t::is_embedded`). Otherwise, the field made of the bricks'
+     * embedding layouts (same locations), with the complex counterpart of a Hermitian
+     * array type (complex-conjugate symmetry relationships no longer hold upon
+     * re-interpretation into a higher-dimensional data set, see
+     * `data_set_t::get_embedding_data_set`).
+     */
+    rocfft_field_t get_embedding_field() const;
+    /**
      * @brief Returns the corresponding input or output field for an
      * embarrassingly-parallel Fourier transform. All length axes must be
      * undistributed. Complex fields retain their array type; real and Hermitian
@@ -218,13 +244,13 @@ struct rocfft_field_t
      *
      * @param[in] field_bricks vector of bricks composing the field. Must be
      * non-empty and dimensionally consistent (all bricks must have the same
-     * length rank and batch rank), and all bricks must have the same, set
-     * array type and precision.
+     * length rank, batch rank, and embedding), and all bricks must have the same,
+     * set array type and precision.
      *
      * @throw std::invalid_argument if @p field_bricks is empty, if any brick has
-     * an unset array type or precision, if bricks have different array types or
-     * precisions, if bricks are not dimensionally consistent, or if the bricks do
-     * not form a valid tessellation of the field's global data range.
+     * an unset array type or precision, if bricks have different array types,
+     * precisions, or embeddings, if bricks are not dimensionally consistent, or if
+     * the bricks do not form a valid tessellation of the field's global data range.
      */
     rocfft_field_t(std::vector<rocfft_brick_t> field_bricks);
 
@@ -259,11 +285,6 @@ struct rocfft_field_t
     {
         require_finalized();
         return bricks.size();
-    }
-    inline bool empty() const
-    {
-        require_finalized();
-        return bricks.empty();
     }
 
     inline std::set<size_t> ranks() const
@@ -777,35 +798,15 @@ private:
     {
         field_view_t(const rocfft_field_t&         field_,
                      const std::vector<BufferPtr>& buffers_,
-                     rocfft_array_type             array_type_,
-                     rocfft_precision              precision_,
                      const std::string&            group_name_ = "");
 
-        field_view_t get_view_for_lengths(const std::set<size_t>& len_dims) const;
+        field_view_t get_view_for_len_axes(const std::set<size_t>& len_dims) const;
         field_view_t get_embedding_view() const;
 
         inline bool operator==(const field_view_t& other) const
         {
-            // Ignore group names. Hermitian and complex views of the same storage
-            // format compare equal if their buffers, precision and brick layouts match.
-            if(precision != other.precision || buffers != other.buffers
-               || (array_type != other.array_type
-                   && !(array_type_is_complex(array_type) && array_type_is_complex(other.array_type)
-                        && array_type_is_planar(array_type)
-                               == array_type_is_planar(other.array_type))))
-                return false;
-            if(field.empty() || other.field.empty())
-                return field.empty() && other.field.empty();
-
-            const auto type       = field.get_array_type();
-            const auto other_type = other.field.get_array_type();
-            if(type == other_type)
-                return field == other.field;
-
-            return array_type_is_complex(type) && array_type_is_complex(other_type)
-                   && array_type_is_planar(type) == array_type_is_planar(other_type)
-                   && field.get_precision() == other.field.get_precision()
-                   && field.reinterpret_as(other_type) == other.field;
+            // group_name is irrelevant for logical comparisons of field views
+            return field == other.field && buffers == other.buffers;
         }
         inline bool operator!=(const field_view_t& other) const
         {
@@ -814,8 +815,6 @@ private:
 
         const rocfft_field_t         field;
         const std::vector<BufferPtr> buffers;
-        const rocfft_array_type      array_type;
-        const rocfft_precision       precision;
         const std::string            group_name;
     };
 

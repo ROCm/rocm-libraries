@@ -103,6 +103,11 @@ rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
             throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                         + " requires dimensionally-consistent bricks");
         }
+        if(brick.layout.embedding != ref.embedding)
+        {
+            throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                        + " requires bricks with consistent embeddings");
+        }
         const auto brick_upper = brick.layout.upper();
         for(size_t idx = 0; idx < brick_upper.size(); idx++)
         {
@@ -307,4 +312,30 @@ rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) 
     for(const auto& brick : bricks)
         relabeled_bricks.emplace_back(brick.layout.reinterpret_as(new_array_type), brick.location);
     return rocfft_field_t(std::move(relabeled_bricks));
+}
+
+rocfft_field_t rocfft_field_t::get_field_for_len_axes(const std::set<size_t>& len_dims) const
+{
+    require_finalized();
+    std::vector<rocfft_brick_t> embedded_bricks;
+    embedded_bricks.reserve(bricks.size());
+    for(const auto& brick : bricks)
+        embedded_bricks.emplace_back(brick.layout.get_data_set_for_len_axes(len_dims),
+                                     brick.location);
+    // Except for real fields, views of fewer length axes are complex (see
+    // data_set_t::get_data_set_for_len_axes)
+    return rocfft_field_t(std::move(embedded_bricks));
+}
+
+rocfft_field_t rocfft_field_t::get_embedding_field() const
+{
+    require_finalized();
+    // bricks share the same embedding (enforced upon construction)
+    if(!bricks.front().layout.is_embedded())
+        return *this;
+    std::vector<rocfft_brick_t> embedding_bricks;
+    embedding_bricks.reserve(bricks.size());
+    for(const auto& brick : bricks)
+        embedding_bricks.emplace_back(brick.layout.get_embedding_data_set(), brick.location);
+    return rocfft_field_t(std::move(embedding_bricks));
 }
