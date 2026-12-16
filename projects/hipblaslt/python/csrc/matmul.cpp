@@ -196,6 +196,28 @@ namespace hipblaslt_py
                     .c_str());
     }
 
+    // A size in a recorded Problem: what hipBLASLt's own support check covers.
+    bool is_size(const std::string& field)
+    {
+        for(std::string end :
+            {"rows", "columns", "leading dimension", "batch count", "batch stride"})
+            if(field.size() >= end.size()
+               && field.compare(field.size() - end.size(), end.size(), end) == 0)
+                return true;
+        return false;
+    }
+
+    // Raise if a recorded value has changed, comparing only the sizes or only the rest.
+    void check_problem(const Problem& recorded, const Problem& now, bool sizes)
+    {
+        for(size_t i = 0; i < now.size(); ++i)
+            if(is_size(now[i].first) == sizes && now[i].second != recorded[i].second)
+                throw nb::value_error((std::string("matmul: this result is from heuristic() for a "
+                                                   "different problem: ")
+                                       + now[i].first + " has changed since; ask heuristic() again")
+                                          .c_str());
+    }
+
     // The scale type hipBLASLt reads alpha and beta as, for a compute type, or none if the
     // bindings don't know it.
     std::optional<hipDataType> scale_type_for(hipblasComputeType_t compute)
@@ -650,16 +672,14 @@ namespace
         check_dimensions(desc, la, lb, lc, ld);
         check_shared_buffers(a, b, c, lc, d, ld, workspace);
         check_aux_stride(desc, ld, "matmul");
+
+        // A heuristic result records the problem it was recommended for. Everything but the sizes
+        // must still match; the sizes are checked below, unless hipBLASLt's own check approves.
+        std::optional<Problem> now;
         if(result.problem)
         {
-            Problem now = problem_of(handle, desc, la, lb, lc, ld);
-            for(size_t i = 0; i < now.size(); ++i)
-                if(now[i].second != (*result.problem)[i].second)
-                    throw nb::value_error(
-                        (std::string("matmul: this result is from heuristic() for a different "
-                                     "problem: ")
-                         + now[i].first + " has changed since; ask heuristic() again")
-                            .c_str());
+            now = problem_of(handle, desc, la, lb, lc, ld);
+            check_problem(*result.problem, *now, false);
         }
 
         // Whatever produced the solution (the heuristic, a listing, a check made for another
@@ -697,6 +717,9 @@ namespace
                 "ROW-order operands, for example); use one heuristic() recommends");
         else
             check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
+        // In the two fallbacks above, nothing has checked this solution at these sizes.
+        if(now && status != HIPBLAS_STATUS_SUCCESS)
+            check_problem(*result.problem, *now, true);
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < need)
             throw nb::value_error(("matmul: this solution needs a workspace of "
