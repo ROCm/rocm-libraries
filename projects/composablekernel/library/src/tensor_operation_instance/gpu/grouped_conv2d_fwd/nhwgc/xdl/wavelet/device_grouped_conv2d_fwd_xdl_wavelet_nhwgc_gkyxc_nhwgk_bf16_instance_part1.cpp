@@ -32,6 +32,16 @@ void add_device_grouped_conv2d_fwd_wavelet_xdl_nhwgc_gkyxc_nhwgk_bf16_instances_
                                                                       NHWGK,
                                                                       BF16,
                                                                       ConvFwdDefault>{});
+
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_fwd_wavelet_xdl_c_shuffle_instances_part3<2,
+                                                                      NHWGC,
+                                                                      GKYXC,
+                                                                      Empty_Tuple,
+                                                                      NHWGK,
+                                                                      BF16,
+                                                                      ConvFwdDefault>{});
 }
 
 } // namespace instance
