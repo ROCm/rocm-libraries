@@ -30,6 +30,8 @@
 #include "cpu_reduce_util.hpp"
 #include "workspace.hpp"
 
+MIOPEN_LIB_ENV_VAR(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING)
+
 // Recently added FP16, BFP16 and I8 reduce custom test cases fail compiler staging tests
 #define WORKAROUND_ISSUE_895 1
 
@@ -1286,8 +1288,8 @@ using GPU_ReduceFlatWorkspace_FP32 = ReduceCommon<float>;
 TEST_P(GPU_ReduceFlatWorkspace_FP32, MultiblockMaxWithIndices)
 {
     // Exercise ordinary pointer stores instead of the AMD buffer-store intrinsic.
-    ScopedEnvironment<bool> use_buffer_addressing(
-        lib_env::LibEnvVar{"MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING"}, false);
+    ScopedEnvironment<bool> use_buffer_addressing(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING,
+                                                  false);
     this->Run();
 }
 

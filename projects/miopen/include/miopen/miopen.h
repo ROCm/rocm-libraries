@@ -829,6 +829,9 @@ miopenDestroySeqTensorDescriptor(miopenSeqTensorDescriptor_t tensorDesc);
  *
  * For Forward Bias one can also use, miopenConvolutionForwardBias()
  *
+ * Supports \p miopenBFloat16 for 1D-3D tensors (computed in FP32); 4D-5D \p miopenBFloat16
+ * tensors return \p miopenStatusNotImplemented.
+ *
  * @param handle     MIOpen handle (input)
  * @param tensorOp   Operation from miopenTensorOp_t (input)
  * @param alpha1     Tensor A's floating point scaling factor, allocated on the host (input)

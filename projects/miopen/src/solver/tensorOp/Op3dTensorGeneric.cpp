@@ -42,13 +42,16 @@ bool Op3dTensorGeneric::IsApplicable([[maybe_unused]] const ExecutionContext& co
 {
     const auto& aTensorDesc = problem.GetATensorDesc();
     const auto& alens       = aTensorDesc.GetLengths();
+    const auto& blens       = problem.GetBTensorDesc().GetLengths();
+    const auto& clens       = problem.GetCTensorDesc().GetLengths();
     auto asize              = alens.size();
 
     if(asize == 3)
     {
+        if(problem.GetNonStandardSquash() && blens[1] != clens[1] && blens[1] != 1)
+            return false;
         return true;
     }
-
     return false;
 }
 

@@ -1,4 +1,4 @@
-// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
 #include "gtest_desc_guard.hpp"
@@ -9,6 +9,10 @@
 #include <miopen/config.h>
 #include <miopen/miopen.h>
 #include <miopen/bfloat16.hpp>
+#include <miopen/errors.hpp>
+#include <miopen/handle.hpp>
+#include <miopen/tensor.hpp>
+#include <miopen/tensor_ops.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -38,11 +42,12 @@ struct Resource
     Resource& operator=(const Resource&) = delete;
 };
 
-using Handle   = Resource<miopenHandle_t, miopenDestroy>;
-using Dropout  = Resource<miopenDropoutDescriptor_t, miopenDestroyDropoutDescriptor>;
-using Tensor   = Resource<miopenTensorDescriptor_t, miopenDestroyTensorDescriptor>;
-using Sequence = Resource<miopenSeqTensorDescriptor_t, miopenDestroySeqTensorDescriptor>;
-using Buffer   = Resource<void*, hipFree>;
+using Handle     = Resource<miopenHandle_t, miopenDestroy>;
+using Dropout    = Resource<miopenDropoutDescriptor_t, miopenDestroyDropoutDescriptor>;
+using Tensor     = Resource<miopenTensorDescriptor_t, miopenDestroyTensorDescriptor>;
+using Sequence   = Resource<miopenSeqTensorDescriptor_t, miopenDestroySeqTensorDescriptor>;
+using Buffer     = Resource<void*, hipFree>;
+using Activation = Resource<miopenActivationDescriptor_t, miopenDestroyActivationDescriptor>;
 
 struct Rnn : Resource<miopenRNNDescriptor_t, miopenDestroyRNNDescriptor>
 {
@@ -1509,6 +1514,260 @@ TEST_P(GPU_TensorOpBFloat16Guards_BFP16, RejectsUnsupportedRanks)
     check_rejected({2, 4, 3, 3}, {2, 4, 3, 3}, {2, 4, 3, 3});
     check_rejected({2, 4, 3, 3}, {1, 1, 3, 3}, {2, 4, 3, 3});
     check_rejected({2, 3, 4, 5, 6}, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6});
+}
+
+TEST_P(GPU_TensorOpBFloat16Guards_BFP16, Supports1DTo3DAndRejectsSquash)
+{
+    Handle handle;
+    RNN_OK(miopenCreate(&handle.value));
+
+    const auto check_public_op = [&](const std::vector<int>& dims) {
+        std::size_t n = 1;
+        for(int d : dims)
+            n *= static_cast<std::size_t>(d);
+
+        Tensor a_desc, b_desc, c_desc;
+        RNN_OK(miopenCreateTensorDescriptor(&a_desc.value));
+        RNN_OK(miopenCreateTensorDescriptor(&b_desc.value));
+        RNN_OK(miopenCreateTensorDescriptor(&c_desc.value));
+        RNN_OK(miopenSetTensorDescriptor(
+            a_desc, miopenBFloat16, static_cast<int>(dims.size()), dims.data(), nullptr));
+        RNN_OK(miopenSetTensorDescriptor(
+            b_desc, miopenBFloat16, static_cast<int>(dims.size()), dims.data(), nullptr));
+        RNN_OK(miopenSetTensorDescriptor(
+            c_desc, miopenBFloat16, static_cast<int>(dims.size()), dims.data(), nullptr));
+
+        const std::vector<bfloat16> ha(n, bfloat16{1.0f});
+        const std::vector<bfloat16> hb(n, bfloat16{2.0f});
+        std::vector<bfloat16> hc(n, bfloat16{4.0f});
+        Buffer a_buf, b_buf, c_buf;
+        HIP_OK(hipMalloc(&a_buf.value, n * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&b_buf.value, n * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&c_buf.value, n * sizeof(bfloat16)));
+        HIP_OK(hipMemcpy(a_buf, ha.data(), n * sizeof(bfloat16), hipMemcpyHostToDevice));
+        HIP_OK(hipMemcpy(b_buf, hb.data(), n * sizeof(bfloat16), hipMemcpyHostToDevice));
+        HIP_OK(hipMemcpy(c_buf, hc.data(), n * sizeof(bfloat16), hipMemcpyHostToDevice));
+
+        const float alpha1 = 1.5f;
+        const float alpha2 = 2.0f;
+        const float beta   = 0.5f;
+        RNN_OK(miopenOpTensor(handle,
+                              miopenTensorOpAdd,
+                              &alpha1,
+                              a_desc,
+                              a_buf,
+                              &alpha2,
+                              b_desc,
+                              b_buf,
+                              &beta,
+                              c_desc,
+                              c_buf));
+        HIP_OK(hipMemcpy(hc.data(), c_buf, n * sizeof(bfloat16), hipMemcpyDeviceToHost));
+        for(std::size_t i = 0; i < n; ++i)
+            EXPECT_FLOAT_EQ(7.5f, static_cast<float>(hc[i]));
+    };
+
+    // 1D, 2D, 3D lite-shaped (Op2dTensorLite rejected -> Op3dTensorGeneric), and 3D generic.
+    check_public_op({8});
+    check_public_op({4, 8});
+    check_public_op({1, 4, 8});
+    check_public_op({2, 4, 8});
+
+    // Internal nonStandardSquash reduction across dim 1 must not fall through to
+    // Op3dTensorGeneric (which does not reduce dim 1).
+    {
+        const miopen::TensorDescriptor a_desc(miopenBFloat16, {1, 1, 8});
+        const miopen::TensorDescriptor b_desc(miopenBFloat16, {1, 2, 8});
+        const miopen::TensorDescriptor c_desc(miopenBFloat16, {1, 1, 8});
+        Buffer a_buf, b_buf, c_buf;
+        HIP_OK(hipMalloc(&a_buf.value, 8 * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&b_buf.value, 16 * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&c_buf.value, 8 * sizeof(bfloat16)));
+        const float alpha0 = 0.0f;
+        const float alpha1 = 1.0f;
+        const float beta   = 0.0f;
+        bool threw         = false;
+        try
+        {
+            miopen::OpTensor(miopen::deref(handle.value),
+                             miopenTensorOpAdd,
+                             &alpha0,
+                             a_desc,
+                             a_buf,
+                             &alpha1,
+                             b_desc,
+                             b_buf,
+                             &beta,
+                             c_desc,
+                             c_buf,
+                             0,
+                             0,
+                             0,
+                             true);
+        }
+        catch(const miopen::Exception& e)
+        {
+            threw = true;
+            EXPECT_EQ(miopenStatusNotImplemented, e.status);
+        }
+        EXPECT_TRUE(threw);
+    }
+
+    // RNN bias-add uses nonStandardSquash=true with blens[1] == 1 and must remain applicable.
+    {
+        const miopen::TensorDescriptor a_desc(miopenBFloat16, {1, 4, 8});
+        const miopen::TensorDescriptor b_desc(miopenBFloat16, {1, 1, 8});
+        const miopen::TensorDescriptor c_desc(miopenBFloat16, {1, 4, 8});
+        const std::vector<bfloat16> ha(32, bfloat16{1.5f});
+        const std::vector<bfloat16> hb(8, bfloat16{2.25f});
+        std::vector<bfloat16> hc(32, bfloat16{0.0f});
+        Buffer a_buf, b_buf, c_buf;
+        HIP_OK(hipMalloc(&a_buf.value, 32 * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&b_buf.value, 8 * sizeof(bfloat16)));
+        HIP_OK(hipMalloc(&c_buf.value, 32 * sizeof(bfloat16)));
+        HIP_OK(hipMemcpy(a_buf, ha.data(), 32 * sizeof(bfloat16), hipMemcpyHostToDevice));
+        HIP_OK(hipMemcpy(b_buf, hb.data(), 8 * sizeof(bfloat16), hipMemcpyHostToDevice));
+        const float alpha0 = 1.0f;
+        const float alpha1 = 1.0f;
+        const float beta   = 0.0f;
+        miopen::OpTensor(miopen::deref(handle.value),
+                         miopenTensorOpAdd,
+                         &alpha0,
+                         a_desc,
+                         a_buf,
+                         &alpha1,
+                         b_desc,
+                         b_buf,
+                         &beta,
+                         c_desc,
+                         c_buf,
+                         0,
+                         0,
+                         0,
+                         true);
+        HIP_OK(hipMemcpy(hc.data(), c_buf, 32 * sizeof(bfloat16), hipMemcpyDeviceToHost));
+        for(const auto& v : hc)
+            EXPECT_FLOAT_EQ(3.75f, static_cast<float>(v));
+    }
+}
+
+TEST_P(GPU_TensorOpBFloat16Guards_BFP16, RejectsStandaloneActivationAndDropout)
+{
+    Handle handle;
+    RNN_OK(miopenCreate(&handle.value));
+
+    const std::array<int, 4> dims{1, 1, 2, 4};
+    Tensor fp32_desc, bf16_desc, noise_desc;
+    RNN_OK(miopenCreateTensorDescriptor(&fp32_desc.value));
+    RNN_OK(miopenCreateTensorDescriptor(&bf16_desc.value));
+    RNN_OK(miopenCreateTensorDescriptor(&noise_desc.value));
+    RNN_OK(miopenSetTensorDescriptor(fp32_desc, miopenFloat, 4, dims.data(), nullptr));
+    RNN_OK(miopenSetTensorDescriptor(bf16_desc, miopenBFloat16, 4, dims.data(), nullptr));
+    RNN_OK(miopenSetTensorDescriptor(noise_desc, miopenFloat, 4, dims.data(), nullptr));
+
+    Buffer buf_a, buf_b, buf_c, buf_d;
+    HIP_OK(hipMalloc(&buf_a.value, 64));
+    HIP_OK(hipMalloc(&buf_b.value, 64));
+    HIP_OK(hipMalloc(&buf_c.value, 64));
+    HIP_OK(hipMalloc(&buf_d.value, 64));
+
+    Activation act_desc;
+    RNN_OK(miopenCreateActivationDescriptor(&act_desc.value));
+    RNN_OK(miopenSetActivationDescriptor(act_desc, miopenActivationRELU, 0.0, 0.0, 0.0));
+    const float alpha = 1.0f;
+    const float beta  = 0.0f;
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenActivationForward(
+                  handle, act_desc, &alpha, bf16_desc, buf_a, &beta, bf16_desc, buf_b));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenActivationForward(
+                  handle, act_desc, &alpha, fp32_desc, buf_a, &beta, bf16_desc, buf_b));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenActivationBackward(handle,
+                                       act_desc,
+                                       &alpha,
+                                       bf16_desc,
+                                       buf_a,
+                                       bf16_desc,
+                                       buf_b,
+                                       bf16_desc,
+                                       buf_c,
+                                       &beta,
+                                       bf16_desc,
+                                       buf_d));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenActivationBackward(handle,
+                                       act_desc,
+                                       &alpha,
+                                       fp32_desc,
+                                       buf_a,
+                                       fp32_desc,
+                                       buf_b,
+                                       fp32_desc,
+                                       buf_c,
+                                       &beta,
+                                       bf16_desc,
+                                       buf_d));
+
+    std::size_t state_bytes   = 0;
+    std::size_t reserve_bytes = 0;
+    RNN_OK(miopenDropoutGetStatesSize(handle, &state_bytes));
+    RNN_OK(miopenDropoutGetReserveSpaceSize(fp32_desc, &reserve_bytes));
+    Buffer states, reserve;
+    HIP_OK(hipMalloc(&states.value, state_bytes));
+    HIP_OK(hipMalloc(&reserve.value, reserve_bytes));
+    Dropout drop_desc;
+    RNN_OK(miopenCreateDropoutDescriptor(&drop_desc.value));
+    RNN_OK(miopenSetDropoutDescriptor(drop_desc,
+                                      handle,
+                                      0.5f,
+                                      states,
+                                      state_bytes,
+                                      42ULL,
+                                      false,
+                                      false,
+                                      MIOPEN_RNG_PSEUDO_XORWOW));
+
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenDropoutForward(handle,
+                                   drop_desc,
+                                   noise_desc,
+                                   bf16_desc,
+                                   buf_a,
+                                   bf16_desc,
+                                   buf_b,
+                                   reserve,
+                                   reserve_bytes));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenDropoutForward(handle,
+                                   drop_desc,
+                                   noise_desc,
+                                   fp32_desc,
+                                   buf_a,
+                                   bf16_desc,
+                                   buf_b,
+                                   reserve,
+                                   reserve_bytes));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenDropoutBackward(handle,
+                                    drop_desc,
+                                    noise_desc,
+                                    bf16_desc,
+                                    buf_a,
+                                    bf16_desc,
+                                    buf_b,
+                                    reserve,
+                                    reserve_bytes));
+    EXPECT_EQ(miopenStatusNotImplemented,
+              miopenDropoutBackward(handle,
+                                    drop_desc,
+                                    noise_desc,
+                                    fp32_desc,
+                                    buf_a,
+                                    bf16_desc,
+                                    buf_b,
+                                    reserve,
+                                    reserve_bytes));
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, GPU_TensorOpBFloat16Guards_BFP16, ::testing::Values(0));

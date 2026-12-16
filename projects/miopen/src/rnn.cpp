@@ -1594,7 +1594,7 @@ void RNNDescriptor::RNNBackwardWeights(const Handle& handle,
                                        ConstData_t reserveSpace,
                                        size_t reserveSpaceSize) const
 {
-    if(dataType == miopenBFloat16 && biasMode != 0u && getReductionAlgo() == 0)
+    if(dataType == miopenBFloat16 && biasMode != miopenRNNNoBias && getReductionAlgo() == 0)
         MIOPEN_THROW(miopenStatusUnsupportedOp,
                      "Legacy RNN bias reduction (mode 0) does not support BF16");
 

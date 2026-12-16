@@ -5900,7 +5900,7 @@ void RNNDescriptor::RNNBackwardWeights(const Handle& handle,
 {
     (void)dy;
 
-    if(dataType == miopenBFloat16 && biasMode != 0u && getReductionAlgo() == 0)
+    if(dataType == miopenBFloat16 && biasMode != miopenRNNNoBias && getReductionAlgo() == 0)
         MIOPEN_THROW(miopenStatusUnsupportedOp,
                      "Legacy RNN bias reduction (mode 0) does not support BF16");
 
@@ -6001,10 +6001,6 @@ void RNNDescriptor::RNNBackwardWeightsPackedTensors(
     ConstData_t reserveSpace,
     size_t reserveSpaceSize) const
 {
-    if(dataType == miopenBFloat16 && biasMode != 0u && getReductionAlgo() == 0)
-        MIOPEN_THROW(miopenStatusUnsupportedOp,
-                     "Legacy RNN bias reduction (mode 0) does not support BF16");
-
 #if MIOPEN_USE_GEMM
     float ctime = 0.;
     // reset kernel timer

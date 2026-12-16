@@ -93,8 +93,6 @@ inline std::tuple<size_t, std::string> GetRDBLCKandREADTYPE(size_t len, miopenDa
 
 inline std::tuple<size_t, std::string> GetRDBLCKandREADTYPEHIP(size_t len, miopenDataType_t type)
 {
-    if(type == miopenBFloat16)
-        return {1, "ushort"};
     if(type == miopenHalf)
     {
         return (len % 2 == 0) ? std::make_tuple(2U, "half2") : std::make_tuple(1U, "half");

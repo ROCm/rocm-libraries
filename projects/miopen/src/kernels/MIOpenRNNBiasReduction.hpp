@@ -1,8 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#ifndef MIOPEN_RNN_BIAS_REDUCTION_HPP_
-#define MIOPEN_RNN_BIAS_REDUCTION_HPP_
+#pragma once
 
 namespace miopen {
 
@@ -23,5 +22,3 @@ struct RNNBiasRowRanges
 };
 
 } // namespace miopen
-
-#endif // MIOPEN_RNN_BIAS_REDUCTION_HPP_
