@@ -19,11 +19,15 @@ from dispatch.attention import (
     tuning_spec_with_knobs,
 )
 from dispatch.attention.common import DEFAULT_OFF_KERNEL_OPTIONS
+from dispatch.attention.gfx942_unified import GFX942_TUNING_VARIANTS
+from dispatch.attention.gfx950_unified import GFX950_TUNING_VARIANTS
+from dispatch.attention.unified_rules import iter_tuning_specs
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from rocke.core.ir_serialize import canonicalize
 
 _NARROW = "{arch}_u2d_narrow_nw1_mw16_t1xb_llvm"
-# The gfx942 GQA builders that launch (query heads, q-blocks) without folding.
+# The gfx942 4-wave GQA builders: the D256 lean body, and the D128 fold and
+# non-fold bodies.
 _GQA_BUILDERS = "gfx942_u2d_gfx942_4warp_nw1_mw32_t64_llvm"
 
 _GQA_128 = dict(nhead_q=32, nhead_k=8, hdim_q=128, hdim_v=128, dtype="bf16")
@@ -131,6 +135,9 @@ _REMAP_OPS = (
     "arith.constant",  # 1
     "arith.sub",
     "arith.sub",  # extent - 1 - row
+    "arith.constant",  # 0
+    "arith.cmp",  # a row past the extent would map below 0 ...
+    "arith.select",  # ... and keeps its own index instead
 )
 
 
@@ -173,6 +180,19 @@ def test_knob_on_adds_only_the_remap(route):
     remap = ops[start : start + len(_REMAP_OPS)]
     row = remap[-1].operands[1]
     assert row.op.name == "gpu.block_id" and row.op.attrs["axis"] == axis
+
+    # A row past the grid's extent (a launch padded beyond cu_q[num_seqs]) must keep
+    # its own index: mapped below zero it would decode as sequence -1 and read and
+    # write out of bounds, where the ascending order returns early.
+    reversed_idx, zero_cmp, guard = remap[-4], remap[-2], remap[-1]
+    assert zero_cmp.attrs["pred"] == "lt"
+    assert list(zero_cmp.operands) == [reversed_idx.results[0], remap[-3].results[0]]
+    assert remap[-3].attrs["value"] == 0
+    assert list(guard.operands) == [
+        zero_cmp.results[0],
+        row,
+        reversed_idx.results[0],
+    ]
 
     # The grid is (kv heads, q-blocks), or transposed with the q-block axis
     # first; its q-block extent is total_q // block_q + num_seqs, so the divisor
@@ -258,6 +278,28 @@ _DEFAULTS = {
     "gfx942_window": ("gfx942", _prod_problem(32, 8, 8192, sliding_window=4096), False),
     "gfx950_window": ("gfx950", _prod_problem(32, 8, 8192, sliding_window=4096), False),
     "gfx942_sinks": ("gfx942", _prod_problem(32, 8, 4096, use_sinks=True), False),
+    "gfx942_softcap": ("gfx942", _prod_problem(32, 8, 4096, softcap=30.0), False),
+    "gfx942_alibi": ("gfx942", _prod_problem(32, 8, 4096, use_alibi=True), False),
+    "gfx950_softcap": ("gfx950", _prod_problem(32, 8, 4096, softcap=30.0), False),
+    "gfx942_not_causal": ("gfx942", _prod_problem(32, 8, 4096, right_bound=-1), False),
+    "gfx950_not_causal": ("gfx950", _prod_problem(32, 8, 4096, right_bound=-1), False),
+    "gfx942_decode": ("gfx942", _prod_problem(32, 8, 1, num_seqs=4096), False),
+    # The bound is strict: a grid of exactly two workgroups per CU of the full
+    # part stays ascending, one q-block row more turns the order on.
+    "gfx942_bound_equal": ("gfx942", _prod_problem(32, 8, 1200), False),
+    "gfx942_bound_above": ("gfx942", _prod_problem(32, 8, 1216), True),
+    "gfx950_bound_equal": ("gfx950", _prod_problem(32, 8, 2016), False),
+    "gfx950_bound_above": ("gfx950", _prod_problem(32, 8, 2048), True),
+    "gfx942_d256_bound_equal": (
+        "gfx942",
+        _prod_problem(16, 2, 4736, head_size=256),
+        False,
+    ),
+    "gfx942_d256_bound_above": (
+        "gfx942",
+        _prod_problem(16, 2, 4864, head_size=256),
+        True,
+    ),
     "gfx950_fp8": ("gfx950", _prod_problem(32, 8, 4096, use_fp8=True), False),
     "gfx942_d192": ("gfx942", _prod_problem(16, 2, 8192, head_size=192), False),
     "gfx942_d64": ("gfx942", _prod_problem(32, 8, 4096, head_size=64), False),
@@ -312,11 +354,35 @@ def test_cohort_bound_tracks_the_launch_grid(arch):
     seen = set()
     for seq in (1024, 1536, 2048, 3072, 4096, 8192):
         for hq, hk in ((32, 8), (32, 32)):
-            problem = _prod_problem(hq, hk, seq)
-            key = au._tiled_cache_key(problem, arch)
-            grid = au._get_2d_launch_meta(problem, key, arch=arch).grid
-            on = au._enable_qblock_reverse(problem, arch)
-            assert on == (grid[0] * grid[1] > 2 * num_cus(arch)), (hq, hk, seq, grid)
+            for dtype in ("bf16", "fp16"):
+                for num_seqs in (1, 3):
+                    problem = _prod_problem(hq, hk, seq, dtype=dtype, num_seqs=num_seqs)
+                    key = au._tiled_cache_key(problem, arch)
+                    grid = au._get_2d_launch_meta(problem, key, arch=arch).grid
+                    on = au._enable_qblock_reverse(problem, arch)
+                    assert on == (grid[0] * grid[1] > 2 * num_cus(arch)), (
+                        hq,
+                        hk,
+                        seq,
+                        dtype,
+                        num_seqs,
+                        grid,
+                    )
+                    seen.add(on)
+    assert seen == {True, False}
+
+
+def test_cohort_bound_tracks_the_lean_launch_grid():
+    """The D256 lean cohort's bound is the grid of the 4-wave launcher."""
+    from rocke.helpers.split_k import num_cus
+
+    seen = set()
+    for seq in (2048, 4096, 4736, 4864, 8192):
+        for num_seqs in (1, 2):
+            problem = _prod_problem(16, 2, seq, head_size=256, num_seqs=num_seqs)
+            grid = au.gfx942_4warp_launch_grid(problem)
+            on = au._enable_qblock_reverse(problem, "gfx942")
+            assert on == (grid[0] * grid[1] > 2 * num_cus("gfx942")), (seq, grid)
             seen.add(on)
     assert seen == {True, False}
 
@@ -331,3 +397,42 @@ def test_selection_does_not_read_the_device_cu_count(arch):
         for num in (1, 120, 304, 1000):
             replaced = dataclasses.replace(problem, num_cus=num)
             assert au._enable_qblock_reverse(replaced, arch) is expected, case
+
+
+# ---------------------------------------------------------------------------
+# The tuning factory reaches the shipped order
+# ---------------------------------------------------------------------------
+
+_SWEEP_VARIANTS = {
+    "gfx942": GFX942_TUNING_VARIANTS,
+    "gfx950": GFX950_TUNING_VARIANTS,
+}
+_SWEEP_CODEPATHS = [
+    ("gfx942", "narrow"),
+    ("gfx942", "wide32x8"),
+    ("gfx942", "transposed_x8"),
+    ("gfx942", "gfx942_4warp"),
+    ("gfx950", "narrow"),
+    ("gfx950", "wide32"),
+    ("gfx950", "transposed32"),
+]
+
+
+@pytest.mark.parametrize("arch, codepath", _SWEEP_CODEPATHS)
+def test_production_sweep_carries_the_order_on_every_2d_codepath(arch, codepath):
+    """Production ships the order for some problems, so a production sweep (and
+    with it a pin chosen from one) must be able to reach it: every 2D codepath
+    has a stack that is its baseline with only the order turned on."""
+    req = _request(arch, _GQA_128)
+    for variant in _SWEEP_VARIANTS[arch]:
+        if variant.path != "2d" or variant.codepath != codepath:
+            continue
+        specs = list(iter_tuning_specs(req, variant, "production"))
+        if specs:
+            break
+    else:
+        pytest.fail(f"no {arch} {codepath} variant takes the request")
+    baseline = specs[0].kernel_spec
+    assert baseline.use_qblock_reverse is False
+    ordered = dataclasses.replace(baseline, use_qblock_reverse=True)
+    assert [s for s in specs if s.kernel_spec == ordered]

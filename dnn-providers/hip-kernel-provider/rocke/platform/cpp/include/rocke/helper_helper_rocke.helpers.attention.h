@@ -86,8 +86,9 @@ rocke_value_t* rocke_binary_search_seq_idx_dyn(rocke_ir_builder_t* b,
 /* qblock_longest_first: grid row -> flattened q-block index, last q-block first.
  * `block_q` is the q-block size of the launcher that sizes the grid's q-block
  * extent as cu_q[num_seqs] // block_q + num_seqs (padding block per sequence
- * included); the result is extent - 1 - row. A launcher that over-launches would
- * map the extra rows to negative q-blocks. */
+ * included); the result is extent - 1 - row. Rows of an over-launched grid (past
+ * the extent) keep their own index, as in the ascending order, so the kernel's
+ * padding check returns early instead of decoding a negative q-block. */
 rocke_value_t* rocke_qblock_longest_first(rocke_ir_builder_t* b,
                                           rocke_value_t* row,
                                           rocke_value_t* cu_q,

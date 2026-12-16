@@ -736,12 +736,17 @@ def qblock_longest_first(
     sequence start first. Reordering independent workgroups does not change
     per-workgroup arithmetic.
 
-    Requires the grid's q-block extent to be exactly that value: a launcher
-    that over-launches would map the extra rows to negative q-blocks.
+    A launch whose grid is larger than that extent (token padding, a caller
+    that never checks ``cu_q[num_seqs] == total_q``) has rows past it; those
+    would map to negative q-blocks, which the sequence search decodes as
+    sequence -1. Such a row keeps its own index instead, exactly the position it
+    has in the ascending order, where it lands past the last sequence and the
+    kernel's padding check returns early.
     """
     total_q = b.global_load_i32(cu_q, num_seqs)
     num_q_blocks = b.add(b.div(total_q, b.const_i32(block_q)), num_seqs)
-    return b.sub(b.sub(num_q_blocks, b.const_i32(1)), row)
+    reversed_idx = b.sub(b.sub(num_q_blocks, b.const_i32(1)), row)
+    return b.select(b.cmp_lt(reversed_idx, b.const_i32(0)), row, reversed_idx)
 
 
 def binary_search_seq_idx(

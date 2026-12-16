@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "d56a3fbf20c3b31a3ed33de04cf48ddc16dd6870fc825acc3d6eb58856d28c08",
+  "fingerprint": "965d6550c1479762124e1dd5670170da9a2763f457d5b6d22870bd39b7334df7",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -22,10 +22,10 @@
         },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
-          "bytes": 553183,
+          "bytes": 553409,
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d256_b16_t64_g8_bf16_w2_mw32_mfma32_stqk_s1_mask1_hlpv_mlim_ksb_mphsplit_smxil2g4_qdreg_qrev",
-          "sha256": "919cb13c60688a89ea5dde71d4186fba13210e2fcfb6788335a500941bb9baf8",
+          "sha256": "9ce016a37c4cbf17d46644ae464135172489921e759eeafe898b297566f96308",
           "status": "ok"
         }
       },
@@ -51,10 +51,10 @@
         },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
-          "bytes": 553283,
+          "bytes": 553509,
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d256_b16_t64_g8_bf16_w2_mw32_mfma32_stqk_s1_mask1_hlpv_mlim_ksb_mphsplit_smxil2g4_qdreg_qrev",
-          "sha256": "3c6dbf6f643f3465bce6f002f3d3e05d3ad85e10bd10ad0026a925b6eaf8e5b8",
+          "sha256": "fcd76c81848c2e595c3067dd6f7973e80b80c87326051198a8dbd38231d9151f",
           "status": "ok"
         }
       },
@@ -80,10 +80,10 @@
         },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
-          "bytes": 553347,
+          "bytes": 553573,
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d256_b16_t64_g8_bf16_w2_mw32_mfma32_stqk_s1_mask1_hlpv_mlim_ksb_mphsplit_smxil2g4_qdreg_qrev",
-          "sha256": "da0d96be1b88d812f826a992afabad7d027a5d159c057e9fea1b9fbdf01389f6",
+          "sha256": "728365594ccdf3b61a910a3e5a16251a9da36aeabb584515bef7db7afd3f10a8",
           "status": "ok"
         }
       },
@@ -109,10 +109,10 @@
         },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
-          "bytes": 553337,
+          "bytes": 553563,
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d256_b16_t64_g8_bf16_w2_mw32_mfma32_stqk_s1_mask1_hlpv_mlim_ksb_mphsplit_smxil2g4_qdreg_qrev",
-          "sha256": "e2d819ed1be055e2735816d34a66c5c5b3cc82f1180c87cbd9371d1471f9f417",
+          "sha256": "2dbbf325c8424fc252e2c68d282558aa22c6e4a081a35649af8702f8850cbbcd",
           "status": "ok"
         }
       },
