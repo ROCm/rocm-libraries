@@ -42,6 +42,7 @@ LAYER = {
     "copy": "L1",
     "grid": "L1",
     "frag": "L2",
+    "fma_tile": "L2",
     "reduce": "L2",
     "scan": "L2",
     "softmax": "L2",

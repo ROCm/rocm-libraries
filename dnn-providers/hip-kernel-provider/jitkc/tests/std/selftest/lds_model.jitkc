@@ -6,7 +6,9 @@
 #     lane-strided patterns per distinct entry);
 #   - std.lds.derive reaches the conflict-free cost the KB records: 64 f16 columns read one 16-byte run per row and
 #     lane (gfx942: XOR in 16-byte chunks; gfx950: pad 8, kb/gpu/gfx950.md), and the target's f16 std.mma
-#     fragment reads plus copy_plan stores of a 32 x 32 tile; a derived layout never costs more than the plain one.
+#     fragment reads plus copy_plan stores of a 32 x 32 tile; a derived layout never costs more than the plain one;
+#   - 16-byte stores on 8-byte rows (pad 4 f16) are priced as ds_write2_b64 pairs where the model has the class (and
+#     fit nowhere else), and derive never ends above that pad.
 # On the GPU (slots 0-1): the derived 32 x 32 f16 layout written element by element through Layout:offset and read
 # back through frag_base / load_frag (rows_per_key included) gives each lane its fragment's first and last element.
 kernel: std_test_lds_model
@@ -23,6 +25,7 @@ code:
     ["16,8|128|1|3|32|0"] = {4, 4, 4, 8, 16, 32, 12, 32, 4, 32},
     ["16,8|128|1|4|32|0"] = {4, 4, 4, 8, 16, 32, 16, 32, 4, 32},
     ["16|128|1|2|32|0"] = {2, 2, 4, 8, 16, 32, 4, 32, 4, 32},
+    ["16|128|2|4|32|0"] = {4, 4, 8, 16, 32, 64, 8, 64, 8, 64},
     ["20,8|128|1|3|32|0"] = {4, 8, 4, 8, 16, 32, 12, 32, 4, 32},
     ["20,8|128|1|4|32|0"] = {4, 8, 4, 8, 16, 32, 16, 32, 4, 32},
     ["32,16,8|128|1|3|64|10"] = {10, 10, 10, 16, 32, 64, 24, 64, 10, 64},
@@ -91,6 +94,33 @@ code:
   end
   if base == "gfx950" and not (d.pad == 8 and d.cycles == floor_cost(RA, 2)) then
     error("lds_model: gfx950 row reads: expected pad 8 (kb/gpu/gfx950.md)")
+  end
+  -- 16-byte copy stores on rows 8 bytes apart (pad 4 f16): one ds_write2_b64 each where the model has that class
+  -- measured (priced as the pair: one pass per 8-byte half, at least the class's floor), no fit elsewhere (a pending
+  -- entry included); derive tries those pads and never ends above them
+  local CA = lds.copy_access{rows = 32, cols = 64, vec = 8, threads = WS}
+  local split = lds.layout_prices({cols = 64, pad = 4}, "f16", CA)
+  if model.write2_b64 and not model.write2_b64.pending then
+    local e = model.write2_b64
+    for _, x in ipairs(split or error("lds_model: pad 4 does not fit 16-byte stores")) do
+      if x.cls ~= "write2_b64" or not x.split then error("lds_model: a 16-byte store on 8-byte rows is not write2_b64") end
+      local lo = lds.cost({phase = e.phase, period = e.period, passes = 1, floor = 0}, x.addrs, 2, WS)
+      local hi = lds.cost({phase = e.phase, period = e.period, passes = 1, floor = 0}, x.split.addrs, 2, WS)
+      if x.cycles ~= math.max(lo + hi, e.floor) then error("lds_model: split store priced " .. x.cycles) end
+    end
+    if T.facts().mma ~= "dot" then
+      local W = jitkc.import("std.mma").atom{ab = "f16", acc = "f32"}
+      local acc = {}
+      for _, a in ipairs(lds.frag_access(W)) do acc[#acc + 1] = a end
+      for _, a in ipairs(CA) do acc[#acc + 1] = a end
+      local d = lds.derive{rows = 32, cols = 64, elem = "f16", accesses = acc}
+      if d.cycles > lds.layout_cost({cols = 64, pad = 4}, "f16", acc) then
+        error("lds_model: derive ends above the 8-byte pad")
+      end
+      if (d.pad * 2) % 16 == 8 and d.align ~= 8 then error("lds_model: a split layout without align 8") end
+    end
+  elseif split then
+    error("lds_model: 16-byte stores at 8-byte alignment fit a target without write2_b64")
   end
   if T.facts().mma ~= "dot" then
     local W = jitkc.import("std.mma").atom{ab = "f16", acc = "f32"}

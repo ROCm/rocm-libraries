@@ -1,0 +1,19 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx1201", "where": "each_loop", "count": "vopd_pairs", "min": 384,
+   "why": "std.fma_tile alternates reduction elements and holds that order: of the 8 x 8 x 16 tile's 1024 FMAs a loop, 928 issue as 464 v_dual_fmac_f32 pairs (LLVM 24); the per-output order of the reduction knob gives 289 pairs. The bound allows 75%"},
+  {"target": "gfx1201", "where": "each_loop", "count": "s_delay_alu", "max": 24,
+   "why": "no accumulator is updated twice within about 8 FMAs: 6 s_delay_alu a loop (152 in the per-output order)"},
+  {"target": "gfx1151", "where": "each_loop", "count": "vopd_pairs", "min": 384,
+   "why": "as on gfx1201 (gfx11 also refuses one VGPR in both halves' src0 or src1 slot): 436 pairs for 1024 FMAs (LLVM 24); 177 in the per-output order. The bound allows 75%"},
+  {"target": "gfx1151", "where": "each_loop", "count": "s_delay_alu", "max": 24,
+   "why": "no accumulator chains: 8 s_delay_alu a loop (80 in the per-output order)"},
+  {"target": "gfx942", "where": "each_loop", "mnemonic": "v_pk_fma_f32", "min": 512,
+   "why": "packed f32 (std.fma_tile pack auto): the 1024 FMAs of a loop issue as 512 v_pk_fma_f32 column pairs"},
+  {"target": "gfx942", "where": "each_loop", "mnemonic": "v_fmac?_f32(_e32|_e64)?", "max": 0,
+   "why": "no scalar f32 FMA left in the loop: every column pair is packed"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: the tile's registers fit"}
+ ]
+}

@@ -608,6 +608,22 @@ def check_hipdnn_notes(build, tmp, rms, check, expect):
         and "numerical_notes" not in ued,
         json.dumps(ued)[:300],
     )
+    check(
+        "hipdnn: no revision, none in the UED (hipDNN reads 1.0)",
+        "revision" not in ued,
+        json.dumps(ued)[:300],
+    )
+    j, d = with_notes("rev", {"revision": "1.1"})
+    ued_rev = (
+        json.load(open(os.path.join(d, "out", "rownorm.ued.json")))
+        if j.get("ok")
+        else {}
+    )
+    check(
+        "hipdnn: revision copied to the UED, id unchanged",
+        ued_rev.get("revision") == "1.1" and ued_rev.get("id") == ued.get("id"),
+        json.dumps(j)[:300],
+    )
     j, d = with_notes(
         "ok",
         {"behavior_notes": ["runtime_compilation"], "numerical_notes": []},

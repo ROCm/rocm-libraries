@@ -20,12 +20,14 @@
     {"name": "bk", "type": "int", "values": [32, 64], "default": 32},
     {"name": "lds", "type": "enum", "values": ["pad", "auto"], "default": "pad",
      "doc": "LDS tile layouts: derived from the target's LDS model (std.block.gemm lds = \"auto\") or pad 8"},
+    {"name": "depth", "type": "int", "values": [1, 2], "default": 2, "doc": "register prefetch of G:mainloop"},
+    {"name": "rep", "type": "enum", "values": ["lds", "xchg", "xchg_k"], "default": "lds", "doc": "gfx11 replicated fragments: lds = each half-wave reads the whole run; xchg = half each, the other half from lane ^ 16, placed in K order; xchg_k = the same without reordering (the upper half-wave in its own K order; std.block.gemm replicate)"},
     {"name": "sched", "type": "enum", "values": ["auto", "hotloop", "none"], "default": "auto",
      "doc": "main-loop schedule hints (std.block.gemm)"}
   ],
   "constraints": [
     "target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\"",
-    "(bm + bn) * (bk + 8) * 4 <= target.lds_bytes"
+    "(bm + bn) * (bk + 8) * 4 <= target.lds_bytes", "rep == \"lds\" || target.wmma_layout == \"gfx11\""
   ],
   "applicability": [
     "M % bm == 0", "N % bn == 0", "K % bk == 0", "(K / bk) % 2 == 0",

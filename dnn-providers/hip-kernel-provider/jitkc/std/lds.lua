@@ -28,9 +28,11 @@
 --            gates) picks the layout for the accesses the kernel makes; nothing else to choose:
 --              local acc = {lds.frag_access(W), lds.copy_access{rows = BM, cols = BK, vec = 8, threads = NT}}
 --              local LA = lds.layout{rows = BM, cols = BK, elem = "f16", buffers = 2, swizzle = "auto", accesses = acc}
---            LA.derived = {pad, swizzle, vec, rows_per_key, cycles, plain_cycles, label}: the choice, its predicted
+--            LA.derived = {pad, swizzle, vec, rows_per_key, cycles, plain_cycles, label, align}: the choice, its predicted
 --            LDS cycles (one instruction per access, or one per pair the compiler forms: layout_prices; summed) against the plain layout's, and the weakest evidence
---            label of the model entries used (VERIFIED / SOURCED / UNVERIFIED). lds.derive(p) returns the same
+--            label of the model entries used (VERIFIED / SOURCED / UNVERIFIED); align 8 when the layout's rows are
+--            8-byte aligned and 16-byte accesses split into ds_read2_b64 / ds_write2_b64 (CDNA, RDNA; load_frag and copy_plan
+--            stores then declare 8 bytes: L.max_align), else nil. lds.derive(p) returns the same
 --            without building a layout; lds.layout_cost(fields, elem, accesses), lds.layout_prices (per access, with the
 --            ds_read2_b64 / ds_write2_b64 pairs) and lds.cost(entry, addrs, dwords, wave) price a layout or one instruction. Accesses: {op = "read" | "write", run = elements a lane moves
 --            in one instruction, wave, lanes = {[lane + 1] = {row, col} | false}}; frag_access(W) builds the std.mma
@@ -64,7 +66,7 @@
 -- source address instead, kb/gpu/gfx950.md).
 
 local M = {}
-M.VERSION = 7
+M.VERSION = 8
 
 local Layout = {}
 Layout.__index = Layout
@@ -76,7 +78,8 @@ function M.layout(p)
          rows_per_key = d.rows_per_key, derived = d}
   end
   local L = setmetatable({rows = p.rows, cols = p.cols, pad = p.pad or 0, buffers = p.buffers or 1,
-                          swizzle = p.swizzle, vec = p.vec, rpk = p.rows_per_key, derived = p.derived}, Layout)
+                          swizzle = p.swizzle, vec = p.vec, rpk = p.rows_per_key, derived = p.derived,
+                          max_align = p.derived and p.derived.align}, Layout)
   if L.swizzle then
     assert(L.swizzle == "xor" and L.vec and L.pad == 0, "std.lds: swizzle = \"xor\" needs vec and no pad")
     assert(L.cols % L.vec == 0, "std.lds: cols must be a multiple of vec")
@@ -129,7 +132,7 @@ end
 -- one `vec`-element load per chunk, joined. drow must be a multiple of the swizzle period
 -- (cols / vec * rows_per_key rows) so the lane's key is unchanged: true for the 16-row blocks when that is <= 16.
 function Layout:load_frag(W, ptr, base, buf, drow, k)
-  if not self.swizzle then return W:load(ptr, self:frag_at(base, buf, drow, k)) end
+  if not self.swizzle then return W:load(ptr, self:frag_at(base, buf, drow, k), self.max_align) end
   local chunks = self.cols // self.vec
   assert(drow % (chunks * (self.rpk or 1)) == 0, "std.lds: load_frag drow must keep the swizzle key")
   if W.k_per_lane < self.vec then
@@ -210,30 +213,51 @@ end
 -- The price of each access of `accesses` (see below) on a layout given by its fields: a list, one entry per access,
 -- {cls, cycles, addrs (byte address per lane, false when inactive), pair (index of the partner access), pair_cycles},
 -- or nil when an access does not fit the layout (a run crossing a swizzle chunk, or an address the run's instruction
--- cannot take). Pairs: where the target's model has read2_b64 / write2_b64 (CDNA), two 8-byte accesses of the same op
--- whose per-lane addresses differ by one constant become one ds_read2_b64 / ds_write2_b64 (the constant a multiple of
--- 8 up to 255 x 8 bytes) or ds_read2st64_b64 (a multiple of 512, up to 255 x 512), as LLVM joins them: each access is
--- one pass of the pair's rule (cycles), the pair costs the sum at least the pair's floor (pair_cycles, on both).
+-- cannot take). A 16-byte access on a layout whose rows are 8-byte aligned (layout_align) is the compiler's split into
+-- one ds_read2_b64 / ds_write2_b64 where the model has that class: {cls = "read2_b64" | "write2_b64", addrs (the low
+-- half), split = {addrs (the high half, 8 bytes on), cycles = {low pass, high pass}}, cycles (the pair, at least its
+-- floor)}; elsewhere such an access does not fit. Pairs: where the target's model has read2_b64 / write2_b64 (CDNA, RDNA),
+-- two 8-byte accesses of the same op whose per-lane addresses differ by one constant become one ds_read2_b64 /
+-- ds_write2_b64 (the constant a multiple of 8 up to 255 x 8 bytes) or ds_read2st64_b64 (a multiple of 512, up to
+-- 255 x 512), as LLVM joins them: each access is one pass of the pair's rule (cycles), the pair costs the sum at least
+-- the pair's floor (pair_cycles, on both). Pair and split classes come from measured model entries only (an entry
+-- marked pending, not probed yet, is not used: the accesses are priced singly, or do not fit).
 -- An access is paired with the first later unpaired access that can join it.
 local function pass_cost(e, addrs, wave)
   return M.cost({phase = e.phase, period = e.period, passes = 1, floor = 0}, addrs, 2, wave)
 end
 
+-- The alignment in bytes (16 at most) every row start of a layout given by its fields has: the row pitch's, and the
+-- XOR chunk's.
+function M.layout_align(f, es)
+  local function low(x) local a = 16; while a > 1 and x % a ~= 0 do a = a // 2 end; return a end
+  local a = low((f.vec and f.cols or (f.cols + (f.pad or 0))) * es)
+  if f.vec then a = math.min(a, low(f.vec * es)) end
+  return a
+end
+
 function M.layout_prices(f, elem, accesses)
   local model = jitkc.import("std.target").lds()
   local es = ELEM_BYTES[elem] or error("std.lds: element type " .. tostring(elem))
+  local la = M.layout_align(f, es)
   local out = {}
   for _, acc in ipairs(accesses) do
     local nb = acc.run * es
     local name = WIDTH_NAME[nb] or error("std.lds: an access of " .. nb .. " bytes a lane (4, 8, 12 or 16)")
     local align = nb == 12 and 16 or nb
+    -- 16 bytes on a layout whose rows are 8-byte aligned: the compiler splits the access into the two 8-byte
+    -- halves of one ds_read2_b64 / ds_write2_b64 (where the model has that class)
+    local sp = model[acc.op .. "2_b64"]
+    local split = nb == 16 and la == 8 and sp ~= nil and not sp.pending
     local addrs, narrow = {}, false
     for lane = 0, acc.wave - 1 do
       local rc = acc.lanes[lane + 1]
       if rc then
         if f.vec and rc[2] % f.vec + acc.run > f.vec then return nil end
         local a = static_offset(f, rc[1], rc[2]) * es
-        if a % align ~= 0 then
+        if split then
+          if a % 8 ~= 0 then return nil end
+        elseif a % align ~= 0 then
           if nb ~= 8 or a % 4 ~= 0 then return nil end
           narrow = true                                   -- 8 bytes at 4-byte alignment: ds_read2_b32 / ds_write2_b32
         end
@@ -242,9 +266,19 @@ function M.layout_prices(f, elem, accesses)
         addrs[lane + 1] = false
       end
     end
-    local cls = narrow and (acc.op .. "2_b32") or (acc.op .. "_" .. name)
-    local m = model[cls] or error("std.lds: the target's LDS model has no " .. cls)
-    out[#out + 1] = {cls = cls, op = acc.op, wave = acc.wave, addrs = addrs, cycles = M.cost(m, addrs, (nb + 3) // 4, acc.wave)}
+    if split then
+      local cls = acc.op .. "2_b64"
+      local e = model[cls]
+      local hi = {}
+      for lane = 1, acc.wave do hi[lane] = addrs[lane] and addrs[lane] + 8 end
+      local c0, c1 = pass_cost(e, addrs, acc.wave), pass_cost(e, hi, acc.wave)
+      out[#out + 1] = {cls = cls, op = acc.op, wave = acc.wave, addrs = addrs, split = {addrs = hi, cycles = {c0, c1}},
+                       cycles = math.max(c0 + c1, e.floor or 0)}
+    else
+      local cls = narrow and (acc.op .. "2_b32") or (acc.op .. "_" .. name)
+      local m = model[cls] or error("std.lds: the target's LDS model has no " .. cls)
+      out[#out + 1] = {cls = cls, op = acc.op, wave = acc.wave, addrs = addrs, cycles = M.cost(m, addrs, (nb + 3) // 4, acc.wave)}
+    end
   end
   -- pairs of 8-byte accesses (see above)
   for i, x in ipairs(out) do
@@ -267,7 +301,7 @@ function M.layout_prices(f, elem, accesses)
             elseif ad % 512 == 0 and ad // 512 <= 255 then pc = x.op .. "2st64_b64" end
           end
           local e = pc and model[pc]
-          if e then
+          if e and not e.pending then
             x.cls, y.cls, x.pair, y.pair = pc, pc, j, i
             x.cycles, y.cycles = pass_cost(e, x.addrs, x.wave), pass_cost(e, y.addrs, y.wave)
             local t = math.max(x.cycles + y.cycles, e.floor or 0)
@@ -344,9 +378,14 @@ end
 -- access descriptions, or of lists of them). Candidates: the plain layout; XOR swizzles in chunks of the widest
 -- run's bytes and narrower (chunks per row a power of two, every run inside one chunk) with rows_per_key 1, 2, 4,
 -- ... below `rows` (fragment reads: one key period <= 16 rows, load_frag's rule); pads in steps of the widest run up
--- to 256 bytes. The cheapest wins; on a tie, the plain layout, then XOR before pad (pad before XOR on a target with
--- 128 KB of LDS or more: kb/gpu/cdna-common.md "LDS layout"), then the order above. Returns {pad, swizzle, vec,
--- rows_per_key, cycles, plain_cycles, label} (label: the weakest evidence label of the model entries it used).
+-- to 256 bytes; with 16-byte accesses, last, the pads of an odd multiple of 8 bytes (up to 248), on which the compiler
+-- splits each 16-byte access into a ds_read2_b64 / ds_write2_b64 (priced as that pair where the model has it: on
+-- CDNA a write2_b64 costs the ds_write_b128 floor and 8-byte fragment reads at a pitch of 8 x odd bytes are
+-- conflict-free). The cheapest wins;
+-- on a tie, the plain layout, then XOR before pad (pad before XOR on a target with 128 KB of LDS or more:
+-- kb/gpu/cdna-common.md "LDS layout"), then the order above. Returns {pad, swizzle, vec, rows_per_key, cycles,
+-- plain_cycles, label, align} (label: the weakest evidence label of the model entries it used; align: 8 when the
+-- layout splits 16-byte accesses, the alignment Layout:load_frag and copy_plan stores then declare, else nil).
 function M.derive(p)
   assert(p.rows and p.cols and p.elem and p.accesses, "std.lds.derive: needs rows, cols, elem and accesses")
   local acc = {}
@@ -381,6 +420,12 @@ function M.derive(p)
   if target.lds_bytes >= 131072 then first, second = pads, xors end
   for _, c in ipairs(first) do order[#order + 1] = c end
   for _, c in ipairs(second) do order[#order + 1] = c end
+  -- 16-byte accesses on rows 8 bytes apart become the two halves of a ds_read2_b64 / ds_write2_b64 (where the model
+  -- has those classes measured): pads in the 8-byte steps the pads above skip (an odd multiple of 8 bytes), last, so they
+  -- win only when strictly cheaper
+  if widest == 16 and 8 % es == 0 then
+    for padb = 8, 256, 16 do order[#order + 1] = {cols = p.cols, pad = padb // es} end
+  end
   local best, plain
   for i, c in ipairs(order) do
     local cy = M.layout_cost(c, p.elem, acc)
@@ -399,8 +444,11 @@ function M.derive(p)
     if RANK[head] < rank then rank, label = RANK[head], l end
   end
   local f = best.f
+  -- a layout that splits 16-byte accesses: their alignment (the copy stores and fragment loads declare it)
+  local la = M.layout_align(f, es)
   return {pad = f.pad or 0, swizzle = f.swizzle, vec = f.vec, rows_per_key = f.rows_per_key,
-          cycles = best.cycles, plain_cycles = plain, label = label}
+          cycles = best.cycles, plain_cycles = plain, label = label,
+          align = (widest == 16 and la < 16) and la or nil}
 end
 
 -- ---- gfx950 transposing read --------------------------------------------------------------
@@ -593,14 +641,16 @@ end
 -- `valid` predicate store to `dummy` (a private LDS offset) when idle, if given, else are guarded
 -- with jitkc.if_.
 function Plan:store(ptr, L, buf, regs, align, dummy)
+  align = align or 16
+  if L.max_align and L.max_align < align then align = L.max_align end   -- a derived layout's row alignment
   for i, e in ipairs(self.entries) do
     local dst = L:offset(buf, e.r, e.c)
     if e.valid and dummy then
-      ptr:store(jitkc.select(e.valid, dst, dummy), regs[i], align or 16)
+      ptr:store(jitkc.select(e.valid, dst, dummy), regs[i], align)
     elseif e.valid then
-      jitkc.if_(e.valid, function() ptr:store(dst, regs[i], align or 16) end)
+      jitkc.if_(e.valid, function() ptr:store(dst, regs[i], align) end)
     else
-      ptr:store(dst, regs[i], align or 16)
+      ptr:store(dst, regs[i], align)
     end
   end
 end

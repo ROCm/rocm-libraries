@@ -148,6 +148,21 @@ MUTATIONS = [
         "unknown key 'graphmatch' in hipdnn.symbols",
     ),
     (
+        "hipdnn.revision without a minor",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": "1"}),
+        "hipdnn.revision must be a string",
+    ),
+    (
+        "hipdnn.revision as a number",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": 1.1}),
+        "hipdnn.revision must be a string",
+    ),
+    (
+        "hipdnn.revision with a non-digit part",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": "1.x"}),
+        "hipdnn.revision must be a string",
+    ),
+    (
         "hipdnn not an object",
         mutate(["hipdnn"], ["jitkc:x"]),
         "hipdnn must be an object",
@@ -305,6 +320,7 @@ def main():
             {
                 "engine": "test:x",
                 "sdk_version": "1.2.0",
+                "revision": "1.1",
                 "metadata_knobs": ["block"],
                 "catalog": [],
                 "behavior_notes": [],
@@ -466,6 +482,16 @@ def main():
         "applicability through a let fails",
         lambda: k.check_args(kn, "gfx1151", {"n": 64}),
         "applicability does not hold: chain >= 4",
+    )
+    # a launch past one dispatch: at most 2^32 - 1 work items (workgroups x threads) an axis
+    kd = load(api, mutate(["launch", "grid"], ["blocks * 4096"]))
+    kdn = kd.knobs({"block": 256})
+    kd.check_args(kdn, "gfx1151", {"n": 4095 * 256})
+    check(True, "launch: 4095 x 4096 workgroups of 256 threads fit one dispatch")
+    expect_error(
+        "launch: 2^32 work items are refused",
+        lambda: kd.check_args(kdn, "gfx1151", {"n": 4096 * 256}),
+        "pass one dispatch's 2^32 - 1 work items",
     )
     # an integer arg that is not a param but names a let or a knob would replace it everywhere
     expect_error(

@@ -623,6 +623,39 @@ jitkcStatus_t loadKernel(const std::string& descJson,
 
 } // namespace
 
+// Empty when the launch fits one dispatch along each axis, else why not: at most 2^32 - 1 workgroups
+// and, workgroups x threads, 2^32 - 1 work items (the dispatch packet's 32-bit grid size in work
+// items; hipModuleLaunchKernel refuses a larger product). An axis whose grid names a value absent
+// from the environment is skipped.
+template <class Evaluable>
+std::string dispatchFitError(const jitkc::desc::Launch& launch,
+                             const jitkc::desc::Expr::Env& env,
+                             const Evaluable& evaluable)
+{
+    constexpr int64_t MAX_ITEMS = 0xffffffffll;
+    for(size_t i = 0; i < 3; ++i)
+    {
+        if(!evaluable(launch.grid[i]) || !evaluable(launch.workgroup[i]))
+        {
+            continue;
+        }
+        std::string err;
+        const auto g = evalInt(launch.grid[i].text(), env, err);
+        const auto w = evalInt(launch.workgroup[i].text(), env, err);
+        if(!g || !w || *w < 1 || *g < 1)
+        {
+            continue; // the launch reports malformed dimensions
+        }
+        if(*g > MAX_ITEMS || *g > MAX_ITEMS / *w)
+        {
+            return "launch: grid[" + std::to_string(i) + "] '" + launch.grid[i].text()
+                   + "' = " + std::to_string(*g) + " workgroups of " + std::to_string(*w)
+                   + " threads pass one dispatch's 2^32 - 1 work items";
+        }
+    }
+    return {};
+}
+
 extern "C" {
 
 int jitkcApiVersion(void)
@@ -1612,9 +1645,11 @@ static std::string
     {
         return {};
     }
+    // Kernel integers are signed (jkl's arithmetic and comparisons, nsw by default): a value past the
+    // type's signed maximum would read as negative. An i1 takes 0 and 1.
     const int64_t v = it->second.i;
-    const int64_t lo = -(int64_t(1) << (bits - 1));
-    const int64_t hi = (int64_t(1) << bits) - 1;
+    const int64_t lo = bits == 1 ? 0 : -(int64_t(1) << (bits - 1));
+    const int64_t hi = bits == 1 ? 1 : (int64_t(1) << (bits - 1)) - 1;
     if(v >= lo && v <= hi)
     {
         return {};
@@ -1757,6 +1792,10 @@ jitkcStatus_t jitkcKernelCheckArgs(const jitkcKernel_t* k,
             {
                 return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
             }
+        }
+        if(const auto e = dispatchFitError(k->desc.launch, env, evaluable); !e.empty())
+        {
+            return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
         }
         return JITKC_STATUS_SUCCESS;
     }
@@ -2303,6 +2342,15 @@ jitkcStatus_t jitkcArtifactLaunchDims(const jitkcArtifact_t* art,
                             "grid[" + std::to_string(i) + "] '" + art->a.grid[i]
                                 + "' = " + std::to_string(*g)
                                 + " workgroups does not fit the 32-bit grid size");
+            }
+            if(*g * int64_t(art->a.workgroup[i]) > 0xffffffffll)
+            {
+                return fail(diag,
+                            JITKC_STATUS_UNSUPPORTED,
+                            "grid[" + std::to_string(i) + "] '" + art->a.grid[i]
+                                + "' = " + std::to_string(*g) + " workgroups of "
+                                + std::to_string(art->a.workgroup[i])
+                                + " threads pass one dispatch's 2^32 - 1 work items");
             }
             grid[i] = static_cast<uint32_t>(*g);
             block[i] = art->a.workgroup[i];

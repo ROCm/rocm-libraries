@@ -136,6 +136,20 @@ descriptor names its operation and binds its parameters to the roles (`op`); `ji
 shapes, references and problems are written once. The format is in the header of `tools/jitkc_run/ops.py`. No compile
 reads this directory.
 
+The convolution operations `conv_fprop`, `conv_dgrad` and `conv_wgrad` cover what hipDNN's conv nodes express:
+- spatial rank 1, 2 or 3;
+- groups, including depthwise;
+- per-axis pre and post padding, stride and dilation;
+- cross-correlation or convolution mode;
+- FLOAT, HALF or BFLOAT16 compute;
+- each tensor's layout, as a named layout or as explicit element strides.
+
+`conv2d_fwd`, `conv3d_fwd`, `conv3d_bwd_data` and `conv3d_bwd_weights` are their symmetric-padding,
+cross-correlation, channels-last forms. They share the same references.
+
+Not covered: alpha/beta scaling (hipDNN's conv nodes have none), fp8/int8 data and DOUBLE/INT32 compute (no
+hipDNN conv reference serves them), and output padding (a dgrad problem gives dx's extents directly).
+
 ## `kernels/`
 
 A kernel tree of native kernels, laid out by operation family and then by algorithm:

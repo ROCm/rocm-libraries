@@ -2637,10 +2637,12 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
     {
         return "amdgpu-flat-work-group-size is set from the descriptor's launch.workgroup";
     }
-    // String-valued keys take one of a fixed set of values.
+    // String-valued keys take one of a fixed set of values. amdgpu-sched-strategy "max-occupancy" is LLVM's
+    // own default strategy (no attribute is emitted).
     if(key == "amdgpu-sched-strategy")
     {
-        static constexpr auto ALLOWED = std::to_array<const char*>({"max-ilp",
+        static constexpr auto ALLOWED = std::to_array<const char*>({"max-occupancy",
+                                                                    "max-ilp",
                                                                     "max-memory-clause",
                                                                     "iterative-ilp",
                                                                     "iterative-minreg",
@@ -2653,7 +2655,8 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
             }
         }
         return "amdgpu-sched-strategy value '" + val
-               + "' is not allowed (allowed: max-ilp, max-memory-clause, iterative-ilp, "
+               + "' is not allowed (allowed: max-occupancy, max-ilp, max-memory-clause, "
+                 "iterative-ilp, "
                  "iterative-minreg, "
                  "iterative-maxocc)";
     }
@@ -2919,13 +2922,17 @@ int bLlvmOption(jkl_State* l)
         std::initializer_list<const char*> values;
     };
     // Aggregate-initialized in place, so each row's initializer_list array lives as long as the row.
-    static const std::array<Allowed, 4> s_allowed = {{
+    static const std::array<Allowed, 6> s_allowed = {{
         // FlyDSL's per-kernel llvm_options (RDNA prefill / decode, backward dQ / dK/dV).
         {.name = "enable-post-misched", .values = {"true", "false"}},
         {.name = "lsr-drop-solution", .values = {"true", "false"}},
         {.name = "amdgpu-use-amdgpu-trackers", .values = {"true", "false"}},
         // MFMAs in VGPR form, for kernels that allow zero AGPRs ("amdgpu-agpr-alloc"="0,0").
         {.name = "amdgpu-mfma-vgpr-form", .values = {"true", "false"}},
+        // LLVM's AGPR handling for MFMA accumulators (the passes that rewrite VGPR-form MFMA chains whose results were
+        // assigned AGPRs, and prepare AGPR allocation): to compare against std.mfma acc_file = "agpr".
+        {.name = "amdgpu-rewrite-agpr-copy-mfma", .values = {"true", "false"}},
+        {.name = "amdgpu-prepare-agpr-alloc", .values = {"true", "false"}},
     }};
     const Allowed* row = nullptr;
     for(const Allowed& a : s_allowed)

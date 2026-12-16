@@ -112,6 +112,9 @@ if(Python3_FOUND)
   # (evaluated from the ISA, no GPU) of every priced access, on every target with an LDS model and a matrix atom.
   add_test(NAME jitkc_check_lds_emitted COMMAND ${_py} ${_B}/tests/lds_emitted/check_lds_emitted.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_lds_emitted PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # check_lds_emitted's ISA evaluator on hand-written ISA: control flow, the range check, the instruction subset.
+  add_test(NAME jitkc_lds_evaluator COMMAND ${_py} ${_B}/tests/lds_emitted/test_evaluator.py)
+  set_tests_properties(jitkc_lds_evaluator PROPERTIES LABELS "nogpu" TIMEOUT 120)
   # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform
   # code only in the platform layer, the environment through its wrapper, no locale, no '/'-only paths, no C
   # runtime text for doubles; std's jkl uses only exact generation-time math (a scan; the proof is a Windows build).
@@ -132,6 +135,10 @@ if(Python3_FOUND)
   add_test(NAME jitkc_target_packed_fp32 COMMAND ${_py} ${_B}/tests/unit/check_target_packed_fp32.py ${CMAKE_BINARY_DIR}
                                                  ${_jitkc_targets_csv})
   set_tests_properties(jitkc_target_packed_fp32 PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # a kernel's amdgpu-sched-strategy reaches it and its noinline device functions ("max-occupancy": none), every target
+  add_test(NAME jitkc_sched_strategy_attr COMMAND ${_py} ${_B}/tests/unit/check_sched_strategy_attr.py
+                                                  ${CMAKE_BINARY_DIR} ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_sched_strategy_attr PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
   # jitkc.fma is one rounding per call on every target: no further fusion (fdot2 combine) of an explicit FMA chain
   add_test(NAME jitkc_fma_exact COMMAND ${_py} ${_B}/tests/unit/check_fma_exact.py ${CMAKE_BINARY_DIR})
@@ -254,10 +261,17 @@ endif()
 if(JITKC_BUILD_TESTS AND JITKC_HIP_LIB)
   # Compiler and C API GPU tests: every tests/test_<name>.cpp (jitkc_add_kernel_tests), run on the test kernels.
   jitkc_add_kernel_tests(DIR ${_B}/tests ROOT ${_B} ARG_DIR ${_K})
+  # The gemm_sched variants test_gemm_sched runs, compiled for CDNA and RDNA targets without a GPU: a variant that does
+  # not compile (a schedule region over a masked edge path) fails on CPU before a GPU run
+  foreach(_t gfx90a gfx942 gfx950 gfx1151 gfx1201)
+    add_test(NAME jitkc_gemm_sched_compile_${_t}
+             COMMAND $<TARGET_FILE:jitkc_test_gemm_sched> ${_B}/tests/kernels/gemm_sched ${_t} --compile-only)
+    set_tests_properties(jitkc_gemm_sched_compile_${_t} PROPERTIES LABELS "nogpu" TIMEOUT 900)
+  endforeach()
   if(Python3_FOUND)
     # jitkc-tools run on the test kernels (takes the GPU lock itself, after validation and compile)
-    add_test(NAME jitkc_run_gpu COMMAND ${Python3_EXECUTABLE} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR} --gpu ${JITKC_TEST_TARGET})
-    set_tests_properties(jitkc_run_gpu PROPERTIES LABELS "gpu" RESOURCE_LOCK gpu TIMEOUT 1200)
+    jitkc_gpu_script_test(jitkc_run_gpu 1200 ${Python3_EXECUTABLE} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR}
+                          --gpu ${JITKC_TEST_TARGET})
   endif()
 endif()
 

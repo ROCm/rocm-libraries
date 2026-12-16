@@ -69,14 +69,7 @@ def target_runs_on(target, arch):
 
 
 # --------------------------------------------------------------------------------------------- tensors
-def _packed(dims, layout=None):
-    """Element strides of a packed tensor whose axes lie in memory in `layout` order (outermost first)."""
-    order = list(layout) if layout else list(range(len(dims)))
-    strides, run = [0] * len(dims), 1
-    for i in reversed(order):
-        strides[i] = run
-        run *= dims[i]
-    return strides
+_packed = opsmod.packed_strides
 
 
 def _live(t):
@@ -310,14 +303,12 @@ class Plan:
                     roles[y] = roles[x]
                     fixed.add(y)
                     changed = True
-        for n, e in op.derive.items():
-            if n not in roles:
-                try:
-                    roles[n] = expr.evaluate(e, roles)
-                except expr.ExprError as x:
-                    raise RunError(
-                        "validate", "problem", "operation %s: %s" % (op.name, x)
-                    )
+        try:
+            roles = op.complete(roles)
+        except expr.ExprError as x:
+            raise RunError("validate", "problem", "operation %s: %s" % (op.name, x))
+        except opsmod.OpError as x:
+            raise RunError("validate", "problem", str(x))
         for k, v in a.problem.items():
             if k in op.scalars and v is None:
                 roles.pop(k, None)
@@ -450,8 +441,7 @@ class Plan:
                 self.stand_ins.add(n)
                 packed = _packed(kt["dims"])
             else:
-                dims = role_dims.get(role, kt["dims"])
-                packed = _packed(dims, self.op.tensors.get(role, {}).get("layout"))
+                packed = self._role_strides(role, role_dims.get(role, kt["dims"]))
             texts = sch[n]["tensor"].get("strides", [])
             for i, s in enumerate(kt["strides"]):
                 if s is None:
@@ -509,6 +499,16 @@ class Plan:
                     "io": self._io(role, p),
                     "param": n,
                 }
+                want = self.op.strides(role, self.roles) if self.bound else None
+                if want is not None and _live(cand) != _live(
+                    {"dims": kt["dims"], "strides": want}
+                ):
+                    raise RunError(
+                        "validate",
+                        "tensors",
+                        "%s addresses %s with strides %s, but this %s problem has %s strides %s"
+                        % (self.name, role, kt["strides"], self.op.name, role, want),
+                    )
                 prev = self.tensors.get(role)
                 if prev is not None and _live(prev) != _live(cand):
                     raise RunError(
@@ -526,10 +526,9 @@ class Plan:
                         "no shape for pointer param %r: give it a tensor in the descriptor, an operation, or "
                         '--tensors \'{"%s": "..."}\'' % (n, n),
                     )
-                lay = self.op.tensors[role].get("layout")
                 self.tensors[role] = {
                     "dims": role_dims[role],
-                    "strides": _packed(role_dims[role], lay),
+                    "strides": self._role_strides(role, role_dims[role]),
                     "type": ty,
                     "io": self._io(role, p),
                     "param": n,
@@ -545,6 +544,18 @@ class Plan:
             role: {"dims": t["dims"], "strides": t["strides"], "type": t["type"]}
             for role, t in self.tensors.items()
         }
+
+    def _role_strides(self, role, dims):
+        """A role's element strides: the problem's stride roles (operations with them), else packed in its layout."""
+        if self.op.legacy or role not in self.op.tensors:
+            return _packed(dims)
+        want = self.op.strides(role, self.roles)
+        if want is not None:
+            return want
+        try:
+            return _packed(dims, self.op.layout_order(role, self.roles))
+        except opsmod.OpError as e:
+            raise RunError("validate", "tensors", str(e))
 
     def _resolve(self, known):
         try:
@@ -1012,10 +1023,16 @@ class Plan:
             t = self.tensors[n]["type"]
             red = (self.op.tensors.get(n) or {}).get("reduction")
             nred = int(expr.evaluate(red, self.env)) if red else None
+            acc = (self.op.tensors.get(n) or {}).get("acc")
+            acc = expr.evaluate(acc, self.env) if acc else None
             entry = {"dtype": t, "class": cls}
+            if acc:
+                entry["acc"] = acc
             if self.check_kind in ("cpu", "torch"):
                 ref = self.reference[n]
-                tol, row = oracle.tolerance(cls, t, n=nred, descriptor=a.descriptor)
+                tol, row = oracle.tolerance(
+                    cls, t, acc=acc, n=nred, descriptor=a.descriptor
+                )
                 # an f64 reference of rounded inputs: its own error is ~n * 2^-53 relative
                 budget = oracle.ErrorBudget(tol, (nred or 1) * 2.0**-52)
                 entry["certifies"] = "tolerance"
@@ -1027,7 +1044,9 @@ class Plan:
                     else int(np.sum(got != ref))
                 )
                 if cls:
-                    tol, row = oracle.tolerance(cls, t, n=nred, descriptor=a.descriptor)
+                    tol, row = oracle.tolerance(
+                        cls, t, acc=acc, n=nred, descriptor=a.descriptor
+                    )
                 else:
                     tol, row = 0.0, None
                 if a.exact or not cls:

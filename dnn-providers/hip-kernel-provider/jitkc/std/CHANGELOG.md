@@ -5,6 +5,111 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (11): `replicate = "xchg" | "xchg_k"` (gfx11 WMMA): each half-wave reads half of every replicated
+  fragment (one 16-byte LDS read a lane in place of two) and takes the other half from lane ^ 16 (v_permlanex16);
+  "xchg" places the halves in K order (v_cndmask: 12 VALU a fragment), "xchg_k" leaves the upper half-wave in its own
+  K order (4 VALU a fragment; correct because the instruction pairs A and B within a half-wave, VERIFIED by the GPU
+  test on gfx1151 and gfx1101). Default "lds" (as before): timed, "xchg" ran 0.92-0.98x and "xchg_k" 0.96-1.06x of it. tests: gemm_sched_wmma knobs depth and rep, gemm_sched_wmma_xchg (ISA
+  rules), 128x128 WMMA variants (64x64 a wave, 128 accumulators a lane), compile gates on gfx1151 and gfx1201.
+- [patch] block.gemm: `G:store` with B in registers (`kmajor = "regs"`, no hook) stores each accumulator row's tn
+  consecutive columns as one vector (one 16-byte store at tn = 8 f16) instead of tn element stores tn columns
+  apart (a wave's element stores touched tn times the cache lines; the explicit-GEMM conv engine's register-operand
+  tile, with stores spread the same way, ran 2.7x its pick on a 16-bit pointwise layer: the leading suspect, not
+  measured apart)
+  Only code objects of blocks with a register B operand change.
+- [minor] block.gemm (10), frag (3): `kmajor = "regs"`: a K-major operand loaded from memory straight into the
+  registers of the waves that use it (no LDS tile), its rows permuted so that each K element of a lane's run is one
+  load of tm (tn) consecutive rows, the MFMA operands packed with v_perm, the outputs mapped back (`G:out_coord`;
+  `G:store` and `frag.store{map}` apply it). gfx942's route for a 16-bit transposed operand (as hipBLASLt). No
+  schedule hints for a block with a register operand. tests/kernels/gemm_sched: kread regs variants, the
+  gemm_sched_mfma_regs descriptor and its ISA rules. Kernels that do not ask for it keep their code objects.
+- [patch] block.gemm: no hot-loop schedule region when a copy plan's last round is partial (its idle chunks are
+  guarded by a device if, which a schedule region cannot hold): a 288-row tile on 256 threads with AGPR accumulators
+  failed to compile once the AGPR blocks kept their hints. tests: jitkc_gemm_sched_compile_<gfx90a|gfx942|gfx950>
+  (nogpu) compiles every test_gemm_sched variant. Kernels that compiled before keep their code objects.
+- [minor] block.gemm (9): `acc = "auto"` is target-aware: AGPR accumulators on gfx90a / gfx942 when the register
+  estimate passes 256 (LLVM's VGPR form there copies the accumulators through AGPRs, bf16 also spilled), VGPRs on
+  gfx950 (LLVM keeps those tiles clean there; AGPRs measured 0.90-1.15x). tools/gemm_tile_plan.py counts the waves
+  a SIMD a tile allows and ranks two-wave tiles first after fill, and documents the GEMM orientation to plan on.
+- [minor] mfma (6), frag (2), block.gemm (8): AGPR accumulators keep only the waits the ISA requires.
+  `A:mma(a, b, c, {direct = true})` is the bare inline-assembly MFMA for operands that are each one load's result
+  (no VALU write in between); without it the MFMA keeps its `s_nop 1`. `A:acc_in(values)` (2 waits after VALU
+  writes of the accumulators). `frag.mma(F, af, bf, opts)` passes opts on. std.block.gemm runs bare MFMAs where both
+  layouts read each fragment as one load (`direct_frag`: unswizzled or one-chunk std.lds tiles, one-read tr16
+  k-major tiles, a caller's layout that says so), calls `G:acc_enter()` after the zero accumulators and in `fold`,
+  and keeps the memory groups of its schedule patterns (main-loop hot-loop, overlap, fused) with AGPR accumulators
+  instead of dropping the hints. kb/tools/isa_stats.py counts MFMA hazards (`hazard.valu_to_mfma`,
+  `hazard.mfma_to_valu`; ISA rules on the gemm_sched_mfma descriptors). Code objects without `acc` are unchanged.
+- [minor] mfma (5), mma (5), block.gemm (7): AGPR accumulators. `mfma.atom{..., acc_file = "agpr"}` (and `mma.atom`):
+  on gfx90a / gfx942 / gfx950 (one register file of 512) each MFMA is one inline-assembly instruction whose result and
+  SrcC are one AGPR tuple, so the accumulators stay in AGPRs through the K loop; the atom keeps the hazard waits LLVM
+  cannot see (s_nop 1 before each MFMA, `A:acc_out(values)` 24 waits before the accumulators are read). gfx908 (separate
+  AGPRs) runs the intrinsic, which uses AGPRs already. `gemm.new{acc = "vgpr" (default) | "agpr" | "auto"}` ("auto":
+  "agpr" on a unified-file target when the block's register estimate passes 256); `G:acc_ready()`; store, total and
+  fold read the accumulators through it; schedule hints are off with AGPR accumulators. tools/gemm_tile_plan.py:
+  macro tiles (non-power-of-two too) that fill a GPU's CUs in the fewest rounds within the LDS and register budgets.
+  Code objects of kernels that leave `acc` unset are unchanged.
+- [minor] fma_tile (1): new module. A thread's register-tile GEMM on the VALU: `plan{tm, tn, kv, group, pin, fence,
+  pack}`, `zero()`, `step(acc, a, b)`, `get(acc, i, j)`, `slot(i, j)`. Each output takes its reduction elements in
+  order (the bits of a per-output loop); the issue order is a skewed outer product that alternates reduction elements
+  between neighbouring FMAs (legal VOPD pairs on gfx11 / gfx12 for vector-loaded fragments) and never updates one
+  accumulator twice within a group, held by a scheduling barrier every `group` FMAs on VOPD targets; column pairs as
+  `std.math.fma2` (v_pk_fma_f32) where the target has packed f32; 16-bit operands widened once; f16 without
+  packed f32 keeps the per-output order with v_fma_mix_f32 (`f16` = "auto" | "tile"). Test kernel
+  tests/kernels/valu_gemm. No existing kernel imports it: their code objects are unchanged.
+- [minor] block.gemm (6): K-major operands. `new{a_kmajor = true}` / `new{b_kmajor = true}`: A (B) stored K x M (K x N),
+  kept k-major in LDS (`M.kmajor_layout`: [K][rows + pad], the copy plan's 16-byte chunks along the rows, no register
+  transpose) and read per `kmajor` = "auto" (default) | "tr16" | "gather": "tr16" (gfx950 16-bit MFMA atoms) one
+  `ds_read_b64_tr_b16` per 4 K elements of a fragment, with the lane map the gfx950 attention kernel's V reads verified on hardware (kb/gpu/gfx950.md);
+  "gather" one element-wide read per K element (every target). The pad is the cheapest of 0 .. 64 elements under the
+  target's LDS model (std.lds.cost over one K tile's fragment reads and copy stores; gfx950 tr16 at 128 or 256 rows:
+  32, conflict-free, 136 against 232 predicted cycles unpadded for a 128 x 32 tile). `M.kmajor_layout{...}` builds the
+  layout for a caller's own loader (layout_a / layout_b; `store_offset(buf, k, row)`). `G:hotloop` counts a layout's
+  `reads_per_frag`. Code objects of kernels that do not ask for a k-major operand are unchanged.
+- [minor] block.gemm (5), mfma (4), mma (4): gfx950 16-bit tiles run the double-K atom. `std.block.gemm` runs an atom
+  made without a shape as its double-K form (`32x32x8` -> `32x32x16`, `16x16x16` -> `16x16x32`: the same matrix-pipe
+  cycles each, half the MFMAs a K tile) when bk >= 32 is a multiple of its K and the block's own pad layouts keep
+  16-byte rows; `M.atom(p)` is the atom `new(p)` runs, `wide_k = false` keeps the given one, an explicit shape is
+  never changed. `std.mfma.wide_shape(ab, shape)`; `mfma.atom{ab, bk}` / `mma.atom{ab, bk}` with no shape pick the
+  double-K form where bk allows; atoms made without a shape carry `auto_shape`. Code objects change on gfx950 only,
+  for 16-bit tiles of default atoms with bk >= 32 and 16-byte rows (tests/kernels gemm_blocks and gemm_sched_mfma
+  at shape `auto`, its new default); every other target and kernel is unchanged.
+- [minor] block.gemm (4), pipeline (4): the level-3 GEMM APIs. `new{layout_a, layout_b}`: a caller's LDS layout for
+  an operand instead of the padded row-major one (any object with `offset`, `frag_base`, `frag_at`, `load_frag` and
+  `total`; allocated by the block in its place; fragments read through its `load_frag`, a gathering layout gives
+  `reads_per_frag`). `new{overlap = true}`: `compute` runs the tile's k-steps as one fenced schedule region that
+  reads step s + 1's fragments while step s's MFMAs issue (`fragments(buf, kk)`, `step_reads()`,
+  `compute_overlapped`). `compute_fused(buf, nbuf, item)` with `prime_fragments(buf)`: tile `buf`'s k-steps with the
+  caller's next-tile LDS writes spread between its MFMAs, one barrier before the last k-step, and the next tile's
+  step-0 fragments carried in variables across the loop's back edge (`carried`, `carry_set`). `chunked()`, `fold()`,
+  `total()`: a second accumulator set for chunked sums, so a tile computed in pieces at chunk boundaries and reduced
+  in chunk order has the bits of the tile computed whole. `std.pipeline.kloop{last = function(t) ... end}`: the
+  drain's last compute runs under that device condition. Callers that use none of these keep their code objects;
+  tests/kernels/gemm_sched `gemm_sched_mfma` knob `loop` (`overlap`, `fused`) runs them against the CPU product.
+- [minor] target: the LDS model entries of the last probe round are measured (lds_banks probe on gfx906, gfx908,
+  gfx90a, gfx942, gfx950, gfx1030, gfx1101, gfx1150, gfx1151, gfx1200, gfx1201) and VERIFIED where every pattern fits:
+  the assumed rules held. Not pending any more; UNVERIFIED with the misfit in their labels: gfx1200 / gfx1201
+  `write_b8` / `write_b16` (2- and 4-way conflicts cost less than the rule) and gfx1201 `read_b8` (drift 7.2%). std.lds
+  now forms RDNA ds_load_2addr_b64 / ds_store_2addr_b64 pairs and the 16-byte split on 8-byte rows (tests/lds_emitted
+  checks the emitted forms there): `swizzle = "auto"` layouts on RDNA can change.
+- [minor] target (7), lds: LDS model classes for the probe's next round: `read2st64_b32` / `write2st64_b32` (every
+  target), `write2st64_b64` (CDNA), `read2_b64` / `write2_b64` on RDNA (ds_load_2addr_b64 / ds_store_2addr_b64) and
+  the sub-dword `read_b8` / `read_b16` / `write_b8` / `write_b16`, each an assumed rule marked `pending = true`
+  (UNVERIFIED until the lds_banks probe measures it; `lds()` entries carry `pending`). std.lds forms no pair or
+  split access from a pending entry, so no code object changes.
+- [minor] target (6): `facts()` on gfx906 (GCN5): arch `"gcn5"`, mma `"dot"`, `has_fdot2`, the gfx9 cache-policy
+  bits, no LDS DMA (std.buffer's DMA path stays CDNA-only); labels in the header (Vega ISA reference, compiler).
+  tests/std/check_std.py and check_cache_policy.py cover gfx906. Code objects for other targets are unchanged.
+- [minor] lds (8): 16-byte accesses on 8-byte-aligned rows. Where the target's LDS model has `read2_b64` /
+  `write2_b64` (CDNA), `layout_prices` prices a 16-byte access on a layout whose rows are 8-byte aligned as the
+  compiler's split into one ds_read2_b64 / ds_write2_b64 (entry `split = {addrs, cycles}`: the high half and the two
+  passes; `cycles` the pair, at least its floor); elsewhere it does not fit, as before. `derive` adds the pads of an
+  odd multiple of 8 bytes as candidates after all others (chosen only when strictly cheaper: an 8-byte fragment read
+  is conflict-free at a row pitch of 8 x odd bytes and a write2_b64 costs the b128 floor) and returns `align = 8` for
+  such a layout; `Layout:load_frag` and `copy_plan` stores declare that alignment (`L.max_align`). New
+  `layout_align(fields, elem_bytes)`. Layouts that do not use `swizzle = "auto"` are unchanged; a derived layout
+  changes where an 8-byte pad prices cheaper (CDNA f16 tiles with paired fragment reads: `std.block.gemm`
+  `lds = "auto"` on gfx908 / gfx90a / gfx942 / gfx950).
 - [minor] block.gemm (3), sched, target, mfma: the hot-loop schedule on every CDNA target. `sched = "auto"` gives the
   main loop hints on gfx908, gfx90a, gfx942 and gfx950 from 1024 MMA issue cycles per wave and K tile (every measured
   configuration there 0.98-1.42x of no hints); never on RDNA. std.sched.hotloop counts paired fragment reads in units

@@ -109,13 +109,17 @@ check(
 check("still no HIP runtime in the process", not hip_loaded())
 
 # An integer that does not fit its param type (vadd's n is i32) would be cut to its low 32 bits in the
-# kernarg segment: the argument check declines it and packing refuses it. Either reading of 32 bits fits.
+# kernarg segment, and one past the signed maximum would read as negative (kernel integers are signed): the
+# argument check declines both and packing refuses them.
 L.jitkcArtifactPackKernargs.argtypes = [vp, vp, vp, ctypes.c_size_t, vp, vp]
 for value, fits in (
     (2**31 - 1, True),
-    (2**32 - 1, True),
+    (-(2**31), True),
     (-1, True),
+    (2**31, False),
+    (2**32 - 1, False),
     (2**31 * 2, False),
+    (-(2**31) - 1, False),
 ):
     L.jitkcArgsSetInt(args, b"n", ctypes.c_int64(value))
     d = vp()

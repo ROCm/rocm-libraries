@@ -138,7 +138,9 @@ is marked, so the kernel sees the exact value the launch was sized with. An unma
 - `bind`: a param, struct field or knob, given as an expression over the operation's roles, knobs and target facts.
   A param or struct field absent from `bind` takes the role of its own name. A knob in `bind` is set by the problem
   (softmax `causal`). A pointer param binds to a tensor role by name, or to an expression giving the name
-  (`write_lse != 0 ? "lse" : "o"`). Bind the fields of a struct param, not the struct.
+  (`write_lse != 0 ? "lse" : "o"`). Bind the fields of a struct param, not the struct. An enum role is a
+  string (`flip`: `conv_mode == "CONVOLUTION" ? 1 : 0`). A stride role a kernel does not address the same way
+  (another layout, a view) makes `jitkc-tools run` decline the problem.
 - `require`: conditions over roles that the kernel needs and no bound name expresses (`G == 1`, square-only
   `stride_w == stride_h`).
 
@@ -175,10 +177,10 @@ Cartesian product; a catalog variant that fails the constraints is an error.
 All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD
 metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to the UED in hipDNN's vocabulary: a JIT-only
 engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
-error), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
+error), `revision` (the UED's content revision, `"major.minor"`, copied to the UED: a kernel or catalog change bumps
+it while the UED id stays fixed; absent, hipDNN reads 1.0), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
 descriptor: each ships as its own bundle in `<out>/aux/<name>/` and every UKD names them in the KMD field
-`jitkc_auxiliaries`, a JSON object `{name: path}`), `revision` (the UED's content revision, a positive integer, default 1:
-bumped on a deliberate engine change, it is written to the UED as `"<n>.0"` and moves the UED id). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
+`jitkc_auxiliaries`, a JSON object `{name: path}`). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
 `jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
 provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example

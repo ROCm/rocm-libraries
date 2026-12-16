@@ -17,8 +17,11 @@
 THE MODEL (one source of truth: the LDS block of std/target.lua, which std.lds also reads)
   Per processor and access class (read_b32/b64/b96/b128, write_b32/b64/b96/b128, read2_b32 / write2_b32 =
   ds_read2_b32 / ds_write2_b32 with adjacent offsets, read2_b64 / write2_b64 = ds_read2_b64 / ds_write2_b64 with
-  adjacent offsets, read2st64_b64 = ds_read2st64_b64 with offsets 0 and 1 (512 bytes apart), read_tr16_b64 /
-  read_tr8_b64 / read_tr4_b64 / read_tr6_b96 = gfx950's ds_read_b64_tr_b16 / _tr_b8 / _tr_b4 / ds_read_b96_tr_b6).
+  adjacent offsets (RDNA: ds_load_2addr_b64 / ds_store_2addr_b64), read2st64_b64 / write2st64_b64 =
+  ds_read2st64_b64 / ds_write2st64_b64 with offsets 0 and 1 (512 bytes apart), read2st64_b32 / write2st64_b32 = the
+  b32 forms (256 bytes apart), read_tr16_b64 / read_tr8_b64 / read_tr4_b64 / read_tr6_b96 = gfx950's
+  ds_read_b64_tr_b16 / _tr_b8 / _tr_b4 / ds_read_b96_tr_b6, read_b8 / read_b16 / write_b8 / write_b16 = sub-dword
+  accesses, one dword a lane: lanes on different bytes of one dword share it).
   A pair class (read2 / write2 / read2st64) prices each offset as one pass; a pair with any other offsets is priced
   pass by pass with the same rule (cost_pair), which is what std.lds does for the pairs the compiler forms:
   - phase: lane masks. Two lanes are served in the same phase when parity(lane & m) agrees for every mask m
@@ -27,7 +30,9 @@ THE MODEL (one source of truth: the LDS block of std/target.lua, which std.lds a
     period / 4 dword banks); the same dword read by several lanes is one access (broadcast);
   - passes (default 1): the lane's dwords are served in this many passes (read2/write2: offset0, offset1);
   - floor (default 0): the fewest cycles one instruction takes (CDNA writes: their measured throughput limit);
-  - cost (cycles) = sum over passes and phases of the largest number of distinct dwords on one bank, at least floor.
+  - cost (cycles) = sum over passes and phases of the largest number of distinct dwords on one bank, at least floor;
+  - pending (true): an assumed entry listed for the probe, not measured yet (always UNVERIFIED; std.lds forms no pair
+    or split access from it).
   The phase and period form is rocKE's (platform/python/rocke/analysis/lds/profiles); the cost is the
   served-group depth of rocKE helpers/tiling/lds_conflict.py's read port. Each row carries its evidence label:
   VERIFIED(probe ...) = measured here (kb/tools/jitkc_lds_data.json, gated by --self-test), SOURCED(...) = from
@@ -81,16 +86,29 @@ CLASSES = {
     "write_b128": ("write", 16, 16, 4),
     "write2_b32": ("write", 8, 4, 2),
     "write2_b64": ("write", 16, 8, 4),
+    # st64 pairs (offsets 0 and 1 in units of 64 elements) and sub-dword accesses (one dword a lane)
+    "read2st64_b32": ("read", 4, 4, 2),
+    "write2st64_b32": ("write", 4, 4, 2),
+    "write2st64_b64": ("write", 8, 8, 4),
+    "read_b8": ("read", 1, 1, 1),
+    "read_b16": ("read", 2, 2, 1),
+    "write_b8": ("write", 1, 1, 1),
+    "write_b16": ("write", 2, 2, 1),
 }
 # pair classes whose second offset is not adjacent: the second half's dword distance (ds_read2st64: 64 x 8 bytes)
-PAIR_GAP_DWORDS = {"read2st64_b64": 128}
+PAIR_GAP_DWORDS = {
+    "read2st64_b64": 128,
+    "write2st64_b64": 128,
+    "read2st64_b32": 64,
+    "write2st64_b32": 64,
+}
 # classes std.lds.cost cannot express (contiguous dwords only): left out of tests/std/selftest/lds_model.jitkc
-STD_SKIP = ("read2st64_b64",)
+STD_SKIP = ("read2st64_b64", "write2st64_b64", "read2st64_b32", "write2st64_b32")
 WIDTH = {"b32": 4, "b64": 8, "b96": 12, "b128": 16}
 PROBE_LDS_BYTES = (
     16384  # the probe's LDS array (kb/gpu/probes/lds_banks/lds_probe.jitkc)
 )
-PATTERN_VERSION = 1
+PATTERN_VERSION = 1  # patterns are append-only within a version: a new pattern goes at the end of patterns()
 FIT_TOL = 0.15  # |measured - fitted| / measured, every pattern
 FIT_R2 = 0.98
 DRIFT_TOL = 0.05  # the contiguous pattern timed again at the end of its class
@@ -368,6 +386,10 @@ def patterns(wave, cls):
         if any(a % al or a < 0 or a + span > PROBE_LDS_BYTES for a in addrs):
             return False
         if op == "write":
+            if nbytes < 4:
+                # sub-dword: lanes may share a dword, never a byte
+                bs = [a + i for a in addrs for i in range(nbytes)]
+                return len(bs) == len(set(bs))
             dws = [d for a in addrs for d in lane_dwords(cls, a)]
             return len(dws) == len(set(dws))
         return True
@@ -426,7 +448,33 @@ def patterns(wave, cls):
                 "rows%d_xor" % r,
                 [lane * r + (lane % ch) * slot for lane in range(wave)],
             )
+    # (appended: the list only grows at its end, so recorded data keeps its pattern order)
+    # 16-byte copy stores of a 16-bit row-major tile: C chunks of 16 bytes per row, rows P bytes apart, lane l at
+    # row l // C, chunk l % C (the store map of a copy plan with 16-byte vectors, e.g. conv_gemm's 16-bit MFMA
+    # tiles: P 40 / 72 / 136 with 4 elements of row padding and BK 16 / 32 / 64, 48 / 80 / 144 with 8). As
+    # ds_write2_b64 (8-byte rows) and, where the rows are 16-byte aligned, as the ds_write_b128 originals.
+    if cls in ("write2_b64", "write_b128"):
+        for pitch, chunks in ((40, 2), (48, 2), (72, 4), (80, 4), (136, 8), (144, 8)):
+            add(
+                "copy16_p%d" % pitch,
+                [
+                    (lane // chunks) * pitch + (lane % chunks) * 16
+                    for lane in range(wave)
+                ],
+            )
     return out
+
+
+# write classes the probe also times under load (lds_probe knob load = mfma) and the patterns it uses there
+LOAD_CLASSES = ("write2_b64", "write_b128")
+
+
+def load_patterns(wave, cls):
+    """The contiguous pattern, the lane strides 1 / 2 / 4 / 8 and the 16-byte copy-store patterns of `cls`."""
+    keep = ("contig", "stride1", "stride2", "stride4", "stride8")
+    return [
+        (n, a) for n, a in patterns(wave, cls) if n in keep or n.startswith("copy16_")
+    ]
 
 
 def gen_patterns(outdir, models):
@@ -441,6 +489,19 @@ def gen_patterns(outdir, models):
                 continue
             for name, addrs in patterns(m["wave"], cls):
                 lines.append("%s %s %s" % (cls, name, " ".join(str(a) for a in addrs)))
+        if m["wave"] == 64:
+            # store issue cost under a busy matrix pipe (lds_probe load = mfma): "<cls>@mfma" on the copy-store
+            # patterns, and the MFMAs alone ("mfma_only")
+            for cls in LOAD_CLASSES:
+                if cls in m:
+                    for name, addrs in load_patterns(m["wave"], cls):
+                        lines.append(
+                            "%s@mfma %s %s"
+                            % (cls, name, " ".join(str(a) for a in addrs))
+                        )
+            lines.append(
+                "mfma_only contig %s" % " ".join("0" for _ in range(m["wave"]))
+            )
         with open(os.path.join(outdir, t + ".txt"), "w", newline="\n") as f:
             f.write(
                 "# jitkc_lds.py patterns v%d %s wave%d\n"
@@ -449,9 +510,11 @@ def gen_patterns(outdir, models):
             f.write("\n".join(lines) + "\n")
 
 
-def probe_bundle(outdir, jitkc, models, targets=None, classes=None):
+def probe_bundle(outdir, jitkc, models, targets=None, classes=None, load=False):
     """Compiles lds_probe for every class of every (non-generic) target with `jitkc` and writes what the probe host
-    reads: co/<gfx>/{manifest.txt, <cls>.co} and patterns/<gfx>.txt. CPU only."""
+    reads: co/<gfx>/{manifest.txt, <cls>.co} and patterns/<gfx>.txt. CPU only. load: also the LOAD_CLASSES under
+    load ("<cls>@mfma", lds_probe load = mfma) and the MFMA baseline ("mfma_only") on matrix-core wave64 targets.
+    """
     import subprocess
 
     desc = os.path.join(KB, "gpu", "probes", "lds_banks", "lds_probe.jitkcd.json")
@@ -462,10 +525,16 @@ def probe_bundle(outdir, jitkc, models, targets=None, classes=None):
         d = os.path.join(outdir, "co", t)
         os.makedirs(d, exist_ok=True)
         lines = []
-        for cls in CLASSES:
-            if cls not in models[t] or (classes and cls not in classes):
-                continue
-            base = os.path.join(d, cls)
+        jobs = [
+            (c, c, "none")
+            for c in CLASSES
+            if c in models[t] and (not classes or c in classes)
+        ]
+        if load and models[t]["wave"] == 64:
+            jobs += [(c + "@mfma", c, "mfma") for c in LOAD_CLASSES if c in models[t]]
+            jobs.append(("mfma_only", "write_b32", "mfma_only"))
+        for name, cls, ld in jobs:
+            base = os.path.join(d, name.replace("@", "_"))
             r = subprocess.run(
                 [
                     jitkc,
@@ -477,6 +546,8 @@ def probe_bundle(outdir, jitkc, models, targets=None, classes=None):
                     os.path.join(B, "std"),
                     "--knob",
                     "cls=" + cls,
+                    "--knob",
+                    "load=" + ld,
                     "-o",
                     base,
                 ],
@@ -494,8 +565,8 @@ def probe_bundle(outdir, jitkc, models, targets=None, classes=None):
             lines.append(
                 "%s %s.co %s %d %d %d %d %d"
                 % (
-                    cls,
-                    cls,
+                    name,
+                    os.path.basename(base),
                     meta["symbol"],
                     meta["kernarg_size"],
                     off["out"],
@@ -564,6 +635,26 @@ def ingest(paths, models):
                 "ms": ms,
                 "check_failed": bad,
                 "drift": drift,
+            }
+        # load variants ("<cls>@mfma", "mfma_only"): the median of each pattern, by name (not a model class)
+        for lc in sorted({k[1] for k in recs if k[0] == t and k[1] not in CLASSES}):
+            rows = {k[2]: v for k, v in recs.items() if k[0] == t and k[1] == lc}
+            tgt.setdefault("load", {})[lc] = {
+                "iters": next(iter(rows.values()))[0]["iters"],
+                "ms": {
+                    n: round(
+                        sorted(x for rr in r for x in rr["ms"])[
+                            len([x for rr in r for x in rr["ms"]]) // 2
+                        ],
+                        5,
+                    )
+                    for n, r in sorted(rows.items())
+                },
+                "check_failed": sorted(
+                    n
+                    for n, r in rows.items()
+                    if any(x.get("check") == "FAIL" for x in r)
+                ),
             }
         out[t] = tgt
     return out
@@ -943,6 +1034,8 @@ def self_test(verbose=True, models=None, data=None):
             good &= isinstance(r.get("floor", 0), int) and r.get("floor", 0) >= 0
             good &= r["label"].split("(")[0] in ("VERIFIED", "SOURCED", "UNVERIFIED")
             good &= r["passes"] == 1 or CLASSES[c][3] % r["passes"] == 0
+            # an entry not probed yet carries an UNVERIFIED label
+            good &= not r.get("pending") or r["label"].startswith("UNVERIFIED")
         good &= all(
             c in m
             for c in (
@@ -1148,6 +1241,11 @@ def main():
         "--classes",
         help="comma-separated access classes (--probe-bundle; default: every class of the row)",
     )
+    p.add_argument(
+        "--load",
+        action="store_true",
+        help="--probe-bundle: also time the write classes under load (lds_probe load = mfma) and the MFMA baseline",
+    )
     p.add_argument("--arch")
     p.add_argument("--cls", choices=sorted(CLASSES))
     p.add_argument("--op", choices=["read", "write", "read2", "write2"])
@@ -1192,6 +1290,7 @@ def main():
             models,
             a.targets.split(",") if a.targets else None,
             a.classes.split(",") if a.classes else None,
+            a.load,
         )
         return 0
     if a.ingest:
@@ -1207,7 +1306,14 @@ def main():
                         old[c] = dict(
                             d, date=v.get("date", ""), device=v.get("device", {})
                         )
+                    load = dict(data[t].get("load", {}))
+                    for c, d in v.get("load", {}).items():
+                        load[c] = dict(
+                            d, date=v.get("date", ""), device=v.get("device", {})
+                        )
                     v = dict(data[t], classes=old)
+                    if load:
+                        v["load"] = load
                 data[t] = v
             with open(DATA, "w", newline="\n") as f:
                 json.dump(

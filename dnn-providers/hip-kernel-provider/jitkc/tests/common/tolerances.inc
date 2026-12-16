@@ -13,6 +13,8 @@
 {.cls="dot", .dtype="f32", .acc="f32", .tol=0.0001, .nRef=4608},
 {.cls="dot", .dtype="f16", .acc="f32", .tol=0.004, .nRef=4608},
 {.cls="dot", .dtype="bf16", .acc="f32", .tol=0.02, .nRef=4608},
+{.cls="dot", .dtype="f16", .acc="f16", .tol=0.1, .nRef=0},
+{.cls="dot", .dtype="bf16", .acc="bf16", .tol=0.1, .nRef=0},
 {.cls="attention", .dtype="f32", .acc="f32", .tol=2e-05, .nRef=0},
 {.cls="attention", .dtype="f16", .acc="f32", .tol=0.004, .nRef=0},
 {.cls="attention", .dtype="bf16", .acc="f32", .tol=0.025, .nRef=0},

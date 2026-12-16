@@ -159,7 +159,12 @@ def gpu(build, cases_args, target):
                 extra,
                 dt,
                 rec.get("gpu_lock", {}).get("wait_s"),
-                "" if ok else json.dumps(rec.get("error")),
+                # A run that died before writing its record (a traceback) has no "error": show its stderr.
+                (
+                    ""
+                    if ok
+                    else json.dumps(rec.get("error") or rec.get("_stderr", "")[-300:])
+                ),
             )
         )
     return fails

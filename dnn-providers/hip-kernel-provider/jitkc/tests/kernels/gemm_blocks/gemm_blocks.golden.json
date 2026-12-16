@@ -137,13 +137,13 @@
      "barrier": 1,
      "branch": 1,
      "global.load.b128": 2,
-     "instructions": 36,
-     "lds.load.b64": 4,
+     "instructions": 33,
+     "lds.load.b128": 4,
      "lds.store.b128": 2,
-     "matrix": 4,
+     "matrix": 2,
      "s_waitcnt": 5,
      "salu": 7,
-     "valu": 10
+     "valu": 9
     }
    ],
    "resources": {
@@ -155,7 +155,7 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 44,
+    "vgpr": 52,
     "vgpr_spill": 0
    },
    "totals": {
@@ -163,14 +163,14 @@
     "branch": 3,
     "global.load.b128": 4,
     "global.store.b16": 16,
-    "instructions": 273,
-    "lds.load.b64": 8,
+    "instructions": 265,
+    "lds.load.b128": 8,
     "lds.store.b128": 4,
-    "matrix": 8,
+    "matrix": 4,
     "s_waitcnt": 12,
     "salu": 85,
     "scalar_load": 2,
-    "valu": 129
+    "valu": 125
    }
   }
  },

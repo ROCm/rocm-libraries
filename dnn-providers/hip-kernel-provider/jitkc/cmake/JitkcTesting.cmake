@@ -7,6 +7,8 @@
 #       a ctest test labelled gpu, run under the machine-wide GPU lock (flock(1) on JITKC_GPU_LOCK; without
 #       flock, tools/gpu_lock.py takes the same lock) with RESOURCE_LOCK gpu; exit code 77 reports it skipped (a test
 #       that does not apply to the target, e.g. jitkc_test::requireWmmaLayout in tests/common/test_util.h)
+#   jitkc_gpu_script_test(<name> <timeout> <command> [args...])
+#       a ctest test labelled gpu whose command takes the GPU lock itself (jitkc-tools run): not wrapped in the lock
 #   jitkc_linux_only_test(<name> "<reason>" <command> [args...])
 #       a test that needs Linux; elsewhere a stub that prints "skipped: Linux-only (<reason>)" and counts as skipped
 #   jitkc_add_kernel_tests(DIR <dir> [ROOT <dir>] [ARG_DIR <dir>] [LABELS <label>...] [INCLUDE_DIRS <dir>...])
@@ -22,7 +24,10 @@
 #       runtime and jitkc::test_support (tests/common: test_util.h, error_budget.h). LABELS are added to
 #       every test registered here.
 #
-# Variables: JITKC_TEST_TARGET (the GPU the gpu tests compile for and run on), JITKC_GPU_LOCK, JITKC_HIP_LIB.
+# Variables: JITKC_TEST_TARGET (the GPU the gpu tests compile for and run on), JITKC_GPU_LOCK, JITKC_HIP_LIB,
+# JITKC_TEST_EMULATOR (a mirage profile, e.g. mi450x for gfx1250: every gpu test runs on that emulated GPU through
+# tools/emu_run.py, labelled emulated, without the GPU lock and with six times the timeout; set JITKC_TEST_TARGET
+# to the profile's target).
 include_guard(GLOBAL)
 
 set(JITKC_TEST_TARGET "gfx1151" CACHE STRING "GPU target the gpu-labelled tests compile for and run on")
@@ -35,6 +40,11 @@ if(WIN32)
 else()
   set(_jitkc_lock_default "/tmp/jitkc-gpu.lock")
 endif()
+# The environment's JITKC_GPU_LOCK (at configure time) replaces the default, as it does for jitkc-tools run, so a
+# job that owns its GPU on a shared node can use a per-job lock file.
+if(DEFINED ENV{JITKC_GPU_LOCK} AND NOT "$ENV{JITKC_GPU_LOCK}" STREQUAL "")
+  file(TO_CMAKE_PATH "$ENV{JITKC_GPU_LOCK}" _jitkc_lock_default)
+endif()
 set(JITKC_GPU_LOCK "${_jitkc_lock_default}" CACHE STRING "lock file shared by every GPU job on this machine")
 find_program(JITKC_FLOCK flock)
 find_package(Python3 COMPONENTS Interpreter)
@@ -42,8 +52,17 @@ if(NOT JITKC_HIP_LIB)
   find_library(JITKC_HIP_LIB NAMES amdhip64 PATHS ${JITKC_ROCM_PATH}/lib NO_DEFAULT_PATH)
 endif()
 
+set(JITKC_TEST_EMULATOR "" CACHE STRING
+    "mirage profile (e.g. mi450x: gfx1250) the gpu tests run on, emulated (tools/emu_run.py); empty: the real GPU")
+
 set(_jitkc_gpu_wrap)
-if(JITKC_FLOCK)
+if(JITKC_TEST_EMULATOR)
+  # No GPU lock: the emulated device is each test's own, and the tests may run in parallel.
+  if(NOT Python3_FOUND)
+    message(FATAL_ERROR "jitkc: JITKC_TEST_EMULATOR needs Python 3 (tools/emu_run.py)")
+  endif()
+  set(_jitkc_gpu_wrap ${Python3_EXECUTABLE} ${JITKC_TOOLS_DIR}/emu_run.py --profile ${JITKC_TEST_EMULATOR} --)
+elseif(JITKC_FLOCK)
   set(_jitkc_gpu_wrap ${JITKC_FLOCK} ${JITKC_GPU_LOCK})
 elseif(Python3_FOUND)
   # The same exclusive lock without flock(1): fcntl.flock on POSIX, a byte-range lock on Windows.
@@ -61,11 +80,34 @@ function(jitkc_linux_only_test name reason)
   endif()
 endfunction()
 
-# Registers a GPU test, run under the machine-wide GPU lock with the gpu label.
+# Labels, lock and timeout of a GPU test: on an emulator (JITKC_TEST_EMULATOR) also labelled emulated, with no
+# resource lock and six times the timeout.
+function(_jitkc_gpu_test_properties name timeout)
+  if(JITKC_TEST_EMULATOR)
+    math(EXPR timeout "${timeout} * 6")
+    set_tests_properties(${name} PROPERTIES LABELS "gpu;emulated" TIMEOUT ${timeout})
+  else()
+    set_tests_properties(${name} PROPERTIES LABELS "gpu" RESOURCE_LOCK gpu TIMEOUT ${timeout})
+  endif()
+endfunction()
+
+# Registers a GPU test, run under the machine-wide GPU lock with the gpu label (or on the emulator).
 function(jitkc_gpu_test name)
   get_property(_wrap GLOBAL PROPERTY JITKC_GPU_WRAP)
   add_test(NAME ${name} COMMAND ${_wrap} ${ARGN})
-  set_tests_properties(${name} PROPERTIES LABELS "gpu" RESOURCE_LOCK gpu TIMEOUT 1200 SKIP_RETURN_CODE 77)
+  _jitkc_gpu_test_properties(${name} 1200)
+  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+endfunction()
+
+# Registers a GPU test whose command takes the GPU lock itself (jitkc-tools run, after validation and compile):
+# labelled gpu, not wrapped in the lock; on the emulator, run under it like jitkc_gpu_test.
+function(jitkc_gpu_script_test name timeout)
+  set(_wrap)
+  if(JITKC_TEST_EMULATOR)
+    get_property(_wrap GLOBAL PROPERTY JITKC_GPU_WRAP)
+  endif()
+  add_test(NAME ${name} COMMAND ${_wrap} ${ARGN})
+  _jitkc_gpu_test_properties(${name} ${timeout})
 endfunction()
 
 # Registers every kernel test under DIR from its `// jitkc-ctest:` lines and <kernel>.test.json files.

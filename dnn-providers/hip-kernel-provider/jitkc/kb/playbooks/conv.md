@@ -109,6 +109,7 @@ Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% o
 - Padding: zero the out-of-bounds input in registers (select on the validity predicate) before the prologue hook
   (fusion.md).
 - Everything from `gemm-wmma.md` applies: LDS staging with padding, one barrier per K step, wave count.
+- Scheduling a main loop (hints, scheduler strategy, inline assembly; CDNA against RDNA): `scheduling.md`.
 - Vectorized epilogue stores were the biggest win after the K atom in the CDNA bake-off.
 
 ## Fused conv evidence on gfx1151

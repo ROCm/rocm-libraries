@@ -1,0 +1,69 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# C = A * B^T on the VALU through std.fma_tile: the module's test kernel. 256 threads (16 x 16), each tm x tn
+# outputs at rows ty + 16 i and columns tx + 16 j (conv_gemm's fma tile geometry); A and B tiles of bk reduction
+# elements through one LDS buffer (rows padded by 4 elements), read 4 elements at a time along the reduction; f32
+# accumulators carried by the K loop. Knob order: tile = std.fma_tile (default); reduction = each output's 4
+# products in a row with one scheduling fence per 4-element step (the order std.fma_tile replaces: the same bits,
+# to compare code objects and times). ISA rules: valu_gemm.test.json; GPU cases against the CPU reference:
+# valu_gemm.cases.json.
+kernel: valu_gemm
+language: jkl
+code:
+  local ft = jitkc.import("std.fma_tile")
+  local T = knob.dtype
+  local EB = T == "f32" and 4 or 2
+  local TM, TN, BK, KV = knob.tm, knob.tn, knob.bk, 4
+  local BM, BN, LD = 16 * TM, 16 * TN, knob.bk + 4
+  local vt = "vec<" .. T .. "," .. KV .. ">"
+  local tid = jitkc.thread_id(0)
+  local ty, tx = tid / 16, tid % 16
+  local tiles_n = N / BN
+  local m0, n0 = (jitkc.block_id(0) / tiles_n) * BM, (jitkc.block_id(0) % tiles_n) * BN
+  local As, Bs = jitkc.lds(T, BM * LD, {name = "a"}), jitkc.lds(T, BN * LD, {name = "b"})
+  local RED = knob.order == "reduction"
+  local P = ft.plan{tm = TM, tn = TN, kv = KV, pack = RED and "none" or knob.pack}
+
+  -- one tile of BK: global (vectors of 4 along the reduction) -> LDS, rows 0 .. rows-1
+  local function fill(src, dst, row0, rows, k0)
+    for c = 0, rows * BK // KV // 256 - 1 do
+      local q = tid + 256 * c
+      local r, kc = q / (BK // KV), (q % (BK // KV)) * KV
+      dst:store(r * LD + kc, src:load((row0 + r) * K + k0 + kc, vt, KV * EB), KV * EB)
+    end
+  end
+
+  local function reduction_step(acc, a, b)
+    local out = {}
+    for i = 0, TM - 1 do
+      for j = 0, TN - 1 do
+        local s = acc[i * TN + j + 1]
+        for e = 0, KV - 1 do s = jitkc.fma(a[i]:extract(e):cast("f32"), b[j]:extract(e):cast("f32"), s) end
+        out[i * TN + j + 1] = s
+      end
+    end
+    jitkc.intrinsic("llvm.amdgcn.sched.barrier", "void", 0)
+    return out
+  end
+
+  local acc = {jitkc.for_(0, K, BK, P:zero(), function(k0, ...)
+    local acc = {...}
+    fill(a, As, m0, BM, k0)
+    fill(b, Bs, n0, BN, k0)
+    jitkc.barrier("lds")
+    for kk = 0, BK - 1, KV do
+      local fa, fb = {}, {}
+      for i = 0, TM - 1 do fa[i] = As:load((ty + 16 * i) * LD + kk, vt, KV * EB) end
+      for j = 0, TN - 1 do fb[j] = Bs:load((tx + 16 * j) * LD + kk, vt, KV * EB) end
+      if RED then acc = reduction_step(acc, fa, fb) else acc = P:step(acc, fa, fb) end
+    end
+    jitkc.barrier("lds")
+    return table.unpack(acc)
+  end)}
+  for i = 0, TM - 1 do
+    for j = 0, TN - 1 do
+      local v = RED and acc[i * TN + j + 1] or P:get(acc, i, j)
+      c:store((m0 + ty + 16 * i) * N + n0 + tx + 16 * j, v:cast(T))
+    end
+  end

@@ -14,7 +14,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,49 @@ namespace jitkc_test
 // The exit code a gpu test returns when it does not apply to the target: ctest reports it as skipped
 // (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
 constexpr int SKIP_EXIT = 77;
+
+// Case selection on an emulated GPU. tools/emu_run.py (JITKC_TEST_EMULATOR) sets JITKC_TEST_CASES=emu, where a
+// device test runs a representative subset instead of its full lists: every config class (atom, dtype, layout,
+// variant, direction, fusion, split form: whatever selects different code) and every edge, NaN / Inf and
+// large-index case at least once, on fewer configs and small shapes. Real hardware (unset, or "all") runs everything.
+inline bool emuCases()
+{
+    static const bool emu = jitkc::getEnv("JITKC_TEST_CASES") == std::optional<std::string>("emu");
+    return emu;
+}
+
+// Keeps one config per class under emuCases(): keep(cls) is always true on real hardware; on the emulator only
+// the first time `cls` is seen. report() prints how many configs ran (for the log: an emulated run says so).
+class EmuSample
+{
+public:
+    bool keep(const std::string& cls)
+    {
+        ++seen_;
+        if(!emuCases() || classes_.insert(cls).second)
+        {
+            ++kept_;
+            return true;
+        }
+        return false;
+    }
+    void report(const char* what) const
+    {
+        if(emuCases())
+        {
+            std::printf(
+                "emulator cases (JITKC_TEST_CASES=emu): %s: %zu of %zu configs, one per class\n",
+                what,
+                kept_,
+                seen_);
+        }
+    }
+
+private:
+    std::set<std::string> classes_;
+    size_t seen_ = 0;
+    size_t kept_ = 0;
+};
 
 // For a test that compiles kernels: checks that `ctx` can JIT-compile (jitkcContextJitAvailable) and,
 // when it cannot, fails (exit 1) with the diagnostic, which names every place the worker was searched.
@@ -107,6 +152,56 @@ inline float fromBits(uint16_t b, const std::string& dt)
     return f;
 }
 
+// Device memory for tests: hipMalloc / hipFree, except under emuCases(), where freed blocks are kept and reused
+// (best fit; never returned). The rocjitsu emulator can leave part of a new allocation without a host page after
+// many hipMalloc / hipFree cycles of MB-sized buffers (a host-to-device copy into it then faults; repro and notes:
+// the jitkc conv rocjitsu lane); reusing blocks keeps a test's device memory at its peak working set instead.
+inline std::multimap<size_t, void*>& emuFreeBlocks()
+{
+    static std::multimap<size_t, void*> blocks;
+    return blocks;
+}
+inline std::map<void*, size_t>& emuBlockSizes()
+{
+    static std::map<void*, size_t> sizes;
+    return sizes;
+}
+inline hipError_t devAlloc(void** p, size_t bytes)
+{
+    if(!emuCases())
+    {
+        return hipMalloc(p, bytes);
+    }
+    auto& pool = emuFreeBlocks();
+    const auto it = pool.lower_bound(bytes);
+    if(it != pool.end())
+    {
+        *p = it->second;
+        pool.erase(it);
+        return hipSuccess;
+    }
+    const hipError_t e = hipMalloc(p, bytes);
+    if(e == hipSuccess)
+    {
+        emuBlockSizes()[*p] = bytes;
+    }
+    return e;
+}
+inline hipError_t devFree(void* p)
+{
+    if(p == nullptr)
+    {
+        return hipSuccess;
+    }
+    const auto it = emuBlockSizes().find(p);
+    if(!emuCases() || it == emuBlockSizes().end())
+    {
+        return hipFree(p);
+    }
+    emuFreeBlocks().emplace(it->second, p);
+    return hipSuccess;
+}
+
 struct Buf
 {
     std::string dt;
@@ -122,11 +217,11 @@ struct Buf
         , n(count)
         , host(count * (d == "f32" ? 4 : 2))
     {
-        HIP_OK(hipMalloc(&dev, host.size()));
+        HIP_OK(devAlloc(&dev, host.size()));
     }
     ~Buf()
     {
-        (void)hipFree(dev);
+        (void)devFree(dev);
     }
     void set(size_t i, float v)
     {

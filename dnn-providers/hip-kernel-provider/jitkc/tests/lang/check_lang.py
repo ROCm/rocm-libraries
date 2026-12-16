@@ -545,6 +545,103 @@ check(
     m and m.group(0),
 )
 
+# --- kernel arguments above the entry fetch's cap: the arguments a loop uses are read before the loop, so no scalar
+# load is in flight at its top and the loop counts its LDS reads down (kb/language/pitfalls.md row 45). gfx12 keeps
+# scalar loads in their own counter: no statement there.
+KL = os.path.join(B, "tests", "kernels", "load_order", "kernarg_loop.jitkcd.json")
+for t in ("gfx942", "gfx1151"):
+    o = os.path.join(tmp, "kernarg_loop." + t)
+    jitkc("compile", KL, "--target", t, "-o", o, "--emit", "isa,llvm")
+    s = open(o + ".s").read() if os.path.exists(o + ".s") else ""
+    loops = re.split(r"Loop Header", s)[1:]
+    first = [re.search(r"s_waitcnt[^\n]*lgkmcnt\((\d+)\)", body) for body in loops]
+    check(
+        "kernarg loop: first LDS wait counted (" + t + ")",
+        len(loops) > 0 and all(m and int(m.group(1)) > 0 for m in first),
+        [m and m.group(0) for m in first],
+    )
+o = os.path.join(tmp, "kernarg_loop.gfx1201")
+jitkc("compile", KL, "--target", "gfx1201", "-o", o, "--emit", "llvm")
+ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
+check(
+    "kernarg loop: no statement on gfx12",
+    "define" in ll and 'asm sideeffect "", "s' not in ll,
+    [l for l in ll.splitlines() if "asm sideeffect" in l][:2],
+)
+
+# --- the arguments the code after an LDS loop uses up to the next loop are read before it: a prologue split by a
+# zeroing loop makes one scalar-load round trip (an lgkmcnt(0) with scalar loads issued since the last), not one
+# before the zeroing loop and one after it.
+KP = os.path.join(B, "tests", "kernels", "load_order", "kernarg_prologue.jitkcd.json")
+
+
+def smem_round_trips(s):
+    n = pend = 0
+    for l in s.splitlines():
+        t = l.strip()
+        if t.startswith(("s_load", "s_buffer_load")):
+            pend += 1
+        elif t.startswith("s_waitcnt") and "lgkmcnt(0)" in t:
+            n += 1 if pend else 0
+            pend = 0
+    return n
+
+
+trips = {}
+for t in ("gfx950", "gfx942", "gfx1151"):
+    o = os.path.join(tmp, "kernarg_prologue." + t)
+    jitkc("compile", KP, "--target", t, "-o", o, "--emit", "isa")
+    trips[t] = (
+        smem_round_trips(open(o + ".s").read()) if os.path.exists(o + ".s") else -1
+    )
+check(
+    "kernarg prologue: one scalar-load round trip",
+    all(v == 1 for v in trips.values()),
+    trips,
+)
+
+# --- a load whose result is used only under a branch: LLVM sinks it into the branch behind later loads, and the
+# branch waits vmcnt(0), unless an asm statement that takes the load's base and clobbers memory follows it. A bare
+# memory clobber does not hold the load (the base is a noalias parameter), nor does std.sched.fence()
+# (kb/language/pitfalls.md row 46).
+LI = os.path.join(B, "tests", "kernels", "load_order", "load_issue.jitkcd.json")
+
+
+def vm0(*knobs):
+    o = os.path.join(tmp, "load_issue." + "_".join(knobs))
+    args = []
+    for k in knobs:
+        args += ["--knob", k]
+    jitkc("compile", LI, "--target", "gfx942", "-o", o, "--emit", "isa", *args)
+    s = open(o + ".s").read() if os.path.exists(o + ".s") else ""
+    return len(re.findall(r"s_waitcnt[^\n]*vmcnt\(0\)", s)) if s else -1
+
+
+li = {
+    k: vm0(*k.split())
+    for k in (
+        "pin=2 buf=1",
+        "pin=2 buf=0",
+        "pin=0 buf=1",
+        "pin=1 buf=1",
+        "pin=0 fence=1",
+        "pin=0 buf=0",
+    )
+}
+check(
+    "load issue: base operand holds the load",
+    li["pin=2 buf=1"] == 1 and li["pin=2 buf=0"] == 1,
+    li,
+)
+check(
+    "load issue: sinks without it",
+    all(
+        li[k] == 2
+        for k in ("pin=0 buf=1", "pin=1 buf=1", "pin=0 fence=1", "pin=0 buf=0")
+    ),
+    li,
+)
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,

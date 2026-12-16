@@ -5,14 +5,24 @@
 //   jitkc_test_gemm_sched <tests/kernels/gemm_sched dir> [target]
 //
 // The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
-// (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto and every sched value (VARIANTS):
+// (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto, every sched value and, on gemm_sched_mfma, the
+// main loops overlap and fused (std.block.gemm compute_fused) and K-major A / B operands (std.block.gemm
+// a_kmajor / b_kmajor: ds_read_b64_tr_b16 reads on gfx950, gathers elsewhere and with kread gather; the same
+// fragments, so the same bits) and AGPR accumulators on other tiles (std.block.gemm acc; the same MFMAs in the same
+// order, so the same bits) and K-major operands loaded straight into registers (kread regs: std.block.gemm kmajor =
+// "regs", the operand's rows permuted, the outputs mapped back; the same bits) (VARIANTS), each for the atom shapes
+// in SHAPES; plus non-power-of-two AGPR tiles on their
+// own M (ODD, against the CPU only). The last two run both kernels on 128x128 tiles (WMMA: 64x64 a wave, 128
+// accumulators a lane on wave32)
+// (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
 //     self-test records the same, tests/std/selftest/mma.jitkc);
 //   - random inputs: within the rounding bound of the output type and f32 accumulation;
-//   - every variant gives the reference's output bits (a schedule hint never changes the arithmetic: each
-//     accumulator sees its MFMAs / WMMAs in the same order).
-// Exit 77 (skipped) on a target with neither kernel.
+//   - every variant of a shape gives that shape's reference bits (a schedule hint never changes the arithmetic:
+//     each accumulator sees its MFMAs / WMMAs in the same order).
+// Exit 77 (skipped) on a target with neither kernel. A third argument --compile-only compiles every variant for the
+// target and runs nothing (ctest jitkc_gemm_sched_compile_<target>, label nogpu: the CPU gate of the same variants).
 #include "jitkc/jitkc.h"
 
 #include <hip/hip_runtime_api.h>
@@ -23,7 +33,6 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/test_util.h"
@@ -46,7 +55,8 @@ int build(jitkcContext_t* ctx,
           const std::string& knobs,
           const std::string& target,
           Loaded& l,
-          std::string& why)
+          std::string& why,
+          bool load)
 {
     jitkcKernel_t* k = nullptr;
     jitkcDiag_t* d = nullptr;
@@ -71,6 +81,10 @@ int build(jitkcContext_t* ctx,
     {
         why = jitkcDiagMessage(d);
         return s == JITKC_STATUS_UNSUPPORTED ? 2 : 1;
+    }
+    if(!load)
+    {
+        return 0;
     }
     const void* co = nullptr;
     size_t cosz = 0;
@@ -133,21 +147,73 @@ uint64_t fnv(const std::vector<uint8_t>& b)
     return h;
 }
 
-// (lds, sched): the first is the reference every other output must equal bit for bit.
-const std::array<std::pair<const char*, const char*>, 6> VARIANTS = {{{"pad", "none"},
-                                                                      {"pad", "hotloop"},
-                                                                      {"pad", "auto"},
-                                                                      {"auto", "none"},
-                                                                      {"auto", "hotloop"},
-                                                                      {"auto", "auto"}}};
+// (lds, sched, loop): the first is the reference every other output must equal bit for bit. loop is a
+// gemm_sched_mfma knob ("" leaves it out: gemm_sched_wmma has none).
+struct Variant
+{
+    const char* lds;
+    const char* sched;
+    const char* loop;
+    const char*
+        major; // "", "a", "b" or "ab": the operands stored K-major (gemm_sched_mfma a_major / b_major k)
+    const char* kread; // "" (auto) or the k-major fragment read
+    const char* extra; // more gemm_sched_mfma knobs, a JSON fragment (",\"acc\":\"agpr\"") or ""
+};
+// AGPR accumulators (acc agpr: the same MFMAs in the same order) and other tiles (each output element sums its K
+// products in the same order whatever the tile) give the reference's bits too.
+const std::array<Variant, 25> VARIANTS
+    = {{{"pad", "none", "", "", "", ""},
+        {"pad", "hotloop", "", "", "", ""},
+        {"pad", "auto", "", "", "", ""},
+        {"auto", "none", "", "", "", ""},
+        {"auto", "hotloop", "", "", "", ""},
+        {"auto", "auto", "", "", "", ""},
+        {"pad", "none", "overlap", "", "", ""},
+        {"pad", "none", "fused", "", "", ""},
+        {"auto", "none", "fused", "", "", ""},
+        {"pad", "none", "kloop", "b", "", ""},
+        {"pad", "none", "fused", "a", "", ""},
+        {"pad", "none", "kloop", "ab", "gather", ""},
+        {"auto", "none", "overlap", "ab", "", ""},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr")"},
+        {"pad", "none", "fused", "b", "", R"(,"acc":"agpr")"},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr","bm":256,"wn":1)"},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"},
+        {"pad", "none", "kloop", "b", "regs", R"(,"depth":1)"},
+        {"pad", "none", "overlap", "b", "regs", ""},
+        {"pad", "none", "kloop", "b", "regs", R"(,"bn":256,"wn":1,"acc":"agpr","depth":1)"},
+        {"pad", "none", "kloop", "a", "regs", R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"},
+        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1)"},
+        {"auto", "none", "", "", "", R"(,"bm":128,"bn":128)"},
+        {"pad", "none", "", "", "", R"(,"rep":"xchg")"},
+        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg")"}}};
 
-constexpr int M = 256;
+// Non-power-of-two and AGPR tiles on their own problem (M a multiple of the tile), against the CPU: {M, knobs}.
+struct Odd
+{
+    bool mfma; // the kernel it runs on: gemm_sched_mfma (true) or gemm_sched_wmma
+    int m;
+    const char* knobs;
+};
+// gemm_sched_wmma rep xchg_k: the upper half-wave's fragments in their own K order (a different summation order, so
+// only the CPU check)
+const std::array<Odd, 4> ODD
+    = {{{true, 576, R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
+        {true, 512, R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"},
+        {false, 256, R"(,"rep":"xchg_k")"},
+        {false, 256, R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg_k")"}}};
+
+const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
+
+constexpr int MDEF = 256;
 constexpr int N = 256;
 constexpr int K = 512;
 
 // One run: fills A and B (exact: small integers), checks C against the CPU, returns C's bytes in `out`.
 int run(Loaded& l,
+        int M,
         const std::string& dt,
+        const std::string& major,
         bool exact,
         bool bitExact,
         const std::string& label,
@@ -165,13 +231,19 @@ int run(Loaded& l,
         }
         return static_cast<float>(static_cast<double>(splitmix(s) >> 11) * 0x1.0p-52 - 1.0);
     };
+    // logical element (row, kk) of A (M x K) and B (N x K) at its place in memory: K-major operands are stored
+    // K x M / K x N
+    const bool akm = major.find('a') != std::string::npos;
+    const bool bkm = major.find('b') != std::string::npos;
+    const auto aAt = [&](size_t r, size_t kk) { return akm ? kk * M + r : r * K + kk; };
+    const auto bAt = [&](size_t r, size_t kk) { return bkm ? kk * N + r : r * K + kk; };
     for(size_t i = 0; i < a.n; ++i)
     {
-        a.set(i, value(i, 7, 3, 5));
+        a.set(aAt(i / K, i % K), value(i, 7, 3, 5));
     }
     for(size_t i = 0; i < b.n; ++i)
     {
-        b.set(i, value(i, 5, 1, 3));
+        b.set(bAt(i / K, i % K), value(i, 5, 1, 3));
     }
     a.up();
     b.up();
@@ -198,8 +270,8 @@ int run(Loaded& l,
             double mag = 0.0;
             for(int kk = 0; kk < K; ++kk)
             {
-                const double x = a.get(static_cast<size_t>(i) * K + kk);
-                const double y = b.get(static_cast<size_t>(j) * K + kk);
+                const double x = a.get(aAt(i, kk));
+                const double y = b.get(bAt(j, kk));
                 ref += x * y;
                 mag += std::fabs(x * y);
             }
@@ -236,6 +308,8 @@ int main(int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "tests/kernels/gemm_sched";
     const std::string target = argc > 2 ? argv[2] : "gfx942";
+    // --compile-only: every variant compiles for `target` (no GPU, no HIP call): the nogpu gate of this test
+    const bool compileOnly = argc > 3 && std::string(argv[3]) == "--compile-only";
     const bool gfx11 = target.starts_with("gfx11");
     jitkcContext_t* ctx = nullptr;
     jitkcContextCreate(nullptr, &ctx);
@@ -244,47 +318,118 @@ int main(int argc, char** argv)
     for(const char* kernel : {"gemm_sched_mfma", "gemm_sched_wmma"})
     {
         const std::string desc = dir + "/" + kernel + ".jitkcd.json";
-        for(const char* dt : {"f16", "bf16"})
+        const bool mfma = std::string(kernel) == "gemm_sched_mfma";
+        for(size_t si = 0; si < (mfma ? SHAPES.size() : 1); ++si)
         {
-            std::array<std::vector<uint8_t>, 2> base{};
-            bool first = true;
-            for(const auto& [lds, sched] : VARIANTS)
+            for(const char* dt : {"f16", "bf16"})
             {
-                Loaded l;
-                std::string why;
-                const std::string knobs = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
-                                          + R"(","sched":")" + sched + "\"}";
-                const int r = build(ctx, desc, knobs, target, l, why);
-                if(r == 2)
+                const std::string shape = mfma ? SHAPES.at(si) : "";
+                std::array<std::vector<uint8_t>, 2> base{};
+                bool first = true;
+                for(const auto& [lds, sched, loop, major, kread, extra] : VARIANTS)
                 {
-                    break; // this kernel is not for this target
-                }
-                const std::string label = std::string(kernel).substr(11) + "/" + lds + "/" + sched;
-                if(r != 0)
-                {
-                    std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
-                    ++failures;
-                    continue;
-                }
-                ++ran;
-                for(int e = 0; e < 2; ++e)
-                {
-                    std::vector<uint8_t> out;
-                    failures += run(l, dt, e == 0, !gfx11, label, out);
-                    if(first)
+                    if(*loop != '\0' && !mfma)
                     {
-                        base.at(static_cast<size_t>(e)) = out;
+                        continue;
                     }
-                    else if(out != base.at(static_cast<size_t>(e)))
+                    if(mfma && std::strstr(extra, R"("rep")") != nullptr)
                     {
-                        std::printf("  %s %s: FAIL (output bits differ from lds pad, sched none)\n",
-                                    label.c_str(),
-                                    dt);
+                        continue; // gfx11 WMMA fragment option
+                    }
+                    Loaded l;
+                    std::string why;
+                    const std::string knobs
+                        = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
+                          + R"(","sched":")" + sched + "\""
+                          + (*loop != '\0' ? std::string(R"(,"loop":")") + loop + "\"" : "")
+                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "")
+                          + (std::strchr(major, 'a') != nullptr ? R"(,"a_major":"k")" : "")
+                          + (std::strchr(major, 'b') != nullptr ? R"(,"b_major":"k")" : "")
+                          + (*kread != '\0' ? std::string(R"(,"kread":")") + kread + "\"" : "")
+                          + extra + "}";
+                    const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
+                    if(r == 2)
+                    {
+                        if(first)
+                        {
+                            break; // this kernel is not for this target
+                        }
+                        continue; // this variant is not (gfx11-only options on gfx12)
+                    }
+                    const std::string label
+                        = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
+                          + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "")
+                          + (*major != '\0' ? std::string("/kmajor-") + major : "")
+                          + (*kread != '\0' ? std::string("/") + kread : "") + extra;
+                    if(r != 0)
+                    {
+                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
                         ++failures;
+                        continue;
                     }
+                    ++ran;
+                    if(compileOnly)
+                    {
+                        jitkcArtifactDestroy(l.art);
+                        continue;
+                    }
+                    for(int e = 0; e < 2; ++e)
+                    {
+                        std::vector<uint8_t> out;
+                        failures += run(l, MDEF, dt, major, e == 0, !gfx11, label, out);
+                        if(first)
+                        {
+                            base.at(static_cast<size_t>(e)) = out;
+                        }
+                        else if(out != base.at(static_cast<size_t>(e)))
+                        {
+                            std::printf("  %s %s: FAIL (output bits differ from this shape's lds "
+                                        "pad, sched none)\n",
+                                        label.c_str(),
+                                        dt);
+                            ++failures;
+                        }
+                    }
+                    first = false;
+                    unload(l);
                 }
-                first = false;
-                unload(l);
+                for(const auto& [omfma, m, oknobs] : ODD)
+                {
+                    if(omfma != mfma)
+                    {
+                        continue;
+                    }
+                    Loaded l;
+                    std::string why;
+                    const std::string knobs
+                        = std::string(R"({"dtype":")") + dt + "\""
+                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "") + oknobs + "}";
+                    const std::string label = std::string(kernel).substr(11) + "/" + shape + "/M"
+                                              + std::to_string(m) + oknobs;
+                    const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
+                    if(r == 2)
+                    {
+                        continue; // not for this target (gfx11-only options on gfx12)
+                    }
+                    if(r != 0)
+                    {
+                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
+                        ++failures;
+                        continue;
+                    }
+                    ++ran;
+                    if(compileOnly)
+                    {
+                        jitkcArtifactDestroy(l.art);
+                        continue;
+                    }
+                    for(int e = 0; e < 2; ++e)
+                    {
+                        std::vector<uint8_t> out;
+                        failures += run(l, m, dt, "", e == 0, !gfx11, label, out);
+                    }
+                    unload(l);
+                }
             }
         }
     }

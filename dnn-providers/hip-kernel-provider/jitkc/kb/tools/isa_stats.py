@@ -171,6 +171,103 @@ def classify(mn, ops, c):
         c["salu"] += 1
 
 
+# ---- MFMA dependency hazards (the waits inline assembly must keep: LLVM's hazard pass does not see into it) ----------
+# Wait states between two instructions: one per instruction in between, N + 1 for s_nop N (straight-line text order;
+# a loop body is also scanned twice in a row, for the back edge). Rules (CDNA2 ISA sec. 7.2 Tables 26-27, CDNA3 ISA
+# sec. 7.5 Table 37, CDNA4 ISA sec. 7.6 Table 38; kb/gpu/cdna-common.md):
+#   hazard.valu_to_mfma  a VALU instruction writes a VGPR / AGPR that an MFMA reads as SrcA, SrcB or SrcC with fewer
+#                        than 2 wait states between them
+#   hazard.mfma_to_valu  a non-MFMA instruction (VALU, LDS, memory) reads a register an MFMA wrote, or an MFMA reads
+#                        it as SrcA / SrcB, with fewer waits than the MFMA's pipeline needs: by its cycles (8, 16, 32,
+#                        64) 5, 7, 11, 19 on gfx90a / gfx942 and 5, 8, 12, 20 on gfx950 (an MFMA reading it as SrcC
+#                        accumulates through the forwarding path and is not counted)
+# Loads writing an MFMA operand need s_waitcnt only and are not counted. Both are 0 for code LLVM scheduled alone.
+MFMA_WAITS = {"gfx950": {8: 5, 16: 8, 32: 12, 64: 20}}
+MFMA_WAITS_DEFAULT = {8: 5, 16: 7, 32: 11, 64: 19}
+REG = re.compile(r"\b([va])(?:\[(\d+):(\d+)\]|(\d+)\b)")
+
+
+def regs_of(op):
+    """{("v", n) | ("a", n)} of one operand text."""
+    out = set()
+    for m in REG.finditer(op):
+        lo = int(m.group(2) if m.group(2) is not None else m.group(4))
+        hi = int(m.group(3)) if m.group(3) is not None else lo
+        out |= {(m.group(1), r) for r in range(lo, hi + 1)}
+    return out
+
+
+def mfma_cycles(mn, target):
+    m = re.search(r"_(\d+)x(\d+)x(\d+)", mn)
+    if not m:
+        return 64
+    dim = int(m.group(1))
+    if dim == 4:
+        return 8
+    f32 = (
+        re.search(r"(?<!x)f32$", mn) is not None
+        and "xf32" not in mn
+        and not mn.endswith("_f32_f16")
+    )
+    old = target in ("gfx908", "gfx90a")
+    c = 32 if dim == 32 else 16
+    return 2 * c if (f32 or old) else c
+
+
+def hazards(insts, target):
+    """(valu_to_mfma, mfma_to_valu) violations in a straight-line list of (mnemonic, operands)."""
+    waits_for = MFMA_WAITS.get(target, MFMA_WAITS_DEFAULT)
+    last_valu = {}  # reg -> position (wait-state clock) of its last VALU write
+    last_mfma = {}  # reg -> (position, required waits) of its last MFMA write
+    clock = 0
+    v2m = m2v = 0
+    for mn, ops in insts:
+        o = operands(re.sub(r"\s+\w+:\S+", "", ops))
+        if MATRIX.match(mn) and "mfma" in mn:
+            dst = regs_of(o[0]) if o else set()
+            srcs = [regs_of(x) for x in o[1:4]]
+            if any(clock - last_valu[r] < 2 for g in srcs for r in g if r in last_valu):
+                v2m += 1
+            for g in srcs[:2]:
+                if any(
+                    r in last_mfma and clock - last_mfma[r][0] < last_mfma[r][1]
+                    for r in g
+                ):
+                    m2v += 1
+                    break
+            req = waits_for.get(mfma_cycles(mn, target), 19) + 1
+            for r in dst:
+                last_mfma[r] = (clock + 1, req - 1)
+                last_valu.pop(r, None)
+            clock += 1
+            continue
+        if mn == "s_nop":
+            clock += int(o[0], 0) + 1 if o else 1
+            continue
+        writes_first = (
+            mn.startswith("v_")
+            or ("load" in mn)
+            or ("read" in mn and mn.startswith("ds_"))
+        )
+        srcs = o[1:] if writes_first else o
+        if any(
+            r in last_mfma and clock - last_mfma[r][0] < last_mfma[r][1]
+            for x in srcs
+            for r in regs_of(x)
+        ):
+            m2v += 1
+        if mn.startswith("v_") and o:
+            for r in regs_of(o[0]):
+                last_valu[r] = clock + 1
+                last_mfma.pop(r, None)
+        elif writes_first and o:
+            for r in regs_of(o[0]):
+                last_valu.pop(r, None)
+                last_mfma.pop(r, None)
+        clock += 1
+    return v2m, m2v
+
+
 def parse(path, text=False):
     """Returns {kernel: {"resources": {...}, "totals": {...}, "inner_loops": [{"label", "counts"}]}}; with text, also
     "text" (the instructions as "mnemonic operands") on each kernel and loop."""
@@ -179,6 +276,12 @@ def parse(path, text=False):
     body = []  # (kind, value): ("label", name) or ("inst", mnemonic, operands)
     with open(path, errors="replace") as f:
         lines = f.readlines()
+    target = ""
+    for line in lines:
+        mt = re.search(r"amdgcn-amd-amdhsa--(gfx[0-9a-z-]+?)(?::|\"|$)", line)
+        if mt:
+            target = mt.group(1)
+            break
     meta_kernel = None  # inside the .amdgpu_metadata YAML: the kernel whose keys follow
     for line in lines:
         s = line.strip()
@@ -239,6 +342,10 @@ def parse(path, text=False):
         totals = Counter()
         for _, mn, ops in insts:
             classify(mn, ops, totals)
+        v2m, m2v = hazards([(mn, ops) for _, mn, ops in insts], target)
+        if v2m or m2v or any(MATRIX.match(mn) for _, mn, _ in insts):
+            totals["hazard.valu_to_mfma"] += v2m
+            totals["hazard.mfma_to_valu"] += m2v
         # Loops: a branch back to an earlier label. Report the innermost ones (no loop nested inside).
         # When llc annotated loop headers, only those count: an out-of-line if-body placed after its join
         # block also branches backwards and is not a loop.
@@ -272,6 +379,11 @@ def parse(path, text=False):
             for b in k["body"][lo : hi + 1]:
                 if b[0] == "inst":
                     classify(b[1], b[2], c)
+            body2 = [(b[1], b[2]) for b in k["body"][lo : hi + 1] if b[0] == "inst"]
+            if any(MATRIX.match(mn) for mn, _ in body2):
+                v2m, m2v = hazards(body2 + body2, target)  # twice: the back edge
+                c["hazard.valu_to_mfma"] += v2m
+                c["hazard.mfma_to_valu"] += m2v
             loop_stats.append({"label": label, "counts": dict(sorted(c.items()))})
             if text:
                 loop_stats[-1]["text"] = [

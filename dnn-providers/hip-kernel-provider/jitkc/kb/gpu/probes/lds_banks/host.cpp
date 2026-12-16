@@ -5,7 +5,7 @@
 // every access pattern of the GPU's processor and writes one JSON line per pattern. HIP runtime only (no jitkc
 // library), so the GPU node needs nothing but a ROCm runtime.
 //
-//   host <code-object dir> <patterns dir> <out.jsonl>
+//   host <code-object dir> <patterns dir> <out.jsonl> [cls:pattern,...]
 //
 // <code-object dir>/<gfx>/manifest.txt: one line per class: "<cls> <file> <symbol> <kernarg bytes> <offset of
 // out> <offset of addrs> <offset of iters> <wave size>". <patterns dir>/<gfx>.txt: kb/tools/jitkc_lds.py
@@ -109,7 +109,9 @@ float launch(Kernel& k, void* out, void* addrs, int iters, int nwg, int n)
 }
 
 // Workgroup 0's output against the pattern: a read class sees its first dword's index (the LDS holds dword i = i),
-// a write class its own lane + 1. The transposing reads (read_tr*) move data between lanes: not checked.
+// a write class its own lane + 1. Sub-dword classes (read_b8 / b16, write_b8 / b16) see the byte or 16-bit half at
+// the lane's own address of that: byte k of dword i is (i >> 8k) & 0xff (reads), (lane + 1) truncated (writes). The
+// transposing reads (read_tr*) move data between lanes: not checked.
 const char* checkPattern(const Pattern& p, const std::vector<int>& got, int wave)
 {
     if(p.cls.rfind("read_tr", 0) == 0)
@@ -117,10 +119,19 @@ const char* checkPattern(const Pattern& p, const std::vector<int>& got, int wave
         return "n/a";
     }
     const bool write = p.cls.rfind("write", 0) == 0;
+    const bool b8 = p.cls == "read_b8" || p.cls == "write_b8";
+    const bool b16 = p.cls == "read_b16" || p.cls == "write_b16";
+    const int mask = b8 ? 0xff : (b16 ? 0xffff : -1);
     for(int t = 0; t < THREADS; ++t)
     {
         const int lane = t % wave;
-        const int want = write ? lane + 1 : p.addrs[static_cast<size_t>(lane)] / 4;
+        const int a = p.addrs[static_cast<size_t>(lane)];
+        int want = write ? lane + 1 : a / 4;
+        if(b8 || b16)
+        {
+            want = write ? (lane + 1) & mask
+                         : static_cast<int>((static_cast<unsigned>(a / 4) >> (8 * (a % 4))) & mask);
+        }
         if(got[static_cast<size_t>(t)] != want)
         {
             return "FAIL";
@@ -169,12 +180,29 @@ std::vector<Pattern> readPatterns(const std::string& path)
 
 int main(int argc, char** argv)
 {
-    if(argc != 4)
+    if(argc != 4 && argc != 5)
     {
-        std::fprintf(stderr, "usage: %s <code-object dir> <patterns dir> <out.jsonl>\n", argv[0]);
+        std::fprintf(stderr,
+                     "usage: %s <code-object dir> <patterns dir> <out.jsonl> [cls:pattern,...]\n",
+                     argv[0]);
         return 1;
     }
     const std::vector<std::string> args(argv + 1, argv + argc);
+    // optional 4th argument: only these "cls:pattern" entries (e.g. one pattern a run under a counter profiler)
+    std::vector<std::string> only;
+    if(args.size() == 4)
+    {
+        std::stringstream ss(args[3]);
+        std::string item;
+        while(std::getline(ss, item, ','))
+        {
+            only.push_back(item);
+        }
+    }
+    const auto selected = [&only](const Pattern& p) {
+        return only.empty()
+               || std::find(only.begin(), only.end(), p.cls + ":" + p.name) != only.end();
+    };
     hipDeviceProp_t prop;
     CHECK(hipGetDeviceProperties(&prop, 0));
     const std::string gfx = baseName(prop.gcnArchName);
@@ -303,7 +331,7 @@ int main(int argc, char** argv)
         };
         for(const auto& p : pats)
         {
-            if(p.cls != e.cls)
+            if(p.cls != e.cls || !selected(p))
             {
                 continue;
             }
@@ -313,7 +341,7 @@ int main(int argc, char** argv)
             }
             run(p, p.name);
         }
-        if(first != nullptr)
+        if(first != nullptr && only.empty())
         {
             run(*first, first->name + "_end");
         }

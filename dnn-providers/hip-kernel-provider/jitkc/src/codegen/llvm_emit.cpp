@@ -24,10 +24,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 extern "C" {
@@ -377,7 +380,8 @@ public:
             LLVMContextRef ctx,
             LLVMModuleRef mod,
             bool kernargPreload = false,
-            LineTables* lines = nullptr)
+            LineTables* lines = nullptr,
+            bool smemSharesLdsCounter = true)
         : _k(k)
         , _ctx(ctx)
         , _mod(mod)
@@ -389,7 +393,16 @@ public:
     {
         _vals.resize(k.values.size(), nullptr);
         _kernargPreload = kernargPreload;
+        _smemSharesLdsCounter = smemSharesLdsCounter;
         _lines = lines;
+        // The kernel's amdgpu-sched-strategy (the last one it set), else LLVM's default.
+        for(const auto& [key, val] : k.fnAttrs)
+        {
+            if(key == "amdgpu-sched-strategy")
+            {
+                _schedStrategy = val;
+            }
+        }
     }
     ~Emitter()
     {
@@ -434,8 +447,12 @@ public:
         }
         for(const auto& [key, val] : _k.fnAttrs)
         {
-            fnAttr(key.c_str(), val);
+            if(key != "amdgpu-sched-strategy")
+            {
+                fnAttr(key.c_str(), val);
+            }
         }
+        schedStrategyAttr(_fn);
         for(size_t i = 0; i < _k.params.size(); ++i)
         {
             const Param& p = _k.params[i];
@@ -516,7 +533,8 @@ public:
     // Device functions (jitkc.func): internal LLVM functions, declared before the kernel body (calls refer
     // to them) and emitted after it, in definition order. noinline keeps one copy; alwaysinline lets O3
     // inline every call. The kernel's target-features and denormal modes apply to them too (inlining and
-    // code generation need them to agree). A kernel without device functions emits nothing here.
+    // code generation need them to agree), and so does its scheduler strategy (a noinline function is
+    // scheduled as the kernel is). A kernel without device functions emits nothing here.
     void declareFuncs()
     {
         for(const auto& f : _k.funcs)
@@ -573,6 +591,7 @@ public:
                                                   static_cast<unsigned>(val.size())));
                 }
             }
+            schedStrategyAttr(fn);
             _funcs.push_back(fn);
             _funcTypes.push_back(fty);
         }
@@ -611,6 +630,24 @@ public:
     }
 
 private:
+    // "amdgpu-sched-strategy" on @p fn unless the strategy is LLVM's default ("max-occupancy": no attribute, so
+    // the code is the code LLVM gives without one).
+    void schedStrategyAttr(LLVMValueRef fn)
+    {
+        if(_schedStrategy == "max-occupancy")
+        {
+            return;
+        }
+        static constexpr std::string_view KEY = "amdgpu-sched-strategy";
+        LLVMAddAttributeAtIndex(
+            fn,
+            LLVMAttributeFunctionIndex,
+            LLVMCreateStringAttribute(_ctx,
+                                      KEY.data(),
+                                      static_cast<unsigned>(KEY.size()),
+                                      _schedStrategy.c_str(),
+                                      static_cast<unsigned>(_schedStrategy.size())));
+    }
     void fnAttr(const char* key, const std::string& val)
     {
         LLVMAttributeRef a = LLVMCreateStringAttribute(_ctx,
@@ -678,36 +715,34 @@ private:
     // them all live from the entry, and a kernel with many arguments then runs short of SGPRs. The
     // attention prefill kernel (over 100 argument dwords) failed register allocation on the statement;
     // a 3-D direct conv tile at about 30 dwords spilled 29 SGPRs instead of 19. The depthwise row-tile
-    // kernels this is for take 27. Above the cap the backend's placement stays.
+    // kernels this is for take 27. Above the cap the backend's placement stays, and each outermost loop
+    // reads the arguments its body uses before it starts (fetchKernargsBeforeLoop).
     static constexpr unsigned MAX_ENTRY_FETCH_DWORDS = 28;
 
-    void fetchKernargsAtEntry()
+    // The kernel arguments an SGPR-operand statement can take, in parameter order (by-value struct fields
+    // in place of their struct), with their dwords: scalar and pointer arguments of 16 bits or more that
+    // kernarg preloading does not put in SGPRs. i1/i8 and vector arguments keep their own loads.
+    std::vector<std::pair<const Value*, unsigned>> fetchableKernargs() const
     {
-        std::vector<LLVMValueRef> args;
-        std::string constraints;
-        unsigned dwords = 0;
-        const auto take = [&](LLVMValueRef v) {
-            LLVMTypeRef t = LLVMTypeOf(v);
+        std::vector<std::pair<const Value*, unsigned>> out;
+        const auto take = [&](const Value* val) {
+            LLVMTypeRef t = LLVMTypeOf(_vals[val->id]);
             const LLVMTypeKind kind = LLVMGetTypeKind(t);
             if(kind == LLVMVectorTypeKind || kind == LLVMStructTypeKind
                || (kind == LLVMIntegerTypeKind && LLVMGetIntTypeWidth(t) < 16))
             {
-                return; // an i1/i8 or a vector param: left to its own load
+                return;
             }
+            unsigned dw = 1;
             if(kind == LLVMPointerTypeKind || kind == LLVMDoubleTypeKind)
             {
-                dwords += 2;
+                dw = 2;
             }
             else if(kind == LLVMIntegerTypeKind)
             {
-                dwords += (LLVMGetIntTypeWidth(t) + 31) / 32;
+                dw = (LLVMGetIntTypeWidth(t) + 31) / 32;
             }
-            else
-            {
-                dwords += 1;
-            }
-            args.push_back(v);
-            constraints += constraints.empty() ? "s" : ",s";
+            out.emplace_back(val, dw);
         };
         for(size_t i = 0; i < _k.params.size(); ++i)
         {
@@ -720,21 +755,26 @@ private:
             {
                 for(const auto& f : p.fields)
                 {
-                    take(_vals[f.value->id]);
+                    take(f.value);
                 }
                 continue;
             }
-            take(_vals[p.value->id]);
+            take(p.value);
         }
-        if(args.empty() || dwords > MAX_ENTRY_FETCH_DWORDS)
-        {
-            return;
-        }
+        return out;
+    }
+
+    // An empty `asm sideeffect` taking @p args as SGPR operands, at the builder's position: every scalar
+    // load of them issues before it, and the wait-count pass waits for them there.
+    void sgprUse(const std::vector<LLVMValueRef>& args)
+    {
+        std::string constraints;
         std::vector<LLVMTypeRef> tys;
         tys.reserve(args.size());
         for(LLVMValueRef a : args)
         {
             tys.push_back(LLVMTypeOf(a));
+            constraints += constraints.empty() ? "s" : ",s";
         }
         LLVMTypeRef fty = LLVMFunctionType(
             LLVMVoidTypeInContext(_ctx), tys.data(), static_cast<unsigned>(tys.size()), 0);
@@ -747,8 +787,9 @@ private:
                                              0,
                                              LLVMInlineAsmDialectATT,
                                              0);
+        std::vector<LLVMValueRef> ops = args;
         LLVMValueRef call
-            = LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+            = LLVMBuildCall2(_b, fty, asmv, ops.data(), static_cast<unsigned>(ops.size()), "");
         // The statement only reads its operands into SGPRs: memory(none) on the call and captures(none) on
         // its pointer operands. Without them LLVM assumes the asm may write through every pointer argument,
         // so no later load is known unclobbered: wave-uniform loads stay global_load instead of s_load, and
@@ -767,6 +808,152 @@ private:
             {
                 callAttr(static_cast<unsigned>(i + 1), "captures");
             }
+        }
+    }
+
+    void fetchKernargsAtEntry()
+    {
+        std::vector<LLVMValueRef> args;
+        unsigned dwords = 0;
+        for(const auto& [val, dw] : fetchableKernargs())
+        {
+            args.push_back(_vals[val->id]);
+            dwords += dw;
+        }
+        if(args.empty() || dwords > MAX_ENTRY_FETCH_DWORDS)
+        {
+            return;
+        }
+        sgprUse(args);
+        _entryFetched = true;
+    }
+
+    // Above the entry fetch's cap, before each outermost loop whose body uses the LDS counter: an SGPR-operand
+    // statement on the kernel arguments the loop uses (its bounds and inits, and any op of its body, nested
+    // regions included). Machine sinking moves a kernel-argument load whose first use is in a loop to the loop's
+    // preheader, with no wait; the wait-count pass then has that scalar load possibly in flight at the loop's
+    // top on every trip (its state merges the preheader's with the backedge's), and as scalar loads can return
+    // out of order, the loop's first counted LDS wait becomes lgkmcnt(0): the first LDS reads of every trip are
+    // drained instead of counted down. With the statement the loads complete before the loop. An argument the
+    // loop uses is live through the loop anyway. The statement also takes the arguments the code after the loop
+    // uses up to and including the next loop of its region (a prologue's setup and the main loop after a zeroing
+    // loop): sunk past this loop, their loads would issue after it and be waited on at once, a second round trip
+    // where one suffices. Arguments used only before the loop, or only after the last loop of its region, are
+    // not taken.
+    // Only loops with LDS operations (usesLdsCounter): elsewhere the in-flight load costs at most one wait a
+    // trip with nothing else outstanding, and moving the loads would only reshuffle the code. Not on targets
+    // whose scalar loads have a counter of their own (gfx12 and later: kmcnt beside dscnt), where a pending
+    // scalar load does not hold up an LDS wait.
+    // Whether an op (its nested regions included) may count on the LDS counter: an access through an LDS pointer,
+    // an LDS or ds_* intrinsic (buffer / global loads to LDS, ds_bpermute, ds_swizzle, transposing reads), inline
+    // asm naming a ds_ instruction, or a device-function call (not looked into).
+    static bool usesLdsCounter(const Op& o)
+    {
+        const auto lds = [](const Value* x) {
+            return x != nullptr && x->type.isPointer() && x->type.space == Space::LDS;
+        };
+        if(o.kind == OpKind::CALL || std::any_of(o.operands.begin(), o.operands.end(), lds)
+           || lds(o.result))
+        {
+            return true;
+        }
+        if(o.kind == OpKind::INTRINSIC
+           && (o.strAttr.find(".ds.") != std::string::npos
+               || o.strAttr.find(".lds") != std::string::npos))
+        {
+            return true;
+        }
+        if(o.kind == OpKind::INLINE_ASM && o.strAttr.find("ds_") != std::string::npos)
+        {
+            return true;
+        }
+        for(const auto& r : o.regions)
+        {
+            for(const Op* sub : r->ops)
+            {
+                if(usesLdsCounter(*sub))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static bool containsLoop(const Op& o)
+    {
+        if(o.kind == OpKind::FOR || o.kind == OpKind::WHILE || o.kind == OpKind::REPEAT)
+        {
+            return true;
+        }
+        for(const auto& r : o.regions)
+        {
+            for(const Op* sub : r->ops)
+            {
+                if(containsLoop(*sub))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void fetchKernargsBeforeLoop(const Op& loop)
+    {
+        if(_entryFetched || !_smemSharesLdsCounter
+           || LLVMGetBasicBlockParent(LLVMGetInsertBlock(_b)) != _fn || !usesLdsCounter(loop))
+        {
+            return;
+        }
+        std::unordered_set<uint32_t> used;
+        const std::function<void(const Op&)> walk = [&](const Op& o) {
+            for(const Value* x : o.operands)
+            {
+                if(x != nullptr)
+                {
+                    used.insert(x->id);
+                }
+            }
+            for(const auto& r : o.regions)
+            {
+                for(const Op* sub : r->ops)
+                {
+                    walk(*sub);
+                }
+            }
+        };
+        walk(loop);
+        // The ops after the loop up to and including the next loop of its region: a kernel-argument load whose
+        // first use is there is sunk past this loop, issued after it and waited on at once.
+        bool nextLoop = false;
+        std::unordered_set<uint32_t> after;
+        std::swap(used, after);
+        for(const Op* o : _rest)
+        {
+            walk(*o);
+            if(containsLoop(*o))
+            {
+                nextLoop = true;
+                break;
+            }
+        }
+        std::swap(used, after);
+        if(nextLoop)
+        {
+            used.insert(after.begin(), after.end());
+        }
+        std::vector<LLVMValueRef> args;
+        for(const auto& [val, dw] : fetchableKernargs())
+        {
+            if(used.count(val->id) != 0)
+            {
+                args.push_back(_vals[val->id]);
+            }
+        }
+        if(!args.empty())
+        {
+            sgprUse(args);
         }
     }
 
@@ -1132,9 +1319,11 @@ private:
 
     std::string region(const Region& r)
     {
-        for(const Op* op : r.ops)
+        for(size_t i = 0; i < r.ops.size(); ++i)
         {
-            if(auto e = emit(*op); !e.empty())
+            // The ops after this one in its region, for fetchKernargsBeforeLoop (read before emit recurses).
+            _rest = {r.ops.data() + i + 1, r.ops.size() - i - 1};
+            if(auto e = emit(*r.ops[i]); !e.empty())
             {
                 return e;
             }
@@ -1406,6 +1595,26 @@ private:
     // Emits one op; with line tables, every instruction it builds carries its location, and the enclosing
     // op's location is back in effect for what that op builds after it (a loop's latch, an if's merge).
     std::string emit(const Op& op)
+    {
+        const bool loop
+            = op.kind == OpKind::FOR || op.kind == OpKind::WHILE || op.kind == OpKind::REPEAT;
+        if(loop)
+        {
+            if(_loopDepth == 0)
+            {
+                fetchKernargsBeforeLoop(op);
+            }
+            ++_loopDepth;
+        }
+        std::string e = emitLocated(op);
+        if(loop)
+        {
+            --_loopDepth;
+        }
+        return e;
+    }
+
+    std::string emitLocated(const Op& op)
     {
         if(_lines == nullptr)
         {
@@ -2295,6 +2504,16 @@ private:
     LLVMBasicBlockRef _entry = nullptr;
     std::vector<LLVMValueRef> _vals;
     bool _kernargPreload = false;
+    /// The entry block's statement takes every fetchable kernel argument (fetchKernargsAtEntry).
+    bool _entryFetched = false;
+    /// Scalar loads and LDS operations share one wait counter (lgkmcnt: up to gfx11).
+    bool _smemSharesLdsCounter = true;
+    /// The ops after the one being emitted in its region (set by region()).
+    std::span<const Op* const> _rest;
+    /// Loops being emitted around the current op (0: outside every loop).
+    unsigned _loopDepth = 0;
+    std::string _schedStrategy
+        = "max-occupancy"; // the kernel's amdgpu-sched-strategy, else LLVM's default
     /// The leading arguments kernarg preloading puts in SGPRs (0: none).
     size_t _preloadedArgs = 0;
     std::vector<LLVMMetadataRef> _scopeNodes; // per Kernel::aliasScopes, built on first use
@@ -2584,7 +2803,10 @@ static std::string compileGuarded(const ir::Kernel& k,
         {
             lines = std::make_unique<LineTables>(ctx, mod, opts.debugFile);
         }
-        Emitter em(k, ctx, mod, opts.kernargPreload, lines.get());
+        // gfx12 and later count scalar loads in kmcnt, LDS operations in dscnt.
+        const desc::TargetInfo* ti = desc::findTarget(cpu);
+        Emitter em(
+            k, ctx, mod, opts.kernargPreload, lines.get(), ti == nullptr || ti->gfxMajor < 12);
         diag = em.run();
         if(lines)
         {

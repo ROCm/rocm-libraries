@@ -26,7 +26,7 @@
 -- std.epilogue.store_acc_staged instead).
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 3
 
 local Frag = {}
 Frag.__index = Frag
@@ -44,11 +44,12 @@ end
 function M.get(F, i, j) return F.vars[i][j]:get() end
 function M.set(F, i, j, v) F.vars[i][j]:set(v) end
 
--- C[i][j] += af[i] * bf[j]; af / bf: jkl lists (0-based) of operands in the atom's operand type.
-function M.mma(F, af, bf)
+-- C[i][j] += af[i] * bf[j]; af / bf: jkl lists (0-based) of operands in the atom's operand type. opts (optional)
+-- goes to every A:mma (std.mfma: {direct = true} for operands that are each one load's result).
+function M.mma(F, af, bf, opts)
   local A = F.atom
   for i = 0, F.tm - 1 do
-    for j = 0, F.tn - 1 do F.vars[i][j]:set(A:mma(af[i], bf[j], F.vars[i][j]:get())) end
+    for j = 0, F.tn - 1 do F.vars[i][j]:set(A:mma(af[i], bf[j], F.vars[i][j]:get(), opts)) end
   end
 end
 
@@ -121,9 +122,11 @@ function M.convert(F, to, opts)
 end
 
 -- Epilogue: every element (f32) through the fusion hook, converted, stored at
--- ptr[(row0 + row) * ld + col0 + col]. opts: ptr, ld, row0, col0, dtype, hook, coords(row, col), valid(row, col).
+-- ptr[(row0 + row) * ld + col0 + col]. opts: ptr, ld, row0, col0, dtype, hook, coords(row, col), valid(row, col),
+-- map(i, j, row, col) -> row, col (optional: the element's place when the tile's rows or columns are permuted).
 function M.store(F, p)
   M.each(F, function(i, j, s, r, c, x)
+    if p.map then r, c = p.map(i, j, r, c) end
     local row, col = p.row0 + r, p.col0 + c
     if p.hook then
       x = jitkc.import("std.hook").epilogue(p.hook, x, p.coords and p.coords(row, col) or {m = row, n = col}, p.valid and p.valid(row, col) or nil)

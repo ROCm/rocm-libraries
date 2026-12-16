@@ -1,0 +1,19 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx950", "where": "each_loop", "mnemonic": "v_mfma_f32_32x32x16_(f16|bf16)", "min": 8,
+   "why": "shape auto on gfx950 is the double-K atom (std.block.gemm): 128x128x32 on 2x2 waves is 8 v_mfma_f32_32x32x16 per wave per K tile"},
+  {"target": "gfx950", "where": "each_loop", "mnemonic": "v_mfma_f32_32x32x8_.*", "max": 0,
+   "why": "no CDNA3-rate 32x32x8 MFMAs in the gfx950 K loop: they take the double-K atom's cycles for half its K"},
+  {"target": "gfx942", "where": "each_loop", "mnemonic": "v_mfma_f32_32x32x8_(f16|bf16)", "min": 16,
+   "why": "shape auto on gfx942 is 32x32x8: 16 per wave per K tile of 32"},
+  {"target": "gfx9*", "where": "each_loop", "mnemonic": "ds_read_u16.*", "max": 0,
+   "why": "operand fragments are whole-row LDS reads, never 16-bit gathers"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: the tile's registers fit"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.valu_to_mfma", "max": 0,
+   "why": "no MFMA reads a VGPR / AGPR a VALU instruction wrote fewer than 2 wait states earlier (the AGPR accumulators' MFMAs are inline assembly: std.mfma keeps these waits, LLVM's hazard pass does not see them; isa_stats hazard.valu_to_mfma)"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.mfma_to_valu", "max": 0,
+   "why": "no instruction reads an MFMA result before the MFMA's pipeline waits (5-20 by its cycles; std.mfma acc_out keeps 24 before the accumulators are read; isa_stats hazard.mfma_to_valu)"}
+ ]
+}

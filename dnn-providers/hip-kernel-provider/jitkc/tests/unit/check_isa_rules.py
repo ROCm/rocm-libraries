@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""ISA rules (tools/golden.py check_isa, kb/tools/kernel_policy.py) and the MFMA operand counts of isa_stats.
+"""ISA rules (tools/golden.py check_isa, kb/tools/kernel_policy.py), the MFMA operand counts and the MFMA dependency
+hazard counts (hazard.valu_to_mfma, hazard.mfma_to_valu) of isa_stats.
 
 1. Units on a hand-written listing: each selector (count, glob of counts, mnemonic, match) and scope (kernel,
    each_loop, loop[N]), min and max, a rule that finds no loop, the failure text (kernel, target, rule, observed
@@ -69,6 +70,59 @@ def main():
         open(s, "w", newline="\n").write(LISTING)
         k = isa_stats.parse(s, text=True)["k"]
         loop = k["inner_loops"][0]["counts"]
+        # MFMA dependency hazards (isa_stats.hazards; the waits std.mfma keeps around inline-assembly MFMAs)
+        mf = ("v_mfma_f32_32x32x8_f16", "a[0:15], v[2:3], v[4:5], a[0:15]")
+        cases = [
+            (
+                "VALU write then MFMA SrcC, no wait",
+                [("v_accvgpr_write_b32", "a0, 0"), mf],
+                (1, 0),
+            ),
+            (
+                "VALU write, s_nop 1, MFMA",
+                [("v_accvgpr_write_b32", "a0, 0"), ("s_nop", "1"), mf],
+                (0, 0),
+            ),
+            (
+                "v_perm operand then MFMA SrcA",
+                [("v_perm_b32", "v3, v8, v9, s4"), mf],
+                (1, 0),
+            ),
+            (
+                "LDS load operand then MFMA",
+                [("ds_read_b64", "v[2:3], v1"), ("s_waitcnt", "lgkmcnt(0)"), mf],
+                (0, 0),
+            ),
+            (
+                "accumulation chain (SrcC forwarding)",
+                [mf, ("v_mfma_f32_32x32x8_f16", "a[0:15], v[6:7], v[4:5], a[0:15]")],
+                (0, 0),
+            ),
+            (
+                "MFMA result read after 8 waits",
+                [mf, ("s_nop", "7"), ("v_accvgpr_read_b32", "v9, a3")],
+                (0, 1),
+            ),
+            (
+                "MFMA result read after 24 waits",
+                [mf] + [("s_nop", "7")] * 3 + [("v_accvgpr_read_b32", "v9, a3")],
+                (0, 0),
+            ),
+        ]
+        for name, insts, want in cases:
+            got = isa_stats.hazards(insts, "gfx942")
+            expect("hazard: " + name, got == want, "%s != %s" % (got, want))
+        expect(
+            "hazard: gfx950 32-cycle result read needs 12 waits",
+            isa_stats.hazards(
+                [mf] + [("s_nop", "10")] + [("v_accvgpr_read_b32", "v9, a3")], "gfx950"
+            )
+            == (0, 1)
+            and isa_stats.hazards(
+                [mf] + [("s_nop", "10")] + [("v_accvgpr_read_b32", "v9, a3")], "gfx942"
+            )
+            == (0, 0),
+        )
         # MFMA operands by register file, AGPR moves
         expect(
             "dst agpr / vgpr",

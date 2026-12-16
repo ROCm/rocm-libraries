@@ -244,6 +244,30 @@ uint32_t splitmix32(uint32_t i)
     return uint32_t(z ^ (z >> 31));
 }
 
+// Slots where the rocjitsu emulator (JITKC_TEST_CASES=emu, tools/emu_run.py) is known to differ from the hardware
+// the slot checks: not counted there, with the reason printed. They stay hardware-day checks.
+const char* emulatorDivergence(const std::string& module, size_t slot)
+{
+    if(!jitkc_test::emuCases())
+    {
+        return nullptr;
+    }
+    if(module == "buffer" && slot == 9)
+    {
+        return "rocjitsu range-checks a straddling buffer access dword by dword but drops its last "
+               "in-range "
+               "dword, not gfx1250's whole-vector check (lane 24's straddling vector reads its "
+               "first dword)";
+    }
+    if(module == "convert" && slot == 0)
+    {
+        return "rocjitsu's v_cvt_pk_bf16_f32 keeps a signalling NaN's payload instead of quieting "
+               "it (its gfx950 "
+               "model does the same)";
+    }
+    return nullptr;
+}
+
 // One module self-test: 0 pass, 1 fail, 2 skip.
 int moduleTest(jitkcContext_t* ctx, const std::string& desc, const std::string& target)
 {
@@ -340,7 +364,17 @@ int moduleTest(jitkcContext_t* ctx, const std::string& desc, const std::string& 
             }
         }
         used += static_cast<int>(touched != 0);
-        if(bad != 0)
+        const char* excused = bad != 0 ? emulatorDivergence(name, s) : nullptr;
+        if(excused != nullptr)
+        {
+            std::printf("  %s slot %zu: %d/%u threads differ, not counted on the emulator: %s\n",
+                        name.c_str(),
+                        s,
+                        bad,
+                        nt,
+                        excused);
+        }
+        else if(bad != 0)
         {
             std::printf("  %s slot %zu: %d/%u threads differ\n", name.c_str(), s, bad, nt);
             ++badSlots;

@@ -85,7 +85,8 @@ also carry the label `kernels` or `ported`.
 ### The GPU lock
 
 - **Linux:** `flock JITKC_GPU_LOCK` (default `/tmp/jitkc-gpu.lock`) around each `gpu` test, the same lock every GPU job on
-  the machine takes by hand (`flock /tmp/jitkc-gpu.lock <cmd>`).
+  the machine takes by hand (`flock /tmp/jitkc-gpu.lock <cmd>`). A `JITKC_GPU_LOCK` environment variable replaces the
+  default, at configure time and for `jitkc-tools run`: jobs that each own a GPU on a shared node use one lock per job.
 - **No `flock(1)` (Windows):** `B/tools/gpu_lock.py JITKC_GPU_LOCK <cmd>` takes the same exclusive lock
   (`fcntl.flock` on POSIX, a byte-range lock on Windows; default `%TEMP%\jitkc-gpu.lock`). It sets `JITKC_GPU_LOCK_HELD`
   for its command, so `jitkc-tools run` under it does not wait for its own lock.
