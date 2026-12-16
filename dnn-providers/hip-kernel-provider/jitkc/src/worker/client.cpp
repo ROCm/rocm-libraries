@@ -3,6 +3,7 @@
 #include "worker/client.h"
 
 #include "core/env.h"
+#include "core/input_limits.h"
 #include "worker/process.h"
 
 #include <algorithm>
@@ -163,50 +164,6 @@ std::string firstLine(const std::string& s)
     const size_t nl = s.find('\n');
     const std::string l = nl == std::string::npos ? s : s.substr(0, nl) + " ...";
     return l.size() > 400 ? l.substr(0, 400) + " ..." : l;
-}
-
-// The worker's metadata JSON is untrusted: bound its nesting before nlohmann's recursive parser sees
-// it (a deep document overflows the stack, review UNT-2). jitkc metadata nests about 5 deep.
-std::string jsonNestingError(const std::string& text, int maxDepth)
-{
-    int depth = 0;
-    bool inString = false;
-    bool escaped = false;
-    for(const char c : text)
-    {
-        if(inString)
-        {
-            if(escaped)
-            {
-                escaped = false;
-            }
-            else if(c == '\\')
-            {
-                escaped = true;
-            }
-            else if(c == '"')
-            {
-                inString = false;
-            }
-            continue;
-        }
-        if(c == '"')
-        {
-            inString = true;
-        }
-        else if(c == '{' || c == '[')
-        {
-            if(++depth > maxDepth)
-            {
-                return "metadata JSON nests deeper than " + std::to_string(maxDepth) + " levels";
-            }
-        }
-        else if(c == '}' || c == ']')
-        {
-            --depth;
-        }
-    }
-    return {};
 }
 
 uint64_t envU64(const char* name, uint64_t fallback)
@@ -867,7 +824,7 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
             // Untrusted until checked: the metadata parses, names this request's key, and the code
             // object matches the digest it records.
             Artifact a;
-            std::string e = jsonNestingError(r.metadataJson, 64);
+            std::string e = jsonNestingError(r.metadataJson, "artifact metadata");
             if(e.empty())
             {
                 e = artifactFromMetadata(r.metadataJson, a);

@@ -9,6 +9,10 @@ modules (each file, their number, their total), a fusion request file, the knob 
 through the C API the failure class is JITKC_FAILURE_INPUT_LIMIT, also for a kernel loaded from memory. A
 malformed setting is refused; the defaults leave every input of the tree alone.
 
+JSON nesting is bounded too: a descriptor, fusion request, artifact metadata or knob JSON nested deeper than
+64 levels (but within its size limit) is a diagnostic, not a stack overflow in the host. Each deep input runs
+in a child process, so a crash fails the check instead of ending the test.
+
   python3 tests/robust/input_limits.py <build-dir>
 """
 import ctypes
@@ -29,10 +33,77 @@ MOD = os.path.join(ROOT, "tests", "diagnostics", "mod.jitkcd.json")
 MATH = os.path.join(ROOT, "tests", "std", "selftest", "math.jitkcd.json")
 FUSION = os.path.join(ROOT, "tests", "lang", "relu.fusion.json")
 LANG = os.path.join(ROOT, "tests", "lang", "lang.jitkcd.json")
+RMSNORM = os.path.join(ROOT, "kernels", "norm", "rmsnorm", "rmsnorm.jitkcd.json")
 JITKC_FAILURE_INPUT_LIMIT = 9
+DEEP = 500000  # levels: about 1 MB of brackets, within every size limit, far past the stack
+
+
+def deep(prefix, suffix, depth=DEEP):
+    return prefix + "[" * depth + "]" * depth + suffix
+
+
+def deep_child(build, case):
+    """One deep input through the C API; prints the status and diagnostic. A crash ends the process."""
+    lib = jitkc_ctypes.load(build)
+    p = ctypes.c_void_p
+    ctx, k, kn, d = p(), p(), p(), p()
+    lib.jitkcContextCreate(None, ctypes.byref(ctx))
+    if case == "descriptor":
+        text = deep('{"schema": "jitkc.descriptor/v0", "name": "x", "params": ', "}")
+        kern = open(os.path.join(os.path.dirname(VADD), "vadd.jitkc"), "rb").read()
+        st = lib.jitkcKernelLoad(
+            ctx, text.encode(), kern, ctypes.byref(k), ctypes.byref(d)
+        )
+    elif case == "metadata":
+        text = deep(
+            '{"schema": "jitkc.artifact/v0", "kernarg_size": 0, "knobs": {"k": ', "}}"
+        )
+        co = ctypes.create_string_buffer(b"\x01\x02\x03\x04", 4)
+        st = lib.jitkcArtifactLoad(
+            co, 4, text.encode(), ctypes.byref(k), ctypes.byref(d)
+        )
+    else:
+        st = lib.jitkcKernelLoadFile(
+            ctx,
+            (RMSNORM if case == "fusion" else VADD).encode(),
+            ctypes.byref(k),
+            ctypes.byref(d),
+        )
+        if st != 0:
+            print("load failed:", lib.jitkcDiagMessage(d))
+            return 3
+        lib.jitkcKnobsCreate(k, ctypes.byref(kn))
+        if case == "knobs":
+            text = deep('{"dtype": ', "}", 200000)
+            st = lib.jitkcKnobsSetJson(kn, text.encode(), ctypes.byref(d))
+        else:
+            text = deep(
+                '{"schema": "jitkc.fusion/v0", "params": [{"name": "a", "x": ', "}]}"
+            )
+            opts = jitkc_ctypes.CompileOptions(
+                ctypes.sizeof(jitkc_ctypes.CompileOptions), 0, text.encode(), 0
+            )
+            key = ctypes.create_string_buffer(64)
+            f = lib.jitkcCompileKey
+            f.restype = ctypes.c_int
+            f.argtypes = [
+                p,
+                p,
+                p,
+                ctypes.c_char_p,
+                p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                p,
+            ]
+            st = f(ctx, k, kn, b"gfx942", ctypes.byref(opts), key, 64, ctypes.byref(d))
+    print("status %d: %s" % (st, lib.jitkcDiagMessage(d).decode() if d.value else "-"))
+    return 0
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--deep":
+        return deep_child(os.path.abspath(sys.argv[2]), sys.argv[3])
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
@@ -200,6 +271,23 @@ def main():
             rc == 0 and j.get("ok") is True,
             (rc, j, err),
         )
+
+        # Deep JSON within the size limits: a diagnostic, not a host stack overflow.
+        for case in ("descriptor", "fusion", "metadata", "knobs"):
+            p = subprocess.run(
+                [sys.executable, os.path.abspath(__file__), "--deep", build, case],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            check(
+                "deep JSON nesting: %s is a diagnostic" % case,
+                p.returncode == 0
+                and p.stdout.startswith("status ")
+                and not p.stdout.startswith("status 0")
+                and "nests deeper than 64 levels" in p.stdout,
+                (p.returncode, p.stdout, p.stderr),
+            )
 
         # The C API: the failure class, from a file and from memory.
         os.environ["JITKC_INPUT_LIMITS"] = "descriptor=100"

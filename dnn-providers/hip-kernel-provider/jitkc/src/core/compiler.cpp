@@ -6,6 +6,7 @@
 #include "core/compiler.h"
 #include "core/env.h"
 #include "core/fusion.h"
+#include "core/input_limits.h"
 #include "core/phase.h"
 
 #include <nlohmann/json.hpp>
@@ -118,6 +119,10 @@ std::string artifactFromMetadata(const std::string& text, Artifact& a)
 
 static std::string artifactFromMetadataJson(const std::string& text, Artifact& a)
 {
+    if(auto err = jsonNestingError(text, "the document"); !err.empty())
+    {
+        return "artifact metadata: " + err;
+    }
     json j;
     try
     {

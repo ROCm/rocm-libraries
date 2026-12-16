@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "core/fusion.h"
+#include "core/input_limits.h"
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +48,10 @@ std::string parseRequest(const std::string& text, const std::vector<HookDecl>& h
 
 static std::string parseHooksJson(const std::string& descriptorJson, std::vector<HookDecl>& out)
 {
+    if(auto err = jsonNestingError(descriptorJson, "the document"); !err.empty())
+    {
+        return "descriptor: " + err;
+    }
     const json j = json::parse(descriptorJson, nullptr, false);
     if(j.is_discarded())
     {
@@ -147,6 +152,10 @@ std::string parseValue(const json& v,
 static std::string
     parseRequestJson(const std::string& text, const std::vector<HookDecl>& hooks, Request& out)
 {
+    if(auto err = jsonNestingError(text, "the request"); !err.empty())
+    {
+        return "fusion request: " + err;
+    }
     const json j = json::parse(text, nullptr, false);
     if(j.is_discarded())
     {
