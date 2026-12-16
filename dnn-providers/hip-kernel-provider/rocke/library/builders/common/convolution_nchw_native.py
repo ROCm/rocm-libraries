@@ -31,7 +31,8 @@ features.
   :func:`build_gfx950_conv_nchw_native_aot_stem_phase_split` /
   :func:`build_gfx950_conv_nchw_native_aot_stem_gather` (a stem's main kernel is
   built on a stem phase probe, :func:`stem_main_spec`: rocKE's direct grid does
-  not build those binaries).
+  not build those binaries); a two-stage dense wgrad instance (``two_stage``
+  knob) adds its ``cast`` launch :func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`.
 * :func:`nchw_native_label_reason` -- why a label cannot be packaged (None
   when it can); the catalog tool drops such labels (for example an invalid
   fp16/bf16 mirror).
@@ -517,3 +518,59 @@ def build_gfx950_conv_nchw_native_aot_stem_gather(
         raise ValueError(f"invalid native-NCHW stem instance: {why}")
     r, pad = stem_geometry(spec.identity())
     return build_stem_gather(StemGatherSpec(R=r, P=pad, dtype=spec.dtype), arch)
+
+
+def is_two_stage_wgrad(spec: Gfx950ConvNchwNativeAotSpec) -> bool:
+    """Whether ``spec`` is a two-stage ``direct_nchw_wgrad`` instance (its label's
+    ``two_stage`` knob): Stage 1 adds into an fp32 workspace, the ``cast`` launch
+    (:func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`) writes dW."""
+    return spec.identity().algorithm == "direct_nchw_wgrad" and bool(
+        spec.knobs().get("two_stage")
+    )
+
+
+def wgrad_cast_identity(spec: Gfx950ConvNchwNativeAotSpec) -> KernelIdentity:
+    """The cast of a two-stage instance: rocKE's ``direct_wgrad_reduce`` at one
+    replica into the instance's dtype (the helper an fp32-dW
+    ``direct_wgrad_tiled`` instance casts its workspace with)."""
+    from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+
+    identity = spec.identity()
+    return wgrad_reduce_identity(
+        identity.arch,
+        identity.wave_size,
+        1,
+        identity.dtype_a,
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_wgrad_cast(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`: a packageable
+    two-stage dense wgrad instance (plain, ``pw:`` / ``pwf:`` or ``stem:``)."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if not is_two_stage_wgrad(spec):
+        return False, "only a two_stage direct_nchw_wgrad instance casts a workspace"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_wgrad_cast(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``cast`` launch of a two-stage instance (after its ``conv``): the
+    fp32 KCYX workspace into the 16-bit dW (:func:`wgrad_cast_identity`)."""
+    ok, why = supports_gfx950_conv_nchw_native_aot_wgrad_cast(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW two-stage wgrad instance: {why}")
+    identity = wgrad_cast_identity(spec)
+    kernel, _meta = direct_kernel_for_job(
+        direct_job_for_identity(identity), arch, identity.dtype_a
+    )
+    return kernel
+

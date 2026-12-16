@@ -115,7 +115,7 @@ import contextlib
 from dataclasses import dataclass
 from typing import List, Tuple
 
-from rocke.core.ir import BF16, F16, I32, IRBuilder, KernelDef, PtrType, Value
+from rocke.core.ir import BF16, F16, F32, I32, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.magic_division import (
     calculate_magic_numbers,
     do_magic_division_dynamic,
@@ -235,6 +235,12 @@ class DirectNchwWgradSpec(WideHalo):
     pp: bool = False
     pp_depth: int = 2
     pp_pong: bool = True
+    # Two-stage mode (Stage 1 of a two-stage launch): ``dW`` is an fp32
+    # KCYX workspace the host zeroes, every partial is added with an f32
+    # atomic (no 16-bit rounding of partials, so the result does not depend on
+    # the split's order beyond fp32 rounding), and Stage 2 -- rocKE's
+    # ``direct_wgrad_reduce`` at one replica -- casts it into the 16-bit dW.
+    two_stage: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -317,10 +323,12 @@ class DirectNchwWgradSpec(WideHalo):
 
     @property
     def epi_elems(self) -> int:
-        """LDS elements of one "lds" epilogue slab (it reuses the X buffer)."""
+        """LDS elements (16-bit) of one "lds" epilogue slab (it reuses the X
+        buffer); a two-stage slab holds f32 values, two elements each."""
         if self.epilogue != "lds":
             return 0
-        return self.waves_m * _ATOM * self.waves_c * _ATOM * self.wg_taps
+        n = self.waves_m * _ATOM * self.waves_c * _ATOM * self.wg_taps
+        return 2 * n if self.two_stage else n
 
     @property
     def x_buf_elems(self) -> int:
@@ -426,6 +434,7 @@ class DirectNchwWgradSpec(WideHalo):
             f"wp{self.lds_wpad}" if self.lds_wpad else "",
             "db" if self.lds_buffers == 2 else "",
             "" if self.atomic else "st",
+            "ts" if self.two_stage else "",
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
@@ -543,6 +552,8 @@ class DirectNchwWgradSpec(WideHalo):
             raise ValueError("lds_buffers must be 1, or 2 with prefetch")
         if not self.atomic and self.epilogue != "lds":
             raise ValueError("atomic=False needs the lds epilogue")
+        if self.two_stage and not self.atomic:
+            raise ValueError("two_stage adds into the fp32 workspace: needs atomic")
         if self.lds_wpad < 0:
             raise ValueError("lds_wpad must be >= 0")
         if self.mfma_order not in ("row", "ks"):
@@ -876,7 +887,9 @@ def build_direct_conv_nchw_wgrad(
 
     dY = b.param("dY", PtrType(io, "global"), noalias=True, readonly=True, align=16)
     X = b.param("X", PtrType(io, "global"), noalias=True, readonly=True, align=16)
-    dW = b.param("dW", PtrType(io, "global"), noalias=True, align=4)
+    TS = spec.two_stage
+    # two_stage: dW is the fp32 KCYX workspace (Stage 1 of a two-stage launch).
+    dW = b.param("dW", PtrType(F32 if TS else io, "global"), noalias=True, align=4)
     dY_bytes = b.param("dY_bytes", I32)
     X_bytes = b.param("X_bytes", I32)
     split = b.param("split", I32)
@@ -1470,6 +1483,10 @@ def build_direct_conv_nchw_wgrad(
                     else:
                         b.buffer_store_f16(dw_rsrc, o, c0, out)
                     continue
+                if TS:
+                    with b.scf_if(ok):
+                        b.global_atomic_add(dW, e, val)
+                    continue
                 with b.scf_if(ok):
                     odd = b.cmp_ne(b.land(e, c1), c0)
                     v16 = _trunc(val)
@@ -1622,6 +1639,13 @@ def build_direct_conv_nchw_wgrad(
                             tap0,
                         )
                         for t in range(TPW):
+                            if TS:
+                                # f32 slab: element j at 16-bit index 2j.
+                                v = b.vec_extract(accs_out[acc_i(mt, t, ct)], i)
+                                b.smem_store_vN_f32(
+                                    x_lds, [c0, b.mul(b.add(base_i, ci(t)), ci(2))], v, 1
+                                )
+                                continue
                             v = _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             b.smem_store_vN(x_lds, [c0, b.add(base_i, ci(t))], v, 1)
                     b.sync(fence="workgroup")
@@ -1664,15 +1688,25 @@ def build_direct_conv_nchw_wgrad(
                                 ),
                             )
                             ok = ct_ok if ok is None else b.land(ok, ct_ok)
-                        if ok is not None:
-                            with b.scf_if(ok):
-                                _atomic(
-                                    idx, b.smem_load_vN(x_lds, c0, lds_i, dtype=io, n=2)
+                        def _emit_run() -> None:
+                            if TS:
+                                pr = b.smem_load_vN_f32(
+                                    x_lds, c0, b.mul(lds_i, ci(2)), n=2
                                 )
-                        else:
+                                b.global_atomic_add(dW, idx, b.vec_extract(pr, 0))
+                                b.global_atomic_add(
+                                    dW, b.add(idx, c1), b.vec_extract(pr, 1)
+                                )
+                                return
                             _atomic(
                                 idx, b.smem_load_vN(x_lds, c0, lds_i, dtype=io, n=2)
                             )
+
+                        if ok is not None:
+                            with b.scf_if(ok):
+                                _emit_run()
+                        else:
+                            _emit_run()
         else:
             for ct in range(CT_W):
                 c = b.add(
@@ -1689,6 +1723,21 @@ def build_direct_conv_nchw_wgrad(
                         )
                         k_row = b.add(g_k0, k) if GR else k
                         flat0 = b.add(b.mul(k_row, b.mul(C, ci(T))), ctap)
+                        if TS:
+                            # One f32 atomic per tap (no pairing).
+                            live = (
+                                b.scf_if(b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
+                                if CM
+                                else contextlib.nullcontext()
+                            )
+                            with live:
+                                for t in range(TPW):
+                                    b.global_atomic_add(
+                                        dW,
+                                        b.add(flat0, ci(t)) if t else flat0,
+                                        b.vec_extract(accs_out[acc_i(mt, t, ct)], i),
+                                    )
+                            continue
                         vals = [
                             _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             for t in range(TPW)
