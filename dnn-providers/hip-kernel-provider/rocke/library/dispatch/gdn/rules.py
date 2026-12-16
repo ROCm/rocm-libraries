@@ -27,8 +27,10 @@ from kernels.gfx950.gdn_decode import (
     is_valid_spec,
     norm_gate_once_applies,
     out_lds_applies,
+    register_error,
     row_loads_applies,
     row_loads_overrides,
+    state_saddr_applies,
     stream_rows_applies,
     xcd_remap_applies,
 )
@@ -53,10 +55,11 @@ from .axes import (
     ROW_LOADS_AXIS,
     STATE_LOAD_HINT_AXIS,
     STATE_STORE_HINT_AXIS,
+    STATE_SADDR_AXIS,
     STREAM_ROWS_AXIS,
     XCD_REMAP_AXIS,
 )
-from .common import GdnDecodeTunedSpec
+from .common import DEFAULT_OFF_GDN_OPTIONS, GdnDecodeTunedSpec
 
 # Fields a request sets (the problem) and fields a variant sets (the tile).
 # Neither is a knob, and neither belongs in the defaults fingerprint.
@@ -97,11 +100,16 @@ assert (
 assert set(PRODUCTION_WAVES_PER_EU) <= set(FULL_WAVES_PER_EU)
 
 # Every dataclass default that is not a problem or tile field: the
-# problem-independent values the knobs are a delta against.
+# problem-independent values the knobs are a delta against. Default-off
+# opt-in knobs added after stored pins existed are omitted while their
+# default stays False, so pre-existing stored pins keep their ``config_key``
+# and ``tuning_id`` (if the default ever changes away from False it enters
+# the fingerprint and refuses stale pins).
 _SPEC_DEFAULTS = {
     name: default
     for name, default in FIELD_DEFAULTS.items()
     if name not in PROBLEM_FIELDS | TILE_FIELDS
+    and not (name in DEFAULT_OFF_GDN_OPTIONS and default is False)
 }
 
 # Every value each knob axis can take (its base value included). A pinned
@@ -129,6 +137,7 @@ _SCOPED_AXES = (
     (STREAM_ROWS_AXIS, stream_rows_applies),
     (INTERLEAVE_COLS_AXIS, interleave_cols_applies),
     (OUT_LDS_AXIS, out_lds_applies),
+    (STATE_SADDR_AXIS, state_saddr_applies),
     (ROW_LOADS_AXIS, row_loads_applies),
 )
 
@@ -149,6 +158,23 @@ def _restates_auto(kernel: GdnDecodeSpec) -> bool:
     ``kernel`` (its knobs and ``waves_per_eu`` included): auto's kernel."""
     default = FIELD_DEFAULTS["row_loads"]
     return kernel.row_loads != default and not row_loads_overrides(kernel)
+
+
+def is_dispatchable_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> tuple[bool, str]:
+    """Whether dispatch runs ``spec`` on ``arch``: the kernel builds it
+    (:func:`~kernels.gfx950.gdn_decode.is_valid_spec`) and its registers fit a
+    wave (:func:`~kernels.gfx950.gdn_decode.register_error`).
+
+    The register rule is this layer's policy, not a kernel limit: a spec over its
+    budget builds and runs, spilling, but the compiler can spend minutes evicting
+    the registers it cannot fit, so dispatch never selects, sweeps or pins one.
+    Returns ``(ok, reason)``.
+    """
+    ok, why = is_valid_spec(spec, arch=arch)
+    if not ok:
+        return ok, why
+    why = register_error(spec, arch)
+    return why is None, why or ""
 
 
 def out_of_scope_knobs(
@@ -175,7 +201,7 @@ def out_of_scope_knobs(
             {k: v for k, v in known.items() if k not in dropped}, _axes_of(base)
         )
         spec = dc.replace(base, **kept, waves_per_eu=outer)
-        if is_valid_spec(spec, arch=arch)[0] and _restates_auto(spec):
+        if is_dispatchable_spec(spec, arch=arch)[0] and _restates_auto(spec):
             dropped.add("row_loads")
     return tuple(sorted(dropped))
 
@@ -188,8 +214,9 @@ class GdnDecodeSpace(WavesPerEuSpace):
 
     * ``conv_once`` needs ``fuse_conv``; ``norm_gate_once`` and ``out_lds``
       need ``fuse_out_norm``;
-    * ``dpp_reduce``, ``xcd_remap``, ``stream_rows``, ``interleave_cols`` and
-      ``row_loads`` apply on the tiles where they change the emitted code;
+    * ``dpp_reduce``, ``xcd_remap``, ``stream_rows``, ``interleave_cols``,
+      ``state_saddr`` and ``row_loads`` apply on the tiles where they change
+      the emitted code;
     * a forced ``row_loads`` that is the order ``auto`` picks anyway
       (``row_loads_overrides`` is False: its knobs and ``waves_per_eu`` give
       auto that order) is auto's kernel, so it is dropped too (:meth:`inert`).
@@ -208,9 +235,10 @@ class GdnDecodeSpace(WavesPerEuSpace):
     A value outside its knob's axis (``state_load_hint="nt"``,
     ``dpp_reduce="true"``) is refused whether or not the knob is in scope, and
     so is a ``waves_per_eu`` that is not an ``int`` (``True``, ``None``,
-    ``4.0``). Within scope the kernel validator (``is_valid_spec``) is the
-    legality check: ``norm_gate_once`` without ``conv_once`` is refused, as is
-    any value the kernel cannot build.
+    ``4.0``). Within scope :func:`is_dispatchable_spec` is the check: the kernel
+    validator (``is_valid_spec``) refuses ``norm_gate_once`` without
+    ``conv_once`` and any value the kernel cannot build, and the register
+    policy a configuration that would spill.
 
     ``waves_per_eu`` is the outer knob and shows in the id stem
     (:class:`~rocke.dispatch.tuning.WavesPerEuSpace`):
@@ -266,7 +294,7 @@ class GdnDecodeSpace(WavesPerEuSpace):
         return {}
 
     def validate(self, base, kernel):
-        return is_valid_spec(kernel, arch=self.arch)
+        return is_dispatchable_spec(kernel, arch=self.arch)
 
     def defaults(self, base, kernel):
         return dict(_SPEC_DEFAULTS)

@@ -32,7 +32,7 @@ Use `compile_kernel(...)` from a kernel-author script when:
 
 Existing callers choose targets before calling this module:
 
-  - ``examples/common/bake_off_direct_conv_4c.py`` forwards ``--isa`` as
+  - ``library/builders/common/bake_off_direct_conv_4c.py`` forwards ``--isa`` as
     ``isa=`` when present; otherwise it forwards ``--arch`` (default ``gfx950``).
   - ``benchmark/gemm/fp16_rcr_sweep.py`` starts with ``--arch`` or
     ``GemmSweepConfig.arch``, carries it through dispatch records, then passes
@@ -66,13 +66,17 @@ that exports every symbol:
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -105,12 +109,12 @@ COMGR_FRESH_PROCESS_ATTR = "comgr_fresh_process"
 
 @dataclass
 class KernelArtifact:
-    """Output from ``compile_kernel`` or ``compile_kernel_via_hipcc``.
+    """Output from ``compile_kernel`` or ``compile_kernel_via_hip``.
 
     ``isa`` records the COMGR ISA name for the compiler target used to build
     ``hsaco``, including any target features. It is not a device query result.
     ``options`` records the COMGR options it was compiled with (empty from
-    ``compile_kernel_via_hipcc``, which does not compile through COMGR).
+    ``compile_kernel_via_hip``, which does not compile through COMGR).
     """
 
     kernel: KernelDef
@@ -131,6 +135,59 @@ class KernelArtifact:
         return len(self.hsaco)
 
 
+class KernelCompiler(Protocol):
+    """A compiler :func:`use_compiler` routes :func:`compile_kernel` to: called with
+    the kernel and the keyword arguments the caller gave ``compile_kernel``, it
+    returns the :class:`KernelArtifact` ``compile_kernel`` returns."""
+
+    def __call__(self, kernel: KernelDef, /, **options: Any) -> KernelArtifact: ...
+
+
+# The compiler use_compiler routes compile_kernel to, in its scope.
+_compiler_override: contextvars.ContextVar[KernelCompiler | None] = (
+    contextvars.ContextVar("rocke_compiler_override", default=None)
+)
+
+
+@contextmanager
+def use_compiler(compiler: KernelCompiler) -> Iterator[None]:
+    """Context: each :func:`compile_kernel` call inside returns
+    ``compiler(kernel, **options)``, ``options`` being the keyword arguments the
+    caller gave, instead of lowering and compiling. A run that records launches
+    without a GPU hands it a stand-in that returns an artifact holding a
+    placeholder code object. While ``compiler`` runs, ``compile_kernel``
+    compiles for real, so a compiler that only watches (counts the kernels, say)
+    can hand the call on to it. The previous compiler is back on exit, also when
+    the body raises; scopes nest, and each thread or task sees only its own (a
+    context variable)."""
+    token = _compiler_override.set(compiler)
+    try:
+        yield
+    finally:
+        _compiler_override.reset(token)
+
+
+def _routed_by_use_compiler(
+    compile_fn: Callable[..., KernelArtifact],
+) -> Callable[..., KernelArtifact]:
+    """``compile_fn``, or inside :func:`use_compiler` the scope's compiler, called
+    with the same kernel and keyword arguments; the one place a call is handed on."""
+
+    @functools.wraps(compile_fn)
+    def compile_or_route(kernel: KernelDef, /, **options: Any) -> KernelArtifact:
+        compiler = _compiler_override.get()
+        if compiler is None:
+            return compile_fn(kernel, **options)
+        token = _compiler_override.set(None)
+        try:
+            return compiler(kernel, **options)
+        finally:
+            _compiler_override.reset(token)
+
+    return compile_or_route
+
+
+@_routed_by_use_compiler
 def compile_kernel(
     kernel: KernelDef,
     *,
@@ -187,6 +244,8 @@ def compile_kernel(
     compiler does not accept raises
     :class:`~rocke.runtime.compiler_options.CompilerOptionNotAccepted` (a
     ``ValueError``) before anything is lowered or compiled.
+
+    Inside :func:`use_compiler` the call goes to that scope's compiler instead.
     """
     _lower_arch, isa = _resolve_compile_target(arch, isa)
     options = accepted_comgr_options(kernel)
@@ -473,8 +532,7 @@ def lower_kernel_for_comgr(
     """The lowering half of :func:`compile_kernel`, without running COMGR.
 
     Resolves the target the same way and lowers through the same backend, so
-    ``build_hsaco_from_llvm_ir(c.llvm_text, isa=c.isa, options=list(c.options),
-    fresh_process=c.fresh_process)`` produces the binary
+    :func:`compile_comgr_input` of the result produces the binary
     ``compile_kernel(kernel, arch=arch)`` would, and it refuses the same
     compiler options ``compile_kernel`` refuses. The ISA name is chosen for the
     compiler COMGR loads in this process; where COMGR cannot be loaded, the
@@ -492,6 +550,19 @@ def lower_kernel_for_comgr(
         options=tuple(options),
         fresh_process=bool(kernel.attrs.get(COMGR_FRESH_PROCESS_ATTR)),
     )
+
+
+def compile_comgr_input(comgr_input: ComgrInput) -> bytes:
+    """The COMGR half of :func:`compile_kernel`: the code object of a
+    :func:`lower_kernel_for_comgr` result, built in this process or, for a
+    kernel that asks for one, in a fresh process."""
+    hsaco, _ = build_hsaco_from_llvm_ir(
+        comgr_input.llvm_text,
+        isa=comgr_input.isa,
+        options=list(comgr_input.options),
+        fresh_process=comgr_input.fresh_process,
+    )
+    return bytes(hsaco)
 
 
 def _lower_llvm_via_backend(
@@ -518,7 +589,7 @@ def _lower_llvm_via_backend(
     accepted for backward compatibility but is no longer consulted (the
     serialized-IR hand-off makes it unnecessary).
     """
-    from ..core.backend import lower_kernel_via_backend, resolve_backend
+    from ..core.backend import BACKEND_ENV, lower_kernel_via_backend, resolve_backend
 
     chosen = resolve_backend(backend)
     if backend is not None and chosen != resolve_backend():
@@ -527,8 +598,8 @@ def _lower_llvm_via_backend(
         # directly rather than the chokepoint's env-resolved default.
         import os
 
-        prev = os.environ.get("ROCKE_BACKEND")
-        os.environ["ROCKE_BACKEND"] = chosen
+        prev = os.environ.get(BACKEND_ENV)
+        os.environ[BACKEND_ENV] = chosen
         try:
             return lower_kernel_via_backend(
                 kernel,
@@ -537,9 +608,9 @@ def _lower_llvm_via_backend(
             )
         finally:
             if prev is None:
-                os.environ.pop("ROCKE_BACKEND", None)
+                os.environ.pop(BACKEND_ENV, None)
             else:
-                os.environ["ROCKE_BACKEND"] = prev
+                os.environ[BACKEND_ENV] = prev
 
     return lower_kernel_via_backend(
         kernel,
@@ -600,35 +671,35 @@ def _is_zero_agpr_alloc(value: object) -> bool:
         return False
 
 
-def compile_kernel_via_hipcc(
+def compile_kernel_via_hip(
     kernel: KernelDef,
     *,
     arch: str = "gfx950",
     extra_flags: Optional[List[str]] = None,
     timeout_s: int = 240,
 ) -> KernelArtifact:
-    """Lower ``kernel`` to HIP C++ and compile it with ``hipcc --genco``.
+    """Lower ``kernel`` to HIP C++ and compile it with ``amdclang++``.
 
     ``arch`` accepts the same target IDs as :func:`compile_kernel`. The base
     architecture is passed to ``lower_kernel_to_hip``; the compiler target
-    is passed to hipcc as ``--offload-arch``. Neither is discovered from a GPU.
-    The compiler target is chosen for hipcc's own clang
+    is passed to amdclang++ as ``--offload-arch``. Neither is discovered from
+    a GPU.  The compiler target is chosen for amdclang++'s clang
     (:func:`~rocke.core.arch.compiler_target_for_llvm_major`), as
     :func:`compile_kernel` does for the compiler COMGR loads: a clang newer
     than every qualified lane was never measured, so the processor keeps its
-    name and hipcc decides whether to take it.
+    name.
 
-    Requires hipcc on ``PATH`` and a kernel supported by the HIP lowerer.
+    Requires amdclang++ on ``PATH`` and a kernel supported by the HIP lowerer.
     An explicit scheduler policy is rejected because this path does not emit
     the LLVM function attribute used by the COMGR path.
 
-    Returns a :class:`KernelArtifact` with hipcc's output in ``hsaco``, an
-    empty ``llvm_text``, and timings for HIP lowering and compilation.
+    Returns a :class:`KernelArtifact` with the compiled output in ``hsaco``,
+    an empty ``llvm_text``, and timings for HIP lowering and compilation.
     """
     policy = codegen_policy_for_kernel(kernel)
     if policy.scheduler_strategy is not None:
         raise ValueError(
-            "compile_kernel_via_hipcc does not support scheduler_strategy; "
+            "compile_kernel_via_hip does not support scheduler_strategy; "
             "use compile_kernel so the policy is emitted as an LLVM function attribute"
         )
 
@@ -637,7 +708,7 @@ def compile_kernel_via_hipcc(
     ir_text = print_ir(kernel)
     t1 = time.perf_counter()
     lower_arch = base_arch_from_target_id(arch)
-    compiler_target = compiler_target_for_llvm_major(arch, _hipcc_llvm_major())
+    compiler_target = compiler_target_for_llvm_major(arch, _hip_compiler_llvm_major())
     hip_src = lower_kernel_to_hip(kernel, arch=lower_arch)
     t2 = time.perf_counter()
     flags = ["-O3"]
@@ -650,9 +721,11 @@ def compile_kernel_via_hipcc(
         src_path.write_text(hip_src, encoding="utf-8")
         proc = subprocess.run(
             [
-                "hipcc",
+                "amdclang++",
+                "--offload-device-only",
+                "-x",
+                "hip",
                 f"--offload-arch={compiler_target}",
-                "--genco",
                 *flags,
                 str(src_path),
                 "-o",
@@ -664,7 +737,7 @@ def compile_kernel_via_hipcc(
         )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"hipcc failed for kernel '{kernel.name}' (arch={arch}):\n"
+                f"amdclang++ failed for kernel '{kernel.name}' (arch={arch}):\n"
                 f"--- stdout ---\n{proc.stdout[-2000:]}\n"
                 f"--- stderr ---\n{proc.stderr[-2000:]}"
             )
@@ -672,7 +745,7 @@ def compile_kernel_via_hipcc(
     t3 = time.perf_counter()
     timings["ir_build"] = (t1 - t0) * 1000.0
     timings["ir_lower_hip"] = (t2 - t1) * 1000.0
-    timings["hipcc"] = (t3 - t2) * 1000.0
+    timings["hip"] = (t3 - t2) * 1000.0
     timings["total"] = (t3 - t0) * 1000.0
     isa = f"amdgcn-amd-amdhsa--{compiler_target}"
     return KernelArtifact(
@@ -686,58 +759,63 @@ def compile_kernel_via_hipcc(
     )
 
 
-def _hipcc_llvm_major() -> int:
-    """The LLVM major of the clang that ``hipcc`` on ``PATH`` runs.
+def _hip_compiler_llvm_major() -> int:
+    """The LLVM major of ``amdclang++`` on ``PATH``.
 
-    Read from ``hipcc --version``: the compiler COMGR loads and
+    Read from ``amdclang++ --version``: the compiler COMGR loads and
     ``ROCKE_LLVM_FLAVOR`` describe a different compiler, so they say nothing
-    about the names hipcc accepts.
+    about the names amdclang++ accepts.
     """
     proc = subprocess.run(
-        ["hipcc", "--version"], capture_output=True, text=True, timeout=60, check=False
+        ["amdclang++", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     match = re.search(r"clang version (\d+)\.", proc.stdout)
     if proc.returncode != 0 or match is None:
         raise RuntimeError(
-            "cannot read the LLVM version of hipcc's clang - `hipcc --version` "
+            "cannot read the LLVM version of amdclang++ - `amdclang++ --version` "
             f"exited {proc.returncode}, expected a line 'clang version "
             f"<major>.<minor>...'; output:\n{proc.stdout[-2000:]}{proc.stderr[-2000:]}"
         )
     return int(match.group(1))
 
 
-def emit_device_llvm_ir_via_hipcc(
+def emit_device_llvm_ir_via_hip(
     kernel: KernelDef,
     *,
     arch: str = "gfx950",
     extra_flags: Optional[List[str]] = None,
     timeout_s: int = 120,
 ) -> str:
-    """Lower ``kernel`` to HIP C++ and ask hipcc to emit device LLVM IR.
+    """Lower ``kernel`` to HIP C++ and ask amdclang++ to emit device LLVM IR.
 
-    Target selection matches :func:`compile_kernel_via_hipcc`: the base
+    Target selection matches :func:`compile_kernel_via_hip`: the base
     architecture selects HIP lowering and the compiler target becomes
-    hipcc's ``--offload-arch`` argument.
+    amdclang++'s ``--offload-arch`` argument.
 
-    Uses ``-S -emit-llvm --cuda-device-only``. Tests can compare the returned
-    ``target datalayout`` with rocKE's LLVM lowering for the same target.
+    Uses ``-S -emit-llvm --offload-device-only``. Tests can compare the
+    returned ``target datalayout`` with rocKE's LLVM lowering for the same
+    target.
 
     Args:
         kernel: The kernel to lower.
         arch: Target ID, such as ``gfx950`` or ``gfx1250-strict``.
-        extra_flags: hipcc flags appended after ``-O3``.
+        extra_flags: amdclang++ flags appended after ``-O3``.
         timeout_s: Subprocess timeout in seconds.
 
     Returns:
         The generated ``.ll`` files joined with filename comments.
 
     Raises:
-        RuntimeError: If hipcc fails or produces no ``.ll`` files.
-        FileNotFoundError: If hipcc cannot be located.
-        subprocess.TimeoutExpired: If hipcc exceeds ``timeout_s``.
+        RuntimeError: If amdclang++ fails or produces no ``.ll`` files.
+        FileNotFoundError: If amdclang++ cannot be located.
+        subprocess.TimeoutExpired: If amdclang++ exceeds ``timeout_s``.
     """
     lower_arch = base_arch_from_target_id(arch)
-    compiler_target = compiler_target_for_llvm_major(arch, _hipcc_llvm_major())
+    compiler_target = compiler_target_for_llvm_major(arch, _hip_compiler_llvm_major())
     hip_src = lower_kernel_to_hip(kernel, arch=lower_arch)
     flags = ["-O3"]
     if extra_flags:
@@ -749,11 +827,13 @@ def emit_device_llvm_ir_via_hipcc(
         src_path.write_text(hip_src, encoding="utf-8")
         proc = subprocess.run(
             [
-                "hipcc",
+                "amdclang++",
+                "--offload-device-only",
+                "-x",
+                "hip",
                 f"--offload-arch={compiler_target}",
                 "-S",
                 "-emit-llvm",
-                "--cuda-device-only",
                 *flags,
                 str(src_path),
                 "-o",
@@ -765,16 +845,16 @@ def emit_device_llvm_ir_via_hipcc(
         )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"hipcc -emit-llvm failed for kernel '{kernel.name}' (arch={arch}):\n"
+                f"amdclang++ -emit-llvm failed for kernel '{kernel.name}' (arch={arch}):\n"
                 f"--- stdout ---\n{proc.stdout[-2000:]}\n"
                 f"--- stderr ---\n{proc.stderr[-2000:]}"
             )
-        # hipcc may emit multiple .ll files (per-arch or per-module splits);
+        # amdclang++ may emit multiple .ll files (per-arch or per-module splits);
         # collect all of them.
         ll_files = sorted(Path(td).glob("*.ll"))
         if not ll_files:
             raise RuntimeError(
-                f"hipcc -emit-llvm produced no .ll files in {td} (expected at least one)"
+                f"amdclang++ -emit-llvm produced no .ll files in {td} (expected at least one)"
             )
         parts = []
         for f in ll_files:

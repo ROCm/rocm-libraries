@@ -76,6 +76,27 @@ TEST(elementSpaceFromLengthsAndStridesTest, UtilTest)
     EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{}), 12u);
 }
 
+TEST(elementsAreContiguousTest, UtilTest)
+{
+    using V = std::vector<std::size_t>;
+
+    // Packed strides, in any mode order, and modes of extent 1 with any stride.
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{1, 3, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{20, 5, 1}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{4, 1, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 1, 4}, V{1, 100, 3}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{}, V{}));
+
+    // Padded, strided or overlapping elements.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 10}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{4}, V{2}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 0}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 1}));
+
+    // Without matching strides.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{}));
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}
@@ -100,6 +121,20 @@ TEST(alignStridesToModesTest, UtilTest)
     EXPECT_TRUE(hiptensor::alignStridesToModes({'a', 'b'}, {'a', 'b'}, strides).empty());
 }
 
+// Modes that are printable characters show the character and the value; others, such as the
+// small numbers bench configs use, show the value alone.
+TEST(modeNameTest, UtilTest)
+{
+    EXPECT_EQ(hiptensor::modeName('m'), "'m' (109)");
+    EXPECT_EQ(hiptensor::modeName('0'), "'0' (48)");
+    EXPECT_EQ(hiptensor::modeName(0), "0");
+    EXPECT_EQ(hiptensor::modeName(4), "4");
+    EXPECT_EQ(hiptensor::modeName(' '), "32");
+    EXPECT_EQ(hiptensor::modeName(127), "127");
+    EXPECT_EQ(hiptensor::modeName(-1), "-1");
+    EXPECT_EQ(hiptensor::modeName(1000), "1000");
+}
+
 TEST(CheckApiParamsTest, UtilTest)
 {
     using hiptensor::Logger;
@@ -111,7 +146,7 @@ TEST(CheckApiParamsTest, UtilTest)
 
 TEST(hiptensorGetVersionTest, UtilTest)
 {
-    EXPECT_EQ(hiptensorGetVersion(), 2006000);
+    EXPECT_EQ(hiptensorGetVersion(), 2007000);
 }
 
 TEST(logLevelToStringTest, UtilTest)

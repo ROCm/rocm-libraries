@@ -48,6 +48,7 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <atomic>
+#include <cstdint>
 
 // Return the value category for a value, as a double precision value, such
 // such as whether it's 0, 1, -1 or some other value. Tensile uses a double
@@ -70,6 +71,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          rocblaslt_compute_type typeCompute,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
+
+// Acquire fresh or reset descriptor problem data. Returns the key for release, or -1
+// when the thread cache has already been destroyed.
+int  acquireTensileGemmData(hipDataType            dataType,
+                            rocblaslt_compute_type typeCompute,
+                            std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
 
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
@@ -138,6 +146,8 @@ std::string getKernelNameFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_
 
 std::string getSolutionNameFromAlgoIndex(rocblaslt_handle             handle,
                                          const rocblaslt_matmul_algo& algo);
+
+uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo);
 
 // In-device MX scale layout the algo's kernel expects (0 = canonical, 1 = gfx950 host
 // pre-swizzled, 2 = in-memory swizzled), or -1 if the algo is not a Tensile solution.
@@ -209,6 +219,20 @@ rocblaslt_status
                           std::vector<int>&                               solutionIndex,
                           std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                           size_t                                          maxWorkSpaceBytes);
+
+/**
+ * Resolve each SolutionUID through the installed library's UID map and append
+ * one heuristic result per UID found. Results for the UIDs found are appended even
+ * when others are unknown. Returns rocblaslt_status_invalid_value when any UID is
+ * not in the map, including zero; rocblaslt_status_not_supported when no map is
+ * loaded; and rocblaslt_status_arch_mismatch for a device of another architecture.
+ * JIT and local kernels are never returned.
+ */
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes);
 
 rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
                                      RocblasltContractionProblem& prob,
@@ -300,6 +324,16 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
                                   std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                                   bool* layoutRuledOut = nullptr);
 
+// Whether this problem is served by rocRoller. Declared here so callers do not
+// put the declaration inside an extern "C" block.
+bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+// Object-API counterpart: the gemm object was created from a problem useRocRoller
+// would route. False when gemmData holds no such problem.
+bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_ptr<void>& gemmData);
+#endif
+
 /**
  * Tops heuristicResultsArray up to requestedAlgoCount from the size-independent
  * libraries, as hipblasLtMatmulAlgoGetHeuristic does when the ranked libraries
@@ -367,6 +401,22 @@ int tuning_cache_replay(rocblaslt_handle                    handle,
  * or -1, clearing it.
  */
 int tuningLastLaunchedIndexForTest();
+
+/**
+ * The SolutionUID stored in the algo this thread last re-selected for an
+ * adaptive launch hint, clearing it.
+ *
+ * Args:
+ *     None.
+ *
+ * Returns:
+ *     uint64_t. The stored UID, or 0 when nothing was re-selected since the
+ *     last call or the re-selected algo stores none.
+ *
+ * Raises:
+ *     None.
+ */
+uint64_t adaptiveLastReselectedUidForTest();
 
 /**
  * Make later tuning attempts go wrong at one stage: 1 fails setup, 2 fails

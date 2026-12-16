@@ -30,6 +30,7 @@
 #include "definitions.h"
 #include "emulation.hpp"
 #include "handle.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
@@ -272,7 +273,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     size_t clamped_ws = native_workspace_bytes;
     if(algo)
     {
-        clamped_ws = std::min<size_t>(native_workspace_bytes, algo->max_workspace_bytes);
+        clamped_ws = std::min<size_t>(native_workspace_bytes, rocblaslt::algo::maxWorkspaceBytes(*algo));
     }
 
     void*                  streamKFlags = nullptr;
@@ -344,7 +345,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                         matmul_descr->act0,
                                         matmul_descr->act1,
                                         stream,
-                                        handle->Synchronizer,
+                                        handle->Synchronizer.get(),
                                         swizzleA,
                                         swizzleB,
                                         batch_mode,
@@ -356,19 +357,18 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
     problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle->device_comm_world;
     problem.fused_a2a_rank      = handle->device_comm_rank;
     problem.fused_a2a_peer_flag = handle->device_comm_peer_flags;
+    problem.fused_a2a_direct    = handle->device_comm_direct;
 
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;
 
     if(fused_a2a_lacks_sdma_queues(problem))
         return rocblaslt_status_invalid_value;
-#endif
 
     // Ends right after the launch, recording the completion of a probe it ran.
     std::optional<rocblaslt::adaptive_sm::Launch> adaptive;
@@ -579,7 +579,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
                                         matmul_descr->act0,
                                         matmul_descr->act1,
                                         0,
-                                        handle->Synchronizer,
+                                        handle->Synchronizer.get(),
                                         swizzleA,
                                         swizzleB,
                                         batch_mode,
@@ -590,7 +590,6 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue = matmul_descr->fused_epilogue;
     problem.fused_prologue = matmul_descr->fused_prologue;
 
@@ -601,7 +600,6 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
         log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
         return rocblaslt_status_invalid_value;
     }
-#endif
     return gemmCreate(problem, gemmData, gemmCount);
 }
 
@@ -1353,7 +1351,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
         rocEpilogue.act0,
         rocEpilogue.act1,
         0,
-        handle->Synchronizer,
+        handle->Synchronizer.get(),
         swizzleA,
         swizzleB,
         HIPBLASLT_BATCH_MODE_STRIDED,
@@ -1830,14 +1828,12 @@ rocblaslt_status
             return rocblaslt_status_type_mismatch;
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fused_info;
         if(rocblaslt_resolve_fused_a2a(*matmul_descr[i], fused_info) || fused_info.misattached)
         {
             log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
             return rocblaslt_status_invalid_value;
         }
-#endif
     }
 
     return rocblaslt_groupedgemm_create_cpp_impl(handle,
@@ -1943,4 +1939,14 @@ std::string rocblaslt_get_solution_name_from_algo(rocblaslt_handle             h
                                                   const rocblaslt_matmul_algo& algo)
 {
     return getSolutionNameFromAlgoIndex(handle, algo);
+}
+
+uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handle,
+                                              const rocblaslt_matmul_algo& algo)
+{
+    // An algo from an older build, or one built by writing only bytes 0-3,
+    // records no UID, so its index is looked up.
+    if(const uint64_t stored = rocblaslt::algo::uid(algo))
+        return stored;
+    return getSolutionUidFromAlgoIndex(handle, algo);
 }

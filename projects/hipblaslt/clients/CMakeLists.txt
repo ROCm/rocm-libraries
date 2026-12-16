@@ -164,7 +164,7 @@ target_link_libraries(hipblaslt-bench-extop-softmax PRIVATE hipblaslt-clients-co
 add_executable(hipblaslt-bench-extop-amax "${CMAKE_CURRENT_SOURCE_DIR}/bench/src/client_extop_amax.cpp")
 target_link_libraries(hipblaslt-bench-extop-amax PRIVATE hipblaslt-clients-common hip::device)
 
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     find_package(NUMA REQUIRED)
     find_package(hsa-runtime64 REQUIRED)
     find_package(hsakmt REQUIRED)
@@ -221,11 +221,12 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
             ${CMAKE_DL_LIBS}
     )
     target_compile_definitions(hipblaslt-test PRIVATE GOOGLE_TEST)
-    if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+    if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
         target_include_directories(hipblaslt-test
             PRIVATE "${HIPBLASLT_SDMA_QUEUE_INCLUDE_DIR}")
         target_link_libraries(hipblaslt-test
             PRIVATE hsakmt::hsakmt hsa-runtime64::hsa-runtime64)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     endif()
     if(HIPBLASLT_ENABLE_ROCROLLER)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_USE_ROCROLLER)
@@ -279,12 +280,39 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
     # on no shard.
     add_executable(hipblaslt-test-tuning-store
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/src/tuning_store_test.cpp")
+    target_include_directories(hipblaslt-test-tuning-store
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/include")
     target_link_libraries(hipblaslt-test-tuning-store
         PRIVATE
             hipblaslt-tuning-store
             GTest::gtest
             GTest::gtest_main
     )
+
+    # Fault injection for hipblasLtCreate and hipblasLtDestroy. The binary defines
+    # its own hipMalloc, hipFree and other HIP functions, which a shared
+    # libhipblaslt binds to ahead of libamdhip64's, so it must stay out of
+    # hipblaslt-test. HandleLifecycle.smoke_FaultInjection runs it from
+    # hipblaslt-test's directory, so it isn't registered with ctest either (see
+    # hipblaslt-test-tuning-store above).
+    if(NOT WIN32 AND HIPBLASLT_BUILD_SHARED_LIBS)
+        add_executable(hipblaslt-test-handle-faults
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/src/handle_faults_test.cpp")
+        target_link_libraries(hipblaslt-test-handle-faults
+            PRIVATE
+                roc::hipblaslt
+                hip::host
+                GTest::gtest
+                ${CMAKE_DL_LIBS}
+        )
+        # For hip_owners.hpp, which the owner cases test directly.
+        target_include_directories(hipblaslt-test-handle-faults
+            PRIVATE "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include")
+        set_target_properties(hipblaslt-test-handle-faults PROPERTIES ENABLE_EXPORTS ON)
+        hipblaslt_target_configure_sanitizers(hipblaslt-test-handle-faults PRIVATE)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_HANDLE_FAULTS_HELPER)
+        add_dependencies(hipblaslt-test hipblaslt-test-handle-faults)
+    endif()
 
     add_subdirectory(tests)
 endif()
