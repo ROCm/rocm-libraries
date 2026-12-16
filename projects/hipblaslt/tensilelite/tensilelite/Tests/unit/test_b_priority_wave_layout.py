@@ -719,8 +719,8 @@ def test_b_priority_emitted_reads_match_tdm_writes(derive, assembler, monkeypatc
         monkeypatch.setattr(KernelWriterAssembly, method, address)
     original_read = LocalReadMFMA.__call__
 
-    def read(self, writer, kernel, buffer_idx, iui, epsi, tp):
-        result = original_read(self, writer, kernel, buffer_idx, iui, epsi, tp)
+    def read(self, writer, kernel, buffer_idx, iui, epsi, tp, iterIdx=0):
+        result = original_read(self, writer, kernel, buffer_idx, iui, epsi, tp, iterIdx)
         if tp["tensorChar"] in init and not writer.states.inTailLoop:
             loads.setdefault(tp["tensorChar"], str(result[0]))
         return result
