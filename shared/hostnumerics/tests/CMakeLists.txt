@@ -43,6 +43,15 @@ gtest_discover_tests(
     TEST_PREFIX "hostnumerics."
 )
 
+add_executable(hostnumerics-two-of-four-metadata-tests two_of_four_metadata_test.cpp)
+target_link_libraries(hostnumerics-two-of-four-metadata-tests
+    PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-two-of-four-metadata-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
 add_executable(hostnumerics-amd-gpu-layout-tests amd_gpu_mx_layout_test.cpp)
 target_link_libraries(hostnumerics-amd-gpu-layout-tests
     PRIVATE roc::hostnumerics-amd-gpu-layout GTest::gtest_main)
