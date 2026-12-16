@@ -183,6 +183,67 @@ def test_streamk_launches_reject_a_mismatch_in_any_launch(config_runner):
                                                 [{"tiles": 12, "skTiles": 12}])
 
 
+_PAP_SUMMARY = (
+    "TensileLite::PERSISTENT LAUNCH SUMMARY kernel='a'\n"
+    "  TileProcessingStrategy=DataParallel WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid\n"
+    "  PersistentGrid=5 SelectedGrid=5 TotalTiles=15 WorkspaceBytes=0 ClusterGridClamp=no\n"
+)
+
+
+def test_pap_launches_require_every_kernel_and_multiple_tiles(config_runner):
+    check = config_runner._require_pap_launches
+    problem = (128, 128, 15, 64)
+    both = _PAP_SUMMARY + _PAP_SUMMARY.replace("'a'", "'b'")
+    check(both, {"a", "b"}, problem, 5)
+    for bad in (_SUMMARIES, _PAP_SUMMARY * 2, both.replace("Tiles=15", "Tiles=14"),
+                both.replace("PersistentGrid=5", "PersistentGrid=0"), both.replace("StaticGrid", "Hybrid")):
+        with pytest.raises(AssertionError):
+            check(bad, {"a", "b"}, problem, 5)
+
+
+def test_pap_grid_scopes_one_client_per_problem(config_runner, tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import sys
+    from types import SimpleNamespace
+
+    # The runner fixture substitutes the tensilelite package. Supply the client boundary too.
+    runs = []
+    package = SimpleNamespace(
+        BenchmarkProblems=SimpleNamespace(runClient=lambda *a, **kw: runs.append("ordinary")),
+        ClientWriter=SimpleNamespace(getClientExecutablePath=lambda: "client"),
+    )
+    limits = {"ClientTimeout": 0, "ClientExecutionLockPath": None}
+    monkeypatch.setitem(sys.modules, "tensilelite", package)
+    monkeypatch.setitem(sys.modules, "tensilelite.Common", SimpleNamespace(ClientExecutionLock=nullcontext))
+    monkeypatch.setitem(sys.modules, "tensilelite.Common.GlobalParameters", SimpleNamespace(globalParameters=limits))
+
+    library = tmp_path / "TensileLibrary.yaml"
+    library.write_text("solutions: [{kernelName: a}]")
+    ini = tmp_path / "ClientParameters.ini"
+    ini.write_text(f"library-file={library}\nproblem-size=128,128,15,64\nproblem-size=128,128,15,128\n")
+    sizes = [{"Exact": [128, 128, 15, k]} for k in (64, 128)]
+    pap = {"ForkParameters": [{"PrefetchAcrossPersistent": [1]}, {"MatrixInstruction": [[]]}],
+           "BenchmarkFinalParameters": [{"ProblemSizes": sizes}]}
+
+    def main(args):
+        for index in range(2):
+            step = tmp_path / f"test_{index:02}_00" / "00_Final"
+            package.BenchmarkProblems.runClient(None, True, False, "", "", step, configPaths=[str(ini)])
+
+    def launch(cmd, env, **kwargs):
+        assert env["TENSILE_DB"] == "0x200000" and env["TENSILE_PERSISTENT_FIXED_GRID"] == "5"
+        assert cmd[-2:] == ["--num-problems", "1"]
+        runs.append(cmd[cmd.index("--problem-start-idx") + 1])
+        return config_runner.subprocess.CompletedProcess(cmd, 0, stdout=_PAP_SUMMARY)
+
+    monkeypatch.delenv("TENSILE_PERSISTENT_FIXED_GRID", raising=False)
+    monkeypatch.setattr(config_runner.run, "main", main, raising=False)
+    monkeypatch.setattr(config_runner.subprocess, "run", launch)
+    problems = [[{}, {"ForkParameters": []}], [{}, pap]]
+    config_runner._run_pap_groups([], problems, 5)
+    assert runs == ["ordinary", "0", "1"] and "TENSILE_PERSISTENT_FIXED_GRID" not in os.environ
+
+
 @pytest.mark.parametrize("output", ["", "REFERENCE_REUSE_VERIFIED:0\n", "No verification\n"])
 def test_selected_config_rejects_absent_or_zero_verification(config_runner, output):
     with pytest.raises(AssertionError, match="No CPU reference reuse verification"):
