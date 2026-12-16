@@ -283,6 +283,10 @@ def build_flash_attn_dualwave_swp_module(
         stride_v_h: fx.Int32,
         sink_stride: fx.Int32,
         sink_on: fx.Int32,
+        stride_lse_b: fx.Int32,
+        stride_lse_h: fx.Int32,
+        stride_lse_n: fx.Int32,
+        varlen_flags: fx.Int32,
     ):
         ctx = DualwaveKernelContext(
             traits,
@@ -320,6 +324,8 @@ def build_flash_attn_dualwave_swp_module(
             window_lo=window_lo,
             stride_v_n=stride_v_n,
             qk_mask=qk_mask,
+            lse_strides=(stride_lse_b, stride_lse_h, stride_lse_n),
+            varlen_flags=varlen_flags,
         )
         ctx.init_types_and_constants(scaled_scores=HAS_BIAS)
         ctx.init_runtime_indices()
@@ -364,12 +370,17 @@ def build_flash_attn_dualwave_swp_module(
             # bounded at its last element, (_tile_q_rows - 1) * bias_stride0 +
             # seq_len_kv, so rows and columns past the scores read as zero; a stride of
             # 0 broadcasts that axis (modification 8).
+            _bias_row_keys = (
+                ctx.seq_len_kv_v if ctx.varlen_flags is not None else ctx.seqlen_kv_v
+            )
             _tile_q_rows_v = _tile_q_rows(ctx.seqlen_q_v, ctx.q_start, traits.BLOCK_M)
             _bias_span = (_tile_q_rows_v - fx.Index(1)) * fx.Index(
                 bias_stride0
-            ) + ctx.seqlen_kv_v
+            ) + _bias_row_keys
             _bias_elems = fx.Index(
-                (_tile_q_rows_v > fx.Index(0)).select(_bias_span, fx.Index(0))
+                (
+                    (_tile_q_rows_v > fx.Index(0)) & (ctx.seqlen_kv_v > fx.Index(0))
+                ).select(_bias_span, fx.Index(0))
             )
             _bias_div = _make_rebased_view(
                 fx.get_iter(Bias),
@@ -1119,7 +1130,10 @@ def build_flash_attn_dualwave_swp_module(
             else:
                 output_store.store_splitk_partial_o(v_o, m_row, l_row, ctx.q_row)
 
-        if const_expr(traits.CAUSAL and traits.CROSS_SEQLEN and not traits.SPLITK):
+        if const_expr(not traits.SPLITK) and (
+            const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
+            or ctx.varlen_flags is not None
+        ):
             output_store.zero_o_block_if_needed(
                 sink_val=(
                     _load_sink_val()
@@ -1223,6 +1237,10 @@ def build_flash_attn_dualwave_swp_module(
         stride_v_h: fx.Int32,
         sink_stride: fx.Int32,
         sink_on: fx.Int32,
+        stride_lse_b: fx.Int32,
+        stride_lse_h: fx.Int32,
+        stride_lse_n: fx.Int32,
+        varlen_flags: fx.Int32,
         stream: fx.Stream = fx.Stream(None),
     ):
         # Make shape/mode traits visible to the JIT cache key.
@@ -1284,6 +1302,10 @@ def build_flash_attn_dualwave_swp_module(
             stride_v_h,
             sink_stride,
             sink_on,
+            stride_lse_b,
+            stride_lse_h,
+            stride_lse_n,
+            varlen_flags,
             value_attrs={
                 "rocdl.waves_per_eu": traits.WAVES_PER_EU,
                 "rocdl.flat_work_group_size": f"{traits.BLOCK_SIZE},{traits.BLOCK_SIZE}",
@@ -1512,6 +1534,10 @@ def build_flash_attn_dualwave_swp_module(
                     traits.HEAD_DIM,
                     1,
                     2 if HAS_SINK else 0,
+                    traits.NUM_HEADS_Q * seq_len,
+                    seq_len,
+                    1,
+                    0,
                 )
             return launch_flash_attn_dualwave_swp(
                 Q,
@@ -1555,6 +1581,10 @@ def build_flash_attn_dualwave_swp_module(
                 traits.HEAD_DIM,
                 1,
                 2 if HAS_SINK else 0,
+                traits.NUM_HEADS_Q * seq_len,
+                seq_len,
+                1,
+                0,
                 stream=stream,
             )
 
@@ -1664,6 +1694,10 @@ def build_flash_attn_dualwave_swp_module(
                 traits.HEAD_DIM,
                 1,
                 2 if HAS_SINK else 0,
+                traits.NUM_HEADS_Q * seq_len,
+                seq_len,
+                1,
+                0,
                 fx.Stream(stream),
                 compile_only=True,
             )

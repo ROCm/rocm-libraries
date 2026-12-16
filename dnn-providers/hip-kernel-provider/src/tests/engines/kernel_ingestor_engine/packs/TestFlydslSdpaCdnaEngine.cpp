@@ -2531,7 +2531,8 @@ TEST(TestFlydslSdpaCdnaKernelMatch, WritesAStridedLseOnlyOnTheGenericKernel)
     ASSERT_TRUE(bound.has_value());
     EXPECT_TRUE(matchesCdnaKernel(
         fixture.context(), makeCdnaKernel("generic", 128, 0, "bf16", 128), *bound));
-    EXPECT_FALSE(matchesCdnaKernel(fixture.context(), makeCdnaKernel(), *bound));
+    EXPECT_TRUE(matchesCdnaKernel(fixture.context(), makeCdnaKernel(), *bound));
+    EXPECT_EQ(flydsl_sdpa_cdna::dualwaveSignature().size(), 12U * 2U + 32U);
 }
 
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsASplitObjectOnlyWithItsMergeKernel)
@@ -2760,10 +2761,14 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsPaddingOnlyOnObjectsThatReadEachBatchsLe
         // The plain causal compare: a top-left diagonal passes a batch's keys when it has
         // more queries than keys.
         {"DecodeTopLeft", decode(1), SdpaMask::TOP_LEFT_CAUSAL, false},
-        // The dual-wave kernel reads no per-batch lengths.
-        {"DualwaveNonCausal", makeCdnaKernel("dualwave", 128, 0), SdpaMask::NONE, false},
+        {"DualwaveNonCausal", makeCdnaKernel("dualwave", 128, 0), SdpaMask::NONE, true},
         {"DualwaveBottomRight",
          makeCdnaKernel("dualwave", 128, 1),
+         SdpaMask::BOTTOM_RIGHT_CAUSAL,
+         true},
+        {"DualwaveTopLeft", makeCdnaKernel("dualwave", 128, 1), SdpaMask::TOP_LEFT_CAUSAL, false},
+        {"DualwaveBottomRightAnyDiag0",
+         makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0),
          SdpaMask::BOTTOM_RIGHT_CAUSAL,
          false},
     };
@@ -10366,6 +10371,22 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
                       128,
                       hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
         EXPECT_EQ(candidateSplits(p, decode64, 104, 1, 32767, NO_WINDOW), 9);
+    }
+    // 8. Long-KV decode (Sq=1, Skv>=2048) raises no-split cutoff to 4*CU and splits >= 2.
+    {
+        SdpaProblem p{16,
+                      64,
+                      40,
+                      40,
+                      1,
+                      4096,
+                      128,
+                      128,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
+        EXPECT_GE(candidateSplits(p, decode64, 256, 1, 4095, NO_WINDOW), 2);
+        EXPECT_LE(candidateSplits(p, decode64, 256, 1, 4095, NO_WINDOW), 32);
+        p.seqLenKv = 1024;
+        EXPECT_EQ(candidateSplits(p, decode64, 256, 1, 1023, NO_WINDOW), 1);
     }
 }
 
