@@ -16,6 +16,7 @@ Documentation for rocRAND is available at
 ### Changed
 
 * Documented that `rocrand_set_stream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+* **API behavior change:** A device generator is now bound to the device of its stream at its first initialization or generation. Afterwards, `rocrand_initialize_generator` and the `rocrand_generate*` functions return `ROCRAND_STATUS_OUT_OF_RANGE` if the generator's stream belongs to another device (for example after `rocrand_set_stream` to another device's stream, or after `hipSetDevice` when using the default stream). Previously this faulted with an illegal memory access for most generators. Generators without device state (Philox, Threefry, and Sobol when not generating Poisson numbers) used to work across devices and now return this error; create one generator per device instead.
 
 ### Resolved Issues
 
