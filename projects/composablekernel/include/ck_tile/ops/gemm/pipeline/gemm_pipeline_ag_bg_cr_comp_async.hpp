@@ -140,6 +140,12 @@ struct GemmPipelineAgBgCrCompAsync : public BaseGemmPipelineAgBgCrCompAsync<Prob
     template <typename T>
     using mx_scale_type = typename T::AScaleDataType;
 
+    template <bool Scaled>
+    using BlockGemmFor = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem, Scaled>())>;
+
+    // Stream-K needs the accumulator layout before the first tile is computed.
+    using BlockGemm = BlockGemmFor<is_detected<mx_scale_type, Problem>::value>;
+
     // Plain GEMM problems take the persistent (tile-looping) kernel entry point when requested.
     // MX problems keep one block per tile: their host path launches GridSize(M, N, k_batch),
     // whose split-K z-dimension the persistent loop does not read.
@@ -311,8 +317,7 @@ struct GemmPipelineAgBgCrCompAsync : public BaseGemmPipelineAgBgCrCompAsync<Prob
         {
             constexpr bool IsScaledGemm = !is_null_tile_window_v<ScaleADramBlockWindow> &&
                                           !is_null_tile_window_v<ScaleBDramBlockWindow>;
-            using BlockGemm =
-                remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem, IsScaledGemm>())>;
+            using TileBlockGemm = BlockGemmFor<IsScaledGemm>;
 
             // TODO support multi-ABD
             static_assert(1 == std::tuple_size_v<AsDramBlockWindowTmp>);
@@ -462,7 +467,7 @@ struct GemmPipelineAgBgCrCompAsync : public BaseGemmPipelineAgBgCrCompAsync<Prob
                 b_copy_lds_window0, b_async_tile_windows[number<0>{}], b_dram_tile_window_step);
 
             // initialize block gemm
-            auto block_gemm = BlockGemm();
+            auto block_gemm = TileBlockGemm();
 
             // initialize C block tile
             auto c_block_tile = block_gemm.MakeCBlockTile();
@@ -494,9 +499,9 @@ struct GemmPipelineAgBgCrCompAsync : public BaseGemmPipelineAgBgCrCompAsync<Prob
 
             // tile distribution for the register tiles
             constexpr auto ALdsTileDistr =
-                make_static_tile_distribution(BlockGemm::MakeABlockDistributionEncode());
+                make_static_tile_distribution(TileBlockGemm::MakeABlockDistributionEncode());
             constexpr auto BLdsTileDistr =
-                make_static_tile_distribution(BlockGemm::MakeBBlockDistributionEncode());
+                make_static_tile_distribution(TileBlockGemm::MakeBBlockDistributionEncode());
 
             using ALdsTile = decltype(make_static_distributed_tensor<ADataType>(ALdsTileDistr));
             using BLdsTile = decltype(make_static_distributed_tensor<BDataType>(BLdsTileDistr));
