@@ -562,6 +562,29 @@ namespace TensileLite
 
     namespace
     {
+        bool mxoptLastArrivalHost(ContractionSolution const& self,
+                                  ContractionProblemGemm const& problem)
+        {
+            const char* gate = std::getenv("MXOPT_LAST_ARRIVAL_SPLITK_HOST");
+            return gate && std::string(gate) == "1"
+                   && problem.d().sizes()[0] == 1152 && problem.d().sizes()[1] == 128
+                   && problem.a().sizes()[problem.boundIndices()[0].a] == 5120
+                   && self.sizeMapping.macroTile.x == 64 && self.sizeMapping.macroTile.y == 64
+                   && self.sizeMapping.depthU == 256;
+        }
+
+        bool mxoptN32SplitKHost(ContractionSolution const& self,
+                               ContractionProblemGemm const& problem)
+        {
+            const char* gate = std::getenv("MXOPT_LAST_ARRIVAL_SPLITK_HOST");
+            auto m = problem.d().sizes()[0];
+            return gate && std::string(gate) == "1"
+                   && (m == 1152 || m == 1792) && problem.d().sizes()[1] == 32
+                   && problem.a().sizes()[problem.boundIndices()[0].a] == 5120
+                   && self.sizeMapping.macroTile.x == 32 && self.sizeMapping.macroTile.y == 32
+                   && self.sizeMapping.depthU == 256;
+        }
+
         template <typename KA>
         void appendLegacyDataParallelSchedulingArgs(ContractionSolution const& solution,
                                                    ContractionSolution::Problem const& problem,
@@ -2429,6 +2452,11 @@ namespace TensileLite
                           << ", StaggerU: " << autoStaggerU
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
+            if(mxoptLastArrivalHost(*this, problem))
+            {
+                autoWGM = 16;
+                autoWGMXCC = 2;
+            }
             // kernarg-preload-loads.host: exact case-study launch-word gates.
             // Descriptor M is output features and N is tokens here.
             const char* mxoptPreload = std::getenv("MXOPT_KERNARG_PRELOAD_LOADS_HOST");
@@ -2461,7 +2489,7 @@ namespace TensileLite
                                             rv.args,
                                             usesStreamKSpatialCluster()
                                                 ? launch.clusterSchedule.physicalGrid
-                                                : getNumWorkGroups(rv),
+                                                : (mxoptLastArrivalHost(*this, problem) ? launch.grid : getNumWorkGroups(rv)),
                                             &hardware,
                                             problem.getParams(),
                                             autoWGM,
@@ -2481,7 +2509,7 @@ namespace TensileLite
                                             rv.args,
                                             usesStreamKSpatialCluster()
                                                 ? launch.clusterSchedule.physicalGrid
-                                                : getNumWorkGroups(rv),
+                                                : (mxoptLastArrivalHost(*this, problem) ? launch.grid : getNumWorkGroups(rv)),
                                             &hardware,
                                             problem.getParams(),
                                             autoWGM,
@@ -7571,6 +7599,10 @@ namespace TensileLite
                              size_t*                       outSelectedGrid,
                              StreamK::Dynamic::KernelArguments const* dynamicSplit)
         {
+            // last-arrival-splitk.host: the accepted static scheduler uses 144 workers.
+            // Applying this before workspace sizing keeps allocation and launch consistent.
+            if(mxoptLastArrivalHost(self, problem) || mxoptN32SplitKHost(self, problem))
+                return problem.d().sizes()[0] == 1792 ? 224 : 144;
             if(outFixedGridUsed)
                 *outFixedGridUsed = false;
             if(outTreeBoundsFallback)
