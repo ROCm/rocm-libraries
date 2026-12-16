@@ -660,6 +660,28 @@ bool data_set_t::is_continuous_in(const data_set_t& other) const
     return ret;
 }
 
+bool data_set_t::colocates_common_elements_with(const data_set_t& other) const
+{
+    const auto common = make_contiguous_intersection_of(*this, other);
+    const auto parts  = num_planes() == 2
+                            ? std::vector<data_part>{data_part::REAL, data_part::IMAGINARY}
+                            : std::vector<data_part>{data_part::ALL};
+    if(common.is_empty())
+        return true;
+    for(auto part : parts)
+    {
+        if(common.offset_in(*this, part) != common.offset_in(other, part))
+            return false;
+    }
+    for(size_t dim = 0; dim < common.get_full_rank(); dim++)
+    {
+        if(common[dim].logical_span() > 1
+           && (*this)[dim].inbuffer_stride != other[dim].inbuffer_stride)
+            return false;
+    }
+    return true;
+}
+
 std::string data_set_t::str() const
 {
     std::string ret;
