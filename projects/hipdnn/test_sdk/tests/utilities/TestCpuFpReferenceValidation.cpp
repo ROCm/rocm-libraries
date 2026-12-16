@@ -1247,7 +1247,7 @@ TEST(TestCpuFpReferenceValidationScaleFactor, FactoryComparesDecodedValues)
     impl.setHostValue(fp8_e8m0(2.0f), 2);
     EXPECT_FALSE(validator->allClose(ref, impl));
 
-    impl.setHostValue(fp8_e8m0::quiet_NaN(), 2);
+    impl.setHostValue(std::numeric_limits<fp8_e8m0>::quiet_NaN(), 2);
     EXPECT_FALSE(validator->allClose(ref, impl));
 }
 

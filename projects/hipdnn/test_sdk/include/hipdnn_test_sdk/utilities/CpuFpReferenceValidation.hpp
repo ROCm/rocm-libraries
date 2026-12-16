@@ -9,7 +9,6 @@
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
-#include <hipdnn_data_sdk/utilities/PackedSubByteTensor.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_test_sdk/utilities/ReferenceValidationInterface.hpp>
@@ -47,21 +46,19 @@ struct TensorValueAccessor
     {
         if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
         {
-            if(auto* packed
-               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 4>*>(&t))
+            if(t.packedBitsPerElement() == 4)
             {
-                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
-                strides = &packed->strides();
+                packedBytes = static_cast<const uint8_t*>(t.rawHostData());
+                strides = &t.strides();
             }
         }
         else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
                           || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
         {
-            if(auto* packed
-               = dynamic_cast<hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 6>*>(&t))
+            if(t.packedBitsPerElement() == 6)
             {
-                packedBytes = static_cast<const uint8_t*>(packed->rawHostData());
-                strides = &packed->strides();
+                packedBytes = static_cast<const uint8_t*>(t.rawHostData());
+                strides = &t.strides();
             }
         }
     }

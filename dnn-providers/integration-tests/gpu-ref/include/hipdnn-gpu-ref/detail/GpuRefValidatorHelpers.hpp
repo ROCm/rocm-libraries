@@ -7,7 +7,6 @@
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
-#include <hipdnn_data_sdk/utilities/PackedSubByteTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 
 #include <cstdint>
@@ -47,14 +46,12 @@ bool isPackedSubByteTensor(const hipdnn_data_sdk::utilities::ITensor& tensor)
 {
     if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp4_e2m1>)
     {
-        return dynamic_cast<const hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 4>*>(&tensor)
-               != nullptr;
+        return tensor.packedBitsPerElement() == 4;
     }
     else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp6_e2m3>
                       || std::is_same_v<T, hipdnn_data_sdk::types::fp6_e3m2>)
     {
-        return dynamic_cast<const hipdnn_data_sdk::utilities::PackedSubByteTensor<T, 6>*>(&tensor)
-               != nullptr;
+        return tensor.packedBitsPerElement() == 6;
     }
     else
     {
