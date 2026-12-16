@@ -338,13 +338,10 @@ ConvSolution ConvHipBwdWrW53::GetSolution(const ExecutionContext& ctx,
         std::min(result.n_in_data_tiles,
                  static_cast<int>(problem.GetOutChannels() / problem.GetGroupCount()));
 
-    static const int read_unit = (problem.GetOutWidth() % 4 == 0)   ? 4
-                                 : (problem.GetOutWidth() % 3 == 0) ? 3
-                                 : (problem.GetOutWidth() % 2 == 0) ? 2
-                                                                    : 1;
-
-    static const std::string READ_TYPE =
-        (read_unit == 1) ? "_FLOAT" : "_FLOAT" + std::to_string((read_unit));
+    // Reading 3 pixels at a time gives wrong fp16 and bf16 results on gfx1010 when a row is split,
+    // and reading 4 is not faster overall.
+    const int read_unit         = 1;
+    const std::string READ_TYPE = "_FLOAT";
 
     // calculate number of input scans in the input block
     int out_lcl_width =

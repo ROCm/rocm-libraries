@@ -626,7 +626,8 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
                 uint top_df_off = gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                 FLOAT mask      = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT || \
+    MLO_IN_N_VERT_LOOPS > 1
                 top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                 mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif
@@ -664,7 +665,7 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
                         gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                     FLOAT mask = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_IN_N_VERT_LOOPS > 1
                     top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                     mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif

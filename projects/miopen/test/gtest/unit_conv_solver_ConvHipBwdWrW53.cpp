@@ -38,6 +38,9 @@ auto GetConvTestCases(miopenDataType_t datatype)
         // the last span of a row goes past its end
         TestCase{{1, 24, 16, 1127}, {24, 24, 3, 3}, {1, 1}, {1, 1}, {1, 1}, datatype},
         TestCase{{8, 32, 1, 3200}, {32, 32, 1, 3}, {0, 1}, {1, 1}, {1, 1}, datatype},
+        // Too large for the LDS: split along H, then along W.
+        TestCase{{1, 8, 50, 1000}, {8, 8, 5, 5}, {2, 2}, {1, 1}, {1, 1}, datatype},
+        TestCase{{1, 8, 3, 8009}, {8, 8, 3, 4}, {0, 0}, {1, 1}, {1, 1}, datatype},
         // clang-format on
     };
 }
