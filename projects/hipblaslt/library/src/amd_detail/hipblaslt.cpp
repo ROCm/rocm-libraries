@@ -36,6 +36,8 @@
 #include "rocblaslt_mat_utils.hpp"
 #include "utility.hpp" /* fixedPointEmulatedComputeDataType */
 
+#include <algorithm>
+#include <cstring>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <rocblaslt.h>
@@ -76,6 +78,35 @@ hipblasStatus_t RocBlasLtStatusToHIPStatus(rocblaslt_status_ status)
     default:
         throw HIPBLAS_STATUS_INVALID_ENUM;
     }
+}
+
+hipblasLtMatmulHeuristicResult_t toPublicResult(const rocblaslt_matmul_heuristic_result& result)
+{
+    static_assert(sizeof(hipblasLtMatmulAlgo_t) == sizeof(rocblaslt_matmul_algo));
+    hipblasLtMatmulHeuristicResult_t out{};
+    std::memcpy(&out.algo, &result.algo, sizeof(out.algo));
+    out.workspaceSize = result.workspaceSize;
+    // A result's state is not the call's status, so a state this enum does not
+    // name does not fail the call.
+    try
+    {
+        out.state = RocBlasLtStatusToHIPStatus(result.state);
+    }
+    catch(hipblasStatus_t)
+    {
+        out.state = HIPBLAS_STATUS_INTERNAL_ERROR;
+    }
+    out.wavesCount = result.wavesCount;
+    std::memcpy(out.reserved, result.reserved, sizeof(out.reserved));
+    return out;
+}
+
+rocblaslt_matmul_algo toInternalAlgo(const hipblasLtMatmulAlgo_t& algo)
+{
+    static_assert(sizeof(hipblasLtMatmulAlgo_t) == sizeof(rocblaslt_matmul_algo));
+    rocblaslt_matmul_algo out;
+    std::memcpy(&out, &algo, sizeof(out));
+    return out;
 }
 
 hipblasStatus_t refuse_unsupported_order(const char*      caller,
@@ -1552,17 +1583,30 @@ try
         matB = &columnMajor.b;
     }
 
-    auto status = RocBlasLtStatusToHIPStatus(rocblaslt_matmul_algo_get_heuristic(
-        (rocblaslt_handle)handle,
-        desc,
-        matA,
-        matB,
-        matC,
-        matD,
-        (rocblaslt_matmul_preference)pref,
-        requestedAlgoCount,
-        (rocblaslt_matmul_heuristic_result*)heuristicResultsArray,
-        returnAlgoCount));
+    // The library fills internal results, which are converted into the caller's array.
+    // An argument error returns before the library writes the count, so only a count
+    // this call produced copies results; the caller's count and array are left as they were.
+    std::vector<rocblaslt_matmul_heuristic_result> results(
+        heuristicResultsArray ? std::max(requestedAlgoCount, 0) : 0);
+    int  produced = -1;
+    auto status   = RocBlasLtStatusToHIPStatus(
+        rocblaslt_matmul_algo_get_heuristic((rocblaslt_handle)handle,
+                                            desc,
+                                            matA,
+                                            matB,
+                                            matC,
+                                            matD,
+                                            (rocblaslt_matmul_preference)pref,
+                                            requestedAlgoCount,
+                                            heuristicResultsArray ? results.data() : nullptr,
+                                            returnAlgoCount ? &produced : nullptr));
+    if(returnAlgoCount && produced >= 0)
+    {
+        *returnAlgoCount   = produced;
+        const int returned = std::min(produced, static_cast<int>(results.size()));
+        for(int i = 0; i < returned; ++i)
+            heuristicResultsArray[i] = toPublicResult(results[i]);
+    }
 
     /* FP64 emulation workspace override. Only inspect descriptors after the
      * normal heuristic path has accepted the caller's arguments.  Pointer-array
@@ -1680,6 +1724,10 @@ try
         layoutB = &columnMajor.b;
     }
 
+    // A null algo asks the library to pick one.
+    rocblaslt_matmul_algo internalAlgo{};
+    if(algo)
+        internalAlgo = toInternalAlgo(*algo);
     return_status = RocBlasLtStatusToHIPStatus(rocblaslt_matmul((rocblaslt_handle)handle,
                                                                 desc,
                                                                 alpha,
@@ -1692,7 +1740,7 @@ try
                                                                 layoutC,
                                                                 D,
                                                                 layoutD,
-                                                                (const rocblaslt_matmul_algo*)algo,
+                                                                algo ? &internalAlgo : nullptr,
                                                                 workspace,
                                                                 workspaceSizeInBytes,
                                                                 stream));
