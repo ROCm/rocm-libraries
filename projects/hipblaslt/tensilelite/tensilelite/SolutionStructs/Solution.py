@@ -432,9 +432,10 @@ def mxOddWaveTileAdmitted(state, dim):
 def mxScaleOverOneLoad(state, scalePeriodK):
   """Name of the first MX scale tensor ("MXSA" / "MXSB") that one subtile scale load cannot bring in, or None.
 
-  The subtile path fetches a scale tensor with a single 16-byte load per thread
-  and scale epoch (SubtileScaleEmit.emitScaleGRLoad), and the LDS scale region
-  is sized to exactly that (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
+  The subtile path fetches a scale tensor with one 16-byte load per thread and
+  scale epoch (SubtileScaleEmit.emitScaleGRLoad), except fp6, whose scale tile
+  may take several, and the LDS scale region is sized to the loads
+  (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
   scalePeriodK K needs scalePeriodK / MXBlock bytes per row, for the macro tile
   rounded up to whole 32-row swizzle groups: the scales are swizzled in groups
   of 32 rows and the load brings in whole groups, so a tile that ends inside a
