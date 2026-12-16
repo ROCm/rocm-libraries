@@ -235,8 +235,9 @@ for act in (
             j if j.get("ok") is not True else sorted(set(isa_ops)),
         )
 # relu, relu with hi and clamp propagate NaN (PyTorch, the unfused pointwise kernels): ordered compares and
-# selects, never minnum / maxnum, which return the non-NaN operand. rmsnorm's output can be NaN.
-RMSNORM = os.path.join(B, "kernels", "norm", "rmsnorm", "rmsnorm.jitkcd.json")
+# selects, never minnum / maxnum, which return the non-NaN operand. The rownorm test kernel's output can be NaN
+# (the lang kernel's hook value is a thread id, so LLVM folds the compares away).
+ROWNORM = os.path.join(B, "tests", "kernels", "rownorm", "rownorm.jitkcd.json")
 for name, hook, preds in (
     ("relu", {"op": "relu"}, {"ole"}),
     ("relu6", {"op": "relu", "hi": 6.0}, {"ole", "oge"}),
@@ -248,7 +249,7 @@ for name, hook, preds in (
     o = os.path.join(tmp, "nan_" + name)
     j, _ = jitkc(
         "compile",
-        RMSNORM,
+        ROWNORM,
         "--target",
         "gfx942",
         "--fusion",
@@ -259,7 +260,7 @@ for name, hook, preds in (
         "llvm",
     )
     ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
-    found = set(re.findall(r"fcmp (?:contract )?(\w+) <\d+ x float>", ll))
+    found = set(re.findall(r"fcmp (?:contract )?(\w+) (?:<\d+ x )?float", ll))
     check(
         "hooks: %s propagates NaN (compares, no minnum/maxnum)" % name,
         j.get("ok") is True

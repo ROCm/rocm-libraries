@@ -33,7 +33,7 @@ MOD = os.path.join(ROOT, "tests", "diagnostics", "mod.jitkcd.json")
 MATH = os.path.join(ROOT, "tests", "std", "selftest", "math.jitkcd.json")
 FUSION = os.path.join(ROOT, "tests", "lang", "relu.fusion.json")
 LANG = os.path.join(ROOT, "tests", "lang", "lang.jitkcd.json")
-RMSNORM = os.path.join(ROOT, "kernels", "norm", "rmsnorm", "rmsnorm.jitkcd.json")
+ROWNORM = os.path.join(ROOT, "tests", "kernels", "rownorm", "rownorm.jitkcd.json")
 JITKC_FAILURE_INPUT_LIMIT = 9
 DEEP = 500000  # levels: about 1 MB of brackets, within every size limit, far past the stack
 
@@ -65,7 +65,7 @@ def deep_child(build, case):
     else:
         st = lib.jitkcKernelLoadFile(
             ctx,
-            (RMSNORM if case == "fusion" else VADD).encode(),
+            (ROWNORM if case == "fusion" else VADD).encode(),
             ctypes.byref(k),
             ctypes.byref(d),
         )

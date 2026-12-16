@@ -48,6 +48,7 @@ FORMAT_SCOPE = ("src/", "include/", "tools/", "tests/jkl/")
 PLATFORM_FILES = {
     "include/jitkc/jitkc.h": "JITKC_API: __declspec on Windows",
     "src/core/env.h": "jitkc::getEnv: Win32 GetEnvironmentVariableW on Windows",
+    "src/core/secure_env.h": "jitkc::isSecureExecution: AT_SECURE (getauxval) on Linux, set-ID checks elsewhere",
     "src/worker/process.h": "the process layer's interface",
     "src/worker/process.cpp": "the process layer: spawning, pipes, Job Objects / rlimits, exit statuses",
     "src/codegen/toolchain.cpp": "finding the loaded LLVM and comgr (dladdr / EnumProcessModules)",
