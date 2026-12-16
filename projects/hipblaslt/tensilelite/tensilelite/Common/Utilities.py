@@ -284,8 +284,14 @@ def isPlsinSubtilePath(kernel) -> bool:
         return False
 
 
-def isSubtileSwizzledTensor(kernel) -> bool:
-    """Scope gate for the subtile global read of a host-swizzled A or B.
+def isSubtileSwizzledTensor(kernel, tc) -> bool:
+    """Whether operand tc is host-swizzled (SwizzleTensor) and read by the subtile path,
+    in either layout: isSubtileSwizzledMxf4Tensor or isSubtileSwizzledFp6Tensor."""
+    return isSubtileSwizzledMxf4Tensor(kernel, tc) or isSubtileSwizzledFp6Tensor(kernel, tc)
+
+
+def isSubtileSwizzledMxf4Tensor(kernel, tc) -> bool:
+    """Scope gate for the subtile global read of a host-swizzled A or B (operand tc).
 
     Named off SwizzleTensorA/B, the parameters this reads downstream: the scale
     blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
@@ -300,7 +306,11 @@ def isSubtileSwizzledTensor(kernel) -> bool:
     than three, and it will not disturb the store and schedule work, which is
     genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
     """
-    return isMxf4SubtilePath(kernel)
+    try:
+        swizzled = bool(kernel["ProblemType"].get("SwizzleTensor%s" % tc))
+    except (KeyError, TypeError, AttributeError):
+        return False
+    return swizzled and isMxf4SubtilePath(kernel)
 
 
 def plsinStoreScope(kernel) -> bool:

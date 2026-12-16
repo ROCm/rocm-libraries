@@ -543,7 +543,7 @@ def test_r9_swizzled_tensor_gate_is_the_subtile_operand_read():
     It currently delegates to ``isMxf4SubtilePath`` because MXFP8 and BF16 are
     untuned here, so it must answer alike on every input rather than drift.
     """
-    from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+    from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor
 
     kernels = [_streamk_kernel(swizzleA=True), _streamk_kernel(swizzleB=True), _kernel()]
     for off in ("UseSubtileImpl", "TransposeA", "DataTypeA", "DestDataType"):
@@ -553,4 +553,6 @@ def test_r9_swizzled_tensor_gate_is_the_subtile_operand_read():
         kernels.append(kernel)
 
     for kernel in kernels:
-        assert isSubtileSwizzledTensor(kernel) == isMxf4SubtilePath(kernel)
+        for tc in ("A", "B"):
+            swizzled = bool(kernel["ProblemType"].get("SwizzleTensor%s" % tc))
+            assert isSubtileSwizzledMxf4Tensor(kernel, tc) == (swizzled and isMxf4SubtilePath(kernel))
