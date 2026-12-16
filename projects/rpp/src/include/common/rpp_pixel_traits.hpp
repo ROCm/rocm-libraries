@@ -85,11 +85,10 @@ RPP_HOST_DEVICE T zero_intensity() {
 template <typename Op>
 struct NoClamp : std::false_type {};
 
-// The N same-shaped source tensors of a pointwise op, offset together: one, or two for ops that
-// combine two images element by element.
+// One or two source tensors with the same shape and strides, offset together.
 template <typename T, int N>
 struct Srcs {
-    static_assert(N == 1 || N == 2, "pointwise ops take one or two sources");
+    static_assert(N == 1 || N == 2, "Srcs takes one or two sources");
     T* p[N];
     RPP_HOST_DEVICE Srcs operator+(std::ptrdiff_t o) const {
         Srcs s = *this;
