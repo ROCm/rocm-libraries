@@ -15,7 +15,6 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import isSubtileSwizzledFp6Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -478,8 +477,6 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
-    # Layout: see isSubtileSwizzledFp6Tensor.
-    self.isPreShuffledFp6 = isAB and isSubtileSwizzledFp6Tensor(kernel, _tc)
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -746,6 +743,11 @@ class TileInfo:
       self._check_dim(self.macroTile1, st[1] * mmaN, self.globalSubtileGrid[1], wg1, 'macroTile1')
 
   # --- Consistency validation ---
+
+  @property
+  def isPreShuffledFp6(self):
+    """A pre-shuffled fp6 operand (layout: see isSubtileSwizzledFp6Tensor)."""
+    return self.isPreShuffled and self.isFp6
 
   def _initLdsImage(self):
     """Byte layout of this operand's LDS image.
