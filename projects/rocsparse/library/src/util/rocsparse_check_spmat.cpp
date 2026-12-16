@@ -33,6 +33,8 @@
 #include "rocsparse_check_matrix_gebsr.hpp"
 #include "rocsparse_determine_indextype.hpp"
 
+#include <limits>
+
 // LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_check_spmat_stage value_)
@@ -232,6 +234,15 @@ namespace rocsparse
 
         case rocsparse_format_ell:
         {
+            // The ELL checks take the ELL width as I. Reject an unsorted width that does not
+            // fit I before it is converted, so that it cannot wrap past the width limit of the
+            // unsorted check.
+            if(mat->rows > 0 && (mat->descr)->storage_mode == rocsparse_storage_mode_unsorted
+               && mat->ell_width > std::numeric_limits<I>::max())
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+            }
+
             switch(stage)
             {
             case rocsparse_check_spmat_stage_buffer_size:
