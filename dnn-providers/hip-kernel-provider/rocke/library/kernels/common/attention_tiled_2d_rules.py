@@ -13,6 +13,9 @@
   early-V schedule; the gfx950 spec runs it (the gfx942 spec refuses
   grouped-KV2 softmax and the fp8 K/V cache outright, so none of it can apply
   there).
+* :func:`validate_boundary_tile_mask` -- ``use_boundary_tile_mask`` needs a
+  score layout and feature set its interior-tile branch covers; both specs run
+  it at construction.
 
 The C++ twins in ``instances/common/attention_tiled_2d_rules.cpp`` refuse with
 the same text.
@@ -24,6 +27,7 @@ from typing import Protocol
 
 __all__ = [
     "TiledAttention2DRuleFields",
+    "validate_boundary_tile_mask",
     "validate_grouped_kv2_and_early_v",
     "validate_skip_legacy_qreg",
     "validate_transposed_softmax_valu_opts",
@@ -85,6 +89,9 @@ class TiledAttention2DRuleFields(Protocol):
     @property
     def use_mfma32_skip_legacy_qreg(self) -> bool: ...
 
+    @property
+    def use_boundary_tile_mask(self) -> bool: ...
+
 
 def _unsupported_feature_refusal(
     does_not_support: str, features: tuple[tuple[str, str, bool], ...]
@@ -100,6 +107,43 @@ def _unsupported_feature_refusal(
                 f"{does_not_support} {feature} - {field_name}=True, expected False"
             )
     return True, ""
+
+
+def validate_boundary_tile_mask(
+    spec: TiledAttention2DRuleFields,
+    *,
+    wide_32x32: bool,
+    extra: tuple[tuple[str, str, bool], ...] = (),
+) -> tuple[bool, str]:
+    """Admit ``use_boundary_tile_mask`` only where its interior-tile branch applies.
+
+    Returns ``(True, "")``, or ``(False, reason)`` naming the first broken rule.
+    The branch covers the transposed 32x32 and the 16x16 score layouts; the
+    non-transposed 32x32 layout is refused (``wide_32x32`` is whether the spec
+    runs a 32x32 MFMA atom). ALiBi, QQ bias and grouped-KV2 softmax add terms
+    the branch does not model; ``extra`` carries the refusals of one arch
+    (additive bias, the mask phase split) as ``(feature, field name, enabled)``.
+    """
+    if not spec.use_boundary_tile_mask:
+        return True, ""
+    if wide_32x32 and not spec.use_transposed_qk_32x32:
+        return False, (
+            "use_boundary_tile_mask requires the transposed 32x32 or the 16x16 "
+            "score layout - use_transposed_qk_32x32=False, expected True"
+        )
+    return _unsupported_feature_refusal(
+        "use_boundary_tile_mask does not support",
+        (
+            ("ALiBi", "use_alibi", spec.use_alibi),
+            ("QQ bias", "use_qq_bias", spec.use_qq_bias),
+            (
+                "grouped-KV2 softmax",
+                "use_grouped_kv2_softmax",
+                spec.use_grouped_kv2_softmax,
+            ),
+            *extra,
+        ),
+    )
 
 
 def validate_transposed_sub_knobs(

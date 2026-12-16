@@ -1097,14 +1097,15 @@ _FLAG_ENTRY_TABLE = (
         "gfx942_attention_tiled_2d",
         ("gfx942", "gfx950"),
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(),
+        # use_boundary_tile_mask is Python-only until a body is adopted and ported.
+        frozenset(("use_boundary_tile_mask",)),
     ),
     (
         Gfx950Spec2D(**_GFX950_GKV2),
         "gfx950_attention_tiled_2d",
         ("gfx950",),
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(),
+        frozenset(("use_boundary_tile_mask",)),
     ),
     (
         Gfx950Spec2D(**_FASTKV_GKV2),
@@ -1112,7 +1113,7 @@ _FLAG_ENTRY_TABLE = (
         ("gfx950",),
         # The fastKV register-P entry reads the tiled 2D spec with the same reader.
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(),
+        frozenset(("use_boundary_tile_mask",)),
     ),
     (
         Gfx942Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),

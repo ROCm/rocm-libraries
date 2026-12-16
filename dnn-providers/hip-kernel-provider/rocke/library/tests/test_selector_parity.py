@@ -860,6 +860,8 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_softmax_mfma_interleave",
             # Exponential lowering of P and alpha; touches no loads.
             "use_exp2_fast",
+            # Score-mask branch; touches no loads.
+            "use_boundary_tile_mask",
             # Q loads and grid order.
             "use_q_direct_global",
             "use_q_direct_reg",

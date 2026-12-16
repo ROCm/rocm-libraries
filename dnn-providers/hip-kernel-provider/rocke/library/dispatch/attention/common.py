@@ -101,7 +101,7 @@ DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
 # Default-off kernel flags of the gfx942 and gfx950 tiled 2D specs, omitted the same way:
 # a kernel that has not opted in keeps the config_key, tuning_id and spec_hash it had
 # before the flag existed.
-DEFAULT_OFF_KERNEL_OPTIONS = ("use_exp2_fast",)
+DEFAULT_OFF_KERNEL_OPTIONS = ("use_exp2_fast", "use_boundary_tile_mask")
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -1149,7 +1149,8 @@ class AttentionTuningSpec:
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) and the opt-in gfx950 split-KV reduce flag
             # ``use_scalar_reduce`` are left out the same way while they are off, and
-            # so are the default-off kernel flags (``use_exp2_fast``).
+            # so are the default-off kernel flags (``use_exp2_fast``,
+            # ``use_boundary_tile_mask``).
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
