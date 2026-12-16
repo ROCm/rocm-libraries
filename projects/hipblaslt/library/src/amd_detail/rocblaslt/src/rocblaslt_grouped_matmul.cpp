@@ -593,12 +593,22 @@ namespace
         int32_t            mxFreeMultiple;
     };
 
+    // Element g of a user array, which need not be aligned to its elements: the native
+    // argument block cannot hold an array that is not 4-byte aligned, so those come here.
+    template <typename T>
+    __device__ T loadElement(const void* array, int g)
+    {
+        T value;
+        __builtin_memcpy(&value, static_cast<const char*>(array) + sizeof(T) * g, sizeof(T));
+        return value;
+    }
+
     __device__ int64_t loadDim(const void* array, int32_t width, int64_t uniform, int g)
     {
         if(array == nullptr)
             return uniform;
-        return width == HIPBLASLT_INTEGER_WIDTH_64 ? static_cast<const int64_t*>(array)[g]
-                                                   : static_cast<const int32_t*>(array)[g];
+        return width == HIPBLASLT_INTEGER_WIDTH_64 ? loadElement<int64_t>(array, g)
+                                                   : loadElement<int32_t>(array, g);
     }
 
     __device__ void groupShape(const GroupedDims& l, int g, int64_t& rows, int64_t& cols, int64_t& ld)
@@ -615,8 +625,8 @@ namespace
         if(mode == 0)
             return value;
         if(mode == 1)
-            return *static_cast<const float*>(ptr);
-        return *static_cast<const float* const*>(ptr)[g];
+            return loadElement<float>(ptr, 0);
+        return *loadElement<const float*>(ptr, g);
     }
 
     __device__ int64_t roundUp(int64_t v, int64_t multiple)
@@ -681,10 +691,10 @@ namespace
         r.n             = static_cast<uint32_t>(n);
         r.batch         = 1;
         r.k             = static_cast<uint32_t>(k);
-        r.a             = const_cast<void*>(args.aPtrs[g]);
-        r.b             = const_cast<void*>(args.bPtrs[g]);
-        r.c             = const_cast<void*>(args.cPtrs[g]);
-        r.d             = args.dPtrs[g];
+        r.a             = loadElement<void*>(args.aPtrs, g);
+        r.b             = loadElement<void*>(args.bPtrs, g);
+        r.c             = loadElement<void*>(args.cPtrs, g);
+        r.d             = loadElement<void*>(args.dPtrs, g);
         r.strideD1      = static_cast<uint32_t>(ldD);
         r.strideD2      = batchStride(ldD, n);
         r.strideC1      = static_cast<uint32_t>(ldC);
@@ -699,8 +709,8 @@ namespace
         memcpy(r.beta, &beta, sizeof(beta));
         if constexpr(std::is_same_v<Record, GroupedRecordMX>)
         {
-            r.mxsa = const_cast<void*>(args.aScalePtrs[g]);
-            r.mxsb = const_cast<void*>(args.bScalePtrs[g]);
+            r.mxsa = loadElement<void*>(args.aScalePtrs, g);
+            r.mxsb = loadElement<void*>(args.bScalePtrs, g);
             mxScaleStrides(args, k, m, args.transA, r.strideMXSA1, r.strideMXSA2);
             mxScaleStrides(args, k, n, !args.transB, r.strideMXSB1, r.strideMXSB2);
         }

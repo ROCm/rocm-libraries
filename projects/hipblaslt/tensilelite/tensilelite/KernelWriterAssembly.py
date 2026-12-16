@@ -4359,20 +4359,6 @@ class KernelWriterAssembly(KernelWriter):
       sPtrA, sPtrB, sLdA, sLdB, sLdC, sLdD, sBRows, sCRows = range(u, u + 16, 2)
       sMSize, sNSize, sMx, sFlag, sTmp = range(u + 16, u + 21)
 
-      def kBlocks(module, k, sUnit):
-        """K rounded up to the K block multiple of scale blocks, over the K elements per scale."""
-        if not mxKRows:
-          return
-        first = mxKRows[0]
-        module.add(SLShiftRightB32(dst=sgpr(sUnit), shiftHex=16, src=sgpr(sMx),
-                                   comment="K elements per scale * K block multiple - 1"))
-        module.add(SAddU32(dst=sgpr(first), src0=k, src1=sgpr(sUnit)))
-        module.add(SAndN2B32(dst=sgpr(first), src0=sgpr(first), src1=sgpr(sUnit)))
-        module.add(SLShiftRightB32(dst=sgpr(first), shiftHex=sgpr(sMx), src=sgpr(first),
-                                   comment="padded K blocks; the shift reads bits 4:0"))
-        for strides in mxKRows[1:]:
-          module.add(SMovB32(dst=sgpr(strides), src=sgpr(first)))
-
       (sM, _), (sN, _) = self.groupedNativeSearchSlots
       for desc, size in ((sM, sMSize), (sN, sNSize)):
         module.add(SAndB32(dst=sgpr(size), src0=3, src1=sgpr(desc), comment="0: uniform, 1 or 2: array"))
@@ -4421,7 +4407,7 @@ class KernelWriterAssembly(KernelWriter):
           shadow.add(SLoadB32(dst=sgpr(dst), base=sgpr(pair, 2), soffset=hex(GNA.valueOffset(slot))))
         for strides, pair, _ in lds:
           shadow.add(SMovB32(dst=sgpr(strides), src=sgpr(pair + 1), comment="uniform ld"))
-        kBlocks(shadow, sgpr(sK + 1), sTmp)
+        shadow.add(self.groupedNativeMXKBlocks(sK + 1, sMx, sTmp, mxKRows))
         return shadow
 
       labelFound = Label("GG_Native_FOUND", "")
@@ -4515,10 +4501,33 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SCBranchSCC1(labelName=labelSkip.getLabelName(), comment="K or an ld negative or at least 2^32"))
       module.add(SCmpEQU32(src0=sgpr("SizesSum"), src1=0))
       module.add(SCSelectB32(dst=sgpr("Alpha"), src0=0, src1=sgpr("Alpha"), comment="K = 0: D = beta * C"))
-      kBlocks(module, sgpr("SizesSum"), sOff)
+      module.add(self.groupedNativeMXKBlocks("SizesSum", sMx, sOff, mxKRows))
       module.add(SBranch(labelName=labelArgsEnd.getLabelName()))
       module.add(labelSkip)
       module.add(SEndpgm(comment="no output, as the 0 x 0 record of packGroupedRecords"))
+    return module
+
+  def groupedNativeMXKBlocks(self, k, sMx, sTmp, strides) -> Module:
+    """Set each of strides to the MX scale stride of the K in SGPR k, where K is the rows
+    of the scale tensor, as packGroupedRecords derives it: the scale blocks over K,
+    rounded up to the K block multiple. sMx holds the MX parameters
+    (Common/GroupedNativeArgs.py). It divides before it rounds, so no K below 2^32 wraps."""
+    module = Module("GroupedGemm native MX K blocks")
+    if not strides:
+      return module
+    first = strides[0]
+    module.add(SLShiftRightB32(dst=sgpr(first), shiftHex=sgpr(sMx), src=sgpr(k),
+                               comment="K / K elements per scale; the shift reads bits 4:0"))
+    module.add(SLShiftLeftB32(dst=sgpr(sTmp), shiftHex=sgpr(sMx), src=sgpr(first)))
+    module.add(SCmpLgU32(src0=sgpr(sTmp), src1=sgpr(k), comment="a partial scale block?"))
+    module.add(SAddCU32(dst=sgpr(first), src0=sgpr(first), src1=0, comment="scale blocks"))
+    module.add(SLShiftRightB32(dst=sgpr(sTmp), shiftHex=16, src=sgpr(sMx),
+                               comment="K elements per scale * K block multiple - 1"))
+    module.add(SLShiftRightB32(dst=sgpr(sTmp), shiftHex=sgpr(sMx), src=sgpr(sTmp), comment="K block multiple - 1"))
+    module.add(SAddU32(dst=sgpr(first), src0=sgpr(first), src1=sgpr(sTmp)))
+    module.add(SAndN2B32(dst=sgpr(first), src0=sgpr(first), src1=sgpr(sTmp), comment="padded K blocks"))
+    for s in strides[1:]:
+      module.add(SMovB32(dst=sgpr(s), src=sgpr(first)))
     return module
 
   def groupedSurplusEarlyExit(self, kernel):
