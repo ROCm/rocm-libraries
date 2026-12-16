@@ -951,6 +951,7 @@ set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_extended_parity_attention.py"
     "test_attention_unified_mask_gfx950_numeric.py"
     "test_attention_unified_swa_sink_gfx950_numeric.py"
+    "test_gfx950_2d_exp2fast_numeric.py"
     # Each score modifier and each transposed 32x32 route once; the mixes run
     # in rocke_library_attention_biased_mixes_gpu_pytest below.
     "test_attention_tiled_2d_gfx950_biased_numeric.py::test_each_modifier_on_each_route")
@@ -1068,7 +1069,6 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_sdpa_declines_gpu.py"
     "test_attention_scalar_block_table_numeric.py"
     "test_attention_unified_lse_numeric.py"
-    "test_gfx950_2d_exp2fast_numeric.py"
     "test_strided_kv_decode_numeric.py"
     "test_strided_kv_decode.py::test_dense_decode_binding_views_device_arrays"
     "test_fmha_mfma_free_stride_numeric.py"
