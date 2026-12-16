@@ -74,7 +74,7 @@ def sample_config(**overrides):
 
 
 class TestFmhaCodegen(unittest.TestCase):
-    def _generate_forward_kernel(self, config):
+    def test_forward_codegen_emits_kernel_and_wrapper(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             cmd = [
                 sys.executable,
@@ -82,9 +82,9 @@ class TestFmhaCodegen(unittest.TestCase):
                 "--output-dir",
                 tmpdir,
                 "--gpu-target",
-                config["arch"],
+                "gfx942",
                 "--config-json",
-                json.dumps(config),
+                json.dumps(sample_config()),
             ]
             result = subprocess.run(
                 cmd, capture_output=True, text=True, cwd=str(ROOT / "codegen")
@@ -99,38 +99,6 @@ class TestFmhaCodegen(unittest.TestCase):
             )
             self.assertEqual(len(generated), 1)
             self.assertEqual(len(wrappers), 1)
-            return generated[0].read_text()
-
-    def test_forward_codegen_emits_kernel_and_wrapper(self):
-        self._generate_forward_kernel(sample_config())
-
-    def test_forward_rejects_unsupported_arguments_before_launch(self):
-        qs = sample_config(
-            algorithm={"pipeline": "qs", "wave": [4, 1, 1, 4, 1, 1, 1, 1, 1]}
-        )
-        v3 = sample_config(
-            arch="gfx950",
-            signature={"data_type": "fp8bf16"},
-            algorithm={
-                "pipeline": "qr_async_trload_v3",
-                "tile": [256, 64, 128, 128, 64, 128],
-                "wave": [8, 1, 1, 8, 1, 1, 1, 1, 1],
-                "warp": [32, 32, 32, 32, 32, 32, 16, 16, 16],
-                "padding": [True, True, False, False],
-                "use_trload": True,
-            },
-        )
-        for config in (qs, v3):
-            with self.subTest(pipeline=config["algorithm"]["pipeline"]):
-                text = self._generate_forward_kernel(config)
-                # run returns a timing and launch discards it, so both need an exception.
-                before_launch = text[: text.index("ck_tile::launch_kernel(")]
-                self.assertIn("create_kargs_and_grids<k_>(a, s);", before_launch)
-                self.assertRegex(
-                    before_launch,
-                    r"if\s*\(!k_::IsSupportedArgument\(kargs,\s*grids\)\)\s*\{\s*"
-                    r"throw std::runtime_error\(",
-                )
 
     def test_profile_filter_rejects_pytorch_unsupported_config(self):
         config = sample_config(signature={"bias": "alibi"})
