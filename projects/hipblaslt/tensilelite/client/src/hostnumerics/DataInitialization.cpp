@@ -12,6 +12,7 @@
 #include <roc/hostnumerics/structured_sparsity.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -496,6 +497,64 @@ namespace TensileLite::Client
                                           scales.rawEncodedBackingStorage(),
                                           true,
                                           {seed, 0});
+    }
+
+    void hostnumerics::detail::initializeKFastTrigonometricMxFp8(
+        const roc::hostnumerics::MxTensor&         generated,
+        const roc::hostnumerics::GenerationRecipe& recipe)
+    {
+        using namespace roc::hostnumerics;
+        constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                     IntegerOverflow::Identity};
+        constexpr int                     scaleBias         = 127;
+        constexpr int                     fractionBits      = 3;
+        constexpr int                     minNormalExponent = -6;
+
+        const auto& shape = generated.data.shape();
+        const auto  samples
+            = generate(ScalarType::Float64, Layout::contiguousFirstDimensionFastest(shape), recipe);
+        for(size_t column = 0; column < shape[1]; ++column)
+        {
+            size_t start = 0;
+            for(size_t block = 0; start < shape[0]; ++block)
+            {
+                const size_t end         = start + std::min(generated.blockSize, shape[0] - start);
+                double       exponentSum = 0.0;
+                size_t       nonzero     = 0;
+                for(size_t row = start; row < end; ++row)
+                {
+                    const double value = samples.loadAs<double>({row, column}, conversion);
+                    if(value != 0.0)
+                    {
+                        exponentSum += std::ilogb(value);
+                        ++nonzero;
+                    }
+                }
+
+                // The mean of the sample exponents varies between blocks. The peak
+                // of a block of cosine samples is almost always near one.
+                const int scaleExponent
+                    = nonzero == 0 ? 0
+                                   : static_cast<int>(std::round(scaleBias + exponentSum / nonzero))
+                                         - scaleBias;
+                generated.scales.storeFrom(
+                    {column, block}, std::ldexp(1.0, scaleExponent), conversion);
+                for(size_t row = start; row < end; ++row)
+                {
+                    const double value = std::ldexp(
+                        samples.loadAs<double>({row, column}, conversion), -scaleExponent);
+                    // Truncate at the FP8 precision before encoding. Below the normal
+                    // range the subnormal step stays fixed at 2^-9.
+                    const int valueExponent = value == 0.0 ? minNormalExponent : std::ilogb(value);
+                    const int shift = fractionBits - std::max(valueExponent, minNormalExponent);
+                    generated.data.storeFrom(
+                        {row, column},
+                        std::ldexp(std::trunc(std::ldexp(value, shift)), -shift),
+                        conversion);
+                }
+                start = end;
+            }
+        }
     }
 
     double hostnumericsDoubleValue(InitMode mode, DataInitializationKey key, double freeValue)

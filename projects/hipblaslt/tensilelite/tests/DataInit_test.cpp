@@ -3032,6 +3032,27 @@ TEST(TensileMxGenerationTranslation, PreservesTheFullCallerSeed)
                                     other.data.rawEncodedBackingStorage()));
 }
 
+TEST(TensileMxGenerationTranslation, TrigonometricFp8UsesVariedBlockScales)
+{
+    using namespace roc::hostnumerics;
+    const auto generated
+        = dt::generateMxData(rocisa::DataType::Float8,
+                             rocisa::DataType::E8,
+                             Shape{128, 16},
+                             128,
+                             0,
+                             32,
+                             InitMode::TrigSin,
+                             InitMode::TrigSin,
+                             TensileLite::Client::stableDataInitializationStream("a"),
+                             false);
+    const auto scales              = generated.scales.rawEncodedBackingStorage();
+    const auto [smallest, largest] = std::ranges::minmax(scales);
+    EXPECT_LT(smallest, largest);
+    EXPECT_GT(smallest, std::byte{119});
+    EXPECT_LE(largest, std::byte{127});
+}
+
 TEST(TensileMxGenerationTranslation, MapsArchitectureToPhysicalScaleLayout)
 {
     using hipblaslt::hostnumerics::MxScaleStorageLayout;
