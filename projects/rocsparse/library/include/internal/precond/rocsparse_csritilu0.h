@@ -259,9 +259,12 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
-*              are set and the stopping norm breaks down: an infinite residual with the
-*              asynchronous algorithms, a non-finite correction or a NaN residual with
-*              \ref rocsparse_itilu0_alg_sync_split.
+*              are set and the stopping norm breaks down: an infinite residual after the last
+*              sweep with the asynchronous algorithms, a non-finite correction or a NaN
+*              residual norm
+*              with \ref rocsparse_itilu0_alg_sync_split. A NaN or infinite residual entry
+*              makes the residual infinite, which \ref rocsparse_itilu0_alg_sync_split
+*              doesn't treat as a breakdown: the iteration goes on.
 *
 *  \par Example
 *  \include example_rocsparse_csritilu0.cpp
@@ -425,9 +428,12 @@ ROCSPARSE_EXPORT rocsparse_status
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
-*              are set and the stopping norm breaks down: an infinite residual with the
-*              asynchronous algorithms, a non-finite correction or a NaN residual with
-*              \ref rocsparse_itilu0_alg_sync_split.
+*              are set and the stopping norm breaks down: an infinite residual after the last
+*              sweep with the asynchronous algorithms, a non-finite correction or a NaN
+*              residual norm
+*              with \ref rocsparse_itilu0_alg_sync_split. A NaN or infinite residual entry
+*              makes the residual infinite, which \ref rocsparse_itilu0_alg_sync_split
+*              doesn't treat as a breakdown: the iteration goes on.
 *
 */
 /**@{*/
