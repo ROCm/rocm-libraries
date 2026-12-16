@@ -1061,6 +1061,12 @@ def _usesFp8LdsConfig(dtype, state):
     return dtype.is8bitFloat() or (bool(state["ProblemType"]["Sparse"]) and dtype.isInt8())
 
 
+# K spanned by one host-pre-swizzled MX scale tile.  A DepthU finer than this
+# makes the scale epoch outlast its data iteration, which is what dual-period
+# means; both gates that decide it read this.
+_SCALE_SWIZZLE_K = 256
+
+
 def subtileNumSubIterK(state, dualPeriodMXFP8: bool) -> int:
     """MFMA-K steps one subtile K unit spans, for the geometry the kernel picks.
 
@@ -1732,8 +1738,15 @@ class Solution(collections.abc.Mapping):
       # Breaking the MX K=2 coupling here lets numSubIterK (and therefore the DU
       # unit) be derived from the data operands alone, so DepthU=128 is legal and
       # the kernel stays single-DU (isSubtileMultiDU False) → PGR2 remains legal.
-      # PGR2 is the opt-in: the existing multi-DU AB_B8 path always rejects PGR2,
-      # so this gate cannot change any previously accepted solution.
+      # PGR2 was the opt-in: the existing multi-DU AB_B8 path always rejects
+      # PGR2, so that gate could not change an accepted solution.  A deeper ring
+      # wants PGR3 and PGR4 too, where the argument does not hold -- those are
+      # accepted on the multi-DU path today -- so DepthU carries it instead.
+      # Only a DepthU the scale epoch spans at least twice is dual-period, which
+      # is what depthUIteration re-confirms below, and multi-DU has never been
+      # accepted at one.  DepthU -1 keeps the old answer: it is resolved from
+      # the unit this very flag picks, so letting it in would change what auto
+      # means at PGR3 and PGR4.
       #
       # NOTE: MXScaleFormat is still "Auto" here (it is resolved later, inside
       # assignDerivedParameters, before depthUIteration runs).  On gfx950 an MX
@@ -1741,9 +1754,13 @@ class Solution(collections.abc.Mapping):
       # BufferLoad pipeline, so the format term is deferred to depthUIteration,
       # which re-confirms MXScaleFormat == "HostPreSwizzle" before applying the
       # dual-period data/scale split.
+      dualPeriodScaleDepthU = (state["DepthU"] != -1
+                               and state["DepthU"] < _SCALE_SWIZZLE_K
+                               and _SCALE_SWIZZLE_K % state["DepthU"] == 0)
       dualPeriodMXFP8 = (
           isgfx950
-          and state["PrefetchGlobalRead"] == 2
+          and state["PrefetchGlobalRead"] >= 2
+          and (state["PrefetchGlobalRead"] == 2 or dualPeriodScaleDepthU)
           and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
           and state["ProblemType"]["DataTypeA"].is8bitFloat()
           and state["ProblemType"]["DataTypeB"].is8bitFloat()
@@ -5120,12 +5137,11 @@ class Solution(collections.abc.Mapping):
       # DepthU=256 (reuse 1) stays on the legacy multi-DU path, which rejects
       # PGR2 exactly as before.  Keep the state flag in sync so downstream
       # codegen reads the authoritative value.
-      SCALE_SWIZZLE_K = 256
       dualPeriodMXFP8 = (state.get("_DualPeriodMXFP8", False)
                          and state["MXScaleFormat"] == "HostPreSwizzle"
                          and depthU > 0
-                         and SCALE_SWIZZLE_K % depthU == 0
-                         and SCALE_SWIZZLE_K // depthU >= 2)
+                         and _SCALE_SWIZZLE_K % depthU == 0
+                         and _SCALE_SWIZZLE_K // depthU >= 2)
 
       # PrefetchLocalRead is not a gate. The dual-period schedule pins its own
       # plr=0 base and applies for both PLR0 and PLR1, matching the baseline.
@@ -5186,7 +5202,7 @@ class Solution(collections.abc.Mapping):
       # unroll and each fetch is consumed once.  Both cases are recorded here so
       # downstream code reads the period directly instead of re-deriving it from
       # the dual-period flag.
-      scalePeriod = SCALE_SWIZZLE_K if dualPeriodMXFP8 else depthU
+      scalePeriod = _SCALE_SWIZZLE_K if dualPeriodMXFP8 else depthU
       state["_ScalePeriodUA"] = scalePeriod
       state["_ScalePeriodUB"] = scalePeriod
       scaleReuse = scalePeriod // depthU if depthU > 0 else 1
