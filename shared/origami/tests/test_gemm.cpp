@@ -3164,28 +3164,43 @@ TEST_CASE("GEMM: gfx1250 cluster lockstep, tail loop and odd K", "[gemm][gfx1250
 
 TEST_CASE("GEMM: gfx1250 multicast clusters pay the odd-K slow path several times over", "[gemm][gfx1250][cluster]") {
   const auto hw = gfx1250_hardware();
-  auto lat = [&](size_t k, const origami::config_t& c) {
-    return origami::gemm::compute_total_latency(make_problem(4096, 4096, k), hw, c);
+  const auto T = origami::transpose_t::T, N = origami::transpose_t::N;
+  // Odd K over K + 1, which has the same K-loop, K split and tail but 4 B aligned rows: only the
+  // odd-K slow path differs.
+  auto slow_path = [&](const origami::config_t& c, origami::problem_t p) {
+    const double odd = origami::gemm::compute_total_latency(p, hw, c);
+    p.size.k += 1;
+    return odd - origami::gemm::compute_total_latency(p, hw, c);
   };
   auto multicast = gfx1250_config(256, 256, 64, 3), unicast = multicast;
   multicast.cluster_dim = unicast.cluster_dim = {2, 2, 1};
   multicast.tensile().multicast = true;
   unicast.tensile().multicast   = false;
-  // Odd K over its aligned neighbour: the multicast cluster pays more than three times the unicast slow path.
-  const double odd_multicast = lat(4097, multicast) - lat(4096, multicast);
-  const double odd_unicast   = lat(4097, unicast) - lat(4096, unicast);
-  REQUIRE(odd_unicast > 0.0);
-  REQUIRE(odd_multicast > 3.0 * odd_unicast);
+  const auto tn = make_problem(4096, 4096, 4097);
+  REQUIRE(slow_path(unicast, tn) > 0.0);
+  REQUIRE(slow_path(multicast, tn) > 3.0 * slow_path(unicast, tn));
   // Without a K-loop (K < DepthU) the cluster adds nothing for odd K.
-  REQUIRE(lat(33, multicast) - lat(32, multicast) == Approx(lat(33, unicast) - lat(32, unicast)));
-  // Only BF16 TN with M, N and K above 1 is measured: NT and N = 1 keep the plain odd-K cost.
-  const auto nt = origami::transpose_t::N, tn_a = origami::transpose_t::T;
-  auto odd_gap = [&](const origami::config_t& c, size_t m, size_t n, origami::transpose_t ta, origami::transpose_t tb) {
-    return origami::gemm::compute_total_latency(make_problem(m, n, 4097, ta, tb), hw, c) -
-           origami::gemm::compute_total_latency(make_problem(m, n, 4096, ta, tb), hw, c);
+  const auto no_loop = make_problem(4096, 4096, 33);
+  REQUIRE(slow_path(multicast, no_loop) == Approx(slow_path(unicast, no_loop)));
+  // Only BF16 TN with M and N above 1 is measured: other transposes, M or N = 1 and FP16 keep the
+  // plain odd-K cost.
+  auto fp16 = tn;
+  fp16.a_dtype = fp16.b_dtype = fp16.c_dtype = fp16.d_dtype = fp16.mi_dtype = origami::data_type_t::Half;
+  for (const auto& p : {make_problem(4096, 4096, 4097, N, T), make_problem(4096, 4096, 4097, N, N),
+                        make_problem(4096, 1, 4097), make_problem(1, 4096, 4097), fp16})
+    REQUIRE(slow_path(multicast, p) == Approx(slow_path(unicast, p)));
+  // K = 2 mod 4 (4 B aligned rows) pays the cluster extra only as a fraction of the odd-K one; K = 0 mod 4 and NT
+  // pay none.
+  auto cluster_gap = [&](size_t k, origami::transpose_t ta, origami::transpose_t tb) {
+    const auto p = make_problem(4096, 4096, k, ta, tb);
+    return origami::gemm::compute_total_latency(p, hw, multicast) -
+           origami::gemm::compute_total_latency(p, hw, unicast);
   };
-  REQUIRE(odd_gap(multicast, 4096, 4096, nt, tn_a) == Approx(odd_gap(unicast, 4096, 4096, nt, tn_a)));
-  REQUIRE(odd_gap(multicast, 4096, 1, tn_a, nt) == Approx(odd_gap(unicast, 4096, 1, tn_a, nt)));
+  const double base = cluster_gap(4096, T, N);
+  REQUIRE(cluster_gap(4098, T, N) - base > 0.0);
+  REQUIRE(cluster_gap(4098, T, N) - base < 0.25 * (cluster_gap(4097, T, N) - base));
+  REQUIRE(cluster_gap(4100, T, N) == Approx(base));
+  REQUIRE(cluster_gap(4098, N, T) == Approx(cluster_gap(4096, N, T)));
 }
 
 TEST_CASE("GEMM: gfx1250 edge-tile store widths follow TensileLite's store paths", "[gemm][gfx1250][adaptive]") {
