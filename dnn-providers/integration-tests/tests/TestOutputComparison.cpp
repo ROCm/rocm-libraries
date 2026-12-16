@@ -1331,7 +1331,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteNativeMatchingInfinitiesHandlesLow
         tensor.markDeviceModified();
     };
 
-    for(const fp8_e5m2 inf : {fp8_e5m2::infinity(), -fp8_e5m2::infinity()})
+    for(const fp8_e5m2 inf :
+        {std::numeric_limits<fp8_e5m2>::infinity(), -std::numeric_limits<fp8_e5m2>::infinity()})
     {
         const auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
         const auto actual = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
@@ -1352,8 +1353,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteNativeMatchingInfinitiesHandlesLow
 
     const auto posInf = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
     const auto negInf = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
-    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*posInf, fp8_e5m2::infinity()));
-    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*negInf, -fp8_e5m2::infinity()));
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*posInf, std::numeric_limits<fp8_e5m2>::infinity()));
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*negInf, -std::numeric_limits<fp8_e5m2>::infinity()));
     EXPECT_TRUE(compareTensor(K_UID_STATS,
                               attrs,
                               *posInf,
@@ -1364,7 +1365,7 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteNativeMatchingInfinitiesHandlesLow
                     .has_value());
 
     const auto nanTensor = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
-    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*nanTensor, fp8_e5m2::quiet_NaN()));
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*nanTensor, std::numeric_limits<fp8_e5m2>::quiet_NaN()));
     EXPECT_TRUE(compareTensor(K_UID_STATS,
                               attrs,
                               *nanTensor,

@@ -1272,13 +1272,13 @@ TEST(TestGpuMatchingInfinitiesValidation, HandlesInfinitiesNanAndTolerance)
         hipdnn_frontend::DataType::FP8_E5M2, 0.0f, 0.0f);
     Tensor<fp8_e5m2> fp8Ref({2});
     Tensor<fp8_e5m2> fp8Impl({2});
-    fp8Ref.memory().hostData()[0] = fp8_e5m2::infinity();
-    fp8Impl.memory().hostData()[0] = fp8_e5m2::infinity();
-    fp8Ref.memory().hostData()[1] = -fp8_e5m2::infinity();
-    fp8Impl.memory().hostData()[1] = -fp8_e5m2::infinity();
+    fp8Ref.memory().hostData()[0] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.memory().hostData()[0] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Ref.memory().hostData()[1] = -std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.memory().hostData()[1] = -std::numeric_limits<fp8_e5m2>::infinity();
     EXPECT_TRUE(fp8Gpu->allClose(fp8Ref, fp8Impl));
 
-    fp8Impl.memory().hostData()[1] = fp8_e5m2::infinity();
+    fp8Impl.memory().hostData()[1] = std::numeric_limits<fp8_e5m2>::infinity();
     EXPECT_FALSE(fp8Gpu->allClose(fp8Ref, fp8Impl));
 }
 
