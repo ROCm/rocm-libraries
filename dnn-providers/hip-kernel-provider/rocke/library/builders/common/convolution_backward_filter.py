@@ -237,6 +237,10 @@ _DIRECT_PLACEHOLDERS = {
     "two_stage": 0,
     "grouped": 0,
 }
+#: ``two_stage`` value of a two-stage instance whose K-slices write their
+#: partials with plain stores, one scratch slab per slice (WgradConvSpec.ws_store);
+#: the host launches it at a degree <= ws_replicas and folds that many slabs.
+TWO_STAGE_WS_STORE = 2
 #: The capability fields every direct and helper instance states. Unlike
 #: dgrad, a wgrad implicit-GEMM instance bakes *none* of these (the kernel is
 #: fully shape-generic); they are a direct/helper-only concept here.
@@ -940,6 +944,8 @@ class Gfx950ConvWgradAotSpec:
             algorithm="implicit_gemm",
             **{name: getattr(self, name) for name in carried},
             **{name: bool(getattr(self, name)) for name in flags},
+            # two_stage == 2: the two-stage binary with per-split plain stores.
+            ws_store=self.two_stage == TWO_STAGE_WS_STORE,
             **common,
         )
 
@@ -987,6 +993,7 @@ class Gfx950ConvWgradAotSpec:
             split_k=self.split_k,
             two_stage=bool(self.two_stage),
             ws_replicas=_wgrad.wgrad_ws_replicas(self.ws_replicas),
+            ws_store=self.two_stage == TWO_STAGE_WS_STORE,
             streamk="off",
         )
 
@@ -1343,8 +1350,10 @@ def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
         "two_stage",
     ):
         value = getattr(spec, name)
-        if type(value) is not int or value not in (0, 1):
-            return f"{name} must be 0 or 1"
+        # two_stage 2 is the ws-store form (TWO_STAGE_WS_STORE).
+        allowed = (0, 1, TWO_STAGE_WS_STORE) if name == "two_stage" else (0, 1)
+        if type(value) is not int or value not in allowed:
+            return f"{name} must be one of {allowed}"
     # Typed before any comparison: a str raises out of ``<``, and a bool or a
     # float compares as the int the C++ parser (intField) never reads.
     for name in (
