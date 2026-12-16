@@ -553,6 +553,11 @@ class MIDesign:
     gfx950 MXFP8 TN subtile kernels with a single DepthU per K iteration and no dual-period schedule. It keeps
     three LDS buffers, so a group whose three buffers of A and B data alone exceed the LDS can never fit. The
     scales and padding only add to the bytes, which keeps this bound below TL's own check.
+
+    PGR 3 groups keep the weight of their PGR 1/2 twins: the group cost depends on tile geometry only, and PGR 3 is
+    another buffering mode of the same tile. It won 9 of 28 skinny cells (round 6) but also lost (7% slower at
+    4096x128, far slower at DepthU 1024), with no geometry rule predicting it, so no prune is guessed; TL still
+    rejects the oversized groups the LDS lower bound lets through.
     """
     return (self._subtile_enabled
             and self._is_mxfp8_tn_gfx950()
@@ -565,8 +570,9 @@ class MIDesign:
 
     TL reads local data two or three K steps ahead (PrefetchLocalRead 2 and 3) only for gfx950 MXFP8 TN with a
     single DepthU per K iteration (Solution.py subtileDeepPlrRefusal); the group is pinned to 1 otherwise.
-    A PrefetchLocalRead of 3 also needs three loop iterations when the local read width is the TL default
-    (the classic LoopIters check), which a DepthU of at most two instructions per LocalSplitU group lacks.
+    The LocalReadVectorWidth geko emits is auto, which TL resolves to 32 elements, so PrefetchLocalRead 3 needs
+    LoopIters (DepthU // (MatrixInstK * LSU)) of at least 3 (4 or more in practice, as DepthU is a multiple of
+    2 * K * LSU). An explicit width of 16 would accept 2, but pinning [1, 2] below 3 avoids always-rejected candidates.
     """
     if not self._subtile_enabled:
       return None
