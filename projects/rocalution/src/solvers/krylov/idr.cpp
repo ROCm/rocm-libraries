@@ -38,20 +38,23 @@
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <math.h>
 #include <time.h>
 
 namespace rocalution
 {
+    constexpr int default_shadow_space = 4;
 
     template <class OperatorType, class VectorType, typename ValueType>
     IDR<OperatorType, VectorType, ValueType>::IDR()
     {
         log_debug(this, "IDR::IDR()", "default constructor");
 
-        this->s_    = 4;
-        this->seed_ = time(NULL);
+        this->s_             = default_shadow_space;
+        this->use_default_s_ = true;
+        this->seed_          = time(NULL);
 
         this->kappa_ = static_cast<ValueType>(0.7f);
 
@@ -129,6 +132,12 @@ namespace rocalution
         assert(this->op_ != NULL);
         assert(this->op_->GetM() == this->op_->GetN());
         assert(this->op_->GetM() > 0);
+
+        if(this->use_default_s_)
+        {
+            this->s_ = static_cast<int>(std::min<int64_t>(default_shadow_space, this->op_->GetM()));
+        }
+
         assert(static_cast<int64_t>(this->s_) <= this->op_->GetM());
 
         this->r_.CloneBackend(*this->op_);
@@ -271,7 +280,8 @@ namespace rocalution
         assert(this->op_ != NULL);
         assert(static_cast<int64_t>(s) <= this->op_->GetM());
 
-        this->s_ = s;
+        this->s_             = s;
+        this->use_default_s_ = false;
     }
 
     template <class OperatorType, class VectorType, typename ValueType>

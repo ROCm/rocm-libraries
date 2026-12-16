@@ -24,6 +24,7 @@
 #ifndef ROCALUTION_UTILS_MATH_FUNCTIONS_HPP_
 #define ROCALUTION_UTILS_MATH_FUNCTIONS_HPP_
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -93,6 +94,37 @@ namespace rocalution
     inline bool rocalution_is_finite(const std::complex<double>& val)
     {
         return std::isfinite(val.real()) && std::isfinite(val.imag());
+    }
+
+    /** \brief Return whether the closed segment between two finite bounds contains zero. */
+    template <typename ValueType>
+    static inline bool rocalution_segment_contains_zero(ValueType lower, ValueType upper)
+    {
+        if(std::imag(lower) == 0 && std::imag(upper) == 0)
+        {
+            return (std::real(lower) <= 0 && std::real(upper) >= 0)
+                   || (std::real(upper) <= 0 && std::real(lower) >= 0);
+        }
+
+        using RealType = decltype(std::real(lower));
+
+        // Scaling by a power of 2 is exact and keeps the product from underflowing or
+        // overflowing
+        auto scaled = [](ValueType z) {
+            int exponent;
+            std::frexp(std::max(std::abs(std::real(z)), std::abs(std::imag(z))), &exponent);
+            return std::complex<RealType>(std::ldexp(std::real(z), -exponent),
+                                          std::ldexp(std::imag(z), -exponent));
+        };
+
+        const std::complex<RealType> a       = scaled(lower);
+        const std::complex<RealType> b       = scaled(upper);
+        const std::complex<RealType> product = std::conj(a) * b;
+
+        // The sum catches bounds that are opposite up to a power of 2, whose product is not
+        // exact with FMA
+        return a + b == static_cast<RealType>(0)
+               || (std::imag(product) == 0 && std::real(product) <= 0);
     }
 
     /** \brief Return smallest positive floating point number */

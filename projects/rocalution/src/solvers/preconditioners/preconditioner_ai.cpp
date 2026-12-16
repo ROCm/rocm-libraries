@@ -30,6 +30,7 @@
 #include "../../base/local_vector.hpp"
 
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 
 #include <complex>
 #include <math.h>
@@ -76,8 +77,9 @@ namespace rocalution
         log_debug(this, "AIChebyshev::Set()", p, lambda_min, lambda_max);
 
         assert(p > 0);
-        assert(lambda_min != static_cast<ValueType>(0));
-        assert(lambda_max != static_cast<ValueType>(0));
+        assert(rocalution_is_finite(lambda_min) && rocalution_is_finite(lambda_max));
+        assert(lambda_min != lambda_max);
+        assert(!rocalution_segment_contains_zero(lambda_min, lambda_max));
         assert(this->build_ == false);
 
         this->p_          = p;
@@ -96,9 +98,9 @@ namespace rocalution
         }
 
         assert(this->build_ == false);
-        this->build_ = true;
-
         assert(this->op_ != NULL);
+        assert(this->p_ > 0);
+        this->build_ = true;
 
         ValueType q = (static_cast<ValueType>(1) - sqrt(this->lambda_min_ / this->lambda_max_))
                       / (static_cast<ValueType>(1) + sqrt(this->lambda_min_ / this->lambda_max_));

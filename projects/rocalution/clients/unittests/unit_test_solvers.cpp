@@ -1163,6 +1163,20 @@ TYPED_TEST(solvers, cr_iterates_minimise_the_residual_over_the_krylov_space)
     }
 }
 
+TEST(solvers_DeathTest, fgmres_needs_a_nonempty_square_operator)
+{
+    FGMRES<double> solver;
+    EXPECT_ASSERT_DEATH(solver.Build(), "op_ != NULL");
+
+    Matrix<double> empty;
+    solver.SetOperator(empty);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM\\(\\) > 0");
+
+    auto rectangular = make_local_matrix(Backend::Host, from_dense<double>(1, 2, {1, 2}));
+    solver.SetOperator(*rectangular);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM\\(\\) == .*GetN\\(\\)");
+}
+
 // GMRES is left and FGMRES right preconditioned. With a fixed preconditioner both search
 // the same space, but GMRES minimises the preconditioned residual.
 TYPED_TEST(solvers, gmres_and_fgmres_iterates_minimise_the_residual_over_the_krylov_space)
@@ -1419,6 +1433,47 @@ TYPED_TEST(solvers, krylov_methods_converge_in_as_many_iterations_as_there_are_d
             }
         }
     }
+}
+
+TYPED_TEST(solvers, idr_sizes_the_default_shadow_space_for_each_operator)
+{
+    using T = typename TypeParam::value_type;
+    IDR<T> solver;
+    solver.SetRandomSeed(12345ULL);
+    for(int n : {1, 2, 3, 5})
+    {
+        SCOPED_TRACE(n);
+        const Csr<T> ref = spd<T>(n);
+        auto         A   = this->make(ref);
+        Vec<T>       b(n);
+        std::iota(b.begin(), b.end(), T(1));
+
+        solver.Init(0.0, solver_tol<T>(1e-10), 1e8, 100);
+        set_up(solver, method<IDR<T>>("IDR"), *A, nullptr);
+        const std::string name = "IDR(" + std::to_string(std::min(4, n)) + ")";
+        EXPECT_NE(logged([&] { solver.Print(); }).find(name), std::string::npos);
+        const Outcome<T> out = solve(solver, *A, b, Vec<T>(n, 0));
+        EXPECT_TRUE(out.status == 1 || out.status == 2) << "status " << out.status;
+        expect_near(out.x, dense_solve(dense(ref), b), loose_tol<T>(1e-9));
+        solver.Clear();
+    }
+}
+
+TEST(solvers_DeathTest, idr_rejects_an_explicit_shadow_space_larger_than_the_operator)
+{
+    auto        A = make_local_matrix(Backend::Host, spd<double>(3));
+    auto        B = make_local_matrix(Backend::Host, spd<double>(4));
+    IDR<double> solver;
+    solver.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(solver.SetShadowSpace(4), "GetM");
+
+    // Even a dimension equal to the default is fixed once explicitly requested.
+    solver.SetOperator(*B);
+    solver.SetShadowSpace(4);
+    solver.Build();
+    solver.Clear();
+    solver.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM");
 }
 
 // On an operator with k distinct eigenvalues, BiCGStab(l) with l >= k and IDR(s) with

@@ -34,9 +34,7 @@
 
 #include "../utils/log.hpp"
 #include "../utils/math_functions.hpp"
-#include "../utils/type_traits.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <math.h>
@@ -67,8 +65,7 @@ namespace rocalution
     {
         log_debug(this, "Chebyshev::Set()", lambda_min, lambda_max);
 
-        if(!std::isfinite(std::real(lambda_min)) || !std::isfinite(std::imag(lambda_min))
-           || !std::isfinite(std::real(lambda_max)) || !std::isfinite(std::imag(lambda_max)))
+        if(!rocalution_is_finite(lambda_min) || !rocalution_is_finite(lambda_max))
         {
             LOG_INFO("Chebyshev::Set() the bounds " << lambda_min << " and " << lambda_max
                                                     << " are not finite");
@@ -80,7 +77,6 @@ namespace rocalution
         // between them contains 0, such as for the bounds of LocalMatrix::Gershgorin(), whose
         // lower bound is at most 0 and whose upper bound is at least 0. Only real bounds are
         // replaced; complex bounds can have real parts of both signs without containing 0.
-        bool contains_zero;
         if(std::imag(lambda_min) == 0 && std::imag(lambda_max) == 0)
         {
             if(std::real(lambda_min) > std::real(lambda_max))
@@ -110,33 +106,9 @@ namespace rocalution
 
                 lambda_max = upper;
             }
-
-            contains_zero = !(std::real(lambda_min) > 0 || std::real(lambda_max) < 0);
-        }
-        else
-        {
-            using RealType = numeric_traits_t<ValueType>;
-
-            // Scaling by a power of 2 is exact and keeps the product from underflowing or
-            // overflowing
-            auto scaled = [](ValueType z) {
-                int exponent;
-                std::frexp(std::max(std::abs(std::real(z)), std::abs(std::imag(z))), &exponent);
-                return std::complex<RealType>(std::ldexp(std::real(z), -exponent),
-                                              std::ldexp(std::imag(z), -exponent));
-            };
-
-            const std::complex<RealType> a       = scaled(lambda_min);
-            const std::complex<RealType> b       = scaled(lambda_max);
-            const std::complex<RealType> product = std::conj(a) * b;
-
-            // The sum catches bounds that are opposite up to a power of 2, whose product is not
-            // exact with FMA
-            contains_zero = a + b == static_cast<RealType>(0)
-                            || (std::imag(product) == 0 && std::real(product) <= 0);
         }
 
-        if(contains_zero)
+        if(rocalution_segment_contains_zero(lambda_min, lambda_max))
         {
             LOG_INFO("Chebyshev::Set() the segment between the bounds "
                      << lambda_min << " and " << lambda_max << " contains 0");

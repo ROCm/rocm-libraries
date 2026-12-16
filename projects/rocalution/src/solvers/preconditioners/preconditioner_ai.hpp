@@ -53,7 +53,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Solve(const VectorType& rhs, VectorType* x);
 
-        /** \brief Set order, min and max eigenvalues; the series has degree p + 1 */
+        /** \brief Set order, min and max eigenvalues; the series has degree p + 1.
+          * \details Call Set() with a positive order before the first Build(). The bounds
+          * must be finite and distinct, and the segment between them must not contain zero.
+          * Real bounds must be nonzero and of the same sign.
+          */
         ROCALUTION_EXPORT
         void Set(int p, ValueType lambda_min, ValueType lambda_max);
         ROCALUTION_EXPORT

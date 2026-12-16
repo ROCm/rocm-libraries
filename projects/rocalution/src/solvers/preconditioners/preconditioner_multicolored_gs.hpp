@@ -58,9 +58,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void ReBuildNumeric(void);
 
-        /** \brief Set the relaxation parameter for the SOR/SSOR scheme; without
-      * decomposition, set it before Build()
-      */
+        /** \brief Set the relaxation parameter for the SOR/SSOR scheme.
+          * \details The parameter must be finite. Real values must be strictly between
+          * 0 and 2. Without decomposition, set it before Build().
+          */
         ROCALUTION_EXPORT
         void SetRelaxation(ValueType omega);
 

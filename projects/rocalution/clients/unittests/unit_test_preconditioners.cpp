@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -2036,6 +2038,34 @@ TYPED_TEST(preconditioners, approximate_inverses_move_to_the_other_backend)
     }
 }
 
+TEST(preconditioners_DeathTest, aichebyshev_needs_distinct_finite_bounds_on_one_side_of_zero)
+{
+    using T = double;
+    auto A  = make_local_matrix(Backend::Host, toeplitz<T>(3));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(p.Build(), "p_ > 0");
+
+    p.Set(3, -4, -1);
+    EXPECT_ASSERT_DEATH(p.Set(3, 2, 2), "lambda_min != lambda_max");
+    EXPECT_ASSERT_DEATH(p.Set(3, -1, 2), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 2, -1), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 0, 2), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 1, std::numeric_limits<T>::infinity()), "finite");
+    EXPECT_ASSERT_DEATH(p.Set(3, std::numeric_limits<T>::quiet_NaN(), 2), "finite");
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(preconditioners_DeathTest, aichebyshev_checks_the_segment_between_complex_bounds)
+{
+    using T = std::complex<double>;
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(3, T(-1, 1), T(2, 1));
+    EXPECT_ASSERT_DEATH(p.Set(3, T(-1, 1), T(2, -2)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(1, 1), T(1, 1)), "lambda_min != lambda_max");
+}
+#endif
+
 // The series of degree p + 1 approximates 1 / x on [2, 6] to within
 // 2 / sqrt(12) q^(p + 2) / (1 - q) = 2.1e-5 for p = 6, with
 // q = (1 - sqrt(1/3)) / (1 + sqrt(1/3)), so |z - A^-1 r| <= 2.1e-5 |r|_2 < 1e-4
@@ -2414,6 +2444,31 @@ TYPED_TEST(preconditioners, multicolored_gs_without_decomposition_is_not_impleme
         },
         "preconditioner_multicolored_gs\\.cpp");
 }
+
+TEST(preconditioners_DeathTest, multicolored_relaxation_must_be_between_zero_and_two)
+{
+    using T = double;
+    rocalution::MultiColoredSGS<Matrix<T>, Vector<T>, T> sgs;
+    rocalution::MultiColoredGS<Matrix<T>, Vector<T>, T>  gs;
+    EXPECT_ASSERT_DEATH(gs.SetRelaxation(0), "omega");
+    EXPECT_ASSERT_DEATH(gs.SetRelaxation(2), "omega");
+    for(T omega : {-0.5, 0.0, 2.0, 2.5, std::numeric_limits<T>::quiet_NaN()})
+    {
+        SCOPED_TRACE(omega);
+        EXPECT_ASSERT_DEATH(sgs.SetRelaxation(omega), "omega");
+    }
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(preconditioners_DeathTest, multicolored_relaxation_checks_real_values_of_complex_type)
+{
+    using T = std::complex<double>;
+    rocalution::MultiColoredSGS<Matrix<T>, Vector<T>, T> sgs;
+    sgs.SetRelaxation(T(1, 0.5));
+    EXPECT_ASSERT_DEATH(sgs.SetRelaxation(T(2, 0)), "omega");
+    EXPECT_ASSERT_DEATH(sgs.SetRelaxation(T(1, std::numeric_limits<double>::infinity())), "finite");
+}
+#endif
 
 // Without decomposition, the build applies the relaxation to the matrix
 TYPED_TEST(preconditioners, multicolored_relaxation_without_decomposition_is_set_before_the_build)
