@@ -70,6 +70,10 @@ if(REGRESSION_TEST_SOURCES)
     # Add validation tests definition
     target_compile_definitions(${TEST_TARGET} PRIVATE ROCWMMA_VALIDATION_TESTS)
 
+    # hip_no_half.cpp checks that rocWMMA builds with HIP_NO_HALF.
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/hip_no_half.cpp
+                                PROPERTIES COMPILE_DEFINITIONS HIP_NO_HALF)
+
     # Add support to build the target's assembly files
     if(ROCWMMA_BUILD_ASSEMBLY)
         foreach(file_name ${REGRESSION_TEST_SOURCES})

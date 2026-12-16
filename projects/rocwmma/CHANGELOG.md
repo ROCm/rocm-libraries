@@ -23,6 +23,7 @@ Documentation for rocWMMA is available at
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
 * Fixed a compilation error when `rocwmma_transforms.hpp` is included before `rocwmma.hpp`, or on its own.
+* Fixed compilation with `HIP_NO_HALF` defined. The MFMA backend referred to `hfloat16_t`, which is not available in that configuration.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 
