@@ -2661,7 +2661,7 @@ TYPED_TEST(solvers, qmrcgstab_keeps_the_last_valid_step_at_breakdown)
             {-1, 0, -1},
             qmrcgstab_iterate(shadow_breakdown, {-1, 0, -1}, Vec<T>(3, 0), 1, identity<T>),
             1},
-           {"alpha == 0",
+           {"rho == 0",
             zero_alpha,
             {1, 0, 0},
             qmrcgstab_iterate(zero_alpha, {1, 0, 0}, Vec<T>(3, 0), 1, identity<T>),
@@ -3308,23 +3308,48 @@ TYPED_TEST(solvers, gmres_and_fgmres_keep_a_finite_iterate_on_an_indefinite_diag
 
 TYPED_TEST(solvers, gmres_and_fgmres_reject_an_overflowing_back_substitution)
 {
-    using T = typename TypeParam::value_type;
-    // The projected pivot is nonzero, but 8 / min is not representable.
-    auto A = this->make(diagonal(Vec<T>{std::numeric_limits<T>::min(), 1}));
-    for(const Method<T>& m : {method<GMRES<T>>("GMRES"), method<FGMRES<T>>("FGMRES")})
+    using T   = typename TypeParam::value_type;
+    const T d = std::numeric_limits<T>::min();
+    for(const Method<T>& m : {with_basis<GMRES<T>>("GMRES", 2), with_basis<FGMRES<T>>("FGMRES", 2)})
     {
         for(bool precond : {false, true})
         {
             SCOPED_TRACE(m.name);
             SCOPED_TRACE(precond);
-            CopySolver<T> identity;
-            auto          solver = m.make();
-            solver->Init(0, 1e-6, 1e8, 60);
-            set_up(*solver, m, *A, precond ? &identity : nullptr);
-            const Outcome<T> out = solve(*solver, *A, {8, 0}, {0, 0});
-            EXPECT_EQ(out.x, Vec<T>(2, 0));
-            EXPECT_EQ(out.status, 0);
-            EXPECT_EQ(out.residual, 8);
+            // The first or second coefficient has magnitude 8 / d. In the
+            // second case the one-column least-squares solution is still valid.
+            for(bool first : {true, false})
+            {
+                SCOPED_TRACE(first);
+                const Vec<T>  D = first ? Vec<T>{d, 0, 0, 1} : Vec<T>{1, 0, 1, d};
+                auto          A = this->make(from_dense(2, 2, D));
+                CopySolver<T> identity;
+                auto          solver = m.make();
+                solver->Init(0, 1e-6, 1e8, 2);
+                solver->RecordResidualHistory();
+                set_up(*solver, m, *A, precond ? &identity : nullptr);
+                const Outcome<T> out      = solve(*solver, *A, {8, 0}, {0, 0});
+                const double     expected = first ? 8.0 : std::sqrt(32.0);
+                expect_near(out.x, Vec<T>{first ? T(0) : T(4), 0}, tol<T>());
+                EXPECT_EQ(out.iterations, first ? 0 : 1);
+                EXPECT_EQ(out.status, 0);
+                EXPECT_NEAR(out.residual, expected, tol<T>() * expected);
+
+                const std::string file = temp_file("txt");
+                quietly([&] { solver->RecordHistory(file); });
+                std::ifstream       in(file);
+                double              sample;
+                std::vector<double> history;
+                while(in >> sample)
+                {
+                    history.push_back(sample);
+                }
+                in.close();
+                std::remove(file.c_str());
+                ASSERT_EQ(history.size(), first ? 1u : 2u);
+                EXPECT_EQ(history.front(), 8);
+                EXPECT_NEAR(history.back(), expected, 1e-6 * expected);
+            }
         }
     }
 }
@@ -3463,6 +3488,61 @@ TYPED_TEST(solvers, qmrcgstab_continues_when_the_true_residual_rejects_the_estim
             EXPECT_LE(out.residual / b, tol<T>());
         }
     }
+}
+
+TYPED_TEST(solvers, qmrcgstab_confirms_estimated_divergence_before_stopping)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense(2, 2, Vec<T>{1, 1, 1, -2}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        // The first estimate is 1/sqrt(7), but the true norm is sqrt(5)/7.
+        solver.Init(0, 1e-6, 0.35, 10);
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+        const Outcome<T> out = solve(solver, *A, {1, 0}, {0, 0});
+        EXPECT_TRUE(out.status == 1 || out.status == 2);
+        EXPECT_EQ(out.iterations, 2);
+        expect_near(out.x, Vec<T>{T(2) / 3, T(1) / 3}, tol<T>());
+        EXPECT_LE(out.residual, 1e-6);
+
+        // A tighter divergence tolerance is exceeded by both norms.
+        solver.InitTol(0, 1e-6, 0.30);
+        const Outcome<T> stopped = solve(solver, *A, {1, 0}, {0, 0});
+        EXPECT_EQ(stopped.status, 3);
+        EXPECT_EQ(stopped.iterations, 1);
+        EXPECT_NEAR(stopped.residual, std::sqrt(5.0) / 7, tol<T>());
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_zero_rho_does_not_advance_the_variable_preconditioner)
+{
+    using T     = typename TypeParam::value_type;
+    auto      A = this->make(from_dense(3, 3, Vec<T>{1, 0, 1, 1, 1, 0, 0, 1, 1}));
+    Jacobi<T> first, second, third;
+    CG<T>     inner;
+    inner.Verbose(0);
+    inner.InitMaxIter(0);
+    rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+    Solver<T>* sequence[] = {&first, &second, &third, &inner};
+    variable.SetPreconditioner(4, sequence);
+
+    QMRCGStab<T> solver;
+    solver.Init(0, 0.55, 1e8, 10);
+    set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, &variable);
+    const Outcome<T> out = solve(solver, *A, {1, 0, 0}, {0, 0, 0});
+    EXPECT_EQ(out.iterations, 1);
+    EXPECT_EQ(out.status, 0);
+    EXPECT_NEAR(out.residual, std::sqrt(3.0 / 8), tol<T>());
+
+    // Step one used two Jacobi applications. Step two has rho = 0, so the
+    // next application must still be Jacobi, not the zero-step CG.
+    auto b = make_local_vector(*A, Vec<T>(3, 1));
+    auto x = make_local_vector(*A, Vec<T>(3, 0));
+    variable.SolveZeroSol(*b, x.get());
+    EXPECT_EQ(values_of(*x), Vec<T>(3, 1));
 }
 
 TYPED_TEST(solvers, qmrcgstab_reports_convergence_only_for_a_small_true_residual)

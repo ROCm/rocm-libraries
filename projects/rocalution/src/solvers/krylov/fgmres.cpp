@@ -24,6 +24,7 @@
 #include "fgmres.hpp"
 #include "../../utils/def.hpp"
 #include "../iter_ctrl.hpp"
+#include "gmres_backsolve.hpp"
 
 #include "../../base/local_matrix.hpp"
 #include "../../base/local_stencil.hpp"
@@ -335,7 +336,6 @@ namespace rocalution
         while(true)
         {
             // Normalize v_0
-            const double cycle_residual = std::abs(r[0]);
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
@@ -402,35 +402,33 @@ namespace rocalution
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
-                // Check convergence
-                if(this->iter_ctrl_.CheckResidual(std::abs(r[++i])) || exhausted)
+                // Save the estimate in the eliminated subdiagonal entry until
+                // the backsolve tells us which columns can be applied.
+                H[ip1i] = r[i + 1];
+                ++i;
+                if(this->iter_ctrl_.WouldStop(std::abs(r[i]), i) || exhausted)
                 {
                     break;
                 }
             }
 
-            // Solve upper triangular system
-            for(int j = i - 1; j >= 0; --j)
+            // The rotation coefficients are no longer needed; reuse c for y.
+            ValueType* y    = c;
+            const int  used = gmres_backsolve(i, size, H, r, y);
+            if(used < i)
             {
-                r[j] /= H[DENSE_IND(j, j, size + 1, size)];
-                if(!rocalution_is_finite(r[j]))
+                LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
+                if(used == 0)
                 {
-                    // x is still the iterate from the start of this cycle.
-                    LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
-                    this->iter_ctrl_.CheckResidualNoCount(cycle_residual);
                     return;
                 }
-
-                for(int k = 0; k < j; ++k)
-                {
-                    r[k] -= H[DENSE_IND(k, j, size + 1, size)] * r[j];
-                }
+                breakdown = true;
             }
 
-            // Update solution
-            for(int j = 0; j < i; ++j)
+            for(int j = 0; j < used; ++j)
             {
-                x->AddScale(*v[j], r[j]);
+                this->iter_ctrl_.CheckResidual(std::abs(H[DENSE_IND(j + 1, j, size + 1, size)]));
+                x->AddScale(*v[j], y[j]);
             }
 
             // Compute residual v = b - Ax
@@ -507,7 +505,6 @@ namespace rocalution
         while(true)
         {
             // Normalize v_0
-            const double cycle_residual = std::abs(r[0]);
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
@@ -576,35 +573,33 @@ namespace rocalution
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
-                // Check convergence
-                if(this->iter_ctrl_.CheckResidual(std::abs(r[++i])) || exhausted)
+                // Save the estimate in the eliminated subdiagonal entry until
+                // the backsolve tells us which columns can be applied.
+                H[ip1i] = r[i + 1];
+                ++i;
+                if(this->iter_ctrl_.WouldStop(std::abs(r[i]), i) || exhausted)
                 {
                     break;
                 }
             }
 
-            // Solve upper triangular system
-            for(int j = i - 1; j >= 0; --j)
+            // The rotation coefficients are no longer needed; reuse c for y.
+            ValueType* y    = c;
+            const int  used = gmres_backsolve(i, size, H, r, y);
+            if(used < i)
             {
-                r[j] /= H[DENSE_IND(j, j, size + 1, size)];
-                if(!rocalution_is_finite(r[j]))
+                LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
+                if(used == 0)
                 {
-                    // x is still the iterate from the start of this cycle.
-                    LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
-                    this->iter_ctrl_.CheckResidualNoCount(cycle_residual);
                     return;
                 }
-
-                for(int k = 0; k < j; ++k)
-                {
-                    r[k] -= H[DENSE_IND(k, j, size + 1, size)] * r[j];
-                }
+                breakdown = true;
             }
 
-            // Update solution
-            for(int j = 0; j < i; ++j)
+            for(int j = 0; j < used; ++j)
             {
-                x->AddScale(*z[j], r[j]);
+                this->iter_ctrl_.CheckResidual(std::abs(H[DENSE_IND(j + 1, j, size + 1, size)]));
+                x->AddScale(*z[j], y[j]);
             }
 
             // Compute residual z = b - Ax

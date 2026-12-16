@@ -88,6 +88,9 @@ namespace rocalution
         // Test the tolerances without committing an estimate or counting an iteration.
         int ConvergenceStatus(double res) const;
 
+        // Test a pending iteration without changing the count, status or history.
+        bool WouldStop(double res, int pending) const;
+
         // Clear (reset)
         ROCALUTION_EXPORT
         void Clear(void);
@@ -150,6 +153,7 @@ namespace rocalution
 
     private:
         void UpdateResidual(double res, int64_t index);
+        int  ResidualStatus(double res, int iteration) const;
 
         // Verbose flag
         // verb == 0 no output

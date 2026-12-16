@@ -266,41 +266,49 @@ namespace rocalution
         return 0;
     }
 
-    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    int IterationControl::ResidualStatus(double res, int iteration) const
     {
-        this->UpdateResidual(res, index);
-
-        if((std::abs(res) == std::numeric_limits<double>::infinity()) || // infinity
-           (res != res))
-        { // not a number (NaN)
-
-            LOG_INFO("Residual = " << res << " !!!");
-            return true;
-        }
-
-        if(this->iteration_ >= this->minimum_iter_)
+        if(iteration >= this->minimum_iter_)
         {
-            this->reached_ = this->ConvergenceStatus(res);
-            if(this->reached_ != 0)
+            const int status = this->ConvergenceStatus(res);
+            if(status != 0)
             {
-                return true;
+                return status;
             }
 
-            if(this->iteration_ >= this->maximum_iter_)
+            if(iteration >= this->maximum_iter_)
             {
-                this->reached_ = 4;
-                return true;
+                return 4;
             }
         }
 
         if(this->relative_baseline_ != 0.0
            && res / this->relative_baseline_ >= this->divergence_tol_)
         {
-            this->reached_ = 3;
+            return 3;
+        }
+
+        return 0;
+    }
+
+    bool IterationControl::WouldStop(double res, int pending) const
+    {
+        assert(this->init_res_ && pending > 0);
+        return !rocalution_is_finite(res)
+               || this->ResidualStatus(res, this->iteration_ + pending) != 0;
+    }
+
+    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    {
+        this->UpdateResidual(res, index);
+        if(!rocalution_is_finite(res))
+        {
+            LOG_INFO("Residual = " << res << " !!!");
             return true;
         }
 
-        return false;
+        this->reached_ = this->ResidualStatus(res, this->iteration_);
+        return this->reached_ != 0;
     }
 
     bool IterationControl::CheckMaximumIterNoCount(void)

@@ -252,25 +252,16 @@ namespace rocalution
         const int    step     = this->iter_ctrl_.GetIterationCount() + 1;
         const double estimate = sqrt(static_cast<double>(step)) * std::abs(tau);
 
-        // Confirm convergence in t, preserving the shadow residual r0 and the
-        // recurrence in r if another iteration is needed. A zero tau cannot
-        // be used as a divisor in the next iteration.
-        if(tau == ValueType(0) || step >= this->iter_ctrl_.GetMaximumIterations()
-           || (step >= this->iter_ctrl_.GetMinimumIterations()
-               && this->iter_ctrl_.ConvergenceStatus(estimate) != 0))
+        // The estimate can err in either direction. Confirm any proposed stop
+        // in t, preserving r0 and r if the true residual calls for another step.
+        if(tau == ValueType(0) || this->iter_ctrl_.WouldStop(estimate, 1))
         {
             const double norm = this->ComputeResidual_(rhs, x, &this->t_);
-            return this->iter_ctrl_.CheckResidual(norm, this->index_) || tau == ValueType(0);
+            return this->iter_ctrl_.CheckResidual(norm, this->index_) || tau == ValueType(0)
+                   || !rocalution_is_finite(estimate);
         }
 
-        if(this->iter_ctrl_.CheckResidual(estimate, this->index_))
-        {
-            // Report the true residual also on divergence or a non-finite estimate.
-            const double norm = this->ComputeResidual_(rhs, x, &this->t_);
-            this->iter_ctrl_.CheckResidualNoCount(norm, this->index_);
-            return true;
-        }
-        return false;
+        return this->iter_ctrl_.CheckResidual(estimate, this->index_);
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
@@ -334,6 +325,11 @@ namespace rocalution
 
             // rho = (r0,r)
             rho = r0->Dot(*r);
+            if(rho == ValueType(0) || !rocalution_is_finite(rho))
+            {
+                LOG_INFO("QMRCGStab rho == 0 or non-finite !!!");
+                break;
+            }
 
             // Both divisors are nonzero, but their product can underflow.
             const ValueType denom = rho_old * omega;
@@ -416,12 +412,10 @@ namespace rocalution
             {
                 LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
-                // x has moved along d, so the first half step counts as an iteration
-                // residual <= sqrt(#iter+1) * |tau1|
-                res_norm = sqrt(static_cast<double>(this->iter_ctrl_.GetIterationCount() + 1))
-                           * std::abs(tau1);
+                // Count the valid half step and record its actual residual.
+                res_norm = this->ComputeResidual_(rhs, *x, t);
                 this->iter_ctrl_.CheckResidual(res_norm, this->index_);
-                break;
+                return;
             }
 
             // d = r + theta1 * theta1 * eta1 / omega * d
@@ -524,6 +518,12 @@ namespace rocalution
 
             // rho = (r0,r)
             rho = r0->Dot(*r);
+            // No valid alpha is possible. Do not advance a variable preconditioner.
+            if(rho == ValueType(0) || !rocalution_is_finite(rho))
+            {
+                LOG_INFO("QMRCGStab rho == 0 or non-finite !!!");
+                break;
+            }
 
             // Both divisors are nonzero, but their product can underflow.
             const ValueType denom = rho_old * omega;
@@ -612,12 +612,10 @@ namespace rocalution
             {
                 LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
-                // x has moved along d, so the first half step counts as an iteration
-                // residual <= sqrt(#iter+1) * |tau1|
-                res_norm = sqrt(static_cast<double>(this->iter_ctrl_.GetIterationCount() + 1))
-                           * std::abs(tau1);
+                // Count the valid half step and record its actual residual.
+                res_norm = this->ComputeResidual_(rhs, *x, t);
                 this->iter_ctrl_.CheckResidual(res_norm, this->index_);
-                break;
+                return;
             }
 
             // d = r + theta1 * theta1 * eta1 / omega * d
