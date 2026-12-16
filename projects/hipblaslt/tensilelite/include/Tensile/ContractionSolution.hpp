@@ -1139,6 +1139,7 @@ namespace TensileLite
 
         int                          index       = 0;
         uint64_t                     solutionUid = 0;
+        std::vector<std::string>     mxopts; // Case-study host hacks; no device-code changes.
         std::string                  kernelName;
         std::string                  solutionName;
         ThreadSafeValue<std::string> codeObjectFilename;

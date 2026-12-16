@@ -1251,7 +1251,8 @@ class InternalArgsSupport:
             setattr(self, key, value)
 
 class Solution:
-    StateKeys = ['name',
+    StateKeys = ['mxopts',
+                 'name',
                  'kernelName',
                  'problemType',
                  'hardwarePredicate',
@@ -1344,6 +1345,7 @@ class Solution:
             KeyError: If ``d`` lacks a key the record needs, such as ProblemType.
         """
         rv = cls()
+        rv.mxopts = list(d.get('MxOpts', []))
 
         if 'SolutionNameMin' in d:
             rv.name = d['SolutionNameMin']
