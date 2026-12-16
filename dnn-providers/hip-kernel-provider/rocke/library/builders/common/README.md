@@ -192,18 +192,28 @@ results.
 
 **`use_exp2_fast`** — Takes P (every score layout) and alpha of the online
 softmax through `exp2_fast`, a single `v_exp_f32`, instead of the guarded
-`exp2`.  Gfx950 2D spec only, default OFF, kernel name gains an `e2f` token.
+`exp2`.  Gfx950 2D spec only, default OFF on the spec, kernel name gains an `e2f`
+token.
 Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
 running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
 down to -126 and returns zero below it.  The running sum is at least 1 once a
 key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
 unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
 alpha can differ, by far less than an output ULP.  The softcap helper's own
-exponential pair stays guarded.  No selector turns it on: it is reachable through
-`overrides={"use_exp2_fast": True}` on the factory spec and as a tuning knob
-(`tuning_spec_with_knobs`), and while it is False it stays out of the tuning
-cache key and the config defaults fingerprint, so stored ids do not move.  The
-native engine does not read the field yet.
+exponential pair stays guarded.  The spec-selection layer
+(`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
+native `spec_gfx950_generic`) turns it on for the cohorts a paired A/B on gfx950
+silicon put ahead, by resolved spec body and never by sequence length: the
+single-sequence softmax-MFMA interleave body at head size 128 (bf16 and fp16),
+every head size 64 bf16 body, and the register-P body at head sizes 128 and 256
+(bf16).  It stays off for head size 128 multi-sequence prefill, head size 256
+prefill, and every spec with softcap, ALiBi, QQ bias, additive bias, FP8 K/V
+storage or an LSE output.  The decision is part of `_tiled_cache_key`.  Explicit
+tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
+is False it stays out of the tuning cache key and the config defaults
+fingerprint, so stored ids do not move.  Both engines carry the field; the fastKV
+register-P wrapper refuses it in both.  The measured scope and ratios are in
+[gfx950_exp2_fast_tiled_2d_ab_results.md](../gfx950/attention/gfx950_exp2_fast_tiled_2d_ab_results.md).
 
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
