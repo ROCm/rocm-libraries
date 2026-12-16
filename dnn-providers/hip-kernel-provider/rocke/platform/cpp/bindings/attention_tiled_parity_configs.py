@@ -3330,14 +3330,114 @@ GFX942_ATTENTION_TILED_2D += [
 ]
 
 # idx75-92: an existing row with use_boundary_tile_mask on and the causal mask phase
-# split off, the emitter's _BTM_BASES in the same order.
+# split off, the emitter's _BTM_BASES in the same order; the two production specs (a
+# dict, as the emitter carries them) are rows 88 and 90.
+_GFX942_BTM_FP16_D128_RING_BS16_G4 = dict(
+    head_size=128,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=4,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_D256_FP16_SW_NARROW = dict(
+    head_size=256,
+    block_size=16,
+    num_query_heads=16,
+    num_kv_heads=2,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    waves_per_eu=2,
+    tile_size=32,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_BF16_D64_RING_BS16_G8 = dict(
+    head_size=64,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=4,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    k_slice_hd=16,
+    use_q_direct_global=True,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_FP16_D64_RING_BS32_G8 = {
+    **_GFX942_BTM_BF16_D64_RING_BS16_G8,
+    "block_size": 32,
+    "num_query_heads": 64,
+    "num_kv_heads": 8,
+    "dtype": "fp16",
+}
 GFX942_ATTENTION_TILED_2D += [
-    {
-        **GFX942_ATTENTION_TILED_2D[_base],
-        "use_boundary_tile_mask": True,
-        "use_causal_mask_phase_split": False,
-    }
-    for _base in (36, 0, 2, 1, 7, 5, 13, 30, 29, 59, 20, 22, 28, 31, 32, 34, 67, 73)
+    (
+        dict(_base)
+        if isinstance(_base, dict)
+        else {
+            **GFX942_ATTENTION_TILED_2D[_base],
+            "use_boundary_tile_mask": True,
+            "use_causal_mask_phase_split": False,
+        }
+    )
+    for _base in (
+        36,
+        0,
+        2,
+        1,
+        7,
+        5,
+        13,
+        30,
+        29,
+        59,
+        20,
+        22,
+        28,
+        _GFX942_BTM_FP16_D128_RING_BS16_G4,
+        32,
+        _GFX942_BTM_D256_FP16_SW_NARROW,
+        67,
+        73,
+    )
 ]
 
 # idx93-95: the knob on a config its branch does not cover (ALiBi, the causal mask
@@ -3345,6 +3445,13 @@ GFX942_ATTENTION_TILED_2D += [
 GFX942_ATTENTION_TILED_2D += [
     {**GFX942_ATTENTION_TILED_2D[_base], "use_boundary_tile_mask": True}
     for _base in (23, 31, 15)
+]
+
+# idx96-97: the other production bodies the knob defaults on for (D64 K ring, bf16 at
+# block size 16 and fp16 at block size 32, 8 groups).
+GFX942_ATTENTION_TILED_2D += [
+    dict(_GFX942_BTM_BF16_D64_RING_BS16_G8),
+    dict(_GFX942_BTM_FP16_D64_RING_BS32_G8),
 ]
 
 

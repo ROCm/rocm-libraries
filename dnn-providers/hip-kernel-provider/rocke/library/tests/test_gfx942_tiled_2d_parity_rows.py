@@ -15,6 +15,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import kernels.common.attention_unified as au
 import pytest
 
 _ROCKE = Path(__file__).resolve().parents[2]
@@ -45,3 +46,44 @@ def test_bindings_rows_are_the_emitter_rows_in_order():
     assert len(rows) == len(emitter._CONFIGS)
     for index, row in enumerate(rows):
         assert row == emitter._CONFIGS[index], f"row {index}"
+
+
+def _problem(hq, hkv, d, bs, dtype, window=0, n=1):
+    return au.UnifiedAttentionProblem(
+        total_q=n * 1024,
+        num_seqs=n,
+        num_query_heads=hq,
+        num_kv_heads=hkv,
+        head_size=d,
+        block_size=bs,
+        max_seqlen_q=1024,
+        max_seqlen_k=1024,
+        dtype=dtype,
+        sliding_window=window,
+        num_cus=304,
+        num_kv_blocks=n * (1024 // bs) + 8,
+    )
+
+
+# The knob-on rows that stand for a kernel the knob defaults on for, with the
+# problem whose factory spec each one is: the byte-identity gate only proves what the
+# rows build, so a row that drifted from the production spec would prove nothing.
+_PRODUCTION_ROWS = {
+    88: _problem(32, 8, 128, 16, "fp16", n=4),
+    90: _problem(16, 2, 256, 16, "fp16", window=128),
+    96: _problem(32, 4, 64, 16, "bf16"),
+    97: _problem(64, 8, 64, 32, "fp16"),
+}
+
+
+@pytest.mark.parametrize("index", sorted(_PRODUCTION_ROWS))
+def test_production_rows_are_the_factory_specs(index, monkeypatch):
+    if not _EMITTER.is_file():
+        pytest.skip("the parity emitters are not installed")
+    emitter = _load(_EMITTER, "_gfx942_tiled_2d_parity_emitter_production")
+    monkeypatch.setattr(au, "_RESOLVED_ATTENTION_ARCH", "gfx942")
+    problem = _PRODUCTION_ROWS[index]
+    expected = au._tiled_spec_from_problem(problem, "gfx942")
+    assert expected.use_boundary_tile_mask
+    row = emitter._CONFIGS[index]
+    assert type(expected)(**row) == expected, index
