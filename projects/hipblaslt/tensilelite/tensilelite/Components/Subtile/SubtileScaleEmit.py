@@ -97,7 +97,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   from .SubtileRlp import (
       rlpByEpoch, rlpEpochAdvance, rlpFinalCounter, rlpFirstBytes,
       rlpNoteLdsStep, rlpPeriod, rlpPreloopSteps, rlpSliceBytes,
-      rlpTakePreloopGap, rlpStepAdvance, rlpTensors)
+      rlpTakePreloopGap, rlpScaleOwnWord, rlpStepAdvance, rlpTensors)
 
   module = Module()
   tc = ti.tc
@@ -136,13 +136,24 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   rlpNoteLdsStep(writer, kernel, tc, rlpStep if steady else None,
                  final=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None))
+  # When the pointer steps per slice its advance is a tile delta, often 0 and
+  # sometimes negative, and no longer one span per epoch.  The fixed shrink
+  # below assumes the latter, so it would retire the window twice as fast as
+  # the base moves and run num_records through zero into a 4 GiB one.  Taking
+  # the limit off the delta instead keeps the two ends together whatever the
+  # step is (section 4.2r).
+  pinLimit = (rlpScaleOwnWord(kernel) and steady
+              and bool(kernel.get("_DualPeriodMXFP8")))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
-                 rlpFirst=(rlpFirstBytes(kernel, period, inc)
+                 rlpFirst=(rlpFirstBytes(kernel, period, inc, tc)
                            if period and rlpStep is None else None),
                  rlpFinal=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None),
+                 rlpPinLimit=pinLimit,
                  **(rlpStepAdvance(kernel, tc, rlpStep, period, inc)
                     if steady else {}))
+  if pinLimit:
+    return module
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
   # so base+num_records stays pinned to the tile's scale-buffer end.  computeLoadSrd
   # sized Srd+2 one full ScaleGroupSpan high ((numLine+1)*span) precisely to absorb

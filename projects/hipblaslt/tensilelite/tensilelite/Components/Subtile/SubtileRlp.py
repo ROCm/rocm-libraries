@@ -226,8 +226,58 @@ _FIRST_INTRA = {
     2: (1, -1),
 }
 
+# Tile deltas for a scale pointer that fetches once per slice.  The permuted
+# order is the same one; these are its first differences after halving it,
+# because the tile a slice wants is ``slice >> 1``.  That halving is a floor
+# and not a scale, which is why no byte factor turns the slice counts above
+# into these and the scales need a table of their own (section 4.2r).
+#
+# Not one table rotated.  Phases 0 and 2 are rotations of each other and 1 and
+# 3 are too, but the two pairs are different sequences: an even phase moves a
+# slice across a tile boundary and an odd one moves it inside a tile, so only
+# the even phases ever step backwards.  Hence the per-phase shape.
+_DELTAS_SCALE = {
+    2: ((-1, 2), (1, 0)),
+    4: ((1, 1, -1, 1), (1, 0, 1, 0), (-1, 1, 1, 1), (1, 0, 1, 0)),
+}
 
-def rlpPhaseDeltas(kernel: dict, period: int):
+_FIRST_SCALE = {
+    2: (1, 0),
+    4: (0, 0, 1, 0),
+}
+
+# No ``_START_SCALE``.  Every phase opens on tile 0 -- phase 1 moves slice 1
+# ahead of slice 0, but both live in tile 0, so the start offset the data
+# operands need has nothing to apply to here.
+#
+# ``rlpShortStep`` carries over unchanged: checked against the halved order for
+# both periods and every even slice count from 2P to 64, the last advance is
+# one short on exactly the step the data rule names.
+
+
+def rlpScaleOwnWord(kernel: dict) -> bool:
+  """Whether the scale pointers need their own table rather than the shared one.
+
+  Only when a scale load is fetched per slice.  While one fetch serves the
+  whole epoch the scale pointer steps once per epoch and a slice count scaled
+  by the epoch stride is exactly right, which is the arrangement
+  ``rlpSliceBytes`` documents.
+  """
+  return (bool(rlpPeriod(kernel)) and bool(kernel.get("_ScaleFetchPerSlice"))
+          and not rlpIntraEpoch(kernel))
+
+
+def rlpIsScale(tc: str) -> bool:
+  return tc in ('MXSA', 'MXSB')
+
+
+def rlpStepWord(kernel: dict, tc: str) -> str:
+  """Packed delta register this tensor reads."""
+  return "RlpStepsS" if (rlpScaleOwnWord(kernel) and rlpIsScale(tc)) \
+      else "RlpSteps"
+
+
+def rlpPhaseDeltas(kernel: dict, period: int, tc: str = 'A'):
   """Slice deltas indexed by phase and then by unrolled body copy.
 
   The rotation the other paths apply to one table is written out per phase
@@ -236,6 +286,8 @@ def rlpPhaseDeltas(kernel: dict, period: int):
   """
   if rlpIntraEpoch(kernel):
     return _DELTAS_INTRA[period]
+  if rlpScaleOwnWord(kernel) and rlpIsScale(tc):
+    return _DELTAS_SCALE[period]
   deltas = _DELTAS[period]
   # Rotated backwards by the phase.  The direction is invisible at P=2, where
   # the two rotations are each other, and is the only one that works at P=4.
@@ -243,9 +295,13 @@ def rlpPhaseDeltas(kernel: dict, period: int):
                for p in range(period))
 
 
-def rlpPhaseFirst(kernel: dict, period: int):
+def rlpPhaseFirst(kernel: dict, period: int, tc: str = 'A'):
   """The pre-loop's own advance, per phase."""
-  return _FIRST_INTRA[period] if rlpIntraEpoch(kernel) else _FIRST[period]
+  if rlpIntraEpoch(kernel):
+    return _FIRST_INTRA[period]
+  if rlpScaleOwnWord(kernel) and rlpIsScale(tc):
+    return _FIRST_SCALE[period]
+  return _FIRST[period]
 
 
 def rlpWantsFinal(kernel: dict) -> bool:
@@ -294,6 +350,10 @@ def rlpSliceBytes(ti, tc: str) -> int:
   the advance it replaces. The scales step a whole LocalSplitU epoch for the
   same reason the data operands step loopDepthU rather than depthU: the groups
   move to the next epoch together.
+
+  An epoch is also exactly one scale tile, so under per-slice fetch the same
+  number is the tile stride the ``_DELTAS_SCALE`` counts want and nothing here
+  changes -- only the counts do.
   """
   if tc in ('MXSA', 'MXSB'):
     return int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
@@ -401,6 +461,8 @@ def rlpSgprNames(kernel: dict, period: int):
   names = ["RlpPhase"]
   if rlpPacksDeltas(kernel):
     names.append("RlpSteps")
+    if rlpScaleOwnWord(kernel):
+      names.append("RlpStepsS")
   else:
     for tc in rlpTensors(kernel):
       if rlpDeltaOwner(tc, kernel) == tc:
@@ -702,6 +764,10 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
   if rlpByEpoch(kernel):
     _initRlpEpochDelta(writer, module, kernel, period, tc, incBytes)
     return
+  if rlpScaleOwnWord(kernel) and rlpIsScale(tc):
+    # Every phase opens on tile 0: phase 1 moves slice 1 ahead of slice 0, but
+    # they share a tile, so there is no offset for the scale pointer to take.
+    return
   if owner != tc:
     # Sharing is only sound while the slice sizes agree; a tile that broke the
     # pairing would otherwise advance one operand by the other's stride.
@@ -803,7 +869,8 @@ def rlpStepAdvance(kernel, tc, step, period, incBytes):
     return dict(rlpDelta=rlpStepDelta(tc, step, period))
   return dict(rlpUnpack=(rlpDeltaFieldOperand(step, period),
                          rlpDeltaFieldOperand(step, period, final=True),
-                         incBytes, _DELTA_BIAS * incBytes))
+                         incBytes, _DELTA_BIAS * incBytes,
+                         rlpStepWord(kernel, tc)))
 
 
 def emitRlpPhaseWord(writer, module, dst, words, what):
@@ -828,22 +895,30 @@ def initRlpStepWord(writer, module, kernel, period):
   """Build the shared table of biased step counts, once for every tensor."""
   if not rlpPacksDeltas(kernel):
     return
-  byPhase = rlpPhaseDeltas(kernel, period)
 
-  def word(phase):
-    bits = 0
-    for step in range(period):
-      steady = byPhase[phase][step]
-      short = steady - (1 if step == rlpShortStep(period, phase) else 0)
-      for final, value in ((False, steady), (True, short)):
-        idx = (period if final else 0) + step
-        bits |= (value + _DELTA_BIAS) << (idx * _DELTA_FIELD_BITS)
-    return bits
+  def build(tc, dst, unit):
+    byPhase = rlpPhaseDeltas(kernel, period, tc)
 
-  module.addComment1("RLP: every step's slice delta, steady then end-of-K, "
-                     "%d biased bits each" % _DELTA_FIELD_BITS)
-  emitRlpPhaseWord(writer, module, "RlpSteps",
-                   [word(p) for p in range(period)], "step deltas")
+    def word(phase):
+      bits = 0
+      for step in range(period):
+        steady = byPhase[phase][step]
+        short = steady - (1 if step == rlpShortStep(period, phase) else 0)
+        for final, value in ((False, steady), (True, short)):
+          idx = (period if final else 0) + step
+          bits |= (value + _DELTA_BIAS) << (idx * _DELTA_FIELD_BITS)
+      return bits
+
+    module.addComment1("RLP: every step's %s delta, steady then end-of-K, "
+                       "%d biased bits each" % (unit, _DELTA_FIELD_BITS))
+    emitRlpPhaseWord(writer, module, dst,
+                     [word(p) for p in range(period)], "step deltas")
+
+  build('A', "RlpSteps", "slice")
+  if rlpScaleOwnWord(kernel):
+    # A second word, not a second scale on the first: halving the order is a
+    # floor, so the scale pointer's counts are genuinely different numbers.
+    build('MXSA', "RlpStepsS", "scale tile")
 
 
 def rlpEpochSizeFloor(state: dict) -> int:
@@ -860,14 +935,15 @@ def rlpEpochSizeFloor(state: dict) -> int:
 # correction that shortens the last advance only reaches the mainloop.
 
 
-def rlpFirstBytes(kernel: dict, period: int, incBytes: int):
+def rlpFirstBytes(kernel: dict, period: int, incBytes: int, tc: str = 'A'):
   """Per-phase advance between the two pre-loop prefetch clusters, in bytes.
 
   Read once, so the emitter selects it into a temporary rather than holding a
   register for the life of the kernel -- the persistent form cost four SGPRs
   and this kernel has one to spare.
   """
-  return tuple(d * incBytes for d in rlpPhaseFirst(kernel, period)) + (incBytes,)
+  return tuple(d * incBytes
+               for d in rlpPhaseFirst(kernel, period, tc)) + (incBytes,)
 
 
 def rlpFinalCounter(kernel: dict) -> int:

@@ -182,7 +182,7 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     # The packed table holds biased slice counts shared by every tensor, so
     # the bytes come back as count * slice - bias * slice. Emitted here rather
     # than by the caller to keep the live range to this one advance.
-    field, finalField, sliceBytes, biasBytes = rlpUnpack
+    field, finalField, sliceBytes, biasBytes, word = rlpUnpack
     unpacked = writer.sgprPool.checkOut(1, tag=f"rlpUnpack_{tc}",
                                         preventOverflow=False)
     src1 = hex(field)
@@ -200,8 +200,8 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                              comment=f"{tc}: end-of-K step, or the steady one"))
       src1 = sgpr(unpacked)
       rlpFinal = None  # consumed here; the generic path below must not redo it
-    module.add(SBfeU32(dst=sgpr(unpacked), src0=sgpr("RlpSteps"), src1=src1,
-                       comment=f"{tc}: this step's slice count, biased"))
+    module.add(SBfeU32(dst=sgpr(unpacked), src0=sgpr(word), src1=src1,
+                       comment=f"{tc}: this step's count, biased"))
     module.add(SMulI32(dst=sgpr(unpacked), src0=sgpr(unpacked), src1=sliceBytes,
                        comment=""))
     module.add(SAddU32(dst=sgpr(unpacked), src0=sgpr(unpacked),

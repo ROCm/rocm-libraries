@@ -380,6 +380,12 @@ class SchedulerConfig:
     # still chosen by loop parity; only the fetch rate changes, which is what
     # lets a scale load travel with the one slice that issued it.
     scalePerSlice: bool = False
+    # True when per-slice fetch is combined with the permutation, so the scale
+    # pointer carries its own table of tile deltas rather than reading the
+    # shared slice counts.  It is then a per-slice pointer in every respect:
+    # the pre-loop has to seed it and the body has to step it, both of which
+    # the once-per-epoch arrangement skips.
+    scaleOwnDelta: bool = False
     blockSched: bool = False  # Tile is scoped for block scheduling (see plsinBlockSchedTile)
     # Kernel is on the MXF4 subtile path (see isMxf4SubtilePath). Optimizations
     # that change the schedule for every subtile kernel, not just this PR's
@@ -4900,6 +4906,11 @@ class LogicalScheduler:
         it.  Single-period scales carry one epoch per data iteration and do
         need the MT1 copy.
         """
+        if self.config.scaleOwnDelta:
+          # Per-slice fetch means the MT1 slice has a scale load of its own,
+          # and the permutation can send it to a different tile than the
+          # mainloop's first, so it is not redundant and cannot be dropped.
+          return False
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
     def _drainNgllSteps(self):
@@ -5550,7 +5561,7 @@ class LogicalScheduler:
             # _preloop_mt1_drops_scale), so its MT0 increment has nothing left
             # to seed: leaving it in would advance the scale SRD past the epoch
             # the mainloop is about to load.
-            skipScaleInc = cfg.dualPeriodScale
+            skipScaleInc = cfg.dualPeriodScale and not cfg.scaleOwnDelta
             gl2_preloop_ops = []
             if cfg.pgl > 0:
                 gl2_preloop_ops.append(GL2PrefetchOp())

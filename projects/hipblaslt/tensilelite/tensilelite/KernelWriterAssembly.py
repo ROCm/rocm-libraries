@@ -6394,6 +6394,19 @@ class KernelWriterAssembly(KernelWriter):
                   # M/N-tile) is bounds-clamped to 0 instead of reading past the
                   # scale allocation and page-faulting at deep K.
                   module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=strideF, comment="(numLine+1)*span buffer_load limit for %s"%tc))
+                  from .Components.Subtile.SubtileRlp import rlpScaleOwnWord
+                  if rlpScaleOwnWord(kernel):
+                    # A phase that reaches a scale tile early leaves the base
+                    # one tile past where the canonical traversal has it, and
+                    # the limit is pinned to the base, so it would go through
+                    # zero and wrap to a 4 GiB window -- an unbounded read
+                    # rather than a clamped one.  One tile of headroom is
+                    # enough: checked over both periods and every phase, the
+                    # permutation is never more than one tile ahead
+                    # (section 4.2r).
+                    module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr("Srd%s+2"%tc),
+                                       src1=strideF,
+                                       comment="+1 span: RLP reaches one scale tile early"))
                 elif isMxSwizzledScaleLayout:
                   # Legacy swizzled-scale limit (e.g. MXFP4, non-dual-period):
                   # numLine*span + one DepthU K-step.  Unchanged from before.

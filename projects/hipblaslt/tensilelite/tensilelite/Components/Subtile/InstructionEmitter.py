@@ -572,14 +572,22 @@ class InstructionEmitter:
             # scaleReuse and desynchronize scales from data.
             if getattr(self.config, 'dualPeriodScale', False):
                 perSlice = getattr(self.config, 'scalePerSlice', False)
-                # The tile a slice wants is slice >> 1, so the pointer still
-                # steps once per epoch however often the tile is fetched.  It
-                # steps on the epoch's last iteration rather than its first:
-                # both of the epoch's fetches must land on the same tile, and
-                # only after the second may the pointer leave it.
-                last = self.config.scaleReuse - 1
-                if unroll_iter != (last if perSlice else 0):
-                    return []
+                if not getattr(self.config, 'scaleOwnDelta', False):
+                    # The tile a slice wants is slice >> 1, so the pointer
+                    # still steps once per epoch however often the tile is
+                    # fetched.  It steps on the epoch's last iteration rather
+                    # than its first: both of the epoch's fetches must land on
+                    # the same tile, and only after the second may the pointer
+                    # leave it.
+                    last = self.config.scaleReuse - 1
+                    if unroll_iter != (last if perSlice else 0):
+                        return []
+                # Under the permutation the pointer steps every slice instead.
+                # The two fetches of an epoch no longer share a tile, because
+                # the permutation can put slices from different epochs next to
+                # each other, so the tile index is per slice and so is the
+                # advance -- a delta of 0 is what keeps a pair together
+                # (section 4.2r).
             module.add(globalReadScalePtrUpdates(
                 tc, self.writer, self.kernel, hold,
                 rlpStep=unroll_iter if getattr(source, 'rlpSteady', False) else None))

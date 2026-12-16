@@ -12,7 +12,7 @@ from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
       ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 from .SubtileLdsRing import ldsRingDepth
-from .SubtileRlp import rlpIntraEpoch, rlpUso
+from .SubtileRlp import rlpIntraEpoch, rlpScaleOwnWord, rlpUso
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -1618,6 +1618,7 @@ def mainLoop(writer, kernel):
           scaleReuse=(kernel.get("_ScaleReuseA", 1)
                       if kernel.get("_DualPeriodMXFP8") else 1),
           scalePerSlice=bool(kernel.get("_ScaleFetchPerSlice")),
+          scaleOwnDelta=rlpScaleOwnWord(kernel),
           blockSched=blockSched,
           isMxf4Subtile=isMxf4SubtilePath(kernel),
           tailOwnTiles=tailOwnTiles,
