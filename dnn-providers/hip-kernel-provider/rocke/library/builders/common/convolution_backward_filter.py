@@ -1571,7 +1571,7 @@ def _implicit_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
     *,
-    allow_16bit_atomic_split_k: bool = True,
+    allow_16bit_atomic_split_k: bool = False,
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
     """rocKE's offer for an implicit-GEMM wgrad binary
     (``identity_supports_problem``) plus the launch bounds the 32-bit launch
@@ -1918,7 +1918,7 @@ def gfx950_conv_wgrad_aot_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
     *,
-    allow_16bit_atomic_split_k: bool = True,
+    allow_16bit_atomic_split_k: bool = False,
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
     """The launch of instance ``spec`` on ``problem``, or ``(None, why)`` when
     the instance does not compute it.
@@ -1932,9 +1932,10 @@ def gfx950_conv_wgrad_aot_plan(
     every other instance that ``supports_gfx950_conv_wgrad_aot`` accepts
     either plans here or is refused with a reason naming rocKE's own rule.
 
-    ``allow_16bit_atomic_split_k=False`` refuses the single-stage split-K
-    instances (packed 16-bit atomic into dW), as the provider does under
-    ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; the two-stage ones still split.
+    ``allow_16bit_atomic_split_k=False`` (the default) refuses the single-stage
+    split-K instances (packed 16-bit atomic into dW), as the provider does by
+    default (``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=0`` allows them); the
+    two-stage ones still split.
     """
     error = _problem_error(problem)
     if error:

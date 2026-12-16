@@ -17,8 +17,8 @@ helpers they pull in, as the IngestorGenerator wgrad tools package them:
   values follow;
 * ``gfx950_conv_wgrad_aot_problem_for_request`` and
   ``supports_gfx950_conv_wgrad_aot_problem`` are the graph contract;
-* ``allow_16bit_atomic_split_k=False`` (the provider's
-  ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``) refuses exactly the single-stage
+* ``allow_16bit_atomic_split_k=False`` (the default, as the provider's
+  ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K`` unset) refuses exactly the single-stage
   split-K instances that would otherwise serve.
 """
 
@@ -268,10 +268,10 @@ def test_disabling_the_16bit_atomic_refuses_only_single_stage_split_k():
         for spec in _catalog():
             if spec.is_direct:
                 continue
-            allowed, _ = gfx950_conv_wgrad_aot_plan(spec, problem)
-            plan, why = gfx950_conv_wgrad_aot_plan(
-                spec, problem, allow_16bit_atomic_split_k=False
+            allowed, _ = gfx950_conv_wgrad_aot_plan(
+                spec, problem, allow_16bit_atomic_split_k=True
             )
+            plan, why = gfx950_conv_wgrad_aot_plan(spec, problem)
             atomic_split = spec.split_k != 1 and not spec.two_stage
             if atomic_split:
                 assert plan is None

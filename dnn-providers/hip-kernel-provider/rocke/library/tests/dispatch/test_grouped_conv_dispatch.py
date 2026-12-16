@@ -594,7 +594,11 @@ def _cache_side_admits(spec, req) -> bool:
 
 @pytest.mark.parametrize("arch, direction, shape", _CASES)
 def test_admission_matches_the_aot_run_path(arch, direction, shape):
-    req = _case_req(arch, direction, shape)
+    # The cache-side run path knows no request setting: compare it with the dispatcher
+    # that admits the single-stage split-K instances too (the default refuses them).
+    req = dataclasses.replace(
+        _case_req(arch, direction, shape), allow_16bit_atomic_split_k=True
+    )
     # The instances; gfx1250's opt-in Winograd routes are no list's records.
     admitted = [
         r.spec.name
@@ -1288,18 +1292,18 @@ def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
 
 
 def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
-    """``allow_16bit_atomic_split_k=False`` drops exactly the single-stage
-    split-K implicit-GEMM instances (the packed 16-bit atomic) and keeps every
-    other candidate, as the provider engine's opt-out does; the default keeps
-    the request's hash."""
+    """``allow_16bit_atomic_split_k=False`` (the default) drops exactly the
+    single-stage split-K implicit-GEMM instances (the packed 16-bit atomic) and
+    keeps every other candidate, as the provider engine does by default; the
+    default keeps the request's hash, allowing them is stated."""
     seen_refused = False
     for kw in _WGRAD_SHAPES.values():
         req = _req(direction="wgrad", **kw)
-        refusing = dataclasses.replace(req, allow_16bit_atomic_split_k=False)
-        allowed = {r.spec.name for r in gc.dispatch_conv_grouped_all(req)}
-        kept = {r.spec.name for r in gc.dispatch_conv_grouped_all(refusing)}
+        allowing = dataclasses.replace(req, allow_16bit_atomic_split_k=True)
+        allowed = {r.spec.name for r in gc.dispatch_conv_grouped_all(allowing)}
+        kept = {r.spec.name for r in gc.dispatch_conv_grouped_all(req)}
         assert kept <= allowed
-        for result in gc.dispatch_conv_grouped_all(req):
+        for result in gc.dispatch_conv_grouped_all(allowing):
             ident = result.spec.identity
             atomic = not ident.is_direct and ident.split_k > 1 and not ident.two_stage
             assert (result.spec.name in kept) == (not atomic), ident.label()
@@ -1308,10 +1312,10 @@ def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
     req = _req(direction="wgrad")
     assert "allow_16bit_atomic_split_k" not in req.normalized()
     assert (
-        dataclasses.replace(req, allow_16bit_atomic_split_k=False).normalized()[
+        dataclasses.replace(req, allow_16bit_atomic_split_k=True).normalized()[
             "allow_16bit_atomic_split_k"
         ]
-        is False
+        is True
     )
 
 

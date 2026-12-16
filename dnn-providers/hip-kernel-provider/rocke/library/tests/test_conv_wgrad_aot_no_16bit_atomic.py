@@ -1,9 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""``allow_16bit_atomic_split_k=False`` refuses only the single-stage split-K
-instances (packed 16-bit atomic into dW), as the provider does under
-``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; two-stage and unsplit ones go on to
-rocKE's own offer."""
+"""``allow_16bit_atomic_split_k=False`` (the default) refuses only the single-stage
+split-K instances (packed 16-bit atomic into dW), as the provider does by default
+(``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=0`` allows them); two-stage and unsplit ones
+go on to rocKE's own offer."""
 
 from types import SimpleNamespace
 
@@ -27,6 +27,12 @@ def _spec(split_k, two_stage):
 
 def test_single_stage_split_k_is_refused():
     plan, why = _implicit_plan(_spec(2, 0), None, allow_16bit_atomic_split_k=False)
+    assert plan is None
+    assert "16-bit atomic split-K disabled" in why
+
+
+def test_single_stage_split_k_is_refused_by_default():
+    plan, why = _implicit_plan(_spec(2, 0), None)
     assert plan is None
     assert "16-bit atomic split-K disabled" in why
 

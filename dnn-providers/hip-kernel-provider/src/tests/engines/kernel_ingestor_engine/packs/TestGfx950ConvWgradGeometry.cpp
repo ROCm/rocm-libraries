@@ -346,11 +346,12 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
     }
 }
 
-TEST(TestGfx950ConvWgradGeometry, The16BitAtomicOptOutAcceptsOnlyUnsetOrOne)
+TEST(TestGfx950ConvWgradGeometry, The16BitAtomicSplitKIsRefusedUnlessExplicitlyAllowed)
 {
-    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(""), std::optional<bool>(true));
+    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(""), std::optional<bool>(false));
     EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed("1"), std::optional<bool>(false));
-    for(const auto* malformed : {"0", "true", "yes", "2", " 1"})
+    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed("0"), std::optional<bool>(true));
+    for(const auto* malformed : {"true", "yes", "2", " 1", " 0"})
     {
         EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(malformed), std::nullopt) << malformed;
     }

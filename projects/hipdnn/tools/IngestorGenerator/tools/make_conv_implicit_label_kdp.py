@@ -117,6 +117,9 @@ def main():
             kw = {n: getattr(ident, n) for n in fields if hasattr(ident, n) and n != "layout"}
             kw = {k: v for k, v in ints(kw).items() if v is not None}
             kw.update(dtype=ident.dtype_a, instance_id=ident.stable_hash())
+            if ident.split_k > 1 and not ident.two_stage:
+                dropped.append((label, "single-stage split-K (16-bit atomic) is not packaged"))
+                continue
             if ident.split_k > 1:
                 kw["split_k"] = 2
             spec = cbf.Gfx950ConvWgradAotSpec(**kw)

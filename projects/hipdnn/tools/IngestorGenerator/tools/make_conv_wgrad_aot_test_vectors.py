@@ -256,7 +256,11 @@ def render(specs, problems) -> str:
             if spec.is_helper:
                 served.append("0")
                 continue
-            plan, _ = gfx950_conv_wgrad_aot_plan(spec, problem)
+            # The vectors cover the arithmetic of every plan kind, the single-stage
+            # split-K atomic one included, which the engine refuses by default.
+            plan, _ = gfx950_conv_wgrad_aot_plan(
+                spec, problem, allow_16bit_atomic_split_k=True
+            )
             served.append("1" if plan is not None else "0")
             if plan is None:
                 continue

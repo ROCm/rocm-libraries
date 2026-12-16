@@ -520,7 +520,7 @@ bool atomic16BitSplitKAllowed()
         {
             HIPDNN_PLUGIN_LOG_WARN("unrecognized value for "
                                    << NO_16BIT_ATOMIC_SPLIT_K_ENV << ": '" << raw
-                                   << "' (expected unset or '1'); refusing the single-stage "
+                                   << "' (expected unset, '0' or '1'); refusing the single-stage "
                                       "split-K instances");
         }
         return parsed.value_or(false);

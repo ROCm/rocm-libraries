@@ -310,12 +310,13 @@ class ConvGroupedRequest(OperatorRequest):
     llvm_flavor: str | None = None
     # Whether a wgrad request admits the single-stage split-K implicit-GEMM
     # instances, which reduce through the packed 16-bit atomic (every catalog
-    # dtype is fp16 or bf16). False refuses them and only them: two-stage
-    # instances still split, through their fp32 workspace. The provider
-    # engine's ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1 is this setting at its
-    # entry point (ConvWgradAotGeometry.hpp's instancePlan takes it as an
-    # argument); here it is part of the request, never read from the process.
-    allow_16bit_atomic_split_k: bool = True
+    # dtype is fp16 or bf16) and round every partial sum. False (the default)
+    # refuses them and only them: two-stage instances still split, through
+    # their fp32 workspace. The provider engine's default is this setting at
+    # its entry point (ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=0 allows them;
+    # ConvWgradAotGeometry.hpp's instancePlan takes it as an argument); here
+    # it is part of the request, never read from the process.
+    allow_16bit_atomic_split_k: bool = False
 
     def resolved_llvm_flavor(self) -> str:
         """``llvm_flavor``, or the (arch, direction)'s default when the
@@ -335,7 +336,7 @@ class ConvGroupedRequest(OperatorRequest):
         d["llvm_flavor"] = self.resolved_llvm_flavor()
         # Stated only where it leaves its default, so every request that does
         # not use it keeps the hash it had before the field existed.
-        if d["allow_16bit_atomic_split_k"]:
+        if not d["allow_16bit_atomic_split_k"]:
             del d["allow_16bit_atomic_split_k"]
         d["dtype"] = d["dtype"].lower()
         d["layout"] = d["layout"].upper()

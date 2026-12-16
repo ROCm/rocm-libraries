@@ -37,7 +37,7 @@ def _plan(monkeypatch, spec, resolved):
     problem = cbf.Gfx950ConvWgradProblem(
         N=8, Hi=28, Wi=28, C=128, K=128, Y=3, X=3, pH=1, pW=1, dtype="bf16"
     )
-    return cbf._implicit_plan(spec, problem)
+    return cbf._implicit_plan(spec, problem, allow_16bit_atomic_split_k=True)
 
 
 def test_atomic_epilogue_zeroes_dw_when_resolved_to_one(monkeypatch):

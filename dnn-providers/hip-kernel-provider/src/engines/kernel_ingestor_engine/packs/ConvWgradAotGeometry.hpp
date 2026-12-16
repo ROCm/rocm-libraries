@@ -1030,21 +1030,23 @@ inline std::optional<int64_t>
 /// the packed-atomic gate never meets one today; a single-stage split-K instance with
 /// vector_size_c==0 is refused (fails closed) until the fallback is ported.
 ///
-/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K, parsed: unset or empty allows the single-stage
-/// split_k>1 instances (true), "1" refuses them (false); any other value is malformed
-/// (nullopt). Every catalog dtype is fp16 or bf16, so each of those instances reduces
-/// through the packed 16-bit atomic; the two-stage instances still split either way. A
-/// refusal, not a held degree, so a ranker trained with the atomic instances still orders
-/// what remains (gfx950_conv_wgrad_aot_plan's allow_16bit_atomic_split_k=False).
+/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K, parsed: unset, empty or "1" refuses the
+/// single-stage split_k>1 instances (false), "0" allows them (true, for experiments only);
+/// any other value is malformed (nullopt). Every catalog dtype is fp16 or bf16, so each of
+/// those instances reduces through the packed 16-bit atomic, which rounds every partial sum
+/// (nondeterministic); the shipped catalog holds none, and the two-stage instances split
+/// either way. A refusal, not a held degree, so a ranker trained with the atomic instances
+/// still orders what remains (gfx950_conv_wgrad_aot_plan's allow_16bit_atomic_split_k=False,
+/// its default).
 inline std::optional<bool> parseAtomic16BitSplitKAllowed(std::string_view value)
 {
-    if(value.empty())
-    {
-        return true;
-    }
-    if(value == "1")
+    if(value.empty() || value == "1")
     {
         return false;
+    }
+    if(value == "0")
+    {
+        return true;
     }
     return std::nullopt;
 }
