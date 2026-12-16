@@ -341,6 +341,11 @@ def test_problem_for_request_is_the_wgrad_graph_contract():
     ):
         with pytest.raises(ValueError):
             gfx950_conv_wgrad_aot_problem_for_request(bad)
+    volumetric = dataclasses.replace(
+        req, Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1
+    )
+    with pytest.raises(ValueError, match="supports 2D convolution only"):
+        gfx950_conv_wgrad_aot_problem_for_request(volumetric)
     with pytest.raises(TypeError):
         gfx950_conv_wgrad_aot_problem_for_request(problem)
 
@@ -957,12 +962,20 @@ _ABI_BRANCHES = (
         dict(K=1 << 14, C=1 << 15, Y=1, X=1, pH=0, pW=0),
     ),
 )
+# Every extent, stride and dilation of wgrad_abi_errors' shared positive-i32
+# loop, at both ends: 1 admitted and 0 refused, INT32_MAX admitted and one
+# past it refused.
+_ABI_BRANCHES += tuple(
+    (f"{name} must be", {name: at}, {name: past})
+    for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW")
+    for at, past in ((1, 0), (_I32, _I32 + 1))
+)
 
 
 @pytest.mark.parametrize(
     ("fragment", "at_limit", "past_limit"),
     _ABI_BRANCHES,
-    ids=[b[0] for b in _ABI_BRANCHES],
+    ids=[f"{b[0]}:{b[2]}" for b in _ABI_BRANCHES],
 )
 def test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it(
     fragment, at_limit, past_limit
@@ -994,7 +1007,12 @@ def _admitted(problem, direct):
 def test_dispatcher_refuses_a_direct_wgrad_grid_past_the_launch_limits(monkeypatch):
     """The dispatcher's direct-wgrad admission applies the adapter's and the
     C++ gridFits launch limits (grid y/z 65535): a direct grid past them is
-    refused at admission, not at launch."""
+    refused at admission, not at launch.
+
+    Defence in depth, not a reachable input: a request large enough to reach
+    this limit is refused first by the signed 32-bit ABI gate
+    (test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it pins its
+    limits), so the value is patched in below that gate."""
     identity, req = _admitted(_PROBLEMS[2], direct=True)
     monkeypatch.setattr(gc, "direct_geometry", lambda spec: ((1, 65536, 1), (64, 1, 1)))
     assert gc._admits(identity, req) == (False, "grid y = 65536 exceeds 65535")
@@ -1003,6 +1021,14 @@ def test_dispatcher_refuses_a_direct_wgrad_grid_past_the_launch_limits(monkeypat
 def test_dispatcher_refuses_an_implicit_wgrad_grid_past_the_launch_limits(
     monkeypatch,
 ):
+    """The dispatcher's implicit-GEMM wgrad admission applies the launch
+    limits to the Stage 1 grid: grid z past 65535 is refused at admission.
+
+    Defence in depth, not a reachable input: through the shipped path grid z
+    cannot pass 65535 (groups is capped at 65535 and the split-K resolver
+    clamps the degree to the z budget), so the grid is patched below the gate
+    (test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it pins the
+    groups cap)."""
     identity, req = _admitted(_PROBLEMS[0], direct=False)
     monkeypatch.setattr(gc, "_wgrad_implicit_grid", lambda ident, r: (1, 1, 65536))
     assert gc._admits(identity, req) == (False, "grid z = 65536 exceeds 65535")
@@ -1011,7 +1037,12 @@ def test_dispatcher_refuses_an_implicit_wgrad_grid_past_the_launch_limits(
 def test_both_wgrad_gates_refuse_a_fold_workspace_past_i32(monkeypatch):
     """A folded direct family's partial-slot scratch is addressed through
     the i32 ws_bytes kernarg: the dispatcher's admission and the adapter's
-    plan refuse a workspace past it, as the C++ directPlan does."""
+    plan refuse a workspace past it, as the C++ directPlan does.
+
+    Defence in depth, not a reachable input: a request large enough to reach
+    this limit is refused first by the signed 32-bit ABI gate
+    (test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it pins its
+    limits), so the value is patched in below that gate."""
     from kernels.conv import direct_variants as dv
     from kernels.conv.direct_variants import DIRECT_WGRAD_FOLDED
 

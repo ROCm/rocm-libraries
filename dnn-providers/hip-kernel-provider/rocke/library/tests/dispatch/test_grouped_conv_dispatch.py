@@ -354,6 +354,12 @@ def test_an_instance_builds_only_for_its_own_arch():
             dict(direction="dgrad", Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1),
             "3-D capability",
         ),
+        (
+            dict(direction="wgrad", Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1),
+            "3-D capability",
+        ),
+        (dict(direction="wgrad", dtype="fp32"), "fp16 or bf16 only"),
+        (dict(direction="wgrad", layout="NCHW"), "NHWC only"),
     ],
 )
 def test_nothing_outside_the_lists_dispatches(kw, match):
