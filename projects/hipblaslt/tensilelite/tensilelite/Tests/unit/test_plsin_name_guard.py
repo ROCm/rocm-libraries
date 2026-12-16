@@ -119,3 +119,51 @@ def test_fp4_naming_is_untouched():
     for plsin, token in ((True, "PLSIN1"), (False, "PLSIN0")):
         name = getKernelNameMin(_kernel(dtA=FP4, dtB=FP4, plsin=plsin), False)
         assert token in name
+
+
+# ---------------------------------------------------------------- StoreCachelineAlign
+
+@pytest.mark.parametrize("raw", [False, True], ids=["DataType objects", "raw values"])
+def test_mxfp8_kernel_the_align_acts_on_is_named_for_it(raw):
+    """The align changes the code of a gfx950 mxfp8 kernel, so it is in the name there,
+    in either representation of the ProblemType."""
+    assert "_SCA1" in getKernelNameMin(_kernel(raw=raw), False)
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["DataType objects", "raw values"])
+def test_mxfp8_solutions_that_differ_only_in_the_align_get_two_names(raw):
+    on, off = _kernel(raw=raw), _kernel(raw=raw)
+    off["StoreCachelineAlign"] = False
+    assert "_SCA" not in getKernelNameMin(off, False)
+    assert getKernelNameMin(on, False) != getKernelNameMin(off, False)
+
+
+@pytest.mark.parametrize("change", [
+    dict(MIWaveTile=[2, 8]),                       # a wave two tiles tall has nothing to align
+    dict(ISA=(12, 5, 0)),
+    dict(UseSubtileImpl=False),
+], ids=["two tiles in M", "gfx1250", "not subtile"])
+def test_mxfp8_kernel_the_align_cannot_act_on_keeps_its_name(change):
+    kernel = _kernel()
+    kernel.update(change)
+    assert "_SCA" not in getKernelNameMin(kernel, False)
+
+
+@pytest.mark.parametrize("dtA,dtB", [(FP4, FP8), (FP8, FP4)])
+def test_mixed_fp4_fp8_kernel_keeps_its_name(dtA, dtB):
+    assert "_SCA" not in getKernelNameMin(_kernel(dtA=dtA, dtB=dtB), False)
+
+
+def test_grouped_gemm_mxfp8_kernel_keeps_its_name():
+    """Grouped GEMM with SupportUserArgs is a kernel of its own, outside the mxfp8 store work."""
+    kernel = _kernel()
+    kernel["ProblemType"].update(GroupedGemm=True, SupportUserArgs=True)
+    assert "_SCA" not in getKernelNameMin(kernel, False)
+
+
+def test_grouped_gemm_without_user_args_is_named_as_its_regular_twin():
+    """There the name masks GroupedGemm and the two solutions share one kernel, so the
+    grouped one must not decide differently on anything that changes the code."""
+    grouped = _kernel()
+    grouped["ProblemType"]["GroupedGemm"] = True
+    assert getKernelNameMin(grouped, False) == getKernelNameMin(_kernel(), False)

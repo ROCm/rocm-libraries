@@ -26,10 +26,44 @@ from functools import lru_cache
 
 from ..Common.Constants import MAX_FILENAME_LENGTH
 from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredParametersFull
-from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAlignEnabled
+from ..Common.Utilities import isMxf4SubtilePath, mxfp8Gfx950SubtileStore, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
 
+from ..Common.DataType import DataType
 from .Problem import ProblemType
+
+
+class _OperandTypesBuilt:
+  """Read-only view of a solution state whose ProblemType operand types are DataType
+  objects, whichever form the state holds them in. For naming decisions only."""
+  _TYPES = ("DataTypeA", "DataTypeB", "DestDataType")
+  _FLAGS = ("TransposeA", "TransposeB", "MXBlockA", "MXBlockB", "GroupedGemm", "SupportUserArgs")
+
+  def __init__(self, state):
+    self._state = state
+    try:
+      pt = state["ProblemType"]
+      self._pt = {k: DataType(pt[k]) for k in self._TYPES}
+      for k in self._FLAGS:
+        try:
+          self._pt[k] = pt[k]
+        except KeyError:
+          pass
+    except (KeyError, TypeError, RuntimeError):
+      self._pt = None
+
+  def __getitem__(self, key):
+    if key == "ProblemType":
+      if self._pt is None:
+        raise KeyError(key)
+      return self._pt
+    return self._state[key]
+
+  def get(self, key, default=None):
+    try:
+      return self[key]
+    except KeyError:
+      return default
 
 
 def getKernelCompileKey(state, splitGSU: bool) -> str:
@@ -332,11 +366,17 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     else:
       requiredParametersTemp.discard("TDMFuse")
 
-    # StoreCachelineAlign only changes codegen on the gfx950 MXF4 subtile path, and there
-    # only on kernels whose waves hold both halves of a line. Name it only where it acts,
-    # so every other kernel keeps its existing name.
-    if storeCachelineAlignEnabled(state) \
-        and tuple(state.get("ISA", ())[:2]) == (9, 5) and isMxf4SubtilePath(state):
+    # StoreCachelineAlign only changes codegen on gfx950, on the MXF4 subtile path and on
+    # the mxfp8 kernels of mxfp8Gfx950SubtileStore, and there only on kernels whose waves
+    # hold both halves of a line. Name it only where it acts, so every other kernel keeps
+    # its existing name and two solutions that differ only in it never share one.
+    # The mxfp8 term reads the operand types through _OperandTypesBuilt: the same solution
+    # is named with its ProblemType holding DataType objects and holding raw values, and
+    # the scope predicates answer "out of scope" on raw values, which would give it two names.
+    mxfp8State = _OperandTypesBuilt(state)
+    if tuple(state.get("ISA", ())[:2]) == (9, 5) \
+        and ((isMxf4SubtilePath(state) and storeCachelineAlignEnabled(state))
+             or (mxfp8Gfx950SubtileStore(mxfp8State) and storeCachelineAlignEnabled(mxfp8State))):
       requiredParametersTemp.add("StoreCachelineAlign")
     else:
       requiredParametersTemp.discard("StoreCachelineAlign")

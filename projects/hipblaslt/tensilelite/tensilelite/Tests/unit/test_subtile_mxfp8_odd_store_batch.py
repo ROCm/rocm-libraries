@@ -52,20 +52,22 @@ def test_one_column_batch_keeps_every_pair(gp_gfx950, gfx950_iim, assembler, mi)
 
 def test_whole_column_batches_are_limited_to_mxfp8_on_gfx950():
     """bf16 and mixed-type subtile kernels ship with odd tile counts; their batches do not change."""
-    from types import SimpleNamespace
+    from tensilelite.Common.DataType import DataType
     from tensilelite.Common.Utilities import mxfp8Gfx950SubtileStore
 
-    def dt(fp8):
-        return SimpleNamespace(isFloat8=lambda: fp8)
-
-    def kernel(isa=(9, 5, 0), a=True, b=True, mx=32, subtile=True):
+    def kernel(isa=(9, 5, 0), a="float8", b="float8", dest="bfloat16", mx=32, subtile=True, tn=True, grouped=False):
         return {"ISA": isa, "UseSubtileImpl": subtile,
-                "ProblemType": {"DataTypeA": dt(a), "DataTypeB": dt(b), "MXBlockA": mx, "MXBlockB": mx}}
+                "ProblemType": {"DataTypeA": DataType(a), "DataTypeB": DataType(b), "DestDataType": DataType(dest),
+                                "TransposeA": True, "TransposeB": not tn, "MXBlockA": mx, "MXBlockB": mx,
+                                "GroupedGemm": grouped, "SupportUserArgs": True}}
 
     assert mxfp8Gfx950SubtileStore(kernel()) is True
-    assert mxfp8Gfx950SubtileStore(kernel(a=False, b=False)) is False      # bf16 x bf16
-    assert mxfp8Gfx950SubtileStore(kernel(a=False)) is False               # fp4 x fp8
-    assert mxfp8Gfx950SubtileStore(kernel(mx=0)) is False                  # fp8 without MX scales
-    assert mxfp8Gfx950SubtileStore(kernel(isa=(12, 5, 0))) is False        # gfx1250
+    assert mxfp8Gfx950SubtileStore(kernel(a="bfloat16", b="bfloat16")) is False   # bf16 x bf16
+    assert mxfp8Gfx950SubtileStore(kernel(a="float4")) is False                   # fp4 x fp8
+    assert mxfp8Gfx950SubtileStore(kernel(mx=0)) is False                         # fp8 without MX scales
+    assert mxfp8Gfx950SubtileStore(kernel(isa=(12, 5, 0))) is False               # gfx1250
     assert mxfp8Gfx950SubtileStore(kernel(subtile=False)) is False
+    assert mxfp8Gfx950SubtileStore(kernel(tn=False)) is False                     # TT
+    assert mxfp8Gfx950SubtileStore(kernel(dest="half")) is False
+    assert mxfp8Gfx950SubtileStore(kernel(grouped=True)) is False
     assert mxfp8Gfx950SubtileStore({}) is False

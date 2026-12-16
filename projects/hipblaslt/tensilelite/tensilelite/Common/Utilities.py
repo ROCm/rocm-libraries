@@ -117,22 +117,27 @@ def plsinDataTypes(kernel) -> bool:
 
 
 def mxfp8Gfx950SubtileStore(kernel) -> bool:
-    """Scope of the mxfp8 store work: gfx950, subtile path, both operands MX-scaled fp8.
+    """Scope of the mxfp8 store work: gfx950, regular GEMM on the TN subtile path with a
+    bf16 destination (isPlsinSubtilePath), both operands MX-scaled fp8.
 
-    The whole-column store batches, the store cacheline align on an fp8 kernel and the
-    permlane16 plain store were built and verified on exactly these kernels. A kernel
-    with one fp8 operand (fp4 x fp8), a bf16 or fp8 non-MX subtile kernel and every other
-    target keep the code they had: several of those ship, with odd tile counts as well,
-    and none of them was measured or verified with these changes. The grouped-GEMM kernel
-    (GroupedGemm) is out for the same reason: no run here ever executed it.
+    The whole-column store batches, the store cacheline align on an fp8 kernel, the
+    permlane16 plain store with its interior peel and the two-wait-state store fence were
+    built and verified on exactly these kernels. A kernel with one fp8 operand (fp4 x fp8),
+    a bf16 or fp8 non-MX subtile kernel, another transpose layout or destination type, a
+    grouped-GEMM kernel and every other target keep the code they had: several of those
+    ship, with odd tile counts as well, and none was measured or verified with these changes.
+
+    Grouped GEMM is a kernel of its own only with SupportUserArgs, which is how it ships.
+    Without it the name masks GroupedGemm and a grouped solution shares the kernel of its
+    regular twin (Naming.py), so there it has to answer as the twin does.
 
     Tolerant of partial state, like its neighbours: an unknown ISA or type is out of scope.
     """
     try:
         pt = kernel["ProblemType"]
         return (tuple(kernel.get("ISA", ())[:2]) == (9, 5)
-                and bool(kernel.get("UseSubtileImpl"))
-                and not pt.get("GroupedGemm")
+                and isPlsinSubtilePath(kernel)
+                and not (pt.get("GroupedGemm") and pt.get("SupportUserArgs"))
                 and bool(pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8())
                 and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB")))
     except (KeyError, TypeError, AttributeError):
@@ -156,8 +161,7 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     non-temporal paired store (NonTemporalD 4) sends each half line to memory on its own,
     2.5 to 3.2 write requests per line where a full-line store needs 2; a cached store is
     merged by the L2 and has nothing for the align to remove, so there it is a small cost.
-    The parameter is part of the kernel name on the MXF4 path only (Naming.py), so two fp8
-    solutions that differ in nothing but StoreCachelineAlign would share a name.
+    The parameter is part of the kernel name wherever this returns True on gfx950 (Naming.py).
     """
     if not kernel.get("StoreCachelineAlign", False):
         return False
@@ -330,24 +334,22 @@ def isSubtileSwizzledTensor(kernel) -> bool:
 def plsinStoreScope(kernel) -> bool:
     """Where the permlane16 paired-store emitters may act.
 
-    MXF4 has its unconditional scope, PLSIN on or off. Several of these emitters
-    are shared with the plain subtile store and fp4 has always taken them.
+    MXF4: always, PLSIN on or off. Several of these emitters are shared with the
+    plain subtile store and fp4 has always taken them.
 
-    MX-scaled fp8 has the same scope on the TN subtile path (isPlsinSubtilePath),
-    with or without the fused store. It used to join only where PLSIN is built,
-    which left the plain post-loop store of the DepthU 256 kernels on the
-    ds_bpermute path. Those kernels store non-temporally, each paired store sends
-    half a line to memory on its own (about 2.9 write requests per line), and the
-    plain store cacheline align that removes it needs the permlane16 layout.
+    mxfp8Gfx950SubtileStore (gfx950 regular GEMM, both operands MX-scaled fp8): always,
+    with or without the fused store. The plain post-loop store of the DepthU 256
+    kernels is non-temporal, each paired store sends half a line to memory on its own
+    (about 2.9 write requests per line), and the plain store cacheline align that
+    removes it needs the permlane16 layout.
 
-    Only inside mxfp8Gfx950SubtileStore: gfx950, where the permlane16 store exists,
-    with both operands MX-scaled fp8. Every other fp8 kernel -- another target, or
-    one fp4 and one fp8 operand -- joins only where PLSIN is built, as before: the
-    scope also decides an SGPR borrow and the hoisted lane math of the ds_bpermute
-    store, and widening it there would move kernels nothing here was verified on.
+    Any other fp8 kernel on the TN subtile path (another target, one fp4 and one fp8
+    operand, grouped GEMM): only where PLSIN is built. The scope also decides an SGPR
+    borrow and the hoisted lane math of the ds_bpermute store, and nothing was
+    verified on those kernels with a wider scope.
 
-    Reads PostLoopStoreInNll outside that scope, so there it is only answerable
-    after assignPostLoopStoreInNll has run. Emit-time only.
+    Reads PostLoopStoreInNll in that last case, so there it is only answerable after
+    assignPostLoopStoreInNll has run. Emit-time only.
     """
     if isMxf4SubtilePath(kernel):
         return True

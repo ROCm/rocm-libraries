@@ -47,7 +47,7 @@ from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultipl
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
     isMxf4SubtilePath, lsuPublishedVgprs, plsinStoreScope
 from ..Common.DataType import DataType
-from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
+from ..Common.Utilities import mxfp8Gfx950SubtileStore, storeCachelineAlignEnabled  # also imported from here by other modules
 from .Subtile import SubtileModTileStore
 from .Subtile.SubtileScaleEmit import isModSlot, modTileDim, modTileDistance, modTileRequire
 from ..Component import GlobalWriteComponents
@@ -91,10 +91,11 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     ``weaveGroups is not None`` is the same predicate that selects the woven
     paired-store emitter.
     """
-    # gfx950 + MI16 is not specific enough on its own: MX-fp8 subtile kernels
-    # match it too, and the ones without a fused store must stay on develop's
-    # ds_bpermute path. plsinStoreScope admits fp8 only once PLSIN is on, where
-    # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
+    # gfx950 + MI16 is not specific enough on its own: fp8 subtile kernels match
+    # it too. plsinStoreScope admits the mxfp8 kernels of mxfp8Gfx950SubtileStore
+    # with or without a fused store (serialStoreFenceWaitStates gives their serial
+    # store the two wait states it needs) and any other fp8 kernel only once PLSIN
+    # is on; the rest stay on develop's ds_bpermute path.
     if not plsinStoreScope(kernel):
         return False
     if tuple(kernel.get("ISA", ())) != (9, 5, 0):
@@ -112,12 +113,26 @@ def _isSerialFenceTile(kernel) -> bool:
 
 def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
-    convert into the same pack quad. One wherever the store already uses permlane16;
-    two where only the store cacheline align put the serial store on it. Gated on
-    ``plsinStorePermlane16Active`` (ISA (9,5,0)) so the widened fence stays on the
-    gfx950 cacheline align path -- off gfx950 the serial store keeps ds_bpermute and never needs it."""
-    if (_isSerialFenceTile(kernel) and weaveGroups is None and storeCachelineAlignEnabled(kernel)
-            and plsinStorePermlane16Active(kernel, weaveGroups)):
+    convert into the same pack quad.
+
+    The rule is LLVM's (GCNHazardRecognizer, createsVALUHazard and
+    checkSOFFSETWindowVALUHazardsHelper): on a target with the gfx940 instructions,
+    a VALU that overwrites the data of a MUBUF store wider than 8 bytes has to be two
+    wait states after the store when the store's soffset is a literal, and one when
+    it is an SGPR. Every instruction in between counts as one.
+
+    Two on the serial store (no woven MFMA groups, so the next convert follows the
+    store directly) of an mxfp8 kernel in mxfp8Gfx950SubtileStore, and on the one MXF4
+    tile the store cacheline align moved onto the serial permlane16 store. One
+    everywhere else: in a woven store the pair gap holds last-K MFMAs, which are the
+    second wait state, and the remaining MXF4 serial stores are left as they ship.
+    Gated on ``plsinStorePermlane16Active`` (ISA (9,5,0)); off gfx950 the serial store
+    keeps ds_bpermute and an s_waitcnt and never needs the fence."""
+    if weaveGroups is not None or not plsinStorePermlane16Active(kernel, weaveGroups):
+        return 1
+    if mxfp8Gfx950SubtileStore(kernel):
+        return 2
+    if _isSerialFenceTile(kernel) and storeCachelineAlignEnabled(kernel):
         return 2
     return 1
 
@@ -2228,8 +2243,9 @@ class GlobalWriteBatchWriter:
         # on this wave64-only path and is dead here -- it is written per-element
         # later in the store loop -- so a one-shot mask costs nothing.
         #
-        # The scope widened from fp4 to every kernel with a fused store, and the
-        # argument carries over because none of it is about the operand type: the
+        # The scope is plsinStoreScope: fp4, every fp8 kernel with a fused store, and
+        # the gfx950 mxfp8 kernels without one. The argument carries over to all of
+        # them because none of it is about the operand type or the fused store: the
         # pair is 2-aligned by the wave64 path, and what makes it dead is the
         # per-element write that follows in the store loop, which is the same
         # code for both types. Measured on an MXFP8 DepthU-128 MIWaveTile [8,4]
@@ -3076,7 +3092,8 @@ class GlobalWriteBatchWriter:
     # MX-fp8 with even tile counts takes the interior peel as well: the guard-free body is
     # where the plain store cacheline align lives. Odd dimensions are left out, the interior
     # body does not know the mod tile or the single-tile store of a column's last tile.
-    _mxf8Peel = (is16bitSubtileMxf8 and getattr(self, "_permlane16Active", False)
+    _mxf8Peel = (is16bitSubtileMxf8 and mxfp8Gfx950SubtileStore(self.kernel)
+                 and getattr(self, "_permlane16Active", False)
                  and self.kernel["MIWaveTile"][0] % 2 == 0 and self.kernel["MIWaveTile"][1] % 2 == 0)
     peelInterior = ((is16bitSubtileMxf4 or _mxf8Peel)
                     and not self.kernel["CompactLoopStore"]
@@ -4742,8 +4759,6 @@ class GlobalWriteBatchWriter:
 
     plainCachelineAlign = usePermlane16 and self._plainCachelineAlignActive()
     alignedSecond = set()   # elementIdx of the sba=1 element of a pair already stored by a cacheline align
-    bpeCurr = self.parentWriter.states.bpeCexternal
-    bpeDest = self.parentWriter.states.bpeCexternalGSU1
     nE = len(self.batchElements)
 
     for elementIdx, element in enumerate(self.batchElements):
@@ -4768,8 +4783,7 @@ class GlobalWriteBatchWriter:
           if (plainCachelineAlign and ((tt0 - 1) // 2) % 2 == cachelineAlignParity and b1 < nE
               and self.batchElements[b0][0] == blockIdxN and self.batchElements[b0][1] == tt0 + 1
               and self.batchElements[b1][0] == blockIdxN and self.batchElements[b1][1] == tt0 + 2
-              and self.ss.elementAddr[b0].addrDVgpr == partnerAddrCalc.addrDVgpr
-              and (self.ss.elementAddr[b0].globalOffset - partnerAddrCalc.globalOffset) * bpeDest // bpeCurr == 64):
+              and self._isSecondHalfOfLine(partnerAddrCalc, self.ss.elementAddr[b0])):
             mod.add(self._emitPlainCachelineAlignPair(partnerAddrCalc, sumIdx0, sumIdx1,
                                             self.ss.elementAddr[b0], self.ss.elementSumIdx[b0],
                                             self.ss.elementSumIdx[b1], prefixOffset, tt0 - 1, blockIdxN, forceSlc))
@@ -5304,9 +5318,37 @@ class GlobalWriteBatchWriter:
 
   def _cachelineAlignLineStartParity(self) -> int:
     """Pair-in-column index parity (0/1) of the pair holding the FIRST half of a 128B line.
-    Fixed 0: correct for every wave when MIWaveTile[0] % 4 == 0. The plain interior body
-    selects it per wave instead where that does not hold (_cachelineAlignLineStartSelector)."""
+    Fixed 0: correct for every wave when MIWaveTile[0] % 4 == 0. Where that does not hold
+    the plain interior body selects it per wave (_cachelineAlignLineStartSelector). The
+    fused arms (woven, staged, serial) have one store body and keep 0, so there the waves
+    that start mid-line blend two halves of different lines: correct, and no line is
+    stored whole in those waves."""
     return 0
+
+  HALF_LINE_BYTES = 64   # a paired 16-bit store: two MFMA tiles in M, half a 128B line
+
+  def _isSecondHalfOfLine(self, addrA, addrB) -> bool:
+    """Whether the paired store at addrB writes the second half of the 128B lines whose
+    first half the paired store at addrA writes: the same D address register and row,
+    HALF_LINE_BYTES further on. The one test every store cacheline align arm pairs on."""
+    bpeCurr = self.parentWriter.states.bpeCexternal
+    bpeDest = self.parentWriter.states.bpeCexternalGSU1
+    return (addrA.addrDVgpr == addrB.addrDVgpr and addrA.coordOffset1 == addrB.coordOffset1
+            and (addrB.globalOffset - addrA.globalOffset) * bpeDest // bpeCurr == self.HALF_LINE_BYTES)
+
+  def _prepPairNoStore(self, module, addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM, blockIdxN,
+                       forceSlc, vPack):
+    """Convert and permlane one pair into vPack and compute its address; the store is the caller's."""
+    module.add(self._emit16bitSubtilePairedStorePhase1(
+      addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0=tt0, blockIdxM=blockIdxM, blockIdxN=blockIdxN,
+      vPackOverride=vPack))
+    module.add(self._emit16bitSubtilePairedStorePhase2(addrCalc, tt0=tt0, forceSlc=forceSlc,
+                                                       vPackOverride=vPack, emitStore=False))
+
+  def _holdLineStart(self, addrCalc, tt0, blockIdxN, stage, H, forceSlc):
+    """Record the pair packed into H as waiting for the second half of its lines."""
+    self.parentWriter.states.subtileStagedHold = {"addrCalc": addrCalc, "tt0": tt0, "blockIdxN": blockIdxN,
+                                                  "stage": stage, "H": H, "forceSlc": forceSlc}
 
   def _cachelineAlignStoreNow(self, module, addrCalc, tt0, forceSlc, vPack, vAddr, tag):
     ntd = self._epilogueNtd()
@@ -5408,7 +5450,8 @@ class GlobalWriteBatchWriter:
     line-start pair is held in the cvt block's quad for one pair and blended with the next."""
     c = self.cvtVgprStruct
     states = self.parentWriter.states
-    return (storeCachelineAlignEnabled(self.kernel)
+    # mxfp8 only: an MXF4 kernel on this arm keeps the ordinary paired store it ships with.
+    return (storeCachelineAlignEnabled(self.kernel) and mxfp8Gfx950SubtileStore(self.kernel)
             and bool(self._weaveMode) and self._weaveMfmaGroups() is None
             and not getattr(states, "subtileStoreStages", 0)
             and self._fusedFullTileNoGuards()
@@ -5426,27 +5469,20 @@ class GlobalWriteBatchWriter:
     H = c.vgprBf16Temp
     X = ('c', sumIdx0 - prefixOffset)
     W = "ValuC+" + str(sumIdx1 - prefixOffset)
-    bpeCurr = states.bpeCexternal
-    bpeDest = states.bpeCexternalGSU1
     module = Module("16bitSubtileSerialCachelineAlign")
     hold = getattr(states, "subtileStagedHold", None)
-
-    def prep(vPack):
-      module.add(self._emit16bitSubtilePairedStorePhase1(
-        addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0=tt0, blockIdxM=blockIdxM, blockIdxN=blockIdxN,
-        vPackOverride=vPack))
-      module.add(self._emit16bitSubtilePairedStorePhase2(addrCalc, tt0=tt0, forceSlc=forceSlc,
-                                                         vPackOverride=vPack, emitStore=False))
+    prep = (addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM, blockIdxN, forceSlc)
 
     if hold is not None:
       a = hold["addrCalc"]
       partner = (hold["blockIdxN"] == blockIdxN and tt0 == hold["tt0"] + 2
-                 and a.addrDVgpr == addrCalc.addrDVgpr and a.coordOffset1 == addrCalc.coordOffset1
-                 and (addrCalc.globalOffset - a.globalOffset) * bpeDest // bpeCurr == 64)
+                 and self._isSecondHalfOfLine(a, addrCalc))
       # The hold is only taken when the partner is the next paired store; a miss would
       # leave the held store behind an SrdD advance.
-      assert partner, "serial store cacheline align: held pair tt0=%u got tt0=%u" % (hold["tt0"], tt0)
-      prep(X)
+      assert partner, ("serial store cacheline align: the pair held at N group %u tt0=%u offset %u was followed by "
+                       "N group %u tt0=%u offset %u, not by the second half of its lines"
+                       % (hold["blockIdxN"], hold["tt0"], a.globalOffset, blockIdxN, tt0, addrCalc.globalOffset))
+      self._prepPairNoStore(module, *prep, X)
       self._emitCachelineAlignBlendAndStores(module, a, hold["tt0"], forceSlc, H, X, W, rebuildMask=False)
       module.add(SNop(waitState=1, comment="2 wait states: WAR hazard between store src and next pack dst"))
       states.subtileStagedHold = None
@@ -5456,12 +5492,10 @@ class GlobalWriteBatchWriter:
     nxt = self.batchElements[elementIdx + 1:elementIdx + 3]
     partnerNext = (len(nxt) == 2 and nxt[0][0] == blockIdxN and nxt[0][1] == tt0 + 2
                    and nxt[1][0] == blockIdxN and nxt[1][1] == tt0 + 3
-                   and self.ss.elementAddr[elementIdx + 1].addrDVgpr == addrCalc.addrDVgpr
-                   and (self.ss.elementAddr[elementIdx + 1].globalOffset - addrCalc.globalOffset) * bpeDest // bpeCurr == 64)
+                   and self._isSecondHalfOfLine(addrCalc, self.ss.elementAddr[elementIdx + 1]))
     if (tt0 // 2) % 2 == self._cachelineAlignLineStartParity() and partnerNext:
-      prep(H)
-      states.subtileStagedHold = {"addrCalc": addrCalc, "tt0": tt0, "blockIdxN": blockIdxN,
-                                  "stage": -1, "H": H, "forceSlc": forceSlc}
+      self._prepPairNoStore(module, *prep, H)
+      self._holdLineStart(addrCalc, tt0, blockIdxN, -1, H, forceSlc)
       return module
     return self._emit16bitSubtilePairedStore(addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM=blockIdxM,
                                              blockIdxN=blockIdxN, forceSlc=forceSlc)
@@ -5493,24 +5527,16 @@ class GlobalWriteBatchWriter:
     X = ('c', sumIdx0 - prefixOffset)                 # cvt_pk in place: d_k reads only regs >= k
     W = "ValuC+" + str(sumIdx1 - prefixOffset)        # dead once pair B is packed
     addr = c.vgprAddrScratch
-    bpeCurr = states.bpeCexternal
-    bpeDest = states.bpeCexternalGSU1
     module = Module("16bitSubtileStagedCachelineAlign")
     hold = getattr(states, "subtileStagedHold", None)
 
     def prep(vPack):
-      module.add(self._emit16bitSubtilePairedStorePhase1(
-        addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0=tt0, blockIdxM=blockIdxM, blockIdxN=blockIdxN,
-        vPackOverride=vPack))
-      module.add(self._emit16bitSubtilePairedStorePhase2(addrCalc, tt0=tt0, forceSlc=forceSlc,
-                                                         vPackOverride=vPack, emitStore=False))
+      self._prepPairNoStore(module, addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM, blockIdxN,
+                            forceSlc, vPack)
 
     if hold is not None:
-      a = hold["addrCalc"]
       partner = (hold["stage"] == stage and hold["blockIdxN"] == blockIdxN
-                 and tt0 == hold["tt0"] + 2 and a.addrDVgpr == addrCalc.addrDVgpr
-                 and a.coordOffset1 == addrCalc.coordOffset1
-                 and (addrCalc.globalOffset - a.globalOffset) * bpeDest // bpeCurr == 64)
+                 and tt0 == hold["tt0"] + 2 and self._isSecondHalfOfLine(hold["addrCalc"], addrCalc))
       if not partner:
         module.add(self._flushStagedHold())
         hold = None
@@ -5528,8 +5554,7 @@ class GlobalWriteBatchWriter:
       prep(H)
       last = [i for i in module.flatitems() if isinstance(i, VPermlane16SwapB32)][-1]
       last.comment = (last.comment or "") + " " + self.STAGED_UNIT_CUT
-      states.subtileStagedHold = {"addrCalc": addrCalc, "tt0": tt0, "blockIdxN": blockIdxN,
-                                  "stage": stage, "H": H, "forceSlc": forceSlc}
+      self._holdLineStart(addrCalc, tt0, blockIdxN, stage, H, forceSlc)
       return module
     # no line partner in this stage: self-contained store on the pair's own ValuC quad
     prep(X)
@@ -5747,9 +5772,7 @@ class GlobalWriteBatchWriter:
       return False
     if (aA == self.PLAIN_ADDR) != (aB == self.PLAIN_ADDR) or (aA == aB and aA != self.PLAIN_ADDR):
       return False
-    bpeCurr = self.parentWriter.states.bpeCexternal
-    bpeDest = self.parentWriter.states.bpeCexternalGSU1
-    return (addrB.globalOffset - addrA.globalOffset) * bpeDest // bpeCurr == 64
+    return self._isSecondHalfOfLine(addrA, addrB)
 
   def _emitStaggerCachelineAlign(self, pendA, pendB) -> Module:
     """DPP cacheline align of two staggered half-line stores into two full-line stores, in place.

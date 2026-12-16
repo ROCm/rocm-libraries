@@ -368,11 +368,18 @@ class TestStoreCachelineAlignOnFp8:
         """The grouped-GEMM mxfp8 kernel ships (GridBased); no run here executed it."""
         k = self._k()
         k["ProblemType"]["GroupedGemm"] = True
+        # without SupportUserArgs a grouped solution shares its regular twin's kernel
+        assert mxfp8Gfx950SubtileStore(k) is True
+        k["ProblemType"]["SupportUserArgs"] = True
         assert mxfp8Gfx950SubtileStore(k) is False
         assert storeCachelineAlignEnabled(k) is False
-        k["ISA"] = self.GFX950
         k["PostLoopStoreInNll"] = False
         assert plsinStoreScope(k) is False
+        # with a fused store it is in the paired-store scope like any fp8 kernel, and
+        # still outside the mxfp8 store work (the interior peel, the align, the batches)
+        k["PostLoopStoreInNll"] = True
+        assert plsinStoreScope(k) is True
+        assert mxfp8Gfx950SubtileStore(k) is False
 
     @pytest.mark.parametrize("isa", [GFX950, (12, 5, 0), None])
     def test_fp4_keeps_it_on_every_target_it_had_it(self, isa):

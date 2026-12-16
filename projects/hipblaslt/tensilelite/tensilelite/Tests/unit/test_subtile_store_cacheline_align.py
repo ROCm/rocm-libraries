@@ -20,6 +20,7 @@ from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import BufferStoreB128, SNop, VPermlane16SwapB32
 
+from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultBenchmarkCommonParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
 from tensilelite.Common.ValidParameters import validParameters
@@ -255,9 +256,17 @@ def test_staged_cacheline_align_gate(change, active):
 
 # ---------------------------------------------------------------- serial fused store
 
-def _serialWriter(elements=((3, 0), (3, 1), (3, 2), (3, 3), (3, 4)), **kw):
-    """The fused full-tile store that is neither woven nor staged: one column of five tiles in a batch."""
+def _problemType(dtA="float8", dtB="float8", grouped=False):
+    return {"DataTypeA": DataType(dtA), "DataTypeB": DataType(dtB), "DestDataType": DataType("bfloat16"),
+            "TransposeA": True, "TransposeB": False, "MXBlockA": 32, "MXBlockB": 32,
+            "GroupedGemm": grouped, "SupportUserArgs": True}
+
+
+def _serialWriter(elements=((3, 0), (3, 1), (3, 2), (3, 3), (3, 4)), problemType=None, isa=(9, 5, 0), **kw):
+    """The fused full-tile store that is neither woven nor staged: one column of five tiles in a batch.
+    An mxfp8 kernel on gfx950, the only kind that takes the serial align."""
     w = _writer(stages=0, **kw)
+    w.kernel.update(ISA=isa, UseSubtileImpl=True, ProblemType=problemType or _problemType())
     w._weaveMode = True
     w.parentWriter.states.subtileWeaveMfmaGroups = None
     w.kernel["MIWaveTile"] = [5, 4]
@@ -318,6 +327,71 @@ def test_serial_second_half_of_a_line_does_not_start_a_hold():
 ])
 def test_serial_cacheline_align_gate(change, active):
     assert _serialWriter(**change)._serialCachelineAlignActive() is active
+
+
+@pytest.mark.parametrize("problemType, isa", [
+    (_problemType("float4", "float4"), (9, 5, 0)),     # MXF4 on this arm keeps its ordinary paired store
+    (_problemType("float4", "float8"), (9, 5, 0)),
+    (_problemType(grouped=True), (9, 5, 0)),
+    (_problemType(), (12, 5, 0)),
+])
+def test_serial_cacheline_align_is_mxfp8_on_gfx950_only(problemType, isa):
+    assert _serialWriter(problemType=problemType, isa=isa)._serialCachelineAlignActive() is False
+
+
+@pytest.mark.parametrize("follower", [
+    dict(tt0=4, n=3, addr=_addr(128)),           # not the next pair of the column
+    dict(tt0=2, n=4, addr=_addr(64)),            # another N column
+    dict(tt0=2, n=3, addr=_addr(64, addrD=41)),  # another D address register
+    dict(tt0=2, n=3, addr=_addr(64, row=1)),     # another row offset
+    dict(tt0=2, n=3, addr=_addr(96)),            # not half a line on
+])
+def test_serial_hold_followed_by_anything_but_its_partner_fails_loudly(follower):
+    """A held pair is never stored on its own on this arm, so a miss must stop codegen."""
+    w = _serialWriter()
+    w._emitSerialCachelineAlignPair(w.ss.elementAddr[0], 16, 20, 0, 0, 0, 3, False, 1)
+    with pytest.raises(AssertionError, match="not by the second half of its lines"):
+        w._emitSerialCachelineAlignPair(follower["addr"], 24, 28, 0, follower["tt0"], follower["tt0"],
+                                        follower["n"], False, 3)
+
+
+def test_line_half_test_is_one_helper():
+    """Same register, same row, HALF_LINE_BYTES apart, in that order."""
+    w = _writer()
+    assert w.HALF_LINE_BYTES == 64
+    assert w._isSecondHalfOfLine(_addr(0), _addr(64)) is True
+    assert w._isSecondHalfOfLine(_addr(64), _addr(0)) is False
+    assert w._isSecondHalfOfLine(_addr(0), _addr(128)) is False
+    assert w._isSecondHalfOfLine(_addr(0), _addr(64, addrD=41)) is False
+    assert w._isSecondHalfOfLine(_addr(0), _addr(64, row=1)) is False
+
+
+# ---------------------------------------------------------------- store fence
+
+def _fenceKernel(problemType=None, isa=(9, 5, 0), mt=(256, 256), plsin=True):
+    return {"ISA": isa, "UseSubtileImpl": True, "MatrixInstM": 16, "MacroTile0": mt[0], "MacroTile1": mt[1],
+            "PostLoopStoreInNll": plsin, "StoreCachelineAlign": True, "MIWaveTile": [8, 8],
+            "ProblemType": problemType or _problemType()}
+
+
+def test_serial_mxfp8_store_has_the_two_wait_states_llvm_requires():
+    """GCNHazardRecognizer: a VALU overwriting the data of a wide store with a literal
+    soffset must be two wait states behind it on a gfx940-class target."""
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(), None) == 2
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(plsin=False), None) == 2
+
+
+def test_woven_store_keeps_one_wait_state():
+    """The pair gap holds last-K MFMAs, which are the second wait state."""
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(), {}) == 1
+
+
+def test_fence_of_kernels_outside_the_mxfp8_scope_is_as_it_ships():
+    fp4 = _problemType("float4", "float4")
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(fp4), None) == 1
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(fp4, mt=(320, 256)), None) == 2
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(isa=(12, 5, 0)), None) == 1
+    assert gwb.serialStoreFenceWaitStates(_fenceKernel(_problemType(grouped=True)), None) == 1
 
 
 def test_serial_cacheline_align_is_off_on_a_woven_or_staged_store():
