@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -279,6 +280,113 @@ namespace
     {
         check_transposed_overloads<int>();
         check_transposed_overloads<int64_t>();
+    }
+
+    // Signed and unsigned instantiations of the same width must agree: terms such as
+    // k + (row - col) in upper banded storage wrap around in unsigned arithmetic before the
+    // final sum brings them back into range.
+    template <typename S, typename U>
+    void check_signed_unsigned_agree()
+    {
+        static_assert(sizeof(S) == sizeof(U) && std::is_signed_v<S> && std::is_unsigned_v<U>);
+
+        auto check_n = [](S n) {
+            const U un = U(n);
+            for(S col = 0; col < n; col++)
+            {
+                for(S row = 0; row < n; row++)
+                {
+                    const U urow = U(row), ucol = U(col);
+                    if(row <= col)
+                    {
+                        ASSERT_EQ(rocblas_packed_triangle_upper_index(row, col),
+                                  rocblas_packed_triangle_upper_index(urow, ucol))
+                            << n << " " << row << " " << col;
+                        ASSERT_EQ(rocblas_packed_triangle_index(true, n, row, col),
+                                  rocblas_packed_triangle_index(true, un, urow, ucol));
+                        ASSERT_EQ(rocblas_packed_triangle_index(true, true, n, col, row),
+                                  rocblas_packed_triangle_index(true, true, un, ucol, urow));
+                    }
+                    if(row >= col)
+                    {
+                        ASSERT_EQ(rocblas_packed_triangle_lower_index(n, row, col),
+                                  rocblas_packed_triangle_lower_index(un, urow, ucol))
+                            << n << " " << row << " " << col;
+                        ASSERT_EQ(rocblas_packed_triangle_index(false, n, row, col),
+                                  rocblas_packed_triangle_index(false, un, urow, ucol));
+                        ASSERT_EQ(rocblas_packed_triangle_index(false, true, n, col, row),
+                                  rocblas_packed_triangle_index(false, true, un, ucol, urow));
+                    }
+                    for(S k = 0; k < n; k++)
+                    {
+                        const int64_t lda = int64_t(k) + 1;
+                        if(row <= col && col - row <= k)
+                        {
+                            ASSERT_EQ(rocblas_banded_triangle_upper_index(lda, k, row, col),
+                                      rocblas_banded_triangle_upper_index(lda, U(k), urow, ucol))
+                                << n << " " << k << " " << row << " " << col;
+                            ASSERT_EQ(
+                                rocblas_banded_triangle_index(true, true, lda, k, col, row),
+                                rocblas_banded_triangle_index(true, true, lda, U(k), ucol, urow));
+                        }
+                        if(row >= col && row - col <= k)
+                        {
+                            ASSERT_EQ(rocblas_banded_triangle_lower_index(lda, row, col),
+                                      rocblas_banded_triangle_lower_index(lda, urow, ucol))
+                                << n << " " << k << " " << row << " " << col;
+                            ASSERT_EQ(
+                                rocblas_banded_triangle_index(false, true, lda, k, col, row),
+                                rocblas_banded_triangle_index(false, true, lda, U(k), ucol, urow));
+                        }
+                    }
+                }
+            }
+
+            for(int64_t idx = 0; idx < int64_t(n) * (int64_t(n) + 1) / 2; idx++)
+            {
+                S srow, scol;
+                U urow, ucol;
+                rocblas_packed_triangle_upper_coords(idx, srow, scol);
+                rocblas_packed_triangle_upper_coords(idx, urow, ucol);
+                ASSERT_EQ(int64_t(srow), int64_t(urow)) << n << " " << idx;
+                ASSERT_EQ(int64_t(scol), int64_t(ucol)) << n << " " << idx;
+                for(bool is_upper : {true, false})
+                {
+                    rocblas_packed_triangle_coords(is_upper, n, idx, srow, scol);
+                    rocblas_packed_triangle_coords(is_upper, un, idx, urow, ucol);
+                    ASSERT_EQ(int64_t(srow), int64_t(urow)) << n << " " << is_upper << " " << idx;
+                    ASSERT_EQ(int64_t(scol), int64_t(ucol)) << n << " " << is_upper << " " << idx;
+                }
+                rocblas_packed_triangle_lower_coords(n, idx, srow, scol);
+                rocblas_packed_triangle_lower_coords(un, idx, urow, ucol);
+                ASSERT_EQ(int64_t(srow), int64_t(urow)) << n << " " << idx;
+                ASSERT_EQ(int64_t(scol), int64_t(ucol)) << n << " " << idx;
+            }
+        };
+
+        for(S n = 1; n <= 24; n++)
+            check_n(n);
+
+        // Column boundaries of large matrices, where offsets exceed int32
+        for(int64_t size : c_large_n)
+        {
+            const S n = S(size);
+            for(S col : {S(0), S(1), S(n / 2), S(n - 2), S(n - 1)})
+            {
+                ASSERT_EQ(rocblas_packed_triangle_upper_index(S(0), col),
+                          rocblas_packed_triangle_upper_index(U(0), U(col)))
+                    << n << " " << col;
+                ASSERT_EQ(rocblas_packed_triangle_lower_index(n, S(n - 1), col),
+                          rocblas_packed_triangle_lower_index(U(n), U(n - 1), U(col)))
+                    << n << " " << col;
+            }
+        }
+    }
+
+    TEST_P(quick_index_helpers, signed_and_unsigned_indices_agree)
+    {
+        check_signed_unsigned_agree<int32_t, uint32_t>();
+        check_signed_unsigned_agree<int64_t, uint64_t>();
     }
 
     INSTANTIATE_TEST_SUITE_P(quick, quick_index_helpers, testing::Values(0));
