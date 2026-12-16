@@ -288,10 +288,20 @@ struct FmhaBwdD256Gfx12
 
         CK_TILE_HOST static constexpr dim3 BlockSize() { return FmhaBwdD256Gfx12::BlockSize(); }
 
+        // Work-group order. Head-major (heads on x) spreads the work-groups running together
+        // over all heads instead of one head's rows, which share an [S, H, D] row stride. That is
+        // faster for masked and long problems; short unmasked ones keep the sequence-major order.
+        CK_TILE_HOST_DEVICE static constexpr bool IsHeadMajor(index_t seqlen_q)
+        {
+            return kHasMask || seqlen_q >= 2048;
+        }
+
         CK_TILE_HOST static constexpr dim3
         GridSize(index_t batch, index_t nhead_q, index_t seqlen_q)
         {
-            return dim3(integer_divide_ceil(seqlen_q, kQM0), nhead_q, batch);
+            const index_t tiles = integer_divide_ceil(seqlen_q, kQM0);
+            return IsHeadMajor(seqlen_q) ? dim3(nhead_q, tiles, batch)
+                                         : dim3(tiles, nhead_q, batch);
         }
 
         CK_TILE_DEVICE void operator()(Kargs a) const
@@ -300,14 +310,16 @@ struct FmhaBwdD256Gfx12
             __shared__ __attribute__((aligned(16))) float s_part[kNumWave][2][kQM0][kQN0];
             __shared__ uint16_t s_ds[kQM0][kQN0 + 8];
 
-            const index_t tid  = get_thread_id();
-            const index_t w    = tid / 32;
-            const index_t lane = tid % 32;
+            const index_t tid     = get_thread_id();
+            const index_t w       = tid / 32;
+            const index_t lane    = tid % 32;
+            const bool head_major = IsHeadMajor(a.seqlen_q);
+            const index_t i_tile  = static_cast<index_t>(head_major ? blockIdx.y : blockIdx.x);
+            const index_t n_tiles = static_cast<index_t>(head_major ? gridDim.y : gridDim.x);
             // Masked rows near the end of Q see the most keys: start them first.
-            const index_t i_tile_m = kHasMask ? static_cast<index_t>(gridDim.x - 1 - blockIdx.x)
-                                              : static_cast<index_t>(blockIdx.x);
+            const index_t i_tile_m = kHasMask ? n_tiles - 1 - i_tile : i_tile;
             const index_t q0       = i_tile_m * kQM0;
-            const index_t i_nhead  = blockIdx.y;
+            const index_t i_nhead  = static_cast<index_t>(head_major ? blockIdx.x : blockIdx.y);
             const index_t i_batch  = blockIdx.z;
             const index_t Sq       = a.seqlen_q;
             const index_t Sk       = a.seqlen_k;
@@ -454,7 +466,8 @@ struct FmhaBwdD256Gfx12
         CK_TILE_HOST static constexpr dim3
         GridSize(index_t batch, index_t nhead_q, index_t seqlen_k)
         {
-            return dim3(integer_divide_ceil(seqlen_k, kKN0), nhead_q, batch);
+            // Always head-major (heads on x); see DQKernel::IsHeadMajor.
+            return dim3(nhead_q, integer_divide_ceil(seqlen_k, kKN0), batch);
         }
 
         CK_TILE_DEVICE void operator()(Kargs a) const
@@ -478,8 +491,8 @@ struct FmhaBwdD256Gfx12
             const index_t tid      = get_thread_id();
             const index_t w        = tid / 32;
             const index_t lane     = tid % 32;
-            const index_t n0       = blockIdx.x * kKN0;
-            const index_t i_nhead  = blockIdx.y;
+            const index_t n0       = blockIdx.y * kKN0;
+            const index_t i_nhead  = blockIdx.x;
             const index_t i_batch  = blockIdx.z;
             const index_t Sq       = a.seqlen_q;
             const index_t Sk       = a.seqlen_k;
