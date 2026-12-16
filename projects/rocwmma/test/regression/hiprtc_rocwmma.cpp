@@ -41,8 +41,6 @@
 #include "regression/reg_common.hpp"
 #include "reference.hpp"
 
-static std::string binary_name;
-
 // ============================================================================
 // Kernel Sources
 // ============================================================================
@@ -283,10 +281,7 @@ TEST_F(HipRTC_rocWMMA, RocwmmaBasicIncludeTest)
     ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(&prog, vectorAddSourceRocwmmaInclude, nullptr, 0, nullptr, nullptr));
 
     // Build compile options
-    auto        includeDirArg = getIncludeDirArg(binary_name);
-    auto        options       = buildCompileOptions();
-    if(!includeDirArg.empty())
-        options.push_back(includeDirArg.c_str());
+    auto options    = buildCompileOptions();
     int  numOptions = options.size();
 
     // Compile the program
@@ -422,10 +417,7 @@ TEST_F(HipRTC_rocWMMA, RocwmmaGemmTest)
     ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(&prog, basicRocwmmaGemmSource, nullptr, 0, nullptr, nullptr));
 
     // Build compile options
-    auto        includeDirArg = getIncludeDirArg(binary_name);
-    auto        options       = buildCompileOptions();
-    if(!includeDirArg.empty())
-        options.push_back(includeDirArg.c_str());
+    auto options    = buildCompileOptions();
     int  numOptions = options.size();
 
     // Compile the program
@@ -620,11 +612,8 @@ TEST(HipRTC_rocWMMA_Fp8, OcpOperatorsAndLimits)
         ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(
             &prog, ocpFp8OperatorsSource, "ocp_fp8_operators.cpp", 0, nullptr, nullptr));
 
-        auto includeDirArg = getIncludeDirArg(binary_name);
-        auto archArg       = std::string("--offload-arch=") + arch;
-        auto options       = buildCompileOptions();
-        if(!includeDirArg.empty())
-            options.push_back(includeDirArg.c_str());
+        auto archArg = std::string("--offload-arch=") + arch;
+        auto options = buildCompileOptions();
         options.push_back(archArg.c_str());
 
         EXPECT_HIPRTC_SUCCESS_COMPILE(
@@ -632,10 +621,4 @@ TEST(HipRTC_rocWMMA_Fp8, OcpOperatorsAndLimits)
 
         ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
     }
-}
-
-int main(int argc, char **argv) {
-    ::testing::InitGoogleTest(&argc, argv);
-    binary_name = std::string(argv[0]);
-    return RUN_ALL_TESTS();
 }

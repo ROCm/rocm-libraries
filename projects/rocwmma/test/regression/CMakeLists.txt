@@ -70,6 +70,13 @@ if(REGRESSION_TEST_SOURCES)
     # Add validation tests definition
     target_compile_definitions(${TEST_TARGET} PRIVATE ROCWMMA_VALIDATION_TESTS)
 
+    # hipRTC tests compile against the headers under test. When the binary runs
+    # from its build directory, those are the source headers; an installed
+    # binary uses <prefix>/include instead (see reg_common.hpp).
+    target_compile_definitions(${TEST_TARGET} PRIVATE
+        ROCWMMA_TEST_BUILD_DIR="$<TARGET_FILE_DIR:${TEST_TARGET}>"
+        ROCWMMA_TEST_SOURCE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/library/include")
+
     # hip_no_half.cpp checks that rocWMMA builds with HIP_NO_HALF.
     set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/hip_no_half.cpp
                                 PROPERTIES COMPILE_DEFINITIONS HIP_NO_HALF)
