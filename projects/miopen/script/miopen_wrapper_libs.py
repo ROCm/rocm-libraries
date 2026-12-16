@@ -28,9 +28,19 @@ def parse_shard_env(env):
     """Return (shard_index, total_shards) from GTEST_* shard environment vars."""
     raw_total = env.get("GTEST_TOTAL_SHARDS")
     raw_index = env.get("GTEST_SHARD_INDEX")
+    has_total = bool(raw_total)
+    has_index = bool(raw_index)
+    if not has_total and not has_index:
+        return 0, 1
+    if has_total != has_index:
+        raise ValueError(
+            f"incomplete gtest shard environment "
+            f"(GTEST_SHARD_INDEX={raw_index!r}, GTEST_TOTAL_SHARDS={raw_total!r}): "
+            "both GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX must be set together"
+        )
     try:
-        total_shards = 1 if not raw_total else int(raw_total)
-        shard_index = 0 if not raw_index else int(raw_index)
+        total_shards = int(raw_total)
+        shard_index = int(raw_index)
     except ValueError as exc:
         raise ValueError(
             f"invalid gtest shard environment "

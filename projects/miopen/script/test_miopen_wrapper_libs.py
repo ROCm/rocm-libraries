@@ -233,6 +233,10 @@ class ShardAndGtestListTest(unittest.TestCase):
 
     def test_invalid_or_out_of_range_shard_env_raises(self):
         for bad in (
+            {"GTEST_TOTAL_SHARDS": "2"},
+            {"GTEST_TOTAL_SHARDS": "2", "GTEST_SHARD_INDEX": ""},
+            {"GTEST_SHARD_INDEX": "0"},
+            {"GTEST_TOTAL_SHARDS": "", "GTEST_SHARD_INDEX": "0"},
             {"GTEST_TOTAL_SHARDS": "0", "GTEST_SHARD_INDEX": "0"},
             {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "4"},
             {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "-1"},

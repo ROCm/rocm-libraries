@@ -424,10 +424,12 @@ function(miopen_forwarding_parity_entry MODE BINARY_NAME TEST_NAME ENTRY_NAME LA
     # RUN_SERIAL: unlike the shard entries, nothing else keeps this one off a busy GPU.
     set_tests_properties(${ENTRY_NAME} PROPERTIES
       RUN_SERIAL TRUE
-      LABELS "${LABELS}"
       TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT}
       ENVIRONMENT "${PARITY_ENVIRONMENT}"
     )
+    if(LABELS)
+      set_tests_properties(${ENTRY_NAME} PROPERTIES LABELS "${LABELS}")
+    endif()
   elseif(MODE STREQUAL "INSTALL")
     # No --output-dir, --lib-dir or --known-divergences: the script's defaults fit the
     # installed layout. A bare interpreter name: the configure machine's path may not exist
@@ -523,9 +525,9 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   set(MIOPEN_WRAPPER_TESTS_SUBDIR miopen_wrapper_tests)
 
   set(MIOPEN_FORWARDING_PARITY_FILTER "*HipdnnShim*" CACHE STRING
-    "gtest filter selecting the tests the forwarding parity harness replays")
+    "gtest filter for non-tiered parity entries (miopen-check, discrete test_hipdnn_shim_*, and legacy bridge); tiered *_suite entries use wrapper_test_categories.yaml")
   set(MIOPEN_FORWARDING_PARITY_TIMEOUT 3600 CACHE STRING
-    "Timeout in seconds for one forwarding parity entry: two replays and a comparison")
+    "Timeout in seconds for non-tiered parity entries (miopen-check, discrete test_hipdnn_shim_*, and legacy bridge); tiered *_suite entries use wrapper_test_categories.yaml")
   mark_as_advanced(MIOPEN_FORWARDING_PARITY_FILTER MIOPEN_FORWARDING_PARITY_TIMEOUT)
 
   # The tiers of TIER_ORDER in shared/ctest/parse_ctest_categories.py. Not ffm-quick/ffm-full,
@@ -810,6 +812,12 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
       INSTALL_COMMAND_ARGS ${MIOPEN_WRAPPER_PARITY_INSTALL_ARGS}
       ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1"
     )
+    # Build-tree-only non-_suite parity entry so `miopen-check` (which excludes `.*_suite`)
+    # still exercises forwarding parity and honors MIOPEN_FORWARDING_PARITY_FILTER/TIMEOUT.
+    # Unlabelled so `ctest -L <tier>` and `ctest -L forwarding_parity` select only the
+    # tiered `*_suite` entry.
+    miopen_forwarding_parity_entry(BUILD miopen_wrapper_gtest miopen_wrapper_gtest
+      "miopen_wrapper_gtest_forwarding_parity" "")
   else()
     # Build machine has no GPU, so register no GPU parity entries in the build tree, but
     # still generate the packaged bin/MIOpenWrapper/CTestTestfile.cmake for GPU test runners.

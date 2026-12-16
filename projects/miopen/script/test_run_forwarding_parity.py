@@ -161,7 +161,8 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_each_replay_gets_its_own_database_but_shares_the_kernel_cache(self):
         """A shared find database would let the enabled replay reuse the disabled one's
-        find results."""
+        find results; an inherited MIOPEN_CUSTOM_CACHE_DIR is preserved so warmed caches
+        stay warm across runs."""
         shared = {
             "MIOPEN_USER_DB_PATH": "/shared",
             "MIOPEN_CUSTOM_CACHE_DIR": "/shared",
@@ -176,7 +177,24 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertNotIn("/shared", databases)
         self.assertEqual(len(set(databases)), 2)
         kernel_caches = [r["MIOPEN_CUSTOM_CACHE_DIR"] for r in recorded]
-        self.assertNotIn("/shared", kernel_caches)
+        self.assertEqual(kernel_caches, ["/shared", "/shared"])
+
+    def test_unset_kernel_cache_falls_back_to_shared_output_cache(self):
+        """Without MIOPEN_CUSTOM_CACHE_DIR, both replays share a cache under output_dir."""
+        result = self.run_harness(
+            self.tree,
+            env={"MIOPEN_USER_DB_PATH": "/shared", "MIOPEN_CUSTOM_CACHE_DIR": ""},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        recorded = [
+            json.loads((self.tree / f"env_{mode}.json").read_text())
+            for mode in ("disabled", "enabled")
+        ]
+        databases = [r["MIOPEN_USER_DB_PATH"] for r in recorded]
+        self.assertNotIn("/shared", databases)
+        self.assertEqual(len(set(databases)), 2)
+        kernel_caches = [r["MIOPEN_CUSTOM_CACHE_DIR"] for r in recorded]
+        self.assertNotIn("", kernel_caches)
         self.assertNotIn(None, kernel_caches)
         self.assertEqual(len(set(kernel_caches)), 1)
         self.assertNotIn(kernel_caches[0], databases)
@@ -457,6 +475,7 @@ class ShardingCacheAndFilterTest(unittest.TestCase):
         filter_flag="--filter",
         disabled_xml='<testsuites><testsuite name="S"><testcase name="T"/></testsuite></testsuites>',
         enabled_xml='<testsuites><testsuite name="S"><testcase name="T"/></testsuite></testsuites>',
+        enabled_banner=True,
         list_stdout="",
         list_returncode=0,
         compare_returncode=0,
@@ -478,7 +497,7 @@ class ShardingCacheAndFilterTest(unittest.TestCase):
                     io.StringIO(
                         "[MIOpen] MIOPEN_HIPDNN_FORWARDING=enabled: redirected\n"
                     )
-                    if mode == "enabled"
+                    if mode == "enabled" and enabled_banner
                     else io.StringIO("")
                 )
                 self.returncode = 0
@@ -591,6 +610,77 @@ class ShardingCacheAndFilterTest(unittest.TestCase):
             replays[0][1]["MIOPEN_USER_DB_PATH"],
             replays[1][1]["MIOPEN_USER_DB_PATH"],
         )
+
+    def test_unset_kernel_cache_uses_shared_output_subdir(self):
+        code, output, replays, _ = self._run_with_fakes()
+        self.assertEqual(code, 0, output)
+        cache_0 = replays[0][1]["MIOPEN_CUSTOM_CACHE_DIR"]
+        cache_1 = replays[1][1]["MIOPEN_CUSTOM_CACHE_DIR"]
+        self.assertEqual(cache_0, cache_1)
+        self.assertEqual(cache_0, str(self.output_dir / "kernel_cache"))
+        self.assertNotEqual(cache_0, replays[0][1]["MIOPEN_USER_DB_PATH"])
+        self.assertNotEqual(cache_0, replays[1][1]["MIOPEN_USER_DB_PATH"])
+
+    def test_suppressed_only_disabled_xml_triggers_lazy_probe_and_unsets_gtest_output(
+        self,
+    ):
+        suppressed_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase name="DISABLED_Case" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={
+                "GTEST_TOTAL_SHARDS": "4",
+                "GTEST_SHARD_INDEX": "3",
+                "GTEST_OUTPUT": "xml:/caller/existing.xml",
+            },
+            disabled_xml=suppressed_xml,
+            list_stdout="Quick/GPU_HipdnnShimConv_FP32.\n  Case0\n  Case1\n",
+        )
+        self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, output)
+        self.assertEqual(len(replays), 1)
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--gtest_list_tests", runs[0][0])
+        self.assertNotIn("GTEST_OUTPUT", runs[0][1])
+
+    def test_all_skipped_shard_without_banner_reaches_comparator_and_exits_77(self):
+        skipped_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase name="TwoGpuCase" status="run" result="skipped">'
+            "<skipped/></testcase>"
+            "</testsuite></testsuites>"
+        )
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "2"},
+            disabled_xml=skipped_xml,
+            enabled_xml=skipped_xml,
+            enabled_banner=False,
+            compare_returncode=run_forwarding_parity.SKIP_RETURN_CODE,
+        )
+        self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, output)
+        self.assertEqual(len(replays), 2)
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--allow-all-skipped", runs[0][0])
+
+    def test_sharded_run_with_executed_test_still_requires_forwarding_banner(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "1"},
+            enabled_banner=False,
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("never printed", output)
+        self.assertEqual(len(replays), 2)
+        self.assertEqual(runs, [])
+
+    def test_incomplete_shard_env_fails_before_running(self):
+        code, output, replays, runs = self._run_with_fakes(
+            extra_env={"GTEST_TOTAL_SHARDS": "2"},
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("incomplete gtest shard environment", output)
+        self.assertEqual(replays, [])
+        self.assertEqual(runs, [])
 
     def test_invalid_shard_env_fails_before_running(self):
         code, output, replays, runs = self._run_with_fakes(

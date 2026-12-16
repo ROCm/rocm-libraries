@@ -34,18 +34,34 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ENABLED_BANNER = "[MIOpen] MIOPEN_HIPDNN_FORWARDING="
 
 
-def report_test_count(report_path):
-    """Return the number of <testcase> entries in a gtest JUnit XML, or None if unreadable."""
+def report_test_counts(report_path):
+    """Return (active_count, ran_count) for a gtest JUnit XML, or None if unreadable.
+
+    `active_count` excludes disabled/suppressed cases (`status="notrun"` or
+    `result="suppressed"`) so a shard whose XML only contains disabled cases still
+    counts as 0 active tests and triggers the lazy `--gtest_list_tests` probe.
+    `ran_count` counts active cases that were not runtime-skipped.
+    """
     try:
         root = ET.parse(report_path).getroot()
     except (OSError, ET.ParseError):
         return None
-    return sum(1 for _ in root.iter("testcase"))
+    active = 0
+    ran = 0
+    for case in root.iter("testcase"):
+        if case.get("status") == "notrun" or case.get("result") == "suppressed":
+            continue
+        active += 1
+        if case.get("result") != "skipped" and case.find("skipped") is None:
+            ran += 1
+    return active, ran
 
 
 def probe_matching_test_count(gtest, gtest_filter, env):
     """Return the number of enabled tests matching `gtest_filter` across all shards."""
     probe_env = dict(env, GTEST_TOTAL_SHARDS="1", GTEST_SHARD_INDEX="0")
+    # Unset GTEST_OUTPUT so `--gtest_list_tests` cannot overwrite a caller's XML report.
+    probe_env.pop("GTEST_OUTPUT", None)
     argv = [str(gtest), f"--gtest_filter={gtest_filter}", "--gtest_list_tests"]
     result = subprocess.run(
         argv,
@@ -77,7 +93,7 @@ def run_code(argv, what, env=None, ok_codes=(0,)):
     return code
 
 
-def replay(argv, mode, env):
+def replay(argv, mode, env, report=None, allow_unannounced_all_skipped=False):
     what = f"forwarding={mode} replay"
     print(f"+ {' '.join(str(a) for a in argv)}", flush=True)
     # Passed through line by line rather than after exit: if ctest's timeout kills
@@ -99,12 +115,24 @@ def replay(argv, mode, env):
         return False
 
     if mode == "enabled" and not announced:
-        print(
-            f"FAIL: {what} never printed '{ENABLED_BANNER}...', so it ran with "
-            "forwarding disabled.",
-            flush=True,
+        # On a sharded run whose shard only holds tests that skip before calling the
+        # wrapper (e.g. multi-GPU tests on a 1-GPU host), no wrapper entry point runs
+        # so the banner is never emitted. Let the comparator decide: it exits 77 only
+        # when both replays report the exact same skips, and fails on any divergence.
+        counts = report_test_counts(report) if report is not None else None
+        all_skipped_shard = (
+            allow_unannounced_all_skipped
+            and counts is not None
+            and counts[0] > 0
+            and counts[1] == 0
         )
-        return False
+        if not all_skipped_shard:
+            print(
+                f"FAIL: {what} never printed '{ENABLED_BANNER}...', so it ran with "
+                "forwarding disabled.",
+                flush=True,
+            )
+            return False
     if mode == "disabled" and announced:
         print(
             f"FAIL: {what} printed '{ENABLED_BANNER}...', so it ran with "
@@ -225,15 +253,23 @@ def main(argv=None, windows=ON_WINDOWS):
             ],
             mode,
             env,
+            report=report,
+            allow_unannounced_all_skipped=(total_shards > 1),
         )
         if not ok:
             # Comparing a partial report would bury the failure that caused it.
             return 1
 
         # Lazy --gtest_list_tests probe: avoid launching the binary a third time on
-        # normal shards. Only when a sharded disabled replay ran 0 tests do we probe
-        # unsharded to distinguish an excess shard (skip 77) from a broken filter (fail).
-        if mode == "disabled" and total_shards > 1 and report_test_count(report) == 0:
+        # normal shards. Only when a sharded disabled replay had 0 active (non-suppressed)
+        # tests do we probe unsharded to distinguish an excess shard (skip 77) from a
+        # broken filter (fail).
+        disabled_counts = (
+            report_test_counts(report)
+            if mode == "disabled" and total_shards > 1
+            else None
+        )
+        if disabled_counts is not None and disabled_counts[0] == 0:
             total_matching = probe_matching_test_count(gtest, args.filter, env)
             if total_matching is None:
                 return 1

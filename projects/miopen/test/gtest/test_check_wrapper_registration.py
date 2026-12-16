@@ -37,7 +37,7 @@ CHECKS = (
 )
 
 
-def wrapper_registered(drop=(), relabel=None, gpu_labels=()):
+def wrapper_registered(drop=(), relabel=None, gpu_labels=(), include_check_entry=False):
     """Return {entry name: labels} for the dedicated bin/MIOpenWrapper/ registration."""
     entries = {
         f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite": {"quick", "smoke"},
@@ -53,6 +53,8 @@ def wrapper_registered(drop=(), relabel=None, gpu_labels=()):
             registration.PARITY_ONLY_LABEL,
         },
     }
+    if include_check_entry:
+        entries[registration.WRAPPER_PARITY_PREFIX] = set()
     for check in CHECKS:
         entries[check] = set(TIERS)
         for label in gpu_labels:
@@ -398,16 +400,40 @@ class BuildTreeMainTest(unittest.TestCase):
         return code, output.getvalue(), errors.getvalue(), run
 
     def test_a_complete_build_tree_exits_zero_and_asks_ctest_for_that_tree(self):
-        code, output, _, run = self.run_main(wrapper_registered())
+        code, output, _, run = self.run_main(
+            wrapper_registered(include_check_entry=True)
+        )
         self.assertEqual(code, 0, output)
         self.assertEqual(
             run.call_args.args[0],
             ["ctest", "--test-dir", "some/build", "--show-only=json-v1"],
         )
 
+    def test_build_tree_missing_miopen_check_parity_entry_is_reported(self):
+        code, output, _, _ = self.run_main(
+            wrapper_registered(include_check_entry=False)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"build tree: {registration.WRAPPER_PARITY_PREFIX} is not registered",
+            output,
+        )
+
+    def test_build_tree_miopen_check_entry_must_not_carry_tier_labels(self):
+        code, output, _, _ = self.run_main(
+            wrapper_registered(
+                include_check_entry=True,
+                relabel={registration.WRAPPER_PARITY_PREFIX: {"quick"}},
+            )
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("must not carry tier or forwarding_parity labels", output)
+
     def test_a_damaged_build_tree_exits_non_zero_and_says_why(self):
         code, output, _, _ = self.run_main(
-            wrapper_registered(drop=["forwarding_failure_modes"])
+            wrapper_registered(
+                include_check_entry=True, drop=["forwarding_failure_modes"]
+            )
         )
         self.assertEqual(code, 1)
         self.assertIn(
@@ -417,7 +443,9 @@ class BuildTreeMainTest(unittest.TestCase):
 
     def test_a_ctest_failure_is_passed_on_with_its_message(self):
         code, _, errors, _ = self.run_main(
-            wrapper_registered(), returncode=8, stderr="no such dir"
+            wrapper_registered(include_check_entry=True),
+            returncode=8,
+            stderr="no such dir",
         )
         self.assertEqual(code, 8)
         self.assertIn("no such dir", errors)

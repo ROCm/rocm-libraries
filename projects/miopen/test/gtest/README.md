@@ -302,11 +302,19 @@ build output, so it carries only the tier labels. The component CI runs it in it
 configure-only wrapper-on tree. It uses `unittest` rather than `pytest`, because nothing
 installs `pytest` on a machine that builds MIOpen.
 
-Two cache variables tune the harness:
+Two cache variables tune the non-tiered parity entries (`miopen_wrapper_gtest_forwarding_parity`
+for `miopen-check` in a combined build tree, discrete `test_hipdnn_shim_*_forwarding_parity`
+entries, and the temporary legacy bridge in `bin/MIOpen/CTestTestfile.cmake`):
 
 - `MIOPEN_FORWARDING_PARITY_FILTER` (default `*HipdnnShim*`): the gtest filter replayed.
 - `MIOPEN_FORWARDING_PARITY_TIMEOUT` (default `3600`): seconds per entry, covering both
   replays and the comparison.
+
+The four tiered `miopen_wrapper_gtest_forwarding_parity_<tier>_suite` entries take their
+filters and timeouts from `wrapper_test_categories.yaml` instead. In a combined build tree,
+`miopen_wrapper_gtest_forwarding_parity` carries no tier or `forwarding_parity` label so
+`miopen-check` (`ctest --exclude-regex ".*_suite"`) runs forwarding parity while
+`ctest -L <tier>` and `ctest -L forwarding_parity` still select only the matching suite.
 
 ### Saying more than pass or fail
 

@@ -122,9 +122,30 @@ def _check_entries_problems(entries, gpu_labels, tiers, where):
     return found
 
 
-def wrapper_problems(entries, wrapper_gpu_labels, where):
+def wrapper_problems(entries, wrapper_gpu_labels, where, require_check_entry=False):
     """Return what is wrong with the dedicated wrapper registration (build tree or bin/MIOpenWrapper/)."""
     found = []
+    if require_check_entry:
+        if WRAPPER_PARITY_PREFIX not in entries:
+            found.append(
+                f"{where}: {WRAPPER_PARITY_PREFIX} is not registered "
+                "(needed by miopen-check, which excludes .*_suite)"
+            )
+        else:
+            disallowed = entries[WRAPPER_PARITY_PREFIX] & {
+                *TIERS,
+                PARITY_ONLY_LABEL,
+            }
+            if disallowed:
+                found.append(
+                    f"{where}: {WRAPPER_PARITY_PREFIX} must not carry tier or "
+                    f"forwarding_parity labels (has {sorted(disallowed)})"
+                )
+    elif WRAPPER_PARITY_PREFIX in entries:
+        found.append(
+            f"{where}: {WRAPPER_PARITY_PREFIX} is build-tree-only for miopen-check "
+            "and must not appear in the packaged wrapper list"
+        )
     for tier in TIERS:
         suite_name = f"{WRAPPER_PARITY_PREFIX}_{tier}_suite"
         if suite_name not in entries:
@@ -216,7 +237,10 @@ def main(argv=None):
             sys.stderr.write(listing.stderr)
             return listing.returncode
         found += wrapper_problems(
-            entries_from_ctest_json(listing.stdout), wrapper_gpu_labels, "build tree"
+            entries_from_ctest_json(listing.stdout),
+            wrapper_gpu_labels,
+            "build tree",
+            require_check_entry=True,
         )
     if args.wrapper_packaged:
         with open(args.wrapper_packaged, encoding="utf-8") as packaged:
