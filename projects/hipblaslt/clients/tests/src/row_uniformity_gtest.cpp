@@ -4826,9 +4826,9 @@ namespace
 
     struct ClusterCase
     {
-        const char*       name;
-        int               computeUnits;
-        TensileLite::dim3 clusterDim;
+        const char*             name;
+        int                     computeUnits;
+        TensileLite::ClusterDim clusterDim;
         // divideUp(32, clusterDim.x) * divideUp(1, clusterDim.y): with the
         // probe's 128x128 macro tile, 4096x32 is 32x1 tiles, all along M.
         size_t blocks;
@@ -4848,29 +4848,29 @@ namespace
         // 256 CUs (as on d05-4): every shape splits K.
         // 1x4 spans N, where there is one tile, so blocks equal tiles; it pins
         // a shape that failed but cannot tell blocks from tiles on its own.
-        {"Cus256_Cluster1x4", 256, TensileLite::dim3(1, 4, 1), 32, true},
-        {"Cus256_Cluster2x4", 256, TensileLite::dim3(2, 4, 1), 16, true},
-        {"Cus256_Cluster4x4", 256, TensileLite::dim3(4, 4, 1), 8, true},
+        {"Cus256_Cluster1x4", 256, TensileLite::ClusterDim(1, 4, 1), 32, true},
+        {"Cus256_Cluster2x4", 256, TensileLite::ClusterDim(2, 4, 1), 16, true},
+        {"Cus256_Cluster4x4", 256, TensileLite::ClusterDim(4, 4, 1), 8, true},
         // Clusters along M, where the 32 tiles are, so blocks != tiles.
-        {"Cus256_Cluster2x1", 256, TensileLite::dim3(2, 1, 1), 16, true},
-        {"Cus256_Cluster4x1", 256, TensileLite::dim3(4, 1, 1), 8, true},
+        {"Cus256_Cluster2x1", 256, TensileLite::ClusterDim(2, 1, 1), 16, true},
+        {"Cus256_Cluster4x1", 256, TensileLite::ClusterDim(4, 1, 1), 8, true},
 
         // 96 CUs (as on f19-14). The shapes that failed there leave fewer
         // clusters than blocks (96/4 = 24 < 32, 96/8 = 12 < 16, 96/16 = 6 < 8),
         // so the schedule keeps every block whole.
-        {"Cus96_Cluster1x4", 96, TensileLite::dim3(1, 4, 1), 32, false},
-        {"Cus96_Cluster2x4", 96, TensileLite::dim3(2, 4, 1), 16, false},
-        {"Cus96_Cluster4x4", 96, TensileLite::dim3(4, 4, 1), 8, false},
+        {"Cus96_Cluster1x4", 96, TensileLite::ClusterDim(1, 4, 1), 32, false},
+        {"Cus96_Cluster2x4", 96, TensileLite::ClusterDim(2, 4, 1), 16, false},
+        {"Cus96_Cluster4x4", 96, TensileLite::ClusterDim(4, 4, 1), 8, false},
         // Narrow clusters still leave two clusters per block.
-        {"Cus96_Cluster2x1", 96, TensileLite::dim3(2, 1, 1), 16, true},
-        {"Cus96_Cluster4x1", 96, TensileLite::dim3(4, 1, 1), 8, true},
+        {"Cus96_Cluster2x1", 96, TensileLite::ClusterDim(2, 1, 1), 16, true},
+        {"Cus96_Cluster4x1", 96, TensileLite::ClusterDim(4, 1, 1), 8, true},
     };
 
     // The probe solution turned into a PLAV2 one: ABI2 persistent loop
     // arguments with a spatial cluster, as PersistentArgumentLayout_test.cpp
     // builds them.
     std::shared_ptr<TensileLite::ContractionSolution>
-        probeClusterSolution(const TensileLite::dim3& clusterDim)
+        probeClusterSolution(const TensileLite::ClusterDim& clusterDim)
     {
         auto solution                                           = probeSolution();
         solution->sizeMapping.clusterDim                        = clusterDim;

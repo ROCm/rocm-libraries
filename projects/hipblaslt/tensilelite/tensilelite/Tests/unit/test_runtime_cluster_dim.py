@@ -61,7 +61,12 @@ def _derive_states(cfg_path):
 
 @pytest.fixture
 def rejections(monkeypatch):
-    """Messages passed to Solution's reject(), so a test can tell which check fired."""
+    """Messages passed to Solution's reject(), so a test can tell which check fired.
+
+    Solutions must derive in this process for the patch to see them, so this
+    pins CpuThreads = 1 instead of relying on conftest's session value."""
+    from tensilelite.Common.GlobalParameters import globalParameters
+    monkeypatch.setitem(globalParameters, "CpuThreads", 1)
     solutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
     messages = []
     original = solutionModule.reject
@@ -159,6 +164,43 @@ def test_gl2_prefetch_runtime_cluster_rejected(tmp_path, rejections):
     assert control, "control: the fixed-cluster PrefetchGL2 config should derive"
     assert runtime == [], "PrefetchGL2 must reject runtime ClusterDim"
     assert _rejectedForRuntimeCluster(rejections, "PrefetchGL2=0"), rejections
+
+
+@pytest.mark.parametrize("customKernel, accepted", [
+    ({"name": "Generated_MT64x64", "generated": True}, True),
+    ({"name": "Handwritten_MT64x64"}, False),
+])
+def test_custom_kernel_runtime_cluster_rejected(rejections, customKernel, accepted):
+    """A handwritten custom kernel declares one shape and its own launch grid;
+    every Tensile-generated kernel also carries a CustomKernel marked generated."""
+    from types import SimpleNamespace
+    solutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
+    state = {
+        "ClusterDim": list(_RUNTIME), "ISA": [12, 5, 0], "CustomKernel": customKernel,
+        "TileProcessingStrategy": "None", "PrefetchGL2": 0,
+        "ProblemType": {"FusedA2A": "Disabled"},
+    }
+    isaInfoMap = {(12, 5, 0): SimpleNamespace(archCaps={"WorkGroupIdFromTTM": True})}
+
+    assert solutionModule._validateRuntimeClusterDim(state, False, isaInfoMap) is accepted
+    assert _rejectedForRuntimeCluster(rejections, "custom kernel") is not accepted
+
+
+def _librarySolution(index, clusterDim):
+    from types import SimpleNamespace
+    return SimpleNamespace(index=index, sizeMapping=SimpleNamespace(clusterDim=clusterDim))
+
+
+def test_prediction_library_rejects_runtime_cluster():
+    """Origami ranks a solution with one cluster shape for every problem."""
+    from tensilelite.SolutionLibrary import FreeSizeLibrary, PredictionLibrary
+    solutions = [_librarySolution(0, [2, 4]), _librarySolution(1, _RUNTIME)]
+
+    assert len(PredictionLibrary.FromOriginalState({"table": [0, 1]}, solutions).table) == 1
+    with pytest.raises(ValueError, match=r"Prediction libraries do not support ClusterDim"):
+        PredictionLibrary.FromOriginalState({"table": [0, 2]}, solutions)
+    # Libraries that do not rank with Origami keep a runtime ClusterDim.
+    assert len(FreeSizeLibrary.FromOriginalState({"table": [0, 2]}, solutions).table) == 2
 
 
 if __name__ == "__main__":

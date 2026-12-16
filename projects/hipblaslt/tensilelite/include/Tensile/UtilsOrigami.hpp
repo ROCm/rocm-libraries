@@ -107,6 +107,12 @@ namespace TensileLite
     origami::config_t makeOrigamiConfig(const Solution& solution, std::size_t index = 0)
     {
         const auto& sm = solution.sizeMapping;
+        // Origami ranks a config for every problem, so it needs one cluster
+        // shape; a runtime ClusterDim has none until the problem is known.
+        if(sm.hasRuntimeClusterDim())
+            throw std::runtime_error("Origami does not support a runtime ClusterDim [-1, -1] ("
+                                     + solution.kernelName + ")");
+        const auto clusterDim = sm.fixedClusterDim();
         // A dot2 kernel has no matrix instruction: Origami gets its vector lane widths.
         origami::dim3_t mi = {1, 1, 64};
         if(sm.matrixInstruction[0] != 0 || sm.matrixInstruction[1] != 0
@@ -133,7 +139,7 @@ namespace TensileLite
             .gwvw_d                    = static_cast<std::size_t>(sm.gwvwD),
             .vector_width_a            = sm.VectorWidthA,
             .vector_width_b            = sm.VectorWidthB,
-            .cluster_dim               = {sm.clusterDim.x, sm.clusterDim.y, sm.clusterDim.z},
+            .cluster_dim               = {clusterDim.x, clusterDim.y, clusterDim.z},
             .backend                   = origami::tensile_params_t{
                 .local_split_u               = sm.LocalSplitU,
                 .direct_to_vgpr_a            = sm.DirectToVgprA,

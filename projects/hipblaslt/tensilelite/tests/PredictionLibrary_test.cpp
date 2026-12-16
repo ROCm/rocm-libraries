@@ -70,25 +70,27 @@ namespace
         return solution;
     }
 
-    std::shared_ptr<ContractionSolution> makeMappedSolution(int index, TensileLite::dim3 clusterDim)
+    std::shared_ptr<ContractionSolution> makeMappedSolution(int                     index,
+                                                            TensileLite::ClusterDim clusterDim)
     {
         auto solution                    = makeMappedSolution(index);
         solution->sizeMapping.clusterDim = clusterDim;
         return solution;
     }
 
-    void expectClusterDim(origami::config_t const& cfg, TensileLite::dim3 const& clusterDim)
+    void expectClusterDim(origami::config_t const& cfg, TensileLite::ClusterDim const& clusterDim)
     {
         // Tensile SizeMapping is {x,y,z}; Origami dim3_t is {m,n,k}.
-        EXPECT_EQ(cfg.cluster_dim.m, clusterDim.x);
-        EXPECT_EQ(cfg.cluster_dim.n, clusterDim.y);
-        EXPECT_EQ(cfg.cluster_dim.k, clusterDim.z);
+        EXPECT_EQ(cfg.cluster_dim.m, static_cast<size_t>(clusterDim.x));
+        EXPECT_EQ(cfg.cluster_dim.n, static_cast<size_t>(clusterDim.y));
+        EXPECT_EQ(cfg.cluster_dim.k, static_cast<size_t>(clusterDim.z));
     }
 
     // Fills `lib` in place: ProblemPredictionLibrary is not copyable (std::atomic).
-    void loadPredictionLibrary(std::vector<int> const&              table,
-                               SolutionMap<ContractionSolution>&    solutions,
-                               ContractionProblemPredictionLibrary& lib)
+    // Returns the loader's errors, empty when it accepted the table.
+    std::string tryLoadPredictionLibrary(std::vector<int> const&              table,
+                                         SolutionMap<ContractionSolution>&    solutions,
+                                         ContractionProblemPredictionLibrary& lib)
     {
         LibraryIOContext<ContractionSolution> ctx{"", {}, &solutions};
 
@@ -107,7 +109,7 @@ namespace
                 errors += "; ";
             errors += err;
         }
-        EXPECT_TRUE(input.error.empty()) << errors;
+        return errors;
 #elif defined(TENSILE_YAML)
         std::ostringstream yaml;
         yaml << "table: [";
@@ -121,8 +123,16 @@ namespace
 
         llvm::yaml::Input yin(llvm::StringRef(yaml.str()), &ctx);
         yin >> lib;
-        EXPECT_FALSE(yin.error()) << yin.error().message();
+        return yin.error() ? yin.error().message() : std::string();
 #endif
+    }
+
+    void loadPredictionLibrary(std::vector<int> const&              table,
+                               SolutionMap<ContractionSolution>&    solutions,
+                               ContractionProblemPredictionLibrary& lib)
+    {
+        auto errors = tryLoadPredictionLibrary(table, solutions, lib);
+        EXPECT_TRUE(errors.empty()) << errors;
     }
 }
 
@@ -135,7 +145,7 @@ TEST(PredictionLibraryTest, DenseLayerWeightsAreReadableByConsumers)
 
 TEST(PredictionLibraryTest, CopiesClusterDimIntoOrigamiConfig)
 {
-    auto solution = makeMappedSolution(42, TensileLite::dim3(2, 4, 1));
+    auto solution = makeMappedSolution(42, TensileLite::ClusterDim(2, 4, 1));
 
     SolutionMap<ContractionSolution> solutions;
     solutions.emplace(42, solution);
@@ -227,9 +237,9 @@ TEST(PredictionLibraryTest, MlpDeviceScalarAlphaFiltersUnadvertisedSolutions)
 TEST(PredictionLibraryTest, DefaultClusterDimWhenUnset)
 {
     auto solution = makeMappedSolution(42);
-    EXPECT_EQ(solution->sizeMapping.clusterDim.x, 1u);
-    EXPECT_EQ(solution->sizeMapping.clusterDim.y, 1u);
-    EXPECT_EQ(solution->sizeMapping.clusterDim.z, 1u);
+    EXPECT_EQ(solution->sizeMapping.clusterDim.x, 1);
+    EXPECT_EQ(solution->sizeMapping.clusterDim.y, 1);
+    EXPECT_EQ(solution->sizeMapping.clusterDim.z, 1);
 
     SolutionMap<ContractionSolution> solutions;
     solutions.emplace(42, solution);
@@ -237,12 +247,12 @@ TEST(PredictionLibraryTest, DefaultClusterDimWhenUnset)
     ContractionProblemPredictionLibrary lib;
     loadPredictionLibrary({42}, solutions, lib);
     ASSERT_EQ(lib.origami_config_list.size(), 1u);
-    expectClusterDim(lib.origami_config_list[0], TensileLite::dim3(1, 1, 1));
+    expectClusterDim(lib.origami_config_list[0], TensileLite::ClusterDim(1, 1, 1));
 }
 
 TEST(PredictionLibraryTest, ClusterDimAxesAreNotSwapped)
 {
-    auto solution = makeMappedSolution(42, TensileLite::dim3(2, 1, 1));
+    auto solution = makeMappedSolution(42, TensileLite::ClusterDim(2, 1, 1));
 
     SolutionMap<ContractionSolution> solutions;
     solutions.emplace(42, solution);
@@ -252,13 +262,33 @@ TEST(PredictionLibraryTest, ClusterDimAxesAreNotSwapped)
     ASSERT_EQ(lib.origami_config_list.size(), 1u);
 
     auto const& cfg = lib.origami_config_list[0];
-    expectClusterDim(cfg, TensileLite::dim3(2, 1, 1));
+    expectClusterDim(cfg, TensileLite::ClusterDim(2, 1, 1));
     EXPECT_NE(cfg.cluster_dim, (origami::dim3_t{1, 2, 1}));
+}
+
+// Origami ranks one config for every problem, so it needs a fixed cluster
+// shape; a runtime ClusterDim gets its shape only from the problem.
+TEST(PredictionLibraryTest, RejectsARuntimeClusterDim)
+{
+    auto solution = makeMappedSolution(42, TensileLite::ClusterDim(-1, -1, 1));
+
+    SolutionMap<ContractionSolution> solutions;
+    solutions.emplace(42, solution);
+
+    ContractionProblemPredictionLibrary lib;
+    auto errors = tryLoadPredictionLibrary({42}, solutions, lib);
+    EXPECT_FALSE(errors.empty());
+#if defined(TENSILE_MSGPACK)
+    EXPECT_NE(errors.find("runtime ClusterDim"), std::string::npos) << errors;
+#endif
+    EXPECT_TRUE(lib.origami_config_list.empty());
+
+    EXPECT_THROW(makeOrigamiConfig(*solution), std::runtime_error);
 }
 
 TEST(PredictionLibraryTest, ClusterDimStaysIndexAlignedWithSolutionList)
 {
-    auto clustered = makeMappedSolution(42, TensileLite::dim3(2, 4, 1));
+    auto clustered = makeMappedSolution(42, TensileLite::ClusterDim(2, 4, 1));
     auto plain     = makeMappedSolution(7);
 
     SolutionMap<ContractionSolution> solutions;
@@ -272,8 +302,8 @@ TEST(PredictionLibraryTest, ClusterDimStaysIndexAlignedWithSolutionList)
 
     EXPECT_EQ(lib.solution_list[0].first, 42);
     EXPECT_EQ(lib.solution_list[1].first, 7);
-    expectClusterDim(lib.origami_config_list[0], TensileLite::dim3(2, 4, 1));
-    expectClusterDim(lib.origami_config_list[1], TensileLite::dim3(1, 1, 1));
+    expectClusterDim(lib.origami_config_list[0], TensileLite::ClusterDim(2, 4, 1));
+    expectClusterDim(lib.origami_config_list[1], TensileLite::ClusterDim(1, 1, 1));
 }
 
 TEST(PredictionLibraryTest, LegacyNonTemporalBecomesOrigamiCacheHint)

@@ -652,12 +652,14 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
 
   The kernel reads the launched shape from the hardware workgroup id (TTMP), so
   only the non-persistent cluster path can follow it. Persistent and StreamK
-  traversals, GL2 prefetch and fused A2A fix the shape at compile time.
+  traversals, GL2 prefetch and fused A2A fix the shape at compile time, and a
+  handwritten custom kernel declares one fixed shape with its own launch grid.
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
   isa = tuple(state["ISA"])
   constraints = (
+      (not isCustomKernelConfig(state), "a Tensile-generated kernel (not a custom kernel)"),
       (isaInfoMap[isa].archCaps.get("WorkGroupIdFromTTM", False),
        "an ISA that reports the cluster shape in TTMP (WorkGroupIdFromTTM)"),
       (not isPersistent(state), "TileProcessingStrategy=None"),

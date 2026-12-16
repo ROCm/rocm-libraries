@@ -992,4 +992,33 @@ namespace
         }
     }
 
+    // Python writes a runtime ClusterDim as [-1, -1]. The loader keeps it as
+    // written and the writer emits it unchanged.
+    TEST_F(PersistentExecutionPolicySerializationTest, RuntimeClusterDimRoundTrips)
+    {
+        canonical(policies[0]);
+        size["clusterDim"] = object(std::vector<int32_t>{-1, -1, 1});
+        auto decoded       = readSolution();
+        EXPECT_TRUE(decoded->sizeMapping.hasRuntimeClusterDim());
+        EXPECT_EQ(decoded->sizeMapping.clusterDim, ClusterDim(-1, -1, 1));
+
+        size     = output(decoded->sizeMapping);
+        auto again = readSolution();
+        EXPECT_EQ(again->sizeMapping.clusterDim, ClusterDim(-1, -1, 1));
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, RuntimeClusterDimRequiresANonPersistentPolicy)
+    {
+        size["clusterDim"] = object(std::vector<int32_t>{-1, -1, 1});
+        for(const auto& policy : policies)
+        {
+            SCOPED_TRACE(::testing::Message() << policy.strategy << '/' << policy.assignment);
+            canonical(policy);
+            if(std::string(policy.strategy) == "None")
+                EXPECT_TRUE(readSolution()->sizeMapping.hasRuntimeClusterDim());
+            else
+                EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+    }
+
 }
