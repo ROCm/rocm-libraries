@@ -224,6 +224,12 @@ bool rocke_unified_attn_enable_gfx942_fp16_flash(const rocke_unified_attention_p
  * transposed flash path. */
 bool rocke_unified_attn_enable_gfx942_bf16_flash(const rocke_unified_attention_problem_t* p,
                                                  const char* arch);
+/* Python: _enable_qblock_reverse(problem, arch) -- visit the q-blocks of a causal
+ * prefill from the last one backwards. gfx942 D128 main builders and D256 lean
+ * 4-warp, gfx950 D128 main builder; bf16 / fp16, q == kv length, grid larger than
+ * one resident wave (sized from the arch's full-part CU count). */
+bool rocke_unified_attn_enable_qblock_reverse(const rocke_unified_attention_problem_t* p,
+                                              const char* arch);
 /* Python: _enable_gfx942_d128_smalltile_doublek(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(
     const rocke_unified_attention_problem_t* p, const char* arch);

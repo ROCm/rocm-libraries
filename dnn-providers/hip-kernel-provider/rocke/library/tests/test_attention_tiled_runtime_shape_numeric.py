@@ -56,8 +56,11 @@ def _shape(q_lens, kv_lens, hq, hkv, window):
     }
 
 
-# Pairs both arches run unchanged.
-_HEADS_ONLY = (_shape([1025], [1025], 32, 8, 0), _shape([1025], [1025], 64, 16, 0))
+# Pairs both arches run unchanged. The sequence is long enough that the grids of
+# both head counts exceed one resident wave on both parts, so both take the
+# longest-first q-block order and share one kernel (between the two bounds the
+# 64/16 grid would take it and the 32/8 grid not).
+_HEADS_ONLY = (_shape([2049], [2049], 32, 8, 0), _shape([2049], [2049], 64, 16, 0))
 _D64_WINDOW = (
     _shape([260, 180], [400, 180], 8, 8, 128),
     _shape(

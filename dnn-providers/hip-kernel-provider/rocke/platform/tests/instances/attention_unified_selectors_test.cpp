@@ -977,8 +977,86 @@ static void test_bias(void)
     run_case(&c);
 }
 
+/* Python _enable_qblock_reverse: the longest-first q-block order. Expected values
+ * come from the Python selector; the grid is heads * (total_q / block_q + seqs)
+ * against two workgroups per CU of the full part (gfx942 304, gfx950 256). */
+static void
+    check_qrev(const char* name, const char* arch, rocke_unified_attention_problem_t p, bool want)
+{
+    check_gate(
+        name, "enable_qblock_reverse", rocke_unified_attn_enable_qblock_reverse(&p, arch), want);
+}
+
+static void test_qblock_reverse(void)
+{
+    rocke_unified_attention_problem_t p = base();
+    p.total_q = 4096;
+    p.max_seqlen_q = 4096;
+    p.max_seqlen_k = 4096;
+
+    check_qrev("gfx942 d128 bf16", "gfx942", p, true);
+    check_qrev("gfx950 d128 bf16", "gfx950", p, true);
+    /* num_cus is the caller's live device count; selection never reads it. */
+    p.num_cus = 1;
+    check_qrev("gfx942 num_cus 1", "gfx942", p, true);
+    p.num_cus = 120;
+
+    /* One resident wave: 8 * (1024 / 16 + 1) = 520 on gfx942's 608 slots. */
+    {
+        rocke_unified_attention_problem_t q = p;
+        q.total_q = q.max_seqlen_q = q.max_seqlen_k = 1024;
+        check_qrev("gfx942 one wave", "gfx942", q, false);
+        check_qrev("gfx950 one wave", "gfx950", q, false);
+        /* gfx950 at 2048: 520 workgroups against 512 slots. */
+        q.total_q = q.max_seqlen_q = q.max_seqlen_k = 2048;
+        check_qrev("gfx950 just over one wave", "gfx950", q, true);
+    }
+
+    {
+        rocke_unified_attention_problem_t q = p;
+        q.dtype = "fp16";
+        check_qrev("gfx942 fp16", "gfx942", q, true);
+        q = p;
+        q.max_seqlen_k = 8192;
+        check_qrev("chunked prefill", "gfx942", q, false);
+        q = p;
+        q.sliding_window = 4096;
+        check_qrev("window", "gfx950", q, false);
+        q = p;
+        q.use_sinks = true;
+        check_qrev("sinks", "gfx942", q, false);
+        q = p;
+        q.use_fp8 = true;
+        check_qrev("fp8", "gfx950", q, false);
+        q = p;
+        q.head_size = 64;
+        check_qrev("d64", "gfx942", q, false);
+        check_qrev("other arch", "gfx90a", p, false);
+    }
+
+    /* D256 lean 4-wave body: 16 * (8192 / 128 + 1) = 1040 workgroups on 608 slots;
+     * D192 shares the body but was not measured. */
+    {
+        rocke_unified_attention_problem_t q = p;
+        q.head_size = 256;
+        q.num_query_heads = 16;
+        q.num_kv_heads = 2;
+        q.total_q = q.max_seqlen_q = q.max_seqlen_k = 8192;
+        check_qrev("gfx942 d256 lean", "gfx942", q, true);
+        q.head_size = 192;
+        check_qrev("gfx942 d192", "gfx942", q, false);
+        q.head_size = 256;
+        q.total_q = q.max_seqlen_q = q.max_seqlen_k = 4096; /* 528 workgroups */
+        check_qrev("gfx942 d256 one wave", "gfx942", q, false);
+        /* gfx950 D256 bf16 takes the order through its override stack instead. */
+        q.total_q = q.max_seqlen_q = q.max_seqlen_k = 8192;
+        check_qrev("gfx950 d256", "gfx950", q, false);
+    }
+}
+
 int main(void)
 {
+    test_qblock_reverse();
     test_shared_and_gfx950();
     test_gfx942();
     test_bias();

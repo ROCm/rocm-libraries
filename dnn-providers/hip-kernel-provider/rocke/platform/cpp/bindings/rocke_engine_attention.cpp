@@ -1806,6 +1806,7 @@ static py::dict tiled_2d_selectors(const py::dict& d, const std::string& arch)
     r["enable_v_double_buffer"] = rocke_unified_attn_enable_v_double_buffer(pp, a);
     r["enable_early_v_schedule"] = rocke_unified_attn_enable_early_v_schedule(pp, a);
 
+    r["enable_qblock_reverse"] = rocke_unified_attn_enable_qblock_reverse(pp, a);
     r["gfx942_4warp_fast"] = rocke_unified_attn_gfx942_4warp_fast(pp, a);
     r["enable_gfx942_fp16_flash"] = rocke_unified_attn_enable_gfx942_fp16_flash(pp, a);
     r["enable_gfx942_bf16_flash"] = rocke_unified_attn_enable_gfx942_bf16_flash(pp, a);

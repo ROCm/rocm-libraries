@@ -889,14 +889,16 @@ def test_launch_geometry_separates_head_counts_under_one_key(
     # gfx942 and gfx950 read the head counts as kernargs, so one binary serves
     # 32/8 and 64/16. The 2D grid spans the kv heads and the 3D workspace the
     # query heads, so with equal token and sequence counts the launch caches
-    # must still tell them apart.
+    # must still tell them apart. The sequence is long enough that both head
+    # counts exceed one resident wave, so both take the longest-first q-block
+    # order and one key (between the bounds only the 64/16 grid would).
     base = dict(
-        total_q=1025,
+        total_q=2049,
         num_seqs=1,
         head_size=128,
         block_size=16,
-        max_seqlen_q=1025,
-        max_seqlen_k=1025,
+        max_seqlen_q=2049,
+        max_seqlen_k=2049,
         dtype="bf16",
         num_cus=num_cus,
     )

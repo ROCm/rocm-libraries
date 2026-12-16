@@ -11,6 +11,7 @@ launch grid it relies on is the one the launcher sizes.
 
 import dataclasses
 
+import kernels.common.attention_unified as au
 import pytest
 from dispatch.attention import (
     AttentionRequest,
@@ -18,6 +19,7 @@ from dispatch.attention import (
     tuning_spec_with_knobs,
 )
 from dispatch.attention.common import DEFAULT_OFF_KERNEL_OPTIONS
+from kernels.common.attention_unified import UnifiedAttentionProblem
 from rocke.core.ir_serialize import canonicalize
 
 _NARROW = "{arch}_u2d_narrow_nw1_mw16_t1xb_llvm"
@@ -202,3 +204,130 @@ def test_the_gqa_builders_take_the_order_knob_and_no_other():
     assert spec.kernel_spec.use_qblock_reverse is True
     with pytest.raises(ValueError):
         tuning_spec_with_knobs(req, _GQA_BUILDERS, {"use_q_major_grid": True})
+
+
+# ---------------------------------------------------------------------------
+# The default order of the production selectors
+# ---------------------------------------------------------------------------
+
+
+def _prod_problem(hq, hk, seq, *, head_size=128, num_seqs=1, **kw):
+    return UnifiedAttentionProblem(
+        total_q=seq * num_seqs,
+        num_seqs=num_seqs,
+        num_query_heads=hq,
+        num_kv_heads=hk,
+        head_size=head_size,
+        block_size=16,
+        max_seqlen_q=seq,
+        max_seqlen_k=kw.pop("max_seqlen_k", seq),
+        dtype=kw.pop("dtype", "bf16"),
+        **kw,
+    )
+
+
+# id -> (arch, problem, default order). The off rows are one clause away from an on row.
+_DEFAULTS = {
+    "gfx942_bf16_gqa": ("gfx942", _prod_problem(32, 8, 4096), True),
+    "gfx942_bf16_mha": ("gfx942", _prod_problem(32, 32, 4096), True),
+    "gfx942_bf16_batched": ("gfx942", _prod_problem(32, 8, 2048, num_seqs=4), True),
+    "gfx942_fp16": ("gfx942", _prod_problem(32, 8, 4096, dtype="fp16"), True),
+    "gfx942_d256_lean": ("gfx942", _prod_problem(16, 2, 8192, head_size=256), True),
+    "gfx950_bf16_gqa": ("gfx950", _prod_problem(32, 8, 4096), True),
+    "gfx950_fp16": ("gfx950", _prod_problem(32, 8, 4096, dtype="fp16"), True),
+    # The grid fits one resident wave: nothing to gain.
+    "gfx942_one_wave": ("gfx942", _prod_problem(32, 8, 1024), False),
+    "gfx942_d256_one_wave": (
+        "gfx942",
+        _prod_problem(16, 2, 4096, head_size=256),
+        False,
+    ),
+    "gfx950_one_wave": ("gfx950", _prod_problem(32, 8, 1024), False),
+    # Chunked prefill (q shorter than kv) was not timed.
+    "gfx942_chunked_prefill": (
+        "gfx942",
+        _prod_problem(32, 8, 4096, max_seqlen_k=8192),
+        False,
+    ),
+    "gfx950_chunked_prefill": (
+        "gfx950",
+        _prod_problem(32, 8, 4096, max_seqlen_k=8192),
+        False,
+    ),
+    # Sliding window keeps the ascending order.
+    "gfx942_window": ("gfx942", _prod_problem(32, 8, 8192, sliding_window=4096), False),
+    "gfx950_window": ("gfx950", _prod_problem(32, 8, 8192, sliding_window=4096), False),
+    "gfx942_sinks": ("gfx942", _prod_problem(32, 8, 4096, use_sinks=True), False),
+    "gfx950_fp8": ("gfx950", _prod_problem(32, 8, 4096, use_fp8=True), False),
+    "gfx942_d192": ("gfx942", _prod_problem(16, 2, 8192, head_size=192), False),
+    "gfx942_d64": ("gfx942", _prod_problem(32, 8, 4096, head_size=64), False),
+    # gfx950 D256 bf16 carries the order in its own override stack.
+    "gfx950_d256_override": ("gfx950", _prod_problem(16, 2, 8192, head_size=256), None),
+}
+_DEFAULT_ON = sorted(case for case, (_, _, on) in _DEFAULTS.items() if on)
+
+
+def _production_order(arch, problem):
+    """The order the spec and the cache key resolve for ``problem``."""
+    spec = au._tiled_spec_from_problem(problem, arch)
+    keyed = au._tiled_cache_key(problem, arch)[-1] == "qrev"
+    return spec, keyed
+
+
+@pytest.mark.parametrize("case", sorted(_DEFAULTS))
+def test_production_order_follows_the_cohort(case):
+    arch, problem, expected = _DEFAULTS[case]
+    spec, keyed = _production_order(arch, problem)
+    if expected is None:  # gfx950 D256: on through the overrides, not this selector
+        assert spec.use_qblock_reverse is True
+        assert au._enable_qblock_reverse(problem, arch) is False
+        return
+    assert au._enable_qblock_reverse(problem, arch) is expected
+    assert spec.use_qblock_reverse is expected
+    assert keyed is expected
+
+
+@pytest.mark.parametrize("case", _DEFAULT_ON)
+def test_default_on_and_off_resolve_to_distinct_kernels_and_cache_keys(case):
+    """A cache alias (the on and off problems sharing one launcher) would serve
+    one binary for both orders. The off arm is the same problem with the kv
+    length one clause past the cohort bound (a chunked prefill)."""
+    arch, problem, _ = _DEFAULTS[case]
+    off = dataclasses.replace(problem, max_seqlen_k=2 * problem.max_seqlen_k)
+    spec_on, keyed_on = _production_order(arch, problem)
+    spec_off, keyed_off = _production_order(arch, off)
+    assert (keyed_on, keyed_off) == (True, False)
+    assert spec_on == dataclasses.replace(spec_off, use_qblock_reverse=True)
+    assert spec_on.kernel_name() != spec_off.kernel_name()
+    assert "qrev" in spec_on.kernel_name()
+    assert au._tiled_cache_key(problem, arch) != au._tiled_cache_key(off, arch)
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_cohort_bound_tracks_the_launch_grid(arch):
+    """The order turns on exactly when the grid the launcher sizes exceeds two
+    workgroups per CU of the full part, across a sweep that crosses the bound."""
+    from rocke.helpers.split_k import num_cus
+
+    seen = set()
+    for seq in (1024, 1536, 2048, 3072, 4096, 8192):
+        for hq, hk in ((32, 8), (32, 32)):
+            problem = _prod_problem(hq, hk, seq)
+            key = au._tiled_cache_key(problem, arch)
+            grid = au._get_2d_launch_meta(problem, key, arch=arch).grid
+            on = au._enable_qblock_reverse(problem, arch)
+            assert on == (grid[0] * grid[1] > 2 * num_cus(arch)), (hq, hk, seq, grid)
+            seen.add(on)
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_selection_does_not_read_the_device_cu_count(arch):
+    """Selection is a pure function of (problem, arch): the CU count a caller
+    resolved from a live device, or left at the placeholder, does not move it."""
+    for case, (case_arch, problem, expected) in _DEFAULTS.items():
+        if case_arch != arch or expected is None:
+            continue
+        for num in (1, 120, 304, 1000):
+            replaced = dataclasses.replace(problem, num_cus=num)
+            assert au._enable_qblock_reverse(replaced, arch) is expected, case

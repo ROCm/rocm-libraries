@@ -1218,6 +1218,7 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_4warp_gqa_cpp_parity.py",
         "library/tests/test_attention_additive_bias_routes.py",
+        "library/tests/test_attention_qblock_reverse_cpp_parity.py",
         "library/tests/test_attention_binding_spec_fields.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_running_max.py",

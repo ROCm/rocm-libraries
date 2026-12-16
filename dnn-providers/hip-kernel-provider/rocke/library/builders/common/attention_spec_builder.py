@@ -318,6 +318,19 @@ def _tiled_spec_from_problem(
     problem: UnifiedAttentionProblem,
     arch: str,
 ):
+    """The production tiled-2D spec for ``problem``: the arch/cohort geometry, then
+    the resolved q-block order (``_enable_qblock_reverse``; the gfx950 D256 cohort
+    already carries it in its override stack)."""
+    spec = _tiled_spec_geometry(problem, arch)
+    if _kau._enable_qblock_reverse(problem, arch):
+        spec = replace(spec, use_qblock_reverse=True)
+    return spec
+
+
+def _tiled_spec_geometry(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+):
     UnifiedAttention2DTiledSpec, _, _ = _tiled_2d_impl(arch)
     if arch == "gfx1250":
         return UnifiedAttention2DTiledSpec(

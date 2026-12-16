@@ -1310,6 +1310,99 @@ def _gfx942_4warp_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     return _gfx942_4warp_route(problem, arch) is not None
 
 
+def _main_2d_geometry(problem: "UnifiedAttentionProblem", arch: str) -> Tuple[int, int]:
+    """``(num_warps, block_m_per_warp)`` of the main (non-4-warp) tiled-2D builders.
+
+    The single source for the launch grid and block of the gfx942 flash builders
+    (bf16 wide / fp16 ring, whose warp count comes from the flash selector) and of
+    the generic builder, so ``_get_2d_launch_meta`` and ``_enable_qblock_reverse``
+    agree on the q-block size they size the grid with.
+    """
+    if _enable_gfx942_bf16_flash(problem, arch):
+        # _select_gfx942_flash_num_warps mirrors the spec builder for BOTH dtypes:
+        # ring-active -> fp16-flash wide geometry; bf16 non-ring -> bf16-wide nw.
+        # (Using a mismatched nw here would compute the grid/block for a different
+        # geometry than the launcher actually builds.)
+        return _select_gfx942_flash_num_warps(problem, arch), 32
+    if _enable_gfx942_fp16_flash(problem, arch):
+        return (
+            _select_gfx942_flash_num_warps(problem, arch),
+            _select_2d_block_m_per_warp(problem, arch),
+        )
+    return (
+        _select_2d_num_warps(problem, arch),
+        _select_2d_block_m_per_warp(problem, arch),
+    )
+
+
+# Workgroups of the adopted kernels resident per CU (every one of them fits two).
+_QREV_WGS_PER_CU = 2
+
+
+def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """Visit the q-blocks of a causal prefill from the last one backwards
+    (``use_qblock_reverse``): the heaviest causal tiles start first, which removes
+    most of the end-of-grid tail of a launch that fills the device only a few times.
+
+    Cohorts (bf16 and fp16, causal, no sliding window, no softcap, sinks or score
+    bias, no fp8), each measured paired and interleaved against the ascending order
+    on silicon:
+
+    * gfx942 D128 on the main tiled-2D builders (kv-major grid, any head count,
+      batched or ragged) and D256 on the 4-warp lean builder;
+    * gfx950 D128 on the main tiled-2D builder. gfx950 D256 bf16 takes the knob
+      through ``_d256_gfx950_spec_overrides``.
+
+    Two bounds, both because the knob can only help where the order matters:
+
+    * ``max_seqlen_q == max_seqlen_k``: the diagonal is the full-sequence one. A
+      chunked prefill (q shorter than kv) has flatter per-block work and was
+      checked for bitwise identity only, not timed.
+    * the grid is larger than one resident wave. A grid that fits in one wave
+      cannot gain, and the extra scalar load per workgroup shows on the shortest
+      kernels. The wave is sized from the arch's full-part CU count, not the live
+      device, so the choice is a pure function of ``(problem, arch)``; a smaller
+      part has fewer slots, so the bound stays conservative for it.
+
+    Sliding-window shapes keep the ascending order: the gain falls with the
+    sequence length once the window caps the per-block work, and one 4-warp
+    sliding-window kernel regresses at the longest sequence measured.
+    """
+    if arch not in ("gfx942", "gfx950"):
+        return False
+    if (
+        problem.dtype not in ("bf16", "fp16")
+        or problem.use_fp8
+        or problem.sliding_window != 0
+        or problem.right_bound != 0
+        or problem.softcap != 0
+        or problem.use_sinks
+        or _has_score_bias(problem)
+        or problem.max_seqlen_q <= 1
+        or problem.max_seqlen_q != problem.max_seqlen_k
+    ):
+        return False
+    route = _gfx942_4warp_route(problem, arch)
+    if route is not None:
+        # The lean D256 body: one workgroup per (query head, 128-token q-block).
+        if route.cohort != "gfx942_d256_causal" or problem.head_size != 256:
+            return False
+        heads, block_q = problem.num_query_heads, route.block_m
+    else:
+        if problem.head_size != 128:
+            return False
+        num_warps, block_m_per_warp = _main_2d_geometry(problem, arch)
+        block_m = num_warps * block_m_per_warp
+        nqpk = problem.num_queries_per_kv
+        heads, block_q = problem.num_kv_heads, (
+            block_m // nqpk if nqpk <= block_m else 1
+        )
+    from rocke.helpers.split_k import num_cus
+
+    grid_workgroups = heads * (problem.total_q // block_q + problem.num_seqs)
+    return grid_workgroups > _QREV_WGS_PER_CU * num_cus(arch)
+
+
 def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     """Choose ``tile_size`` (T) for the tiled 2D kernel.
 
@@ -1958,6 +2051,11 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         # Suffix only when on, so every LSE-off key is unchanged (same as the
         # 3D key). The 4-warp exclusion is already keyed by _gfx942_4warp_fast.
         key = key + ("lse",)
+    if _enable_qblock_reverse(problem, arch):
+        # The resolved order: a distinct kernel, so a distinct cache slot. Also a
+        # suffix, so every ascending-order key (and the D256 gfx950 key, which
+        # carries its order in the override marker) is unchanged.
+        key = key + ("qrev",)
     return key
 
 
@@ -6247,19 +6345,7 @@ def _get_2d_launch_meta(
         )
         _2D_LAUNCH_META[meta_key] = meta
         return meta
-    if _enable_gfx942_bf16_flash(problem, arch):
-        # _select_gfx942_flash_num_warps mirrors the spec builder for BOTH dtypes:
-        # ring-active -> fp16-flash wide geometry; bf16 non-ring -> bf16-wide nw.
-        # (Using a mismatched nw here would compute the grid/block for a different
-        # geometry than the launcher actually builds.)
-        num_warps = _select_gfx942_flash_num_warps(problem, arch)
-        block_m_per_warp = 32
-    elif _enable_gfx942_fp16_flash(problem, arch):
-        num_warps = _select_gfx942_flash_num_warps(problem, arch)
-        block_m_per_warp = _select_2d_block_m_per_warp(problem, arch)
-    else:
-        num_warps = _select_2d_num_warps(problem, arch)
-        block_m_per_warp = _select_2d_block_m_per_warp(problem, arch)
+    num_warps, block_m_per_warp = _main_2d_geometry(problem, arch)
     block_m = num_warps * block_m_per_warp
     block_q = (
         block_m // problem.num_queries_per_kv

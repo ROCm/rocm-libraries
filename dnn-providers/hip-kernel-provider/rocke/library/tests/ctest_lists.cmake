@@ -912,6 +912,7 @@ set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_attention_routing_cpp_parity.py"
     "test_attention_spec_cpp_parity.py"
     "test_attention_4warp_gqa_cpp_parity.py"
+    "test_attention_qblock_reverse_cpp_parity.py"
     "test_attention_binding_spec_fields.py"
     "test_attention_bwd_ir_cpp_parity.py"
     "test_attention_ir_cpp_parity.py"

@@ -171,7 +171,45 @@ def _check_selectors(engine, problems, knobs=None):
     )
 
 
+def _qrev_problems():
+    """Causal prefill with q == kv whose grid is larger than one resident wave
+    (longest-first q-block order on), and the clauses that turn it off."""
+
+    def p(tq, ns, nq, nkv, hs, bs, q, k, **kw):
+        return _problem(
+            total_q=tq,
+            num_seqs=ns,
+            num_query_heads=nq,
+            num_kv_heads=nkv,
+            head_size=hs,
+            block_size=bs,
+            max_seqlen_q=q,
+            max_seqlen_k=k,
+            **kw,
+        )
+
+    return [
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096),
+        p(2048, 1, 32, 8, 128, 16, 2048, 2048),
+        p(1024, 1, 32, 8, 128, 16, 1024, 1024),
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096, dtype="fp16"),
+        p(4096, 1, 32, 32, 128, 16, 4096, 4096),
+        p(8192, 2, 32, 8, 128, 16, 4096, 4096),
+        p(8192, 2, 32, 8, 128, 32, 4096, 4096),
+        p(4096, 1, 32, 8, 128, 16, 2048, 4096),
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096, sliding_window=4096),
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096, use_sinks=True),
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096, use_fp8=True),
+        p(4096, 1, 32, 8, 128, 16, 4096, 4096, causal_top_left=True),
+        p(8192, 1, 16, 2, 256, 16, 8192, 8192),
+        p(4096, 1, 16, 2, 256, 16, 4096, 4096),
+        p(8192, 1, 16, 2, 256, 32, 8192, 8192),
+        p(8192, 1, 16, 2, 256, 64, 8192, 8192),
+    ]
+
+
 def _selector_problems():
+    yield from _qrev_problems()
     yield from _grid(extras=({}, {"num_kv_blocks": 1 << 20}))
     # Problem fields the selectors read beyond shape and features: a
     # waves_per_eu pin, an explicit CTA target and CU count.
@@ -376,6 +414,7 @@ def _matrix_problems():
 
 def _spec_problems():
     yield from _matrix_problems()
+    yield from _qrev_problems()
     # The binding rejects additive bias (not in the C++ spec), so no "additive".
     yield from _grid(biases=("none", "alibi", "qq", "softcap"))
 
@@ -465,7 +504,7 @@ def _outcome(fn, *args):
 def test_gfx942_spec_matches_python(engine):
     arch = "gfx942"
     bad = []
-    for p in _matrix_problems():
+    for p in itertools.chain(_matrix_problems(), _qrev_problems()):
         if au._gfx942_4warp_fast(p, arch):
             continue  # routed to the 4-warp GQA builder, which has its own spec
         py, py_err = _outcome(au._tiled_spec_from_problem, p, arch)
