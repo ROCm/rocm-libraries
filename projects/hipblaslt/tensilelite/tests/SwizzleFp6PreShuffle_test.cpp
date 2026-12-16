@@ -36,12 +36,12 @@ namespace
 
 TEST(SwizzleFp6PreShuffle, OffsetsByHand)
 {
-    // K = 256: two K steps per panel, 1536 B each; the c1 plane starts 1 KB into a block.
+    // K = 256: two K steps per panel, 1536 B each; the 8 B plane starts 1 KB into a block.
     EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 0, 256), 0u);
     EXPECT_EQ(detail::preShuffledFp6Offset(1, 0, 0, 256), 16u); // next lane
     EXPECT_EQ(detail::preShuffledFp6Offset(0, 1, 0, 256), 256u); // K group 1 -> lane 16
     EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 15, 256), 15u);
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 16, 256), 1024u); // first c1 byte
+    EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 16, 256), 1024u); // first 8 B plane byte
     EXPECT_EQ(detail::preShuffledFp6Offset(1, 0, 16, 256), 1024u + 8u);
     EXPECT_EQ(detail::preShuffledFp6Offset(0, 4, 0, 256), 1536u); // next K step, same panel
     EXPECT_EQ(detail::preShuffledFp6Offset(16, 0, 0, 256), 2u * 1536u); // next panel
