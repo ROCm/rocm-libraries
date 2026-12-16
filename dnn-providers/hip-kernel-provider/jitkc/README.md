@@ -146,8 +146,7 @@ jitkc is part of the hip kernel provider, and off by default. Configure the prov
 default). The provider build then:
 
 - builds jitkc and stages its compile worker, `jitkc-worker`, beside the provider plugin (and installs it there);
-- adds the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma`, `jitkc:conv_fwd_dw_rowtile` and
-  `jitkc:flydsl_sdpa_cdna`;
+- adds the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`;
 - compiles each engine's prebuilt (AOT) catalog for the selected GPU architectures, through
   `cmake/HkpJitkcAot.cmake`, and packs it with the provider's other kernels. Graphs the catalog covers run the
   prebuilt object; fused graphs and other knob vectors compile at plan build.

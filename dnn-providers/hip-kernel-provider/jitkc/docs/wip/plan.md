@@ -38,7 +38,6 @@ is under [Before default on](#before-default-on).
    `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused graphs run the shipped object; fused graphs and knob vectors
    outside the catalog compile JIT. Ports of the FlyDSL attention kernels are a separate, later effort.
    - **Gate:** the provider builds with the option on and off; every `jitkc_aot_verify_<engine>` check passes.
-   - **State:** to be confirmed at the tip.
 2. **Nothing changes with jitkc off.** The provider's build, packed content and packages match `develop`, and
    the existing engines, convolutions included, behave as before.
    - **Gate:** with the flag off, the packed content and packages match `develop`, and hipDNN's convolution test
@@ -83,10 +82,9 @@ is under [Before default on](#before-default-on).
    - **State:** done in substance. Every gap the trial found is fixed on this branch, among them the launch and
      integer-parameter range checks, the convolution operations for `jitkc-tools run`, the emulator test tooling
      and KB pitfalls 43 and 44.
-10. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file:
-    `src/jkl/sort_lua_derived.cpp`, from Lua 5.4.7's `ltablib.c` (MIT), and
-    `kernels/attention/fwd_prefill_flydsl/flydsl_sdpa_cdna.jitkc`, ported from FlyDSL (Apache-2.0). The README, the
-    docs and the [reviewer guide](../reviewer-guide.md) match the landing tip.
+10. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
+    `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README, the docs and the
+    [reviewer guide](../reviewer-guide.md) match the landing tip.
     - **Gate:** the licence review and the doc review are signed off.
     - **State:** in review.
 11. **Deep review.** The landing branch goes through `hipdnn-deep-review` rounds.

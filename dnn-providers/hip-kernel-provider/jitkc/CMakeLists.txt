@@ -400,9 +400,8 @@ else()
 endif()
 install(DIRECTORY include/jitkc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY std/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/std FILES_MATCHING PATTERN "*.lua")
-# Part of jkl is derived from Lua 5.4.7 (src/jkl/sort_lua_derived.cpp) and compiled into the shipped binaries,
-# and the flydsl_sdpa_cdna kernel, ported from FlyDSL, is compiled into a shipped AOT catalog; Lua's MIT license
-# and FlyDSL's Apache-2.0 license ask that their notices go with them.
+# Part of jkl is derived from Lua 5.4.7 (src/jkl/sort_lua_derived.cpp) and compiled into the shipped binaries;
+# Lua's MIT license asks that its notice go with them.
 # Installed whether jitkc is built on its own or inside a host such as the hip kernel provider.
 install(FILES THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jitkc)
 
