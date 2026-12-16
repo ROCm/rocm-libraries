@@ -6,37 +6,7 @@ import unittest
 
 import numpy as np
 import hostnumerics as hv
-import test_scalar_encoding_oracle as oracle
-
-
-FORMATS = oracle.BINARY_FORMATS + (
-    oracle.BinaryFormat(
-        "fnuz_fp8_e4m3",
-        hv.ScalarType.Float8E4M3Fnuz,
-        8,
-        4,
-        3,
-        8,
-        0x7F,
-        0x7F,
-        None,
-        0x80,
-        signed_zero=False,
-    ),
-    oracle.BinaryFormat(
-        "fnuz_fp8_e5m2",
-        hv.ScalarType.Float8E5M2Fnuz,
-        8,
-        5,
-        2,
-        16,
-        0x7F,
-        0x7F,
-        None,
-        0x80,
-        signed_zero=False,
-    ),
-)
+import _scalar_oracle as oracle
 
 
 def options():
@@ -64,7 +34,7 @@ def encode_values(kind, values, conversion):
 
 class GenerationPrecisionTests(unittest.TestCase):
     def test_direct_double_midpoints_for_each_encoding(self):
-        for fmt in FORMATS:
+        for fmt in oracle.BINARY_FORMATS:
             unity = fmt.exponent_bias << fmt.mantissa_bits
             minimum_normal = 1 << fmt.mantissa_bits
             if fmt.storage_bits <= 8:
@@ -78,8 +48,8 @@ class GenerationPrecisionTests(unittest.TestCase):
                 )
             values, expected = [], []
             for code in lower_codes:
-                lo = oracle.finite_value(fmt, code)
-                hi = oracle.finite_value(fmt, code + 1)
+                lo = oracle.finite_binary_value(fmt, code)
+                hi = oracle.finite_binary_value(fmt, code + 1)
                 midpoint = (lo + hi) / 2
                 for value, result in (
                     (math.nextafter(midpoint, -math.inf), code),
@@ -91,11 +61,11 @@ class GenerationPrecisionTests(unittest.TestCase):
                     if fmt.signed:
                         values.append(-value)
                         expected.append(
-                            result | fmt.sign_mask if result or fmt.signed_zero else 0
+                            result | fmt.sign_mask if result else fmt.negative_zero_raw
                         )
-            with self.subTest(format=fmt.name):
+            with self.subTest(format=fmt.scalar_type):
                 tensor = encode_values(fmt.scalar_type, values, options())
-                self.assertEqual(
+                np.testing.assert_array_equal(
                     oracle.unpack_little_endian(
                         tensor.storage, len(values), fmt.storage_bits
                     ),
@@ -130,14 +100,14 @@ class GenerationPrecisionTests(unittest.TestCase):
             ).storage,
             b"\x7f\x80\x80",
         )
-        for fmt in FORMATS:
-            with self.subTest(overflow=fmt.name):
+        for fmt in oracle.BINARY_FORMATS:
+            with self.subTest(overflow=fmt.scalar_type):
                 values = [math.inf, -math.inf] if fmt.signed else [math.inf]
                 expected = [fmt.maximum_finite_raw]
                 if fmt.signed:
                     expected.append(fmt.maximum_finite_raw | fmt.sign_mask)
                 tensor = encode_values(fmt.scalar_type, values, conversion)
-                self.assertEqual(
+                np.testing.assert_array_equal(
                     oracle.unpack_little_endian(
                         tensor.storage, len(values), fmt.storage_bits
                     ),
@@ -239,11 +209,13 @@ class GenerationPrecisionTests(unittest.TestCase):
                     1.5 * 2 ** (code - 127) for code in range(1, 254)
                 ]
             else:
-                fmt = next(fmt for fmt in FORMATS if fmt.scalar_type == kind)
+                fmt = next(
+                    fmt for fmt in oracle.BINARY_FORMATS if fmt.scalar_type == kind
+                )
                 boundaries = [
                     (
-                        oracle.finite_value(fmt, code)
-                        + oracle.finite_value(fmt, code + 1)
+                        oracle.finite_binary_value(fmt, code)
+                        + oracle.finite_binary_value(fmt, code + 1)
                     )
                     / 2
                     for code in range(fmt.maximum_finite_raw)

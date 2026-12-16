@@ -95,6 +95,19 @@ inline Shape projectWithoutAxis(const Shape& shape, size_t excluded) {
     return Shape(std::move(extents));
 }
 
+// A slice origin has coordinate zero on the selected axis. Its projected coordinates
+// omit that axis. Both buffers are borrowed and reused throughout the traversal.
+template <typename Function>
+void forEachAxisSlice(const Shape& projectedShape, size_t axis, Function&& function) {
+    assert(axis <= projectedShape.rank());
+    std::vector<size_t> origin(projectedShape.rank() + 1);
+    projectedShape.forEachCoordinateLastDimensionFastest([&](std::span<const size_t> projected) {
+        std::ranges::copy(projected.first(axis), origin.begin());
+        std::ranges::copy(projected.subspan(axis), std::span(origin).subspan(axis + 1).begin());
+        function(std::span<const size_t>(origin), projected);
+    });
+}
+
 // Built at an invocation boundary. Subsequent methods require a valid index or
 // coordinate from this plan's range and correctly sized output spans. These
 // preconditions come from the operation's validated loop bounds.
@@ -199,4 +212,10 @@ struct StridedOffsets {
     }
 };
 
+inline StridedOffsets offsetsAlongAxis(const Layout& layout, std::span<const size_t> origin,
+                                       size_t axis) noexcept {
+    assert(axis < origin.size());
+    assert(origin[axis] == 0);
+    return {preparedElementOffset(layout, origin), layout.strides()[axis]};
+}
 }  // namespace roc::hostnumerics::detail

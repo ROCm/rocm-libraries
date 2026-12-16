@@ -24,7 +24,7 @@ NB_MODULE(_hostnumerics, module) {
     roc::hostnumerics::python_bindings::registerComparisonBindings(module);
     roc::hostnumerics::python_bindings::registerArithmeticBindings(module, tensorClass);
     roc::hostnumerics::python_bindings::registerOperationBindings(module);
-    using namespace nb::literals;
+    using namespace nanobind::literals;
     module.def("sum", &roc::hostnumerics::sum, "input"_a, "axis"_a, "keepdims"_a = false);
     module.def("mean", &roc::hostnumerics::mean, "input"_a, "axis"_a, "keepdims"_a = false);
     module.def("max", &roc::hostnumerics::maximum, "input"_a, "axis"_a, "keepdims"_a = false);
