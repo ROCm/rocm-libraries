@@ -793,9 +793,14 @@ namespace TensileLite
                                                       bool               helperKernel,
                                                       int                copyIdx)
         {
+            // hostlaunch: accepted mxopt rows can export the same symbol with different bytes.
+            // Keep the native module lookup and distinguish their normal code objects.
+            const char* hostlaunch = std::getenv("MXOPT_HOSTLAUNCH_CODE_OBJECTS");
+            std::string cacheName = hostlaunch && std::string(hostlaunch) == "1"
+                                        ? codeObjectFile + ":" + name : name;
             if(copyIdx == 0)
             {
-                if(hipFunction_t cached = cachedKernel(name))
+                if(hipFunction_t cached = cachedKernel(cacheName))
                 {
                     rv = cached;
                     return hipSuccess;
@@ -830,9 +835,9 @@ namespace TensileLite
             auto findInCopy = [&](int copy) -> hipError_t {
                 auto cache = [&] {
                     if(copy)
-                        m_extraKernels[copy - 1][name] = rv;
+                        m_extraKernels[copy - 1][cacheName] = rv;
                     else
-                        m_kernels.insert(name, rv).store(rv, std::memory_order_release);
+                        m_kernels.insert(cacheName, rv).store(rv, std::memory_order_release);
                 };
 
                 if(!ownKey.empty())
@@ -881,7 +886,7 @@ namespace TensileLite
             if(copyIdx)
             {
                 auto& cache = m_extraKernels[copyIdx - 1];
-                auto  it    = cache.find(name);
+                auto  it    = cache.find(cacheName);
                 if(it != cache.end())
                 {
                     rv = it->second;
@@ -894,7 +899,7 @@ namespace TensileLite
                 // not loaded): the original modules still resolve it.
             }
 
-            if(hipFunction_t cached = cachedKernel(name))
+            if(hipFunction_t cached = cachedKernel(cacheName))
             {
                 rv = cached;
                 return hipSuccess;

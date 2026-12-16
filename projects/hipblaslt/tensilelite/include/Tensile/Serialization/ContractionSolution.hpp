@@ -57,6 +57,7 @@ namespace TensileLite
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
                 iot::mapOptional(io, "mxopts", s.mxopts);
+                iot::mapOptional(io, "mxoptHostCodeObject", s.mxoptHostCodeObject);
                 iot::mapRequired(io, "index", s.index);
                 iot::mapOptional(io, "solutionUid", s.solutionUid);
 

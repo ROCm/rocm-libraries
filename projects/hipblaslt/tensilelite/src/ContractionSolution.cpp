@@ -2647,7 +2647,10 @@ namespace TensileLite
             uint32_t                                seed = distribution(gen);
             rv.args.append<uint32_t>("RNDSeed", seed);
         }
-        rv.codeObjectFile = codeObjectFilename.load();
+        const char* mxoptObjects = std::getenv("MXOPT_HOSTLAUNCH_CODE_OBJECTS");
+        rv.codeObjectFile = mxoptObjects && std::string(mxoptObjects) == "1"
+                            && !mxoptHostCodeObject.empty()
+                                ? mxoptHostCodeObject : codeObjectFilename.load();
         return rv;
     }
 
