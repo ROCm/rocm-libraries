@@ -891,16 +891,25 @@ const char* dtypeName(data_objects::DataType dtype)
 
 /// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
 /// A kernel that stores dX NCHW (@p dxInPlace) writes the graph's dX, so dX gets no copy.
-conv_nchw::Staging
-    stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan, bool dxInPlace)
+/// @p flipFilter: W's copy is the filter of the forward problem over dY (flipped taps,
+/// channels swapped), made by the merged prep launch, for a forward flex kernel without wt.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched,
+                             const dgrad::Plan& plan,
+                             bool dxInPlace,
+                             bool flipFilter = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     return conv_nchw::stage(
         plan.workspaceBytes(),
         {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
-         conv_nchw::Operand{
-             matched.layouts[1], true, p.k, p.c / p.groups, p.y * p.x, g.tensorBytes[1]},
+         conv_nchw::Operand{matched.layouts[1],
+                            true,
+                            p.k,
+                            p.c / p.groups,
+                            p.y * p.x,
+                            g.tensorBytes[1],
+                            flipFilter},
          conv_nchw::Operand{dxInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
                             p.n,
@@ -920,7 +929,8 @@ struct StagedPlan
 /// kernel itself over dY, W (KYXC) and dX, all NHWC, so the engine's NCHW transposes
 /// stage them as for its own kernels (NHWC graphs: their own tensors).
 std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
-                                    const conv_flex::Instance& instance)
+                                    const conv_flex::Instance& instance,
+                                    bool prepFlip)
 {
     const auto& p = matched.problem;
     const native::Problem problem{p.n,
@@ -937,7 +947,7 @@ std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
                                   p.dilationH,
                                   p.dilationW,
                                   p.groups};
-    const auto launch = conv_flex::dgradPlan(instance, problem);
+    const auto launch = conv_flex::dgradPlan(instance, problem, prepFlip);
     if(!launch)
     {
         return std::nullopt;
@@ -1064,7 +1074,18 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto plan = prepared.flex    ? flexPlan(matched, *prepared.flex)
+    // A forward flex kernel without wt in a single-launch pack (no transpose launch of its
+    // own) reads the filter the merged prep launch flips for it: NCHW dY and W, groups 1.
+    const bool prepFlip = prepared.flex && !prepared.flex->ds && !prepared.flex->wt
+                          && kernel.sources.empty();
+    if(prepFlip
+       && (matched.layouts[0] != conv_aot::Layout::NCHW
+           || matched.layouts[1] != conv_aot::Layout::NCHW || matched.problem.groups != 1
+           || !conv_nchw::flipFilterServed(E.name, archiveOf(kernel))))
+    {
+        return std::nullopt;
+    }
+    auto plan = prepared.flex    ? flexPlan(matched, *prepared.flex, prepFlip)
                 : prepared.label ? directLabelPlan(matched, *prepared.label)
                                  : dgrad::instancePlan(matched.problem, *prepared.instance);
     if(!plan)
@@ -1090,7 +1111,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto staging = stagingOf(matched, *plan, outNchw > 0);
+    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
     {
         return std::nullopt;
@@ -2361,6 +2382,16 @@ public:
                                                    prepared.dtype == "bf16"});
                 }
             }
+        }
+        // A flipped filter copy has no launch of its own: the merged prep makes it.
+        const bool flipStaged = std::any_of(staged->staging.operands.begin(),
+                                            staged->staging.operands.end(),
+                                            [](const auto& operand) { return operand.flip; });
+        if(flipStaged && !prep)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E, "the flipped filter copy needs the merged prep launch"));
         }
         auto dgradPrepared = std::make_unique<PreparedConvDgrad>(matched->binding,
                                                                  matched->geometry.tensorBytes,

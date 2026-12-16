@@ -49,6 +49,13 @@ def main(argv=None) -> int:
     parser.add_argument("--direction", choices=("fwd", "dgrad"), required=True)
     parser.add_argument("--labels", action="append", required=True)
     parser.add_argument("--mirror", action="store_true")
+    parser.add_argument(
+        "--prep-flip-labels",
+        action="append",
+        default=[],
+        help="dgrad engine: forward flex labels without wt shipped as single-launch kernels; "
+        "the engine's merged prep launch makes the flipped filter they read (packs/ConvNchwTranspose.hpp)",
+    )
     parser.add_argument("--split-c-udd", type=Path, default=None)
     parser.add_argument(
         "--udd",
@@ -76,6 +83,8 @@ def main(argv=None) -> int:
         parser.error("the bundle must hold exactly one kernel-scope UMD")
 
     requested = _native.read_labels(args.labels)
+    prep_flip = set(_native.read_labels(args.prep_flip_labels)) if args.prep_flip_labels else set()
+    requested = list(dict.fromkeys(list(requested) + sorted(prep_flip)))
     wanted = list(dict.fromkeys(requested))
     if args.mirror:
         wanted = list(dict.fromkeys(wanted + [native.mirror_label(x) for x in wanted]))
@@ -115,7 +124,12 @@ def main(argv=None) -> int:
                 raise SystemExit(f"{label}: {name}={value!r} is unknown to the engine's ranker")
         knobs = json.loads(identity.knobs) if identity.knobs else {}
         is_split = spec.split_c > 1
-        rtc = args.direction == "dgrad" and not knobs.get("wt")
+        flip = label in prep_flip
+        if flip and (args.direction != "dgrad" or identity.direction != "direct_fwd" or knobs.get("wt")):
+            raise SystemExit(
+                f"{label}: --prep-flip-labels takes forward flex labels without wt, dgrad engine only"
+            )
+        rtc = args.direction == "dgrad" and not knobs.get("wt") and not flip
         launches = ()
         if rtc or is_split:
             launches = ("transpose",) * rtc + ("conv",) + ("reduce",) * is_split

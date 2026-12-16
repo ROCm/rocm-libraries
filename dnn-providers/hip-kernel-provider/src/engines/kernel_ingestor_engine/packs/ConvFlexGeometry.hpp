@@ -541,8 +541,11 @@ inline void addTranspose(Plan& plan, const DirectProblem& p)
 /// The dgrad plan of an instance on the dgrad of forward @p problem: the strided dgrad of
 /// a ds instance (_dgrad_flex_plan), or the stride-1 dgrad as a forward over dY of a
 /// forward instance (dgrad_via_fwd_plans); without wt the filter transpose runs first,
-/// with split_c > 1 the fold last.
-inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::Problem& problem)
+/// with split_c > 1 the fold last. @p prepFlip: the caller makes the flipped filter itself
+/// (a merged prep launch, groups 1), so a forward instance without wt launches no transpose.
+inline std::optional<Plan> dgradPlan(const Instance& s,
+                                     const conv_nchw_native::Problem& problem,
+                                     bool prepFlip = false)
 {
     const auto p = directProblem(problem);
     if(!p)
@@ -627,12 +630,16 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
     }
     // dgrad_via_fwd_plans takes the tiled transpose only on channel counts of 8s (the
     // engine ships no other)
-    if(!s.wt && (p->cpg % 8 != 0 || p->kpg % 8 != 0))
+    if(prepFlip && (s.wt || s.splitC != 1 || p->groups != 1))
+    {
+        return std::nullopt;
+    }
+    if(!s.wt && !prepFlip && (p->cpg % 8 != 0 || p->kpg % 8 != 0))
     {
         return std::nullopt;
     }
     auto plan = detail::forwardOn(s, t);
-    if(plan && !s.wt)
+    if(plan && !s.wt && !prepFlip)
     {
         detail::addTranspose(*plan, *p);
     }
