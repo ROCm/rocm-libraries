@@ -15,13 +15,16 @@ import pytest
 
 from hkp_pack.descriptors import (
     _BEHAVIOR_NOTES,
+    _GENERIC_TYPES,
     _NUMERICAL_NOTES,
     HkpPackError,
     load_flat_input,
+    type_from_filename,
 )
 from hkp_pack import pipeline as hkp_pipeline
 from hkp_pack.pipeline import (
     _assign_uhd_packed_rel_dirs,
+    _merge_generic_into_member,
     compile_intermediate,
     pack_arch,
 )
@@ -367,6 +370,31 @@ class TestRejection:
         _write_json(root / "heuristic.uhd.json", _model_uhd(f"{folder}/model.bin"))
         (root / folder).mkdir(parents=True)
         (root / folder / "model.bin").write_bytes(b"model")
+
+        with pytest.raises(HkpPackError, match="reserved"):
+            load_flat_input(root, GENERIC_TARGETS, log=lambda *_: None)
+
+    @pytest.mark.parametrize("folder", ["h", "H"])
+    def test_a_descriptor_under_the_short_uhd_folder_is_rejected(
+        self, tmp_path: Path, folder: str
+    ):
+        """`h/` is reserved case-insensitively for flattened UHDs."""
+        root = tmp_path / "src"
+        _write_json(root / folder / "native.uhd.json", _native_uhd())
+
+        with pytest.raises(HkpPackError, match="reserved"):
+            load_flat_input(root, GENERIC_TARGETS, log=lambda *_: None)
+
+    @pytest.mark.parametrize("payload", ["h/model.bin", "H/model.bin", "h", "H"])
+    def test_an_artifact_under_the_short_uhd_folder_is_rejected(
+        self, tmp_path: Path, payload: str
+    ):
+        """`h/` and bare `h` sidecars are reserved case-insensitively."""
+        root = tmp_path / "src"
+        _write_json(root / "heuristic.uhd.json", _model_uhd(payload))
+        target = root / payload
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"model")
 
         with pytest.raises(HkpPackError, match="reserved"):
             load_flat_input(root, GENERIC_TARGETS, log=lambda *_: None)
@@ -1672,6 +1700,13 @@ def test_pack_arch_flattens_nested_uhd_and_sidecar_into_short_dir(tmp_path):
     )
 
     short_id = hashlib.sha256(uhd_id.encode("utf-8")).hexdigest()[:8]
+    inter_dir = tmp_path / "inter" / "gfx942"
+    assert (inter_dir / "h" / short_id / "heuristic.uhd.json").is_file()
+    assert (
+        inter_dir / "h" / short_id / "model.bin"
+    ).read_bytes() == b"packed-model-bytes"
+    assert not (inter_dir / nested_rel).exists()
+
     expected_dir = out_arch_dir / "h" / short_id
     assert (expected_dir / "heuristic.uhd.json").is_file()
     assert (expected_dir / "model.bin").read_bytes() == b"packed-model-bytes"
@@ -1772,7 +1807,8 @@ def test_assign_uhd_packed_rel_dirs_handles_hash_prefix_collisions(monkeypatch):
 
 
 def test_in_tree_uhd_packed_paths_stay_well_under_windows_max_path():
-    """Every in-tree UHD's flattened packed path fits comfortably under Windows MAX_PATH."""
+    """Every in-tree UHD (and sidecar) fits comfortably under Windows MAX_PATH."""
+    import os
     from types import SimpleNamespace
 
     hkp_root = Path(__file__).resolve().parents[2]
@@ -1780,33 +1816,76 @@ def test_in_tree_uhd_packed_paths_stay_well_under_windows_max_path():
         hkp_root / "src" / "engines" / "kernel_ingestor_engine" / "descriptors"
     )
     assert descriptors_root.is_dir()
-    uhds = []
-    for path in sorted(descriptors_root.rglob("*.uhd.json")):
+    generics = []
+    for path in sorted(descriptors_root.rglob("*.json")):
+        dtype = type_from_filename(path)
+        if dtype not in _GENERIC_TYPES:
+            continue
         doc = json.loads(path.read_text(encoding="utf-8"))
-        uhds.append(
+        rel_dir = path.parent.relative_to(descriptors_root)
+        sidecars = []
+        if dtype == "uhd":
+            for key in (
+                "tree_data",
+                "table",
+                "linear_data",
+                "mlp_data",
+                "custom_library",
+            ):
+                body = doc.get(key)
+                if isinstance(body, dict):
+                    art = body.get("artifact") or body.get("library")
+                    if art:
+                        sidecar_rel = Path(os.path.normpath(rel_dir / art))
+                        sidecars.append(
+                            SimpleNamespace(
+                                rel_dir=sidecar_rel.parent, name=sidecar_rel.name
+                            )
+                        )
+        generics.append(
             SimpleNamespace(
-                type="uhd",
+                type=dtype,
                 id=doc["id"],
-                rel_dir=path.parent.relative_to(descriptors_root),
+                rel_dir=rel_dir,
                 path=path,
+                sidecars=tuple(sidecars),
             )
         )
+    uhds = [g for g in generics if g.type == "uhd"]
     assert len(uhds) >= 50
-    mapping = _assign_uhd_packed_rel_dirs(uhds)
+    assert any(g.type != "uhd" for g in generics)
+    assert any(g.sidecars for g in uhds)
+
+    mapping = _assign_uhd_packed_rel_dirs(generics)
     wheel_prefix = (
-        "_rocm_sdk_libraries/bin/hipdnn_plugins/engines/arch_content/"
+        "_rocm_sdk_libraries_gfx950_dcgpu/bin/hipdnn_plugins/engines/arch_content/"
         "hip-kernel-provider/gfx950/"
     )
+    assert len(wheel_prefix) >= 100
+    inter_prefix = (
+        "C:/b/rocm-libraries/build/dnn-providers/hip-kernel-provider/"
+        "descriptor-packaging/inter/gfx950/"
+    )
     for uhd in uhds:
-        is_nested = len(uhd.rel_dir.as_posix()) > 32
-        if is_nested:
-            assert uhd.id.lower() in mapping
+        max_rel_len = max(
+            [len((uhd.rel_dir / uhd.path.name).as_posix())]
+            + [len((s.rel_dir / s.name).as_posix()) for s in uhd.sidecars]
+        )
+        should_flatten = max_rel_len > hkp_pipeline._UHD_FLATTEN_MIN_REL_PATH_LEN
+        assert (uhd.id.lower() in mapping) == should_flatten
         dest_rel_dir = mapping.get(uhd.id.lower(), uhd.rel_dir)
-        packed_rel = (dest_rel_dir / uhd.path.name).as_posix()
-        full_len = len(wheel_prefix + packed_rel)
-        assert full_len <= 165, f"{packed_rel} ({full_len} chars)"
-        if is_nested and uhd.path.name == "heuristic.uhd.json":
-            assert full_len <= 120, f"{packed_rel} ({full_len} chars)"
+        packed_rels = [(dest_rel_dir / uhd.path.name).as_posix()]
+        for sidecar in uhd.sidecars:
+            subpath = (
+                sidecar.rel_dir.relative_to(uhd.rel_dir)
+                if uhd.rel_dir != Path(".")
+                else sidecar.rel_dir
+            )
+            packed_rels.append((dest_rel_dir / subpath / sidecar.name).as_posix())
+        for packed_rel in packed_rels:
+            for prefix in (wheel_prefix, inter_prefix):
+                full_len = len(prefix + packed_rel)
+                assert full_len <= 170, f"{prefix + packed_rel} ({full_len} chars)"
 
 
 def test_assign_uhd_packed_rel_dirs_avoids_unchanged_sidecar_dirs():
@@ -1837,3 +1916,166 @@ def test_assign_uhd_packed_rel_dirs_avoids_unchanged_sidecar_dirs():
     assert assigned != colliding_dir
     assert assigned != Path("h") / digest[:9]
     assert assigned == Path("h") / digest[:10]
+
+
+def test_compile_intermediate_flattens_nested_uhd_and_sidecar(tmp_path):
+    """compile_intermediate flattens long-path UHDs and nested sidecars into `h/<short_id>/`."""
+    nested_rel = Path(
+        "rocKE/gfx942_attention_unified_2d/heuristics/"
+        "7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops"
+    )
+    src_root, uhd_id = _passthrough_bundle_with_nested_uhd(
+        tmp_path / "src", nested_rel, artifact="models/model.bin"
+    )
+    flat = load_flat_input(src_root, GENERIC_TARGETS, log=lambda *_: None)
+    inter_dir = tmp_path / "inter" / "gfx942"
+    compile_intermediate(
+        flat=flat,
+        arch="gfx942",
+        inter_arch_dir=inter_dir,
+        hip_compiler="unused",
+        source_root=src_root,
+    )
+
+    short_id = hashlib.sha256(uhd_id.encode("utf-8")).hexdigest()[:8]
+    expected_dir = inter_dir / "h" / short_id
+    assert (expected_dir / "heuristic.uhd.json").is_file()
+    assert (expected_dir / "models" / "model.bin").read_bytes() == b"packed-model-bytes"
+    assert not (inter_dir / nested_rel).exists()
+
+
+def test_merge_generic_into_member_with_flattened_uhds(tmp_path):
+    """_merge_generic_into_member deduplicates identical flattened UHDs and rejects conflicts."""
+    nested_rel = Path(
+        "rocKE/gfx942_attention_unified_2d/heuristics/"
+        "7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops"
+    )
+    src_root, uhd_id = _passthrough_bundle_with_nested_uhd(
+        tmp_path / "src", nested_rel, artifact="model.bin"
+    )
+    flat = load_flat_input(src_root, GENERIC_TARGETS, log=lambda *_: None)
+    inter = compile_intermediate(
+        flat=flat,
+        arch="gfx942",
+        inter_arch_dir=tmp_path / "inter" / "gfx942",
+        hip_compiler="unused",
+        source_root=src_root,
+    )
+    generic_dir = tmp_path / "out" / "gfx9-4-generic"
+    member_dir = tmp_path / "out" / "gfx942"
+    for out_dir in (generic_dir, member_dir):
+        pack_arch(
+            flat=flat,
+            inter=inter,
+            out_arch_dir=out_dir,
+            kpack_mod=None,
+            comp=None,
+            source_label="test",
+        )
+    short_id = hashlib.sha256(uhd_id.encode("utf-8")).hexdigest()[:8]
+    extra_file = generic_dir / "h" / "deadbeef" / "extra.uhd.json"
+    extra_file.parent.mkdir(parents=True, exist_ok=True)
+    extra_file.write_text("{}\n", encoding="utf-8")
+
+    _merge_generic_into_member(generic_dir, member_dir, tmp_path / "staging")
+    assert (member_dir / "h" / short_id / "heuristic.uhd.json").is_file()
+    assert (member_dir / "h" / "deadbeef" / "extra.uhd.json").is_file()
+
+    (generic_dir / "h" / short_id / "model.bin").write_bytes(b"different-bytes")
+    with pytest.raises(HkpPackError, match="different bytes"):
+        _merge_generic_into_member(generic_dir, member_dir, tmp_path / "staging")
+
+
+def test_assign_uhd_packed_rel_dirs_normalizes_uppercase_uuid():
+    from types import SimpleNamespace
+
+    upper_id = "7BD1634D-B1DC-4486-A2E6-7E576B327258"
+    uhd = SimpleNamespace(
+        type="uhd",
+        id=upper_id,
+        rel_dir=Path("rocKE/engine/heuristics/very_long_nested_directory_name"),
+        path=Path("heuristic.uhd.json"),
+        sidecars=(),
+    )
+    mapping = _assign_uhd_packed_rel_dirs([uhd])
+    expected_digest = hashlib.sha256(upper_id.lower().encode("utf-8")).hexdigest()[:8]
+    assert mapping == {upper_id.lower(): Path("h") / expected_digest}
+
+
+def test_assign_uhd_packed_rel_dirs_full_digest_suffix_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    digest = "a" * 64
+    monkeypatch.setattr(hkp_pipeline, "_uhd_short_id_digest", lambda _cid: digest)
+    uhd_a = SimpleNamespace(
+        type="uhd",
+        id="00000000-0000-0000-0000-000000000001",
+        rel_dir=Path("rocKE/engine_a/heuristics/11111111-1111-1111-1111-111111111111"),
+        path=Path("heuristic.uhd.json"),
+        sidecars=(),
+    )
+    uhd_b = SimpleNamespace(
+        type="uhd",
+        id="00000000-0000-0000-0000-000000000002",
+        rel_dir=Path("rocKE/engine_b/heuristics/22222222-2222-2222-2222-222222222222"),
+        path=Path("heuristic.uhd.json"),
+        sidecars=(),
+    )
+    shallow_reserver = SimpleNamespace(
+        type="kmd",
+        id="00000000-0000-0000-0000-000000000003",
+        rel_dir=Path("."),
+        path=Path("root.uhd.json"),
+        sidecars=tuple(
+            SimpleNamespace(rel_dir=Path("h"), name=digest[:length])
+            for length in range(hkp_pipeline._UHD_SHORT_ID_LEN, len(digest) + 1)
+        ),
+    )
+
+    mapping = _assign_uhd_packed_rel_dirs([shallow_reserver, uhd_a, uhd_b])
+    assert mapping[uhd_a.id] == Path("h") / f"{digest}_2"
+    assert mapping[uhd_b.id] == Path("h") / f"{digest}_3"
+
+
+def test_assign_uhd_packed_rel_dirs_threshold_boundary():
+    from types import SimpleNamespace
+
+    limit = hkp_pipeline._UHD_FLATTEN_MIN_REL_PATH_LEN
+    name = "a.uhd.json"
+    at_limit_dir = "d" * (limit - len(name) - 1)
+    over_limit_dir = "e" * (limit - len(name))
+    assert len(f"{at_limit_dir}/{name}") == limit
+    assert len(f"{over_limit_dir}/{name}") == limit + 1
+
+    uhd_at_limit = SimpleNamespace(
+        type="uhd",
+        id="00000000-0000-0000-0000-000000000001",
+        rel_dir=Path(at_limit_dir),
+        path=Path(name),
+        sidecars=(),
+    )
+    uhd_over_limit = SimpleNamespace(
+        type="uhd",
+        id="00000000-0000-0000-0000-000000000002",
+        rel_dir=Path(over_limit_dir),
+        path=Path(name),
+        sidecars=(),
+    )
+    uhd_long_sidecar = SimpleNamespace(
+        type="uhd",
+        id="00000000-0000-0000-0000-000000000003",
+        rel_dir=Path("."),
+        path=Path(name),
+        sidecars=(
+            SimpleNamespace(
+                rel_dir=Path("m" * (limit - len("model.bin"))), name="model.bin"
+            ),
+        ),
+    )
+
+    mapping = _assign_uhd_packed_rel_dirs(
+        [uhd_at_limit, uhd_over_limit, uhd_long_sidecar]
+    )
+    assert uhd_at_limit.id not in mapping
+    assert uhd_over_limit.id in mapping
+    assert uhd_long_sidecar.id in mapping

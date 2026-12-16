@@ -57,10 +57,8 @@ protected:
         _arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
         ASSERT_FALSE(_arch.empty()) << "HIPDNN_TEST_EXPECTED_ARCH is unset, so this census has "
                                        "no architecture to check against";
-        if(_arch != "gfx942" && _arch != "gfx950")
-        {
-            GTEST_SKIP() << "the engine ships gfx942 and gfx950, not " << _arch;
-        }
+        ASSERT_TRUE(_arch == "gfx942" || _arch == "gfx950")
+            << "the engine ships gfx942 and gfx950, not " << _arch;
 
         const auto& sets = discoverDescriptorSets();
         const auto match = std::find_if(sets.begin(), sets.end(), [](const auto& set) {
