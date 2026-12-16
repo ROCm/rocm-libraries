@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "9e0ae706c31d2e63986ea2f722251fcaea8064bb5e4b8231282c6aab9da3d1e7",
+  "fingerprint": "b87bc3e2c6c1057969307180edcf67db078e2696dc67b716660fd4cbd940e2c7",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -333,106 +333,106 @@
       "cases": {
         "kda_chunkwise/gfx942/fused_default": {
           "arch": "gfx942",
-          "bytes": 222909,
+          "bytes": 222899,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_fused_dk128_dv64_bf16_c16_b256_sb8_sa16",
-          "sha256": "35fea0ceb871fbc6c94d53fe0e9b2096cf6816b76227e6d7be53832231af55d6",
+          "sha256": "3a52efae4e7d89bbee3c9010df9e434a2f31ebb15a21ca975278bcce793caac7",
           "status": "ok"
         },
         "kda_chunkwise/gfx942/fused_dk64": {
           "arch": "gfx942",
-          "bytes": 172071,
+          "bytes": 172061,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_fused_dk64_dv64_bf16_c16_b256_sb8_sa16",
-          "sha256": "3d117624ebf8ebe5a951e10762b7115762803fb547f68f37fd94601bc426b6ab",
+          "sha256": "23621a344972cdff15fb0304463370a257534d0a72ee15a524838e0745cf5472",
           "status": "ok"
         },
         "kda_chunkwise/gfx942/fused_h0_noht": {
           "arch": "gfx942",
-          "bytes": 223849,
+          "bytes": 223839,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_fused_dk128_dv64_bf16_c16_b256_sb8_sa16_h0_noht",
-          "sha256": "6da61528c38d007154b7da778dc8670b8caae1ed685cb09b759aeb1770fa7837",
+          "sha256": "0e112be266cb668aca64b1a0af2dc979ff178507eb9f14d787755c4805c780e7",
           "status": "ok"
         },
         "kda_chunkwise/gfx942/prep_default": {
           "arch": "gfx942",
-          "bytes": 130322,
+          "bytes": 130312,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_prep_dk128_dv64_bf16_c16_b256_sb8_sa16",
-          "sha256": "238a7fab58deda078e058c19423af71e4b89ceea0e5151a39f687915e35bb9d8",
+          "sha256": "cd42192a6e4b22458c3c42b6dbae9989d984e708ceb2363b56d771f5589facf2",
           "status": "ok"
         },
         "kda_chunkwise/gfx942/scan_default": {
           "arch": "gfx942",
-          "bytes": 92681,
+          "bytes": 92671,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_scan_dk128_dv64_bf16_c16_b256_sa16",
-          "sha256": "1b74719db6d605b7d5fd94fbb182d1dee979bf0fd4f934ccb01edc7c31e5175c",
+          "sha256": "2704797eabb200b7db0665a019a1dcae683d46d3e99319aa57492ecb6ab3a880",
           "status": "ok"
         },
         "kda_chunkwise/gfx942/scan_h0_noht": {
           "arch": "gfx942",
-          "bytes": 92851,
+          "bytes": 92841,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_scan_dk128_dv64_bf16_c16_b256_sa16_h0_noht",
-          "sha256": "cbae90bab9849b404c30c3faf7118b382c107b9f6240c4bf89ac93f746605aa8",
+          "sha256": "93057feba6d13f0ce12f854f2e06f9b62aa9b0d96fb87cd1c3ddd990d925ca96",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/fused_default": {
           "arch": "gfx950",
-          "bytes": 282782,
+          "bytes": 282772,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_fused_dk128_dv128_bf16_c32_b512_sb8_p16x4_pcb16_sa16_ta16",
-          "sha256": "aaf19f0af19c48ac01d599074cc35d1a4fd2b12a7159339c4d486a93cb2f73a4",
+          "sha256": "620024619ae4db40b1a6ca122a0da96c7f5d708a89a30c5b159fde432b90c133",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/fused_h0_noht": {
           "arch": "gfx950",
-          "bytes": 283968,
+          "bytes": 283958,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_fused_dk128_dv128_bf16_c32_b512_sb8_p16x4_pcb16_sa16_ta16_h0_noht",
-          "sha256": "7139c0db7dfc426100f32088c3d6ce0e13ca41b1885c8b5267d9ea54fd7915a8",
+          "sha256": "470f4aba776547fadcba6b7aa082dd43132da7b9515f19357c5d3753c3f74eba",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/prep_default": {
           "arch": "gfx950",
-          "bytes": 234261,
+          "bytes": 234251,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_prep_dk128_dv128_bf16_c32_b256_sb8",
-          "sha256": "3a5995ff7a075deda73d564c18e5d99a80c3245f2043e91c267b81a53fa46a2c",
+          "sha256": "1e760784730efdeedfa280af56278555aae74d0066e86ec847f31a4e95060260",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/prep_raw": {
           "arch": "gfx950",
-          "bytes": 276198,
+          "bytes": 276188,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_prep_dk128_dv128_bf16_c32_b256_sb8_raw_nl2_fg_fb_db",
-          "sha256": "5d03dedf54a24a738b46085fd401ea7d21099248c6f02d04f955e2881033e1f5",
+          "sha256": "5b18216d12672211089611684770b7693918b095c2378c8cd3c5fad7bd2985f9",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/scan_default": {
           "arch": "gfx950",
-          "bytes": 180368,
+          "bytes": 180358,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_scan_dk128_dv128_bf16_c32_b256_sb8",
-          "sha256": "4ccd17fb5c3e410c2498407d976354ff8bb7e72fb3db4b164a0f6e94cb60c21e",
+          "sha256": "ded5e5bf820cac9e66a8550dc5ccb198e169fd45cc33ef78d66f400350abc6d1",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/scan_h0_noht": {
           "arch": "gfx950",
-          "bytes": 181556,
+          "bytes": 181546,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_scan_dk128_dv128_bf16_c32_b256_sb8_h0_noht",
-          "sha256": "a37ecf0c83209da331506671e4dd6e04c34cf9020d9ca56e6e05145a62a6b24c",
+          "sha256": "ee8e7048c93616f0934cfca28133142d4a4e890bccb23051d7f71fe58c10e178",
           "status": "ok"
         },
         "kda_chunkwise/gfx950/scan_vs4": {
           "arch": "gfx950",
-          "bytes": 191461,
+          "bytes": 191451,
           "family": "kda_chunkwise",
           "kernel_name": "rocke_kda_chunk_scan_dk128_dv128_bf16_c32_b64_sb8_vs4",
-          "sha256": "0221586477575aeaab66bd6dfde60f6cad76ca555d111563490dbd3d516bf5ff",
+          "sha256": "998bb3dd8280d90d5cd5144705a7864c3fcf6cf5e24da98d633d1b3228363c90",
           "status": "ok"
         }
       },

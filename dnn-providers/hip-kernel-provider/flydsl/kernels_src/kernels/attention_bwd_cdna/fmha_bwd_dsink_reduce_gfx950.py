@@ -58,11 +58,11 @@ def _carried(values):
 
 
 def _elem(dtype_str):
-    return {"f16": fx.Float16, "bf16": fx.BFloat16}[dtype_str]
+    return {"f16": fx.Float16, "bf16": fx.BFloat16, "fp32": fx.Float32}[dtype_str]
 
 
 def build_fmha_bwd_dsink_reduce_gfx950_module_primary(dtype_str):
-    if dtype_str not in ("f16", "bf16"):
+    if dtype_str not in ("f16", "bf16", "fp32"):
         raise ValueError(dtype_str)
     elem = _elem(dtype_str)
     _cache_tag = (KERNEL_NAME, dtype_str)
@@ -111,9 +111,19 @@ def build_fmha_bwd_dsink_reduce_gfx950_module_primary(dtype_str):
 
         total = fx.Float32(_carried(z_results))
         if tid == fx.Int32(0):
-            fx.ptr_store(
-                total.to(elem), fx.recast_iter(_ptr_ty(elem, 2), DSink) + fx.Int64(head)
-            )
+            if const_expr(dtype_str == "fp32"):
+                fx.ptr_store(
+                    total,
+                    fx.recast_iter(_ptr_ty(fx.Float32, 4), DSink) + fx.Int64(head),
+                )
+            else:
+                fmha.store_dsink(
+                    total,
+                    DSink,
+                    head,
+                    elem,
+                    (varlen_bits & fx.Int32(fmha.VARLEN_SINK_F32)) != fx.Int32(0),
+                )
 
     @flyc.jit
     def launch_fmha_bwd_dsink_reduce_gfx950(

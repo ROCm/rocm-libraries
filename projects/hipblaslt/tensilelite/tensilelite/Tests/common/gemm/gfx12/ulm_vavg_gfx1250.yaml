@@ -1,0 +1,1456 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported by arch
+GlobalParameters:
+  PrintSolutionRejectionReason: False
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  PruneSparseMode: 0
+  DataInitTypeA: 12
+  DataInitTypeB: 13
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXDataGenerator: False
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: False
+  Architecture: gfx1250
+  KeepBuildTmp: False
+  PrintLevel: 2
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false]
+        - LDSSegmentInterleave: [0]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - TDMSplitA: [0]
+        - TDMSplitB: [0]
+        - TDMFuse: [0]
+        - WmmaInnerOrder: [1]
+        - WmmaOuterOrder: [-1]
+        - WmmaFactorM: [-1]
+        - WmmaFactorN: [-1]
+        - WmmaFactorK: [-1]
+        - ScheduleIterAlg: [4]
+        - Groups:
+          -
+            - PrefetchLocalReadA: 1
+              PrefetchLocalReadB: 1
+              VgprGroupA: -1
+              VgprGroupB: -1
+              VgprAllocA: 2
+              VgprAllocB: 2
+            - PrefetchLocalReadA: 8
+              PrefetchLocalReadB: 8
+              VgprGroupA: -1
+              VgprGroupB: -1
+              VgprAllocA: 9
+              VgprAllocB: 9
+            - PrefetchLocalReadA: 1
+              PrefetchLocalReadB: 1
+              VgprGroupA: -1
+              VgprGroupB: -1
+              VgprAllocA: 1
+              VgprAllocB: 1
+            - PrefetchLocalReadA: 2
+              PrefetchLocalReadB: 2
+              VgprGroupA: -1
+              VgprGroupB: -1
+              VgprAllocA: 8
+              VgprAllocB: 8
+            - PrefetchLocalReadA: 1
+              PrefetchLocalReadB: 1
+              VgprGroupA: 1
+              VgprGroupB: 1
+              VgprAllocA: 2
+              VgprAllocB: 2
+            - PrefetchLocalReadA: 2
+              PrefetchLocalReadB: 2
+              VgprGroupA: 2
+              VgprGroupB: 2
+              VgprAllocA: 3
+              VgprAllocB: 3
+            - PrefetchLocalReadA: 4
+              PrefetchLocalReadB: 4
+              VgprGroupA: 4
+              VgprGroupB: 4
+              VgprAllocA: 5
+              VgprAllocB: 5
+            - PrefetchLocalReadA: 1
+              PrefetchLocalReadB: 4
+              VgprGroupA: 1
+              VgprGroupB: 4
+              VgprAllocA: 2
+              VgprAllocB: 5
+            - PrefetchLocalReadA: 10
+              PrefetchLocalReadB: 1
+              VgprGroupA: 4
+              VgprGroupB: 1
+              VgprAllocA: 10
+              VgprAllocB: 2
+            - PrefetchLocalReadA: 3
+              PrefetchLocalReadB: 7
+              VgprGroupA: 2
+              VgprGroupB: -1
+              VgprAllocA: 3
+              VgprAllocB: 8
+            - PrefetchLocalReadA: 10
+              PrefetchLocalReadB: 10
+              VgprGroupA: -1
+              VgprGroupB: -1
+              VgprAllocA: 10
+              VgprAllocB: 10
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [257, 129, 1, 416]
+          - Exact: [256, 256, 1, 896]
+          - Exact: [256, 256, 1, 1152]
+          - Exact: [257, 129, 1, 1408]
+
+  # ---- loop-model validation repro, gfx1250, mxf8 tn 2x1 (loopmodel_mxf8_tn_2x1) ----
+  # Bug: the config's one failing kernel (entry 0: A resident, PrefetchLocalRead 2/4, VgprAlloc 8/5, a
+  # steady loop body of 10 copies) has 7533 to 523774 of the 524288 values wrong, and so has every
+  # twin of it with one parameter changed: A not resident (1), WmmaOuterOrder 0 or 1 (2, 3),
+  # WmmaFactorM 1 (4), WmmaFactorK 1 (5, with the fewest wrong) and PrefetchLocalReadA 1 (6). So it is
+  # none of those parameters alone. The config's other ten kernels pass; all of them prefetch 1/1 with
+  # VgprAlloc of at most 3/4, and entry 7 is one.
+  # Each Groups entry notes its failure on the tree it was found on; all of them pass now.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+
+    -
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - TDMInst: [3]
+        - TDMPlusLdsBuf: [-1]
+        - InitCIterWmma: [1]
+        - SwInstructionPrefetch: [1]
+        - PrefetchGL2: [2]
+        - PrefetchGL2SAddr: [True]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMXSA: [-1]
+        - LdsPadMXSB: [-1]
+        - LdsBlockSizePerPadMXSA: [-1]
+        - LdsBlockSizePerPadMXSB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - ClusterAIDMapping: [-2]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - NumElementsPerBatchStore: [16]
+        - GroupLoadStore: [True]
+        - InterleaveAlpha: [2]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - CompactLoopStore: [False]
+        - PreloadKernArgs: [True]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 1, 2, 2]
+        - DepthU: [512]
+        - ClusterDim: [[2,1]]
+        - TDMIterateMode: [-1]
+        - LDSSegmentInterleave: [0]
+        - LDSSegmentBRotate: [0]
+        - UseLoopModel: [True]
+        - HalfPLR: [0]
+        - Groups:
+          -
+            - # 0: FAILS (318069 to 502776 values wrong; unsplit, A resident, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 2)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 1: FAILS (514237 to 523333 values wrong; 0 with ClusterLocalReadA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 2: FAILS (516481 to 523517 values wrong; 0 with WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 3: FAILS (517995 to 523610 values wrong; 0 with WmmaOuterOrder 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 4: FAILS (519930 to 523774 values wrong; 0 with WmmaFactorM 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [1]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 5: FAILS (7533 to 7589 values wrong; 0 with WmmaFactorK 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 6: FAILS (386873 to 389517 values wrong; 0 with PrefetchLocalReadA 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [8]
+              VgprAllocB: [5]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: [0]
+            - # 7: passes (control: unsplit, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [1]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [2]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [1]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 65536]
+
+  # ---- loop-model validation repro, gfx1250, mxf8 tn 4x4 (loopmodel_mxf8_tn_4x4) ----
+  # Bug: a WMMA inner order with K innermost (WmmaInnerOrder 3, MNK, or 5, NMK) fails all five of the
+  # config's kernels that have one, with 32799 to 217685 of the 4194304 values wrong and not the same
+  # number every run. With K moved to the middle and nothing else changed (WmmaInnerOrder 4, MKN, or
+  # 6, NKM) the two of WmmaOuterOrder 0 pass (1, 5) and the one of WmmaOuterOrder 2 still fails (3);
+  # entries 6 and 7 have no such twin here, the writer taking more than 300 s to emit theirs. The
+  # config's seven kernels of WmmaInnerOrder 1 or 2 pass; two of them are entries 8 and 9.
+  # Each Groups entry notes its failure on the tree it was found on; all of them pass now.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+
+    -
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - TDMInst: [3]
+        - TDMPlusLdsBuf: [-1]
+        - InitCIterWmma: [1]
+        - SwInstructionPrefetch: [1]
+        - PrefetchGL2: [2]
+        - PrefetchGL2SAddr: [True]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMXSA: [-1]
+        - LdsPadMXSB: [-1]
+        - LdsBlockSizePerPadMXSA: [-1]
+        - LdsBlockSizePerPadMXSB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - ClusterAIDMapping: [-2]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - NumElementsPerBatchStore: [16]
+        - GroupLoadStore: [True]
+        - InterleaveAlpha: [2]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - CompactLoopStore: [False]
+        - PreloadKernArgs: [True]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 4, 1, 4]
+        - DepthU: [256]
+        - ClusterDim: [[2,1]]
+        - TDMIterateMode: [-1]
+        - LDSSegmentInterleave: [0]
+        - LDSSegmentBRotate: [0]
+        - UseLoopModel: [True]
+        - HalfPLR: [0]
+        - Groups:
+          -
+            - # 0: FAILS (46634 to 215592 values wrong; unsplit, WmmaInnerOrder 3 (MNK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [2]
+              VgprAllocB: [8]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [3]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 1: passes (control: 0 with WmmaInnerOrder 4 (MKN))
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [2]
+              VgprAllocB: [8]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [4]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 2: FAILS (125321 to 125912 values wrong; unsplit, WmmaInnerOrder 3 (MNK), WmmaOuterOrder 2)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [3]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 3: FAILS (125043 to 126287 values wrong; 2 with WmmaInnerOrder 4 (MKN))
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [4]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 4: FAILS (125767 to 126743 values wrong; unsplit, WmmaInnerOrder 5 (NMK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [5]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 5: passes (control: 4 with WmmaInnerOrder 6 (NKM))
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 6: FAILS (36801 to 217685 values wrong; unsplit, WmmaInnerOrder 3 (MNK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [2]
+              VgprAllocB: [9]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [3]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 7: FAILS (32799 to 213864 values wrong; unsplit, WmmaInnerOrder 3 (MNK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [4]
+              VgprAllocA: [2]
+              VgprAllocB: [9]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [3]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 8: passes (control: unsplit, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [2]
+              VgprAllocB: [3]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+            - # 9: passes (control: unsplit, B resident, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 4096, 1, 65536]
+
+  # ---- loop-model validation repro, gfx1250, mxf8 tn 4x8 (loopmodel_mxf8_tn_4x8) ----
+  # Bug: a WMMA inner order with K innermost (WmmaInnerOrder 3, MNK, or 5, NMK) fails all five of the
+  # config's kernels that have one, with 519690 to 3448926 of the 8388608 values wrong. With K moved
+  # to the middle and nothing else changed (WmmaInnerOrder 4, MKN, or 6, NKM) the three of
+  # WmmaOuterOrder 0 pass (1, 3, 7) and the two of WmmaOuterOrder 1 still fail (5, 9). The config's
+  # seven kernels of WmmaInnerOrder 1 or 2 pass; two of them are entries 10 and 11.
+  # Each Groups entry notes its failure on the tree it was found on; all of them pass now.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+
+    -
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - TDMInst: [3]
+        - TDMPlusLdsBuf: [-1]
+        - InitCIterWmma: [1]
+        - SwInstructionPrefetch: [1]
+        - PrefetchGL2: [2]
+        - PrefetchGL2SAddr: [True]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMXSA: [-1]
+        - LdsPadMXSB: [-1]
+        - LdsBlockSizePerPadMXSA: [-1]
+        - LdsBlockSizePerPadMXSB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - ClusterAIDMapping: [-2]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - NumElementsPerBatchStore: [16]
+        - GroupLoadStore: [True]
+        - InterleaveAlpha: [2]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - CompactLoopStore: [False]
+        - PreloadKernArgs: [True]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 8, 2, 2]
+        - DepthU: [256]
+        - ClusterDim: [[1,1]]
+        - TDMIterateMode: [-1]
+        - LDSSegmentInterleave: [0]
+        - LDSSegmentBRotate: [0]
+        - UseLoopModel: [True]
+        - HalfPLR: [0]
+        - Groups:
+          -
+            - # 0: FAILS (549184 to 1767019 values wrong; B split on N, WmmaInnerOrder 5 (NMK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [5]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 1: passes (control: 0 with WmmaInnerOrder 6 (NKM))
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [8]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 2: FAILS (519690 to 522886 values wrong; B split on N, WmmaInnerOrder 5 (NMK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [10]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [5]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 3: passes (control: 2 with WmmaInnerOrder 6 (NKM))
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [10]
+              VgprAllocB: [2]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 4: FAILS (3107930 to 3111735 values wrong; B split on N, WmmaInnerOrder 5 (NMK), WmmaOuterOrder 1)
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [6]
+              VgprAllocB: [8]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [5]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 5: FAILS (1955875 to 1957824 values wrong; 4 with WmmaInnerOrder 6 (NKM))
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [4]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [6]
+              VgprAllocB: [8]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 6: FAILS (2359433 to 2371010 values wrong; unsplit, B resident, WmmaInnerOrder 3 (MNK), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [3]
+              VgprAllocB: [8]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [3]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [4]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 7: passes (control: 6 with WmmaInnerOrder 4 (MKN))
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [3]
+              VgprAllocB: [8]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [4]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [4]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 8: FAILS (2920306 to 2922832 values wrong; unsplit, WmmaInnerOrder 5 (NMK), WmmaOuterOrder 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [3]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [8]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [5]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [2]
+              WmmaFactorN: [4]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 9: FAILS (3443854 to 3448926 values wrong; 8 with WmmaInnerOrder 6 (NKM))
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [3]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [8]
+              VgprGroupA: [2]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [2]
+              WmmaFactorN: [4]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 10: passes (control: B split on N, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [1]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [2]
+              VgprAllocB: [3]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 11: passes (control: unsplit, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [4]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [3]
+              VgprAllocB: [2]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [1]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2048, 4096, 1, 65536]
+
+  # ---- loop-model validation repro, gfx1250, mxf8 tn 14x4 (loopmodel_mxf8_tn_14x4) ----
+  # Bug: two kinds of kernel fail here, with 53 to 55493 of the 14680064 values wrong and not the same
+  # number every run. (1) An MT split of A (TDMSplitA 1) with B resident, entries 0, 2 and 4: each
+  # passes with the split taken out and nothing else changed (1, 3, 5). (2) A resident
+  # (ClusterLocalReadA 1) with PrefetchLocalReadA 2, entries 6 to 13: each fails alike with the split
+  # and without it. The config's other kernel with A resident passes (16: unsplit, WmmaFactorM 7,
+  # PrefetchLocalRead 3/3, VgprAllocA 14), as do its two unsplit kernels with neither operand resident
+  # (14, 15).
+  # Each Groups entry notes its failure on the tree it was found on; all of them pass now.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+
+    -
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - TDMInst: [3]
+        - TDMPlusLdsBuf: [-1]
+        - InitCIterWmma: [1]
+        - SwInstructionPrefetch: [1]
+        - PrefetchGL2: [2]
+        - PrefetchGL2SAddr: [True]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMXSA: [-1]
+        - LdsPadMXSB: [-1]
+        - LdsBlockSizePerPadMXSA: [-1]
+        - LdsBlockSizePerPadMXSB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - ClusterAIDMapping: [-2]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - NumElementsPerBatchStore: [16]
+        - GroupLoadStore: [True]
+        - InterleaveAlpha: [2]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - CompactLoopStore: [False]
+        - PreloadKernArgs: [True]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 14, 4, 1, 4]
+        - DepthU: [256]
+        - ClusterDim: [[1,1]]
+        - TDMIterateMode: [-1]
+        - LDSSegmentInterleave: [1]
+        - LDSSegmentBRotate: [0]
+        - UseLoopModel: [True]
+        - HalfPLR: [0]
+        - Groups:
+          -
+            - # 0: FAILS (2713 to 2849 values wrong; A split on M, B resident, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 0)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 1: passes (control: 0 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 2: FAILS (824 to 879 values wrong; A split on M, B resident, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 3)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [3]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 3: passes (control: 2 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [3]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 4: FAILS (53 to 109 values wrong; A split on M, B resident, WmmaInnerOrder 2 (KNM), WmmaOuterOrder 3)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [2]
+              WmmaOuterOrder: [3]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 5: passes (control: 4 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [1]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [2]
+              WmmaOuterOrder: [3]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 6: FAILS (3391 to 3418 values wrong; A split on M, A resident, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 2)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 7: FAILS (3391 to 3418 values wrong; 6 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 8: FAILS (44282 to 55445 values wrong; A split on M, A resident, WmmaInnerOrder 6 (NKM), WmmaOuterOrder 0)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 9: FAILS (45065 to 55426 values wrong; 8 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 10: FAILS (45393 to 55493 values wrong; A split on M, A resident, WmmaInnerOrder 6 (NKM), WmmaOuterOrder 0)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 11: FAILS (45143 to 55373 values wrong; 10 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [0]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 12: FAILS (3416 to 3437 values wrong; A split on M, A resident, WmmaInnerOrder 6 (NKM), WmmaOuterOrder 2)
+              TDMSplitA: [1]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 13: FAILS (3391 to 3418 values wrong; 12 with TDMSplitA 0)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [2]
+              PrefetchLocalReadB: [2]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [2]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 14: passes (control: unsplit, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 2)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [1]
+              PrefetchLocalReadB: [1]
+              VgprAllocA: [2]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [1]
+              WmmaFactorN: [1]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 15: passes (control: unsplit, WmmaInnerOrder 1 (KMN), WmmaOuterOrder 1)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [0]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [3]
+              PrefetchLocalReadB: [3]
+              VgprAllocA: [4]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [1]
+              WmmaInnerOrder: [1]
+              WmmaOuterOrder: [1]
+              WmmaFactorM: [7]
+              WmmaFactorN: [2]
+              WmmaFactorK: [2]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+            - # 16: passes (control: unsplit, A resident, WmmaInnerOrder 6 (NKM), WmmaOuterOrder 2)
+              TDMSplitA: [0]
+              TDMSplitB: [0]
+              TDMFuse: [0]
+              VectorWidthA: [2]
+              VectorWidthB: [4]
+              ClusterLocalReadA: [1]
+              ClusterLocalReadB: [0]
+              PrefetchLocalReadA: [3]
+              PrefetchLocalReadB: [3]
+              VgprAllocA: [14]
+              VgprAllocB: [4]
+              VgprGroupA: [1]
+              VgprGroupB: [2]
+              WmmaInnerOrder: [6]
+              WmmaOuterOrder: [2]
+              WmmaFactorM: [7]
+              WmmaFactorN: [2]
+              WmmaFactorK: [1]
+              StinkyTofuRegisterAllocation: ["3,classes=s"]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [3584, 4096, 1, 65536]
