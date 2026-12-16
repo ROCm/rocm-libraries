@@ -127,11 +127,20 @@ Provenance of that forced-degree sweep:
 binaries) at degrees 32, 64, 128, 256 and 512, on a sample of the tile grid,
 fp16 and bf16, against a float64 reference at the 5e-2 peak-relative bound, on
 `n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1` (the shape that motivated the cap)
-and four nearby shapes. fp16 and bf16 pass at 32, 64 and 128 (bf16 uses most
-of the bound at 128); bf16 fails from 256 on. The per-run output is not
-committed; tiles outside the sample, larger reductions and the `llvm24` AOT
-binaries are not covered. The comment above `WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` in
-`kernels/common/conv_split_k.py` states the same.
+and four nearby shapes, with the benchmark's own `--verify` inputs: signed
+`U(-1, 1)` data. fp16 and bf16 pass at 32, 64 and 128 (bf16 uses most of the
+bound at 128); bf16 fails from 256 on. The per-run output, the sampled tiles
+and the four nearby shapes are not recorded in the tree.
+
+Not covered: tiles outside the sample, larger reductions, the `llvm24` AOT
+binaries, and other data distributions. Signed zero-mean partials largely
+cancel their rounding; same-sign (for example all-positive) inputs do not, and
+their worst case grows with the degree, up to about `degree * 2**-8` relative
+for bf16 (the bound `README_conv_implicit_gemm_wgrad.md` applies on gfx1250) --
+past the 5e-2 tolerance already at degree 64. So 64 is a margin under the
+sampled distribution, not a bound for every input. The comment above
+`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` in `kernels/common/conv_split_k.py` states the
+same.
 
 ## Finding 5: a wave bound is as good as exact occupancy
 
@@ -197,10 +206,25 @@ t(s,r)  = floor(C/P) * i * tau(P/num_CUs) + [C mod P > 0] * i * tau(ceil((C mod 
         + c*C + C*min(tm,M)*min(tn,N)*4/A_r + setup_r
 setup_atomic    = dW_bytes / Fill
 setup_workspace = (2 * R * G*M*N*4 + dW_bytes) / Fill        (R workspace copies)
-choice  = argmin over s in {1} U {2, 4, ..., cap} and the buildable reductions r
-cap     = min(1024, kt, 65535 // G_on_z, wgrad_atomic_16bit_max_split_k(arch) for the 16-bit atomic)
-          (the 16-bit atomic term is 64 for gfx950 wgrad, 128 for dgrad and every other arch)
+choice  = argmin over s in {1} U D(cap) and the buildable reductions r
+cap     = min(max_split_k, kt, 65535 // G_z, A_cap for the 16-bit atomic)
 ```
+
+`D(cap)` is `_degrees` in `kernels/conv/split_k_planner.py`: the powers of two
+up to `cap` plus the off-ladder degrees of Finding 6 (divisors and multiples of
+the CU count, the smallest degree per K-iteration count, the degrees that end a
+dispatch round; XCD-aligned ones only on a grouped launch). An off-ladder
+degree wins only when it beats the best ladder degree by `ladder_margin` (5%).
+`max_split_k` is the model's largest fitted degree, 1024. `G_z` is the number
+of groups on the grid's z axis (`z_batch`: `groups / group_merge`), which the
+split multiplies into z. `A_cap` caps the 16-bit atomic alone (the workspace
+reduction has no such cap): `wgrad_atomic_16bit_max_split_k(arch)`, 64 on
+gfx950 wgrad and 128 for dgrad and every other arch.
+
+The letters above are the model's (`C` CTAs, `c` the per-CTA cost, `K` the GEMM
+reduction length, `R` workspace copies, `B` the load throughput). They are not
+the shape-ID letters of the `n..c..H..W.._k..R..S..` names elsewhere in this
+document, where `c` and `k` are channel counts and `R`/`S` the filter.
 
 `F_it` counts the whole tile (the MFMA computes padded lanes); `B_it` only the
 real extent (out-of-bounds lanes load nothing), which is what makes a tiny
@@ -272,6 +296,9 @@ slowest at 0.79x).
 
 ## Caveats
 
+- The Results above predate the gfx950 wgrad 16-bit atomic cap of 64: they
+  were measured with the atomic capped at 128 and have not been re-measured at
+  64 (shapes whose pick was 65..128 now take a lower degree or the workspace).
 - The oracle is the best *measured* degree on the power-of-two grid up to 1024;
   some long reductions still improve at 1024, so the cap is the limit of
   validation, not of benefit.
