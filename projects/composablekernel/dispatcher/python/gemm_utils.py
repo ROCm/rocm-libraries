@@ -376,7 +376,7 @@ class GemmKernelConfig:
     gfx_arch: Optional[str] = None
     variant: str = "standard"
     # Stream-K reduction strategy: "atomic" (default), "linear", or "tree".
-    # Only meaningful when variant == "stream_k".
+    # Only meaningful for stream_k and grouped_stream_k.
     reduction_strategy: str = "atomic"
 
     # --- Preshuffle only ---------------------------------------------------
@@ -506,7 +506,11 @@ class GemmKernelConfig:
                 variant=self.variant,
                 reduction_strategy=self.reduction_strategy,
             )
-        if not reason and not any(vec) and self.variant == "stream_k":
+        if (
+            not reason
+            and not any(vec)
+            and self.variant in ("stream_k", "grouped_stream_k")
+        ):
             # Native widths (unset, or requested ones that resolve to native) skip
             # resolution's checks; Stream-K's C check still applies.
             reason = cc.streamk_c_reject_reason(
@@ -561,8 +565,10 @@ class GemmKernelConfig:
             name += "_preshuffle"
             if self.permute_n:
                 name += "_permuteN"
-        elif self.variant == "stream_k":
-            name += "_streamk"
+        elif self.variant in ("stream_k", "grouped_stream_k"):
+            name += (
+                "_grouped_streamk" if self.variant == "grouped_stream_k" else "_streamk"
+            )
             # Atomic keeps the bare "_streamk" suffix (original parity); linear
             # and tree are disambiguated, matching KernelNaming.generate.
             if self.reduction_strategy != "atomic":
@@ -638,7 +644,7 @@ class GemmKernelConfig:
         }
         # Pin the single reduction strategy so stream-K codegen emits exactly this
         # kernel (the generator otherwise expands all strategies in its default).
-        if self.variant == "stream_k":
+        if self.variant in ("stream_k", "grouped_stream_k"):
             cfg["streamk_config"] = {"reduction_strategy": [self.reduction_strategy]}
         # Multi-ABD codegen reads its tensor counts / element-wise ops from a
         # dedicated ``multi_abd_config`` block. These are scalars (one kernel per
@@ -2385,7 +2391,7 @@ def _ctypes_source_name(config: GemmKernelConfig) -> str:
     """
     if config.variant == "stream_k":
         return "streamk_gemm_ctypes_lib.cpp"
-    if config.variant == "grouped":
+    if config.variant in ("grouped", "grouped_stream_k"):
         return "grouped_gemm_ctypes_lib.cpp"
     if config.variant == "multi_d":
         return "multi_d_gemm_ctypes_lib.cpp"
@@ -2406,7 +2412,7 @@ def _kernel_codegen_flags(config: GemmKernelConfig) -> Tuple[str, ...]:
     override the ones above (e.g. comp_tdm_v3 turns the post-RA machine
     scheduler back on, as the Tile Engine gemm_universal build does for it).
     """
-    if getattr(config, "variant", "") == "stream_k":
+    if getattr(config, "variant", "") in ("stream_k", "grouped_stream_k"):
         variant_flags = (
             "-std=c++20",
             "-fno-offload-uniform-block",
@@ -2428,6 +2434,10 @@ def _kernel_codegen_flags(config: GemmKernelConfig) -> Tuple[str, ...]:
             getattr(config, "pipeline", ""), ()
         ),
     )
+
+
+# These ctypes libraries call the force-included kernel directly, without the registry.
+_REGISTRY_BYPASS_VARIANTS = {"stream_k", "grouped", "grouped_stream_k", "multi_abd"}
 
 
 def _build_compile_jobs(
@@ -2452,7 +2462,6 @@ def _build_compile_jobs(
     # directory, so ensure it exists before hipcc writes the object/.so here.
     lib_path.parent.mkdir(parents=True, exist_ok=True)
 
-    is_streamk = getattr(config, "variant", "") == "stream_k"
     compile_cmd = [
         _resolve_hipcc(),
         "-c",
@@ -2492,13 +2501,7 @@ def _build_compile_jobs(
         "--hip-link",
         str(obj_file),
     ]
-    # The regular GEMM ABI goes through the dispatcher registry and must link the
-    # dispatcher static lib. Both Stream-K and Multi-ABD are registry-bypass
-    # (their ctypes libs launch the force-included kernel directly and reference
-    # no registry/dispatcher symbols), so their .so needs only the force-included
-    # kernel -- no static lib -- keeping it self-contained.
-    registry_bypass = is_streamk or config.variant == "multi_abd"
-    if not registry_bypass:
+    if config.variant not in _REGISTRY_BYPASS_VARIANTS:
         link_cmd.append(str(static_lib))
     link_cmd += ["-o", str(lib_path)]
     job = {
@@ -2624,16 +2627,10 @@ def setup_multiple_gemm_dispatchers(
     output_dir = _cu.get_generated_kernels_dir()
     static_lib = _cu.get_build_dir() / "libck_tile_dispatcher.a"
     ctypes_dir = _cu.get_dispatcher_root() / "bindings" / "ctypes"
-    # Multi-ABD is registry-bypass: it links only the force-included kernel, so it
-    # needs its own ctypes source but NOT the dispatcher static lib. Every other
-    # variant goes through the registry and requires the static lib too.
     needed_sources = {ctypes_dir / _ctypes_source_name(c) for c in configs}
     missing = [str(p) for p in needed_sources if not p.exists()]
-    # Stream-K and Multi-ABD .so files are registry-bypass: they link only the
-    # force-included kernel (no registry/dispatcher symbols), so they do not need
-    # the dispatcher static lib. Only a build in which every config is one of
-    # these can skip the static lib; any other variant requires it.
-    all_registry_bypass = {c.variant for c in configs} <= {"stream_k", "multi_abd"}
+    # Only skip the registry build when every library launches its own kernel.
+    all_registry_bypass = {c.variant for c in configs} <= _REGISTRY_BYPASS_VARIANTS
     need_static_lib = not all_registry_bypass
     if (need_static_lib and not static_lib.exists()) or missing:
         parts = []
@@ -2921,14 +2918,23 @@ def _gfx1250_pipeline_supported(
         dtype_a=dtype,
         dtype_b=dtype,
         layout=layout,
-        variant_supported=variant in ("standard", "batched", "preshuffle", "stream_k"),
+        variant_supported=variant
+        in (
+            "standard",
+            "batched",
+            "preshuffle",
+            "stream_k",
+            "grouped",
+            "grouped_stream_k",
+        ),
+        grouped=variant in ("grouped", "grouped_stream_k"),
         variant_name=variant,
         persistent=bool(persistent),
         pads=(bool(pad_m), bool(pad_n), bool(pad_k)),
         batched=variant == "batched",
         tile_mn=tile_mn,
         warp_k=wave_k,
-        streamk=variant == "stream_k",
+        streamk=variant in ("stream_k", "grouped_stream_k"),
         waves=(wave_m, wave_n, wave_k),
         tile_k=tile_k,
         ring=ring,
@@ -2971,6 +2977,7 @@ def _arch_filter_accepts(
         "multi_d": op.GEMM_MULTI_D,
         "multi_abd": op.GEMM_MULTI_D,
         "grouped": op.GEMM_GROUPED,
+        "grouped_stream_k": op.GEMM_GROUPED_STREAMK,
         "stream_k": op.GEMM_STREAMK,
     }.get(variant, op.GEMM)
     dtype_a, dtype_b, dtype_c = (
@@ -3130,7 +3137,7 @@ def with_streamk_budgets(
     candidates."""
     out: List[GemmKernelConfig] = []
     for c in configs:
-        if c.variant != "stream_k":
+        if c.variant not in ("stream_k", "grouped_stream_k"):
             out.append(c)
             continue
         kernel = {f.name: getattr(c, f.name) for f in fields(GemmKernelConfig)}
@@ -3186,7 +3193,7 @@ def expand_sweep(
     triple that is illegal for the tile is dropped and its reason counted in
     ``rejects`` (when given).
 
-    ``reduction_strategies`` (``variant='stream_k'`` only; one name or a list)
+    ``reduction_strategies`` (``stream_k`` or ``grouped_stream_k``; one name or a list)
     replaces the config's ``streamk_config.reduction_strategy`` list before
     expansion, so an override never multiplies the sweep by the config's own
     strategies. An unknown strategy name raises ``ValueError`` before any
@@ -3255,7 +3262,7 @@ def expand_sweep(
 
     # Stream-K only: sweep reduction strategies (atomic/linear/tree). Other
     # variants keep a single dummy value so the product is unaffected.
-    if variant == "stream_k":
+    if variant in ("stream_k", "grouped_stream_k"):
         sk = cfg.get("streamk_config", {})
         if isinstance(reduction_strategies, str):
             reduction_strategies = [reduction_strategies]
@@ -3467,8 +3474,15 @@ def expand_sweep(
         # GemmVariant.STREAM_K branch). Without this gate expand_sweep hands back configs
         # whose header is never emitted, which surfaces downstream as a spurious build
         # failure.
-        if variant == "stream_k" and _codegen_common().streamk_trait_reject_reason(
-            pipe, epi, red, pads=(bool(pm), bool(pn), bool(pk))
+        if variant in (
+            "stream_k",
+            "grouped_stream_k",
+        ) and _codegen_common().streamk_trait_reject_reason(
+            pipe,
+            epi,
+            red,
+            pads=(bool(pm), bool(pn), bool(pk)),
+            grouped=variant == "grouped_stream_k",
         ):
             continue
 

@@ -666,7 +666,10 @@ class TestCompTdmRaRejectedOutsidePlainGfx1250(unittest.TestCase):
             if variant == "standard":
                 continue
             got = self._layers(ARCH, variant, name, RA_TILE)
-            self.assertFalse(any(got.values()), (variant, name, got))
+            if variant == "grouped":
+                self.assertTrue(all(got.values()), (variant, name, got))
+            else:
+                self.assertFalse(any(got.values()), (variant, name, got))
 
     def test_warp_k2_rejected(self):
         # comp_tdm takes the same 1x2x2 tile, so warp_k is the only reason.

@@ -388,14 +388,25 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
         dtype_a=dtype,
         dtype_b=getattr(config, "dtype_b", None) or dtype,
         layout=config.layout,
-        variant_supported=variant in ("standard", "batched", "preshuffle", "stream_k"),
+        variant_supported=variant
+        in (
+            "standard",
+            "batched",
+            "preshuffle",
+            "stream_k",
+            "grouped",
+            "grouped_stream_k",
+        ),
+        grouped=variant in ("grouped", "grouped_stream_k"),
         variant_name=variant,
         persistent=bool(getattr(config, "persistent", False)),
         pads=(bool(config.pad_m), bool(config.pad_n), bool(config.pad_k)),
         batched=variant == "batched",
         tile_mn=(config.tile_m, config.tile_n),
         warp_k=wave_k,
-        streamk=variant == "stream_k",
+        streamk=variant in ("stream_k", "grouped_stream_k"),
+        tile_k=config.tile_k,
+        waves=(wave_m, wave_n, wave_k),
         ring=(num_slots, ring_param),
     )
     if reason and reason not in errors:
