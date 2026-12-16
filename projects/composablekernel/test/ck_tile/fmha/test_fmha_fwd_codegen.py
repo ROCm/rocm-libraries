@@ -1178,7 +1178,7 @@ message(\"options:${{options}}\")
                 (kernel.F_mode, kernel.F_pipeline.F_mask, kernel.F_pipeline.F_lse)
                 for kernel in n128_sink
             ),
-            Counter({key: 1 for key in expected if key[1] in _DENSE_MASKS}),
+            Counter({key: n for key, n in expected.items() if key[1] in _DENSE_MASKS}),
         )
         for kernel in n128:
             required_pad = "t" if kernel.F_mode == "group" else "f"
@@ -2828,8 +2828,19 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     if t.sink_alias:
                         self.assertIn(t.mask, SINK_ALIAS_MASKS)
                 for k in kernels:
+                    # The dense M256 nsink blob (option A) gets its guard with the tile constraint of its
+                    # api trait, not on the pipeline: every nsink blob is guarded in the api.
+                    m256_dense = (
+                        k.F_tile.F_bm0 == 256
+                        and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                    )
                     self.assertEqual(
                         guard in str(k.F_pipeline.F_constraint),
+                        k.F_pipeline.F_sink == "f" and not m256_dense,
+                        k.name,
+                    )
+                    self.assertEqual(
+                        guard in (k.api_trait().constraint.bool_expr or ""),
                         k.F_pipeline.F_sink == "f",
                         k.name,
                     )
@@ -5884,11 +5895,12 @@ auto make_kernel(K, G, B, int, Kargs kargs) { return kargs; }
 template <typename Kargs>
 float launch_kernel(const stream_config&, Kargs kargs) { return kargs.saw_peer ? 42.0f : 7.0f; }
 }
-struct fmha_fwd_args { const char** selected_kernel_name = nullptr; };
+struct fmha_fwd_args { const char** selected_kernel_name = nullptr; int seqlen_q = 0; int sink_pack_seqlen_q = 0; };
 struct fmha_pipeline_problem { static constexpr int kBlockPerCu = 1; };
 struct fmha_kernel {
     struct Kargs { bool saw_peer = false; };
     static constexpr int kBlockPerCu = 1;
+    static constexpr bool kPackedGqaSink = false;
     static dim3 BlockSize() { return {}; }
     static bool IsSupportedArgument(Kargs, dim3) { return true; }
     static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {
@@ -5896,6 +5908,10 @@ struct fmha_kernel {
     }
 };
 struct trait {};
+template <typename Kernel>
+bool fmha_fwd_packed_gqa_sink_supported(const fmha_fwd_args& a) {
+    return Kernel::kPackedGqaSink && a.sink_pack_seqlen_q > 0 && a.seqlen_q % a.sink_pack_seqlen_q == 0;
+}
 template <typename, typename>
 float fmha_fwd_(const ck_tile::stream_config&, fmha_fwd_args);
 template <typename K>
