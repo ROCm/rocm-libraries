@@ -1,12 +1,12 @@
 {
   "version": "1.0",
-  "id": "e1a88e7a-4caa-5f85-8355-bf51db1865cc",
-  "name": "hipkernel:gfx950_conv_wgrad_aot_nchw_native_stem_fp16",
+  "id": "87de478a-2663-5b60-8801-725437f043c3",
+  "name": "hipkernel:gfx950_conv_wgrad_aot_nchw_native_stemts_fp16",
   "matchers": [
     "5c973622-ab6f-45a3-ad95-9cd1171e2335"
   ],
   "engine": "93516445-f059-43b8-8edc-981bea990619",
-  "dispatch": "1ea6d12f-7804-52eb-aa10-3ab201666c37",
+  "dispatch": "62918e3d-ebc3-5249-b139-b7da998d2baa",
   "provenance": {
     "specialization_contract": {
       "schema_version": 1,
@@ -117,15 +117,15 @@
   "kernelDescriptors": [
     {
       "version": "1.1",
-      "id": "7864400a-e732-56e1-823e-e77752afa81a",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_ec9a77d654acc37d6f05",
+      "id": "6e9bb48f-aeec-5a1b-9bde-2acfe2d82589",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_7458d027dca14a0da5f3",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -137,7 +137,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -149,7 +161,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -175,7 +187,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -186,7 +198,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 256,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -237,15 +249,15 @@
     },
     {
       "version": "1.1",
-      "id": "8eda5887-46a5-5b25-b384-870ef751d19b",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_cf9c1b05c3d9f0a9a796",
+      "id": "28398a44-aa00-5ccd-b479-957ef82df170",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_36e83edd9765b2b41dbf",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -257,7 +269,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -269,7 +293,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -295,7 +319,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -306,7 +330,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -357,15 +381,15 @@
     },
     {
       "version": "1.1",
-      "id": "fec724d9-e2fc-5528-9252-e6a22b5d6a33",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_37ed6021903ea1a343aa",
+      "id": "e03c2401-5c1e-58b7-aa8d-a98e1c2271f0",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_aa69add1413a1685526d",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -377,7 +401,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -389,7 +425,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -415,7 +451,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -426,7 +462,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -477,15 +513,15 @@
     },
     {
       "version": "1.1",
-      "id": "7b09241c-8b84-5e4d-b08f-697d82f279a5",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_6bf3e056d05823a4cd00",
+      "id": "e9433201-977b-5a65-aaec-ed36d337629e",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_cb2fe7653c28d66cd98e",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -497,7 +533,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -509,7 +557,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -535,7 +583,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -546,7 +594,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -597,15 +645,15 @@
     },
     {
       "version": "1.1",
-      "id": "c2f986b5-4418-56c8-9289-871efc60be5b",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_2049cd815f687d0b35c9",
+      "id": "833d8c85-5618-5d85-bce8-c857440e926a",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_a37d0c81ba6cdb5223bb",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -617,7 +665,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -629,7 +689,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -655,7 +715,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -666,7 +726,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 128,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -717,15 +777,15 @@
     },
     {
       "version": "1.1",
-      "id": "8803caa0-0aa6-5100-b9bd-5f7bdccb48d9",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_fb1649355e989dd458b3",
+      "id": "b0262ff5-7ab3-5b5f-afb2-d188b906ce94",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_4719a1f12dc74d7ac687",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -737,7 +797,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -749,7 +821,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -775,7 +847,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -786,7 +858,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 256,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -837,15 +909,15 @@
     },
     {
       "version": "1.1",
-      "id": "4239fd13-1dee-5ba3-957d-c7d7ebdb4dde",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_5a50b65bfa0f44349422",
+      "id": "726f50c7-3a79-531a-badb-61c64a4141c8",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_82d629421c06d58e3317",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -857,7 +929,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -869,7 +953,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -895,7 +979,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=8-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -906,7 +990,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 256,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 2,
@@ -957,15 +1041,15 @@
     },
     {
       "version": "1.1",
-      "id": "fc0bb10b-096f-5aff-b1b6-a0ad6b198617",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_bf6c724ce764aa42fef8",
+      "id": "b69e4b0d-2da8-51d2-a573-5ffac60d94a0",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_cc81373a630d27bf7c98",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -977,7 +1061,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -989,7 +1085,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1015,7 +1111,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -1026,7 +1122,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 256,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 4,
@@ -1077,15 +1173,15 @@
     },
     {
       "version": "1.1",
-      "id": "65a68ac0-3bfa-536e-8646-fab2bde4e8bc",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_88385af211f2c9e0f27d",
+      "id": "e33ac0f3-8bb1-5bf6-9541-ec747d10ebb8",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_2caedbe036dc61d48c48",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1097,7 +1193,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1109,7 +1217,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1135,7 +1243,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -1146,7 +1254,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 4,
@@ -1197,15 +1305,15 @@
     },
     {
       "version": "1.1",
-      "id": "f09dd040-0daa-5e06-8830-14f31894da55",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_465e7b15d9324045c80a",
+      "id": "0aef217f-0bc1-535f-a25f-a0eac655cff7",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_88ca105fd39b3ce5c4d3",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1217,7 +1325,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1229,7 +1349,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1255,7 +1375,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -1266,7 +1386,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 1024,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 4,
@@ -1317,15 +1437,15 @@
     },
     {
       "version": "1.1",
-      "id": "17ac7ca7-2fc6-5342-bd2d-9ac8f8bec2de",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_48af852def2ae413ff42",
+      "id": "d58fce37-a11c-5f7f-96ab-d801760429c4",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_7e9c848ce4975579b99d",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1337,7 +1457,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1349,7 +1481,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1375,7 +1507,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=1-waves_t=4-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -1386,7 +1518,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 4,
@@ -1437,15 +1569,15 @@
     },
     {
       "version": "1.1",
-      "id": "0c062518-6f61-5de1-8eb7-0f51099ff8aa",
-      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_de548565518b9ce0ddc9",
+      "id": "7f128772-0b25-5b7a-b510-42229589e935",
+      "name": "gfx950_conv_wgrad_aot_nchw_native_fp16_06bab29cc9386c6e9b66",
       "sources": {
         "split": {
           "kind": "rocke",
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_phase_split",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1457,7 +1589,19 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "dtype": "fp16",
+            "wave_size": 64,
+            "layout": "NCHW",
+            "kernel_family": 2
+          }
+        },
+        "cast": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_nchw_native.py",
+          "builder": "build_gfx950_conv_nchw_native_aot_wgrad_cast",
+          "spec": {
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1469,7 +1613,7 @@
           "source": "builders/common/convolution_nchw_native.py",
           "builder": "build_gfx950_conv_nchw_native_aot_stem_gather",
           "spec": {
-            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+            "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
             "dtype": "fp16",
             "wave_size": 64,
             "layout": "NCHW",
@@ -1495,7 +1639,7 @@
         "vector_size_c": 0,
         "lds_k_outer": 0,
         "grouped": 0,
-        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
+        "instance_id": "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "async_dma": 0,
         "unroll_k": 0,
@@ -1506,7 +1650,7 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 0,
         "split_k": 512,
-        "two_stage": 0,
+        "two_stage": 1,
         "kernel_family": 2,
         "direct_variant": "none",
         "filter_h": 4,

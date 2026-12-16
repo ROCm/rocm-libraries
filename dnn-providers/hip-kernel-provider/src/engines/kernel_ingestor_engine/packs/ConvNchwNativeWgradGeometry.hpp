@@ -38,6 +38,11 @@
 /// * stem: a stride-2 odd stem (C <= 4) as the phase split (Xp into the workspace,
 ///   zeroing the phase-domain dW'), the label's T x T stride-1 phase kernel into dW' and
 ///   the gather into dW.
+/// * two-stage (a direct_nchw_wgrad label with two_stage=true, any recipe above): the
+///   dense kernel adds its partials with f32 atomics into a zeroed fp32 KCYX workspace
+///   region instead of 16-bit atomics into dW (or dW'), and a cast launch (rocKE's
+///   direct_wgrad_reduce at one replica) writes the 16-bit dW (dW' for a stem, before
+///   the gather).
 ///
 /// Every plan is a list of steps (kernel, grid, block, pointer operands, i32 kernargs),
 /// which the engine launches in order and tools/nchw_native_harness proves equal to the
@@ -92,6 +97,8 @@ struct WgradInstance
     bool pp = false;
     int64_t ppDepth = 2;
     bool ppPong = true;
+    /// two_stage: f32 atomics into the fp32 workspace, then the cast launch.
+    bool twoStage = false;
     // DirectNchwDwWgradSpec (DirectNchwDwFwdSpec's fields)
     int64_t dwTileH = 16;
     int64_t dwTileW = 32;
@@ -126,6 +133,9 @@ enum class WgradKernel
     PHASE_SPLIT,
     /// stem_gather_signature: Wp, dW, then n, C.
     GATHER,
+    /// wgrad_reduce_signature (one replica): ws_ptr = the fp32 workspace, dw_ptr = the
+    /// 16-bit dW, then wg_M, wg_N, ws_bytes, dw_bytes, groups.
+    CAST,
 };
 
 /// The buffer a pointer operand binds: a graph tensor or a workspace region.
@@ -162,6 +172,10 @@ struct WgradPlan
     std::vector<WgradStep> steps;
     /// dW is zero-filled on the stream before the steps (the dense atomic kernels).
     bool zeroDw = false;
+    /// The workspace region [zeroWsOffset, zeroWsOffset + zeroWsBytes) is zero-filled
+    /// before the steps (a two-stage plan's fp32 accumulator; 0 bytes: none).
+    int64_t zeroWsOffset = 0;
+    int64_t zeroWsBytes = 0;
     int64_t workspaceBytes = 0;
     /// Bytes of the graph's dY, X and dW.
     std::array<int64_t, 3> graphBytes{};
@@ -199,6 +213,9 @@ constexpr std::array<std::string_view, 3> PHASE_SPLIT_POINTER_NAMES{"X", "Xp", "
 constexpr std::array<std::string_view, 4> PHASE_SPLIT_KERNARG_NAMES{"n16", "H", "W", "z8"};
 constexpr std::array<std::string_view, 2> GATHER_POINTER_NAMES{"Wp", "dW"};
 constexpr std::array<std::string_view, 2> GATHER_KERNARG_NAMES{"n", "C"};
+constexpr std::array<std::string_view, 2> CAST_POINTER_NAMES{"ws_ptr", "dw_ptr"};
+constexpr std::array<std::string_view, 5> CAST_KERNARG_NAMES{
+    "wg_M", "wg_N", "ws_bytes", "dw_bytes", "groups"};
 
 /// The launch names of each recipe's `sources` (RECIPE_LAUNCHES in
 /// make_conv_nchw_native_kdp.py).
@@ -207,6 +224,7 @@ constexpr const char* WGRAD_FOLD_LAUNCH = "fold";
 constexpr const char* WGRAD_SUBSAMPLE_LAUNCH = "subsample";
 constexpr const char* WGRAD_SPLIT_LAUNCH = "split";
 constexpr const char* WGRAD_GATHER_LAUNCH = "gather";
+constexpr const char* WGRAD_CAST_LAUNCH = "cast";
 
 /// MFMA atom of the dense wgrad (16x16x32).
 constexpr int64_t WGRAD_ATOM = 16;
@@ -219,6 +237,11 @@ constexpr int64_t FOLD_THREADS = 16 * WAVE_SIZE;
 /// The stem phase split and gather: 256 threads, 16 input elements per split thread.
 constexpr int64_t STEM_THREADS = 256;
 constexpr int64_t STEM_SPLIT_ELEMENTS = 16;
+/// The cast (WgradReduceSpec defaults): one thread per element, 4 x 64 per block.
+constexpr int64_t CAST_TILE_M = 4;
+constexpr int64_t CAST_TILE_N = 64;
+/// Bytes of one fp32 workspace element.
+constexpr int64_t F32_BYTES = 4;
 
 /// The wgrad instance @p instanceId names with launch-time @p split, or nullopt when it
 /// is not a label of a family this header launches (or holds a knob its spec does not
@@ -272,6 +295,7 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
         read.flag("grouped", instance.grouped);
         read.flag("pp", instance.pp);
         read.flag("pp_pong", instance.ppPong);
+        read.flag("two_stage", instance.twoStage);
         const auto epilogue = read.text("epilogue", "lds");
         if(epilogue != "lds" && epilogue != "direct")
         {
@@ -283,7 +307,7 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
         {
             read.compileOnly(name);
         }
-        if(split < 1 || (!instance.atomic && split != 1))
+        if(split < 1 || (!instance.atomic && split != 1) || (instance.twoStage && !instance.atomic))
         {
             return std::nullopt;
         }
@@ -639,6 +663,26 @@ inline std::optional<WgradPlan> foldedWgradPlan(const WgradInstance& s, const Pr
     return plan;
 }
 
+/// The cast of a two-stage plan: the fp32 [wgM][wgN] accumulator at workspace offset
+/// @p wsOffset into the 16-bit tensor @p dst (wgrad_reduce_grid: ceil(wgN / 64) x
+/// ceil(wgM / 4), one group; block 256).
+inline std::optional<WgradStep> castStep(
+    int64_t wsOffset, WgradOperand dst, int64_t wgM, int64_t wgN, int64_t wsBytes, int64_t dstBytes)
+{
+    WgradStep step;
+    step.kernel = WgradKernel::CAST;
+    step.launchName = WGRAD_CAST_LAUNCH;
+    step.launch.grid = {ceilDiv(wgN, CAST_TILE_N), ceilDiv(wgM, CAST_TILE_M), 1};
+    step.launch.block = CAST_TILE_M * CAST_TILE_N;
+    if(!wgradLaunchFits(step.launch) || wsBytes > OOB_BASE || dstBytes > OOB_BASE)
+    {
+        return std::nullopt;
+    }
+    step.pointers = {{WgradBuffer::WORKSPACE, wsOffset}, dst};
+    step.args = {wgradI32(wgM), wgradI32(wgN), wgradI32(wsBytes), wgradI32(dstBytes), 1};
+    return step;
+}
+
 } // namespace detail
 
 /// The plan of @p instance on @p p, or nullopt where rocKE refuses the binary (and where
@@ -683,6 +727,30 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         if(s.family != WgradFamily::DENSE)
         {
             return foldedWgradPlan(s, p);
+        }
+        if(s.twoStage)
+        {
+            // conv into the fp32 workspace at 0, then the cast into dW.
+            const auto wsBytes = F32_BYTES * p.k * p.cpg() * taps;
+            auto conv = denseWgradStep(s,
+                                       p,
+                                       ho,
+                                       wo,
+                                       dyBytes,
+                                       xBytes,
+                                       {{WgradBuffer::DY, 0}, {WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, 0}},
+                                       WGRAD_CONV_LAUNCH);
+            auto cast = castStep(0, {WgradBuffer::DW, 0}, p.k, p.cpg() * taps, wsBytes, dwBytes);
+            if(!conv || !cast)
+            {
+                return std::nullopt;
+            }
+            WgradPlan plan;
+            plan.steps = {std::move(*conv), std::move(*cast)};
+            plan.zeroWsBytes = wsBytes;
+            plan.workspaceBytes = wsBytes;
+            plan.graphBytes = graphBytes;
+            return plan;
         }
         auto step = denseWgradStep(s,
                                    p,
@@ -738,13 +806,19 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         {
             return std::nullopt;
         }
+        // two_stage: the conv adds into the fp32 accumulator past Xs, the cast writes dW
+        // (the subsample still zeroes dW; the cast overwrites it whole).
+        const auto accOffset = alignStaging(xsBytes);
+        const auto accBytes = F32_BYTES * zElements;
+        const WgradOperand convOut
+            = s.twoStage ? WgradOperand{WgradBuffer::WORKSPACE, accOffset} : WgradOperand{WgradBuffer::DW, 0};
         auto conv = denseWgradStep(s,
                                    q,
                                    q.ho(),
                                    q.wo(),
                                    dyBytes,
                                    xsBytes,
-                                   {{WgradBuffer::DY, 0}, {WgradBuffer::WORKSPACE, 0}, {WgradBuffer::DW, 0}},
+                                   {{WgradBuffer::DY, 0}, {WgradBuffer::WORKSPACE, 0}, convOut},
                                    WGRAD_CONV_LAUNCH);
         const auto mWo = conv_aot::magicDivision(wo);
         const auto mHo = conv_aot::magicDivision(ho);
@@ -775,6 +849,18 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         WgradPlan plan;
         plan.steps = {std::move(subsample), std::move(*conv)};
         plan.workspaceBytes = xsBytes;
+        if(s.twoStage)
+        {
+            auto cast = castStep(accOffset, {WgradBuffer::DW, 0}, p.k, p.c, accBytes, dwBytes);
+            if(!cast)
+            {
+                return std::nullopt;
+            }
+            plan.steps.push_back(std::move(*cast));
+            plan.zeroWsOffset = accOffset;
+            plan.zeroWsBytes = accBytes;
+            plan.workspaceBytes = accOffset + accBytes;
+        }
         plan.graphBytes = graphBytes;
         return plan;
     }
@@ -810,13 +896,17 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     {
         return std::nullopt;
     }
+    // two_stage: the conv adds into an fp32 dW' past dW', the cast writes dW' (16-bit),
+    // the gather reads it as before.
+    const auto accOffset = alignStaging(wpOffset + wpBytes);
+    const auto accBytes = F32_BYTES * wpElements;
     auto conv = denseWgradStep(s,
                                q,
                                q.h,
                                q.w,
                                dyBytes,
                                xBytes,
-                               {{WgradBuffer::DY, 0}, {WgradBuffer::WORKSPACE, xpOffset}, {WgradBuffer::WORKSPACE, wpOffset}},
+                               {{WgradBuffer::DY, 0}, {WgradBuffer::WORKSPACE, xpOffset}, {WgradBuffer::WORKSPACE, s.twoStage ? accOffset : wpOffset}},
                                WGRAD_CONV_LAUNCH);
     if(!conv)
     {
@@ -837,8 +927,22 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     gather.pointers = {{WgradBuffer::WORKSPACE, wpOffset}, {WgradBuffer::DW, 0}};
     gather.args = {wgradI32(outputs), wgradI32(p.c)};
     WgradPlan plan;
-    plan.steps = {std::move(split), std::move(*conv), std::move(gather)};
+    plan.steps = {std::move(split), std::move(*conv)};
     plan.workspaceBytes = wpOffset + wpBytes;
+    if(s.twoStage)
+    {
+        auto cast = castStep(
+            accOffset, {WgradBuffer::WORKSPACE, wpOffset}, q.k, q.c * t * t, accBytes, wpBytes);
+        if(!cast)
+        {
+            return std::nullopt;
+        }
+        plan.steps.push_back(std::move(*cast));
+        plan.zeroWsOffset = accOffset;
+        plan.zeroWsBytes = accBytes;
+        plan.workspaceBytes = accOffset + accBytes;
+    }
+    plan.steps.push_back(std::move(gather));
     plan.graphBytes = graphBytes;
     return plan;
 }

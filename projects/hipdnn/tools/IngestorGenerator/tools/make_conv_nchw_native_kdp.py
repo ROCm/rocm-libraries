@@ -87,6 +87,34 @@ RECIPE_LAUNCHES.update(
         "fold": (("conv", ""), ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold")),
     }
 )
+#: Two-stage dense wgrad (``two_stage`` label knob): the main kernel adds into an fp32
+#: workspace and a ``cast`` launch writes dW. Its pack is the recipe's (the instance_id
+#: prefix stays ``pw:`` / ``pwf:`` / ``stem:`` or none) with the cast added, in a pack
+#: of its own (``<recipe>ts``, "ts" for a plain label) and its own dispatch.
+WGRAD_CAST_LAUNCH = ("cast", "build_gfx950_conv_nchw_native_aot_wgrad_cast")
+TWO_STAGE_KNOB = "two_stage"
+RECIPE_LAUNCHES.update(
+    {
+        "ts": (("conv", ""), WGRAD_CAST_LAUNCH),
+        "pwts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
+        "pwfts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
+        "stemts": RECIPE_LAUNCHES["stem"][:2] + (WGRAD_CAST_LAUNCH,) + RECIPE_LAUNCHES["stem"][2:],
+    }
+)
+
+
+def two_stage_twin(identity):
+    """``identity`` with the ``two_stage`` knob set (its fp32-workspace binary)."""
+    from dataclasses import replace as _replace
+
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    knobs[TWO_STAGE_KNOB] = True
+    return _replace(identity, knobs=json.dumps(knobs, sort_keys=True))
+
+
+def is_two_stage(identity) -> bool:
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    return identity.algorithm == "direct_nchw_wgrad" and bool(knobs.get(TWO_STAGE_KNOB))
 #: The algorithm whose instances also take a launch-time split (the wgrad split
 #: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
 SPLIT_ALGORITHM = "direct_nchw_wgrad"
@@ -281,6 +309,13 @@ def main(argv=None) -> int:
         default=None,
         help="dispatch of the single-launch native pack (default: the engine's main UDD)",
     )
+    parser.add_argument(
+        "--wgrad-two-stage",
+        action="store_true",
+        help="wgrad: write every direct_nchw_wgrad entry of split > 1 as its two-stage "
+        "twin (the label with two_stage=true, fp32 workspace + cast) instead of the "
+        "single-stage 16-bit-atomic form; split-1 entries stay as they are",
+    )
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -363,6 +398,17 @@ def main(argv=None) -> int:
     expanded = []
     for instance_id, recipe, identity in kept:
         for split_degree in splits_of(instance_id, recipe, identity):
+            if (
+                args.wgrad_two_stage
+                and identity.algorithm == SPLIT_ALGORITHM
+                and split_degree is not None
+                and split_degree > 1
+                and not is_two_stage(identity)
+            ):
+                twin = two_stage_twin(identity)
+                twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
+                expanded.append((twin_id, recipe, twin, split_degree))
+                continue
             expanded.append((instance_id, recipe, identity, split_degree))
     for instance_id, recipe, identity, split_degree in expanded:
         label = identity.label()
@@ -373,6 +419,10 @@ def main(argv=None) -> int:
             metadata[SPLIT_FIELD] = split_degree
         if not recipe and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
             recipe = "fold"
+        if is_two_stage(identity):
+            # The fp32-workspace form: its own pack (the recipe's launches + cast).
+            metadata[TWO_STAGE_KNOB] = 1
+            recipe = f"{recipe}ts"
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
         for name, allowed in bundle["vocab"].items():
             value = metadata.get(name)

@@ -1224,8 +1224,12 @@ const std::vector<KernelArgument>& nativeStepSignature(native::WgradKernel kind,
         = make(native::PHASE_SPLIT_POINTER_NAMES, native::PHASE_SPLIT_KERNARG_NAMES, false);
     static const auto s_gather
         = make(native::GATHER_POINTER_NAMES, native::GATHER_KERNARG_NAMES, false);
+    static const auto s_cast
+        = make(native::CAST_POINTER_NAMES, native::CAST_KERNARG_NAMES, false);
     switch(kind)
     {
+    case native::WgradKernel::CAST:
+        return s_cast;
     case native::WgradKernel::NCHW_WGRAD:
         return grouped ? s_nchwGrouped : s_nchw;
     case native::WgradKernel::DIRECT_WGRAD:
@@ -1407,6 +1411,15 @@ public:
             checkHip(hipMemsetAsync(dw, 0, static_cast<size_t>(plan.graphBytes[2]), stream),
                      "native NCHW dW zero-fill");
         }
+        if(plan.zeroWsBytes > 0)
+        {
+            // A two-stage plan's fp32 accumulator: its conv adds every split's partials.
+            checkHip(hipMemsetAsync(static_cast<char*>(workspace) + plan.zeroWsOffset,
+                                    0,
+                                    static_cast<size_t>(plan.zeroWsBytes),
+                                    stream),
+                     "native NCHW workspace zero-fill");
+        }
         for(const auto& [code, step] : nativePrepared.steps())
         {
             std::array<void*, 3> pointers{};
@@ -1467,7 +1480,22 @@ void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
     static const NativeWgradDispatchHandler s_stem(
         nativeLoader(),
         {native::WGRAD_SPLIT_LAUNCH, native::WGRAD_CONV_LAUNCH, native::WGRAD_GATHER_LAUNCH});
+    // Two-stage (two_stage labels): the recipe's launches plus the cast.
+    static const NativeWgradDispatchHandler s_ts(
+        nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
+    static const NativeWgradDispatchHandler s_pwTs(nativeLoader(),
+                                                   {native::WGRAD_SUBSAMPLE_LAUNCH,
+                                                    native::WGRAD_CONV_LAUNCH,
+                                                    native::WGRAD_CAST_LAUNCH});
+    static const NativeWgradDispatchHandler s_stemTs(nativeLoader(),
+                                                     {native::WGRAD_SPLIT_LAUNCH,
+                                                      native::WGRAD_CONV_LAUNCH,
+                                                      native::WGRAD_CAST_LAUNCH,
+                                                      native::WGRAD_GATHER_LAUNCH});
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_single_dispatch", &s_single);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_ts_dispatch", &s_ts);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_pw_ts_dispatch", &s_pwTs);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_stem_ts_dispatch", &s_stemTs);
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_fold_dispatch", &s_fold);
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_pw_dispatch", &s_pw);
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_stem_dispatch", &s_stem);
