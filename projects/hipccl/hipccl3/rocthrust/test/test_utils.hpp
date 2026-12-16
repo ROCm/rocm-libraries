@@ -121,28 +121,12 @@ namespace test
 
 inline int set_device_from_ctest()
 {
-  static const std::string rg0 = "CTEST_RESOURCE_GROUP_0";
-  char* env                    = get_env(rg0.c_str());
-  int device                   = 0;
-  if (env != nullptr)
+  const int device = get_device_from_ctest_env();
+  if (device < 0)
   {
-    std::string amdgpu_target(env);
-    std::transform(
-      amdgpu_target.cbegin(),
-      amdgpu_target.cend(),
-      amdgpu_target.begin(),
-      // Feeding std::toupper plainly results in implicitly truncating conversions between int and char triggering
-      // warnings.
-      [](unsigned char c) {
-        return static_cast<char>(std::toupper(c));
-      });
-    char* env_reqs = get_env((rg0 + "_" + amdgpu_target).c_str());
-    std::string reqs(env_reqs);
-    device = std::atoi(reqs.substr(reqs.find(':') + 1, reqs.find(',') - (reqs.find(':') + 1)).c_str());
-    clean_env(env_reqs);
-    HIP_CHECK(hipSetDevice(device));
+    return 0;
   }
-  clean_env(env);
+  HIP_CHECK(hipSetDevice(device));
   return device;
 }
 } // namespace test

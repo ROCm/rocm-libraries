@@ -24,7 +24,10 @@
 
 #pragma once
 
+#include <cctype>
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
 
 namespace test
 {
@@ -57,6 +60,50 @@ inline void clean_env(char* name)
   }
 #endif
   (void) name;
+}
+
+// Returns the device CTest assigned to this test through resource groups, or -1
+// if none was assigned. CTest sets CTEST_RESOURCE_GROUP_0 to the resource type
+// (e.g. "gfx90a") and CTEST_RESOURCE_GROUP_0_<TYPE> to e.g. "id:2,slots:1".
+// Does not allocate (apart from get_env on MSVC), so it can also be used while
+// the global allocator is interposed.
+inline int get_device_from_ctest_env()
+{
+  const char prefix[]     = "CTEST_RESOURCE_GROUP_0";
+  const size_t prefix_len = sizeof(prefix) - 1;
+
+  char* resource_type = get_env(prefix);
+  if (resource_type == nullptr)
+  {
+    return -1;
+  }
+
+  int device            = -1;
+  const size_t type_len = std::strlen(resource_type);
+  char name[128];
+  if (prefix_len + 1 + type_len < sizeof(name))
+  {
+    std::memcpy(name, prefix, prefix_len);
+    name[prefix_len] = '_';
+    for (size_t i = 0; i < type_len; ++i)
+    {
+      name[prefix_len + 1 + i] = static_cast<char>(std::toupper(static_cast<unsigned char>(resource_type[i])));
+    }
+    name[prefix_len + 1 + type_len] = '\0';
+
+    char* requirements = get_env(name);
+    if (requirements != nullptr)
+    {
+      const char* id = std::strchr(requirements, ':');
+      if (id != nullptr)
+      {
+        device = std::atoi(id + 1);
+      }
+    }
+    clean_env(requirements);
+  }
+  clean_env(resource_type);
+  return device;
 }
 
 } // namespace test

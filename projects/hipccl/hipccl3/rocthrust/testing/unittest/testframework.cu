@@ -512,7 +512,16 @@ int main(int argc, char** argv)
     set_test_sizes(kwargs["sizes"]);
   }
 
-  rocthrust_test::warn_on_xnack_config_mismatch();
+  {
+    // Check the same devices HIPTestDriver::target_devices() will run on:
+    // --device, else the CTest-assigned device, else all of them.
+    int device = kwargs.count("device") ? atoi(kwargs["device"].c_str()) : -1;
+    if (device < 0)
+    {
+      device = test::get_device_from_ctest_env();
+    }
+    rocthrust_test::warn_on_xnack_config_mismatch_for_device(device);
+  }
 
   bool passed = UnitTestDriver::s_driver().run_tests(args, kwargs);
 
