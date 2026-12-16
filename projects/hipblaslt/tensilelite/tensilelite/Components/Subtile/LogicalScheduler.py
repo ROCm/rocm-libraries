@@ -163,9 +163,9 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     is emitted is that plan after the instruction scheduler has interleaved
     reads and MFMAs.  Walking the final order, straight-line (what is known is
     dropped at a label: a scale read still in flight from the body before is
-    not seen, so a register that takes a fix-up must be read in the region
-    that fixes it; _entry_scales_qualify prefetches across the back edge
-    only registers that take none):
+    not seen; the fix-up of a register read in another region, as the entry
+    scales of a "perm" dimension are (_entry_scales_qualify), is held to its
+    read by checkScalePrefetchPaths, which follows every path):
       - a fix-up or an MFMA must not read a scale register whose read is not
         yet covered by a wait: a full drain, or a wait for N when at least N
         lgkm ops followed the read and no scalar load can be in flight;
@@ -297,11 +297,20 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
         its own region, which would want the epoch the read replaces; and
         within one region no scale register is consumed on both sides of
         a read of it.
-      - no fix-up across regions: when the first consumer lies in another
-        region than the read, it is not a fix-up, and no fix-up of the
-        register follows it in that region.  The fix-up order is
-        checkScaleFixOrder's, which does not cross regions, so a prefetched
-        register must be one that takes no fix-up (_entry_scales_qualify).
+      - fix-up order: a register that a fix-up names is followed past its
+        first consumer, to the next read of it or to where the path leaves
+        the module.  checkScaleFixOrder holds this order within one region;
+        the entry scales of a "perm" dimension are read in one region and
+        fixed in another (_entry_scales_qualify), so here it is held on
+        every path.  Between two reads of a register that takes a fix-up
+        there is exactly one, ahead of every MFMA that uses the register;
+        the register a fix-up takes its upper bytes from is still as read,
+        and gives them to one fix-up only.  The two registers of a fix-up
+        hold the same epoch: when one is read behind the other, the address
+        register of the reads is not written in between, and it is the same
+        register.  And no fix-up of a register read in another region is
+        reached on a path without a read of its registers (a seed the
+        preloop would have to issue).
       - nothing left behind: a path does not leave ``module`` (a branch to
         a label outside it, its end) with the read uncovered.  The code
         behind the exits (the store, the tail loop) is not walked.
@@ -312,16 +321,18 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
     read, as with a scalar load in flight.
 
     Returns counts: the scale reads walked, how many were read in one region
-    and first consumed in another, the next-epoch reads found, the paths, and
-    per region the first consumers and the covering waits found there.  With
+    and first consumed in another, the next-epoch reads found, the paths (to
+    the first consumer), per region the first consumers and the covering
+    waits found there, the fix-ups, and how many of them fix or take a
+    register read in another region.  With
     a list as ``failures`` nothing is raised: the first failure of each read
     is appended to it.
     """
     from rocisa.code import Label
     from rocisa.instruction import DSLoadB32, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
     from .InstructionPredicates import (
-        _MAX_LGKM_WAIT, _instructionRegisterSpans, _isCodeModule, _isComment, _issuedCounts, _lgkmCount,
-        _registerSpan)
+        _MAX_LGKM_WAIT, _dsReadDstAddr, _instructionRegisterSpans, _isCodeModule, _isComment, _issuedCounts, _lgkmCount,
+        _registerIndex, _registerSpan)
     from .SubtileScaleEmit import OddScaleSchemeError
     from .WaitAluInsertion import scaleFixRegisters
 
@@ -379,12 +390,18 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
             return [(i + 1, _INDIRECT_CALL)]
         return [(i + 1, None)]
 
-    scaleRegs, fixAt = set(), {}
+    # fixAt: register -> its fix-ups; fixOf: fix-up -> (register, register its upper bytes come from);
+    # partners: register -> the registers it shares a fix-up with, as source or as destination.
+    scaleRegs, fixAt, fixOf, partners = set(), {}, {}, {}
     for i, inst in enumerate(items):
         fix = scaleFixRegisters(inst, selectorVgprs)
         if fix is not None:
             scaleRegs.update(fix[:2])
             fixAt.setdefault(fix[0], []).append(i)
+            fixOf[i] = fix[:2]
+            if fix[0] != fix[1]:
+                partners.setdefault(fix[0], set()).add(fix[1])
+                partners.setdefault(fix[1], set()).add(fix[0])
         elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
             scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
 
@@ -411,6 +428,12 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                     return "read"
                 written = "write"
         return written
+
+    def writes(i, reg):
+        return code[i] and any(role == "dst" and holds(span, reg) for role, span in _instructionRegisterSpans(items[i]))
+
+    def addressOf(i):
+        return _registerIndex(_dsReadDstAddr(items[i])[1])
 
     def onlyLdsOp(inst):
         return isinstance(inst, (LocalReadInstruction, LocalWriteInstruction))
@@ -443,7 +466,9 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
             last += 1
         return first, last
 
-    counts = {"reads": 0, "crossRegionReads": 0, "nextEpochReads": 0, "paths": 0, "consumerRegions": {}, "coverRegions": {}}
+    counts = {"reads": 0, "crossRegionReads": 0, "nextEpochReads": 0, "paths": 0, "consumerRegions": {}, "coverRegions": {},
+              "fixUps": len(fixOf), "crossRegionFixUps": 0}
+    crossRegionFixes = set()
 
     def tally(key, name):
         counts[key][name] = counts[key].get(name, 0) + 1
@@ -464,40 +489,75 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                 fail("v%d is consumed on both sides of its read (%s) within one region" % (reg, read), later, [region[p]])
         crossRegion = False
         seen = set()
+        # A register a fix-up names is followed past its first consumer, to the next read of it:
+        # fixed is whether its own fix-up has run since the read, served whether it has given its
+        # upper bytes to another register's fix-up, moved whether its address register was written
+        # since the read, and partnerReads the reads of the registers it shares a fix-up with that
+        # were issued behind it: (register, read from another buffer state than this one).
+        follows = reg in fixAt or reg in partners
+        address = addressOf(p)
         # (index, LDS ops issued behind the read, only a full drain counts, covered, region the path is in,
-        #  path so far, index the path came from)
-        stack = [(p + 1, 0, unknownInFlight(p), False, region[p], (region[p],), p)]
+        #  path so far, index the path came from, first consumer passed, fixed, served, moved, partnerReads)
+        stack = [(p + 1, 0, unknownInFlight(p), False, region[p], (region[p],), p, False, False, False, False, ())]
         while stack:
-            i, behind, fullDrainOnly, covered, at, path, cameFrom = stack.pop()
+            i, behind, fullDrainOnly, covered, at, path, cameFrom, consumed, fixed, served, moved, partnerReads = stack.pop()
             while True:
                 if i is None or i >= len(items):
-                    counts["paths"] += 1
+                    counts["paths"] += not consumed
                     if not covered:
                         fail("v%d (%s) is still in flight where the path leaves the loop and its exits" % (reg, read), cameFrom, path)
                     break
-                state = (i, min(behind, _MAX_LGKM_WAIT + 1), fullDrainOnly, covered)
+                state = (i, 0 if covered else min(behind, _MAX_LGKM_WAIT + 1), fullDrainOnly and not covered, covered,
+                         consumed, fixed, served, moved, partnerReads)
                 if state in seen:
                     break
                 seen.add(state)
                 if region[i] != at:
                     at = region[i]
                     path = path + (at,)
+                if follows and code[i]:
+                    if address is not None and writes(i, address):
+                        moved = True
+                    if isinstance(items[i], DSLoadB32) and items[i].dst.regIdx in partners.get(reg, ()):
+                        other = items[i].dst.regIdx
+                        partnerReads = tuple(sorted(
+                            [entry for entry in partnerReads if entry[0] != other]
+                            + [(other, moved or address is None or addressOf(i) != address)]))
                 what = touches(i, reg)
                 if what is not None:
                     if not covered and what != "reread":
                         fail("v%d is %s before its read (%s) has been waited for"
                              % (reg, "read" if what == "read" else "written", read), i, path)
-                    counts["paths"] += 1
-                    if what == "read":
+                    counts["paths"] += not consumed
+                    if what == "read" and not consumed:
                         tally("consumerRegions", at)
                         if at != region[p]:
                             crossRegion = True
-                            if scaleFixRegisters(items[i], selectorVgprs) is not None:
-                                fail("the first consumer of v%d, read in another region (%s), is a scale fix-up, "
-                                     "which is not ordered across regions" % (reg, read), i, path)
-                            if any(i < j <= straightLine(i)[1] for j in fixAt.get(reg, ())):
-                                fail("v%d, read in another region (%s), is used ahead of its fix-up" % (reg, read), i, path)
-                    break
+                    if what != "read" or not follows:
+                        break
+                    consumed = True
+                    if i in fixOf and reg in fixOf[i]:
+                        dst, src0 = fixOf[i]
+                        if at != region[p]:
+                            crossRegionFixes.add(i)
+                        if fixed:
+                            fail("v%d is fixed twice without a read in between (%s)" % (reg, read) if dst == reg else
+                                 "a scale fix-up takes its upper bytes from v%d, which is already fixed since its read (%s)"
+                                 % (reg, read), i, path)
+                        other = src0 if dst == reg else dst
+                        if other != reg:
+                            if dict(partnerReads).get(other):
+                                fail("a scale fix-up joins v%d (%s) and v%d, read behind it from another state of the scale buffer "
+                                     "(the address register was written in between, or is another one)" % (reg, read, other), i, path)
+                            if dst != reg:
+                                if served:
+                                    fail("v%d (%s) gives its upper bytes to a second scale fix-up without a newer read"
+                                         % (reg, read), i, path)
+                                served = True
+                        if dst == reg:
+                            fixed = True
+                    elif reg in fixAt and not fixed:
+                        fail("v%d (%s) is used ahead of its fix-up" % (reg, read), i, path)
                 if isinstance(items[i], SWaitCnt):
                     count = _lgkmCount(items[i])
                     if not covered and (count == 0 or (
@@ -513,7 +573,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                         fullDrainOnly = fullDrainOnly or not onlyLdsOp(items[i])
                 following = successors(i)
                 for target, edge in following[1:]:
-                    stack.append((target, behind, fullDrainOnly, covered, at, path, i))
+                    stack.append((target, behind, fullDrainOnly, covered, at, path, i, consumed, fixed, served, moved, partnerReads))
                 target, edge = following[0]
                 if edge is _INDIRECT_CALL:
                     fullDrainOnly = True
@@ -524,12 +584,41 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
         if nextEpoch and not crossRegion:
             fail("the next epoch's read of v%d has no consumer in another region" % reg, p, [region[p]])
 
+    def reachedUnread(f, reg):
+        """Is the fix-up at f reached from where the module is entered without a read of reg?"""
+        seen, stack = {f}, [f]
+        while stack:
+            i = stack.pop()
+            if i == 0 or (not predecessors[i] and isinstance(items[i], Label)):
+                return True
+            for j in predecessors[i]:
+                if j not in seen and not (isinstance(items[j], DSLoadB32) and items[j].dst.regIdx == reg):
+                    seen.add(j)
+                    stack.append(j)
+        return False
+
     for p, inst in enumerate(items):
         if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
             try:
                 followRead(p, inst.dst.regIdx)
             except _NextRead:
                 pass
+    counts["crossRegionFixUps"] = len(crossRegionFixes)
+    if crossRegionFixes:
+        # followRead starts at a read; a fix-up of a register read in another region must also
+        # not be reached on a path that has no read of its registers at all.
+        predecessors = [[] for _ in items]
+        for i in range(len(items)):
+            for target, _ in successors(i):
+                if target is not None and target < len(items):
+                    predecessors[target].append(i)
+        for f in sorted(fixOf):
+            for reg in sorted(set(fixOf[f])):
+                if reachedUnread(f, reg):
+                    try:
+                        fail("a scale fix-up is reached on a path with no read of v%d" % reg, f, [region[f]])
+                    except _NextRead:
+                        pass
     return counts
 
 
@@ -1979,14 +2068,20 @@ class LogicalScheduler:
         (_entry_scale_uses ranks every reader).
 
         A "perm" dimension fixes every pair register in front of its first
-        consumer, from the register behind it as read.  Prefetched, those
-        fix-ups would have to follow reads issued in the body before, an
-        order checkScaleFixOrder does not see (it walks one region) and
-        checkScalePrefetchPaths refuses, so its reads stay in C0.
+        consumer, from the register behind it as read.  The fix-ups of the
+        registers partition 0 uses sit in front of C0's first MFMA, so the
+        entry scales of such a tensor are those registers and the one
+        behind the last of them, which the last fix-up takes its upper
+        bytes from (_perm_entry_end).  The fix-ups stay where they are, in
+        C0; they now follow reads issued in the body before, an order
+        checkScaleFixOrder does not see (it walks one region) and
+        checkScalePrefetchPaths holds on every path.  A tensor whose
+        registers would all be entry scales keeps the kernel on the
+        unprefetched schedule: the epoch-start reads carry the tensor's
+        one address swap per epoch, and none would be left in C0 (a
+        "perm" dimension of 3 or 5 tiles).
         """
         cfg = self.config
-        if cfg.scalePermTensors:
-            return False
         if not (cfg.dualPeriodScale
                 and cfg.scaleReuse == 2
                 and cfg.pgr == 2
@@ -2003,9 +2098,23 @@ class LogicalScheduler:
                 return False
             if tensor in cfg.scaleModTensors:
                 continue
+            if tensor in cfg.scalePermTensors:
+                numTiles = cfg.numMFMATilesM if tensor == 'SA' else cfg.numMFMATilesN
+                if self._perm_entry_end(tensor, end) >= numTiles:
+                    return False
+                continue
             if gran.mn != SCALE_SUBTILES_PER_GROUP or (end - start) % gran.mn:
                 return False
         return True
+
+    def _perm_entry_end(self, tensor: str, end: int) -> int:
+        """First tile behind the entry registers of a "perm" tensor whose partition 0 ends at tile `end`.
+
+        The registers of partition 0's tiles are fixed in front of its first
+        MFMA; the last of them takes its upper bytes from the register behind
+        it, which is therefore read with them.
+        """
+        return self._reg_tile(tensor, end - 1) + 2 * SCALE_SUBTILES_PER_GROUP
 
     def _entry_scale_uses(self) -> Dict[Tuple[str, int], EntryScaleUse]:
         """(tensor, register tile) of each scale register partition 0 consumes -> its uses.
@@ -2014,7 +2123,10 @@ class LogicalScheduler:
         each issuing mfmaTilePairs, with the register each MFMA takes its
         scale from (_reg_tile).  A register partition 0 shares with a later
         partition (a "modtile" pair cut by the partition boundary) has that
-        partition's MFMAs among its uses.
+        partition's MFMAs among its uses.  The last entry register of a
+        "perm" tensor (_perm_entry_end) is one partition 0 need not use at
+        all: its ranks are those of the later partition that does, and the
+        fix-up that takes its bytes sits ahead of rank 0.
         The instruction scheduler never reorders MFMAs, so these are the
         ranks in the emitted body as well.  Empty unless _entry_scales_qualify.
         """
@@ -2035,9 +2147,12 @@ class LogicalScheduler:
                         ranks.setdefault(key, [rank, rank])[1] = rank
                     rank += 1
         first = self._partition_tile_range(0)
+        entryEnd = {tensor: (self._perm_entry_end(tensor, first[TENSOR_SIDE[tensor]][1])
+                             if tensor in cfg.scalePermTensors else first[TENSOR_SIDE[tensor]][1])
+                    for tensor in ('SA', 'SB')}
         return {(tensor, group): EntryScaleUse(firstUse=firstUse, lastUse=lastUse)
                 for (tensor, group), (firstUse, lastUse) in ranks.items()
-                if group < first[TENSOR_SIDE[tensor]][1]}
+                if group < entryEnd[tensor]}
 
     def _lr_tensors_retained_across_partitions(self) -> set:
         """Tensors a later partition may read out of registers, not from LDS.
@@ -4675,6 +4790,22 @@ class LogicalScheduler:
             self.scaleSchemeUnserved.update(cfg.scaleGroupReadTensors)
         else:
             events = self._scale_read_events()
+            if cfg.dualPeriodScale:
+                # A "perm" tensor that prefetches its entry scales reads one epoch in two
+                # events: the entry registers in the body before (mtIteration 1) and the
+                # rest at the epoch start.  The fix-ups chain through all of its registers,
+                # so the two are one event, placed from the epoch start.
+                merged = {}
+                for event, lrs in events.items():
+                    if event[0] in cfg.scalePermTensors:
+                        merged.setdefault(event[0], []).append((event, lrs))
+                for tensor, parts in merged.items():
+                    if len(parts) > 1:
+                        for event, _ in parts:
+                            del events[event]
+                        start = [event for event, _ in parts if event[3] == 0]
+                        if len(start) == 1:
+                            events[start[0]] = [lr for _, lrs in parts for lr in lrs]
             for event, lrs in events.items():
                 if not self._place_scale_event_fixes(event, lrs, fixes, waitAt):
                     self.scaleSchemeUnserved.add(event[0])
@@ -4762,6 +4893,8 @@ class LogicalScheduler:
         """Add the fix-ups of one read event to `fixes` and its first consumer to `waitAt`; False when the schedule does not serve the event."""
         cfg = self.config
         tensor, _, _, mt, _, _ = event
+        # the epoch-start event of a "perm" tensor, joined with its entry scales (_attach_scale_fix_ops)
+        prefetched = cfg.dualPeriodScale and any(lr.mtIteration != mt for lr in lrs)
         numTiles = cfg.numMFMATilesM if tensor == 'SA' else cfg.numMFMATilesN
         covered = set()
         for lr in lrs:
@@ -4787,7 +4920,7 @@ class LogicalScheduler:
         for ui in range(numUnroll):
             regs = {}
             for lr in lrs:
-                regs.update(lr.vgpr_tile_map[(ui - mt) % numUnroll])
+                regs.update(lr.vgpr_tile_map[(ui - lr.mtIteration) % numUnroll])
             regsPerUnroll.append(regs)
         srcOnly = pieceEnd is not None and pieceEnd < numTiles
         # The pair registers of the event, by their even tile, in tile order.
@@ -4811,7 +4944,8 @@ class LogicalScheduler:
         # wait of the event's first consumer (which has a WaitLROp or gets one,
         # see waitAt) and that wait is for all local reads in flight, so from
         # that MFMA on the dwords are in their registers; every other consumer
-        # comes after it in the body.
+        # comes after it in the body.  (An event joined with its entry scales
+        # is the exception; see `prefetched` below.)
         where = {}
         for i, t, _ in reversed(fixed):
             use = next((pos for pos in consumers if tilesOf(pos) & {t, t + 1}), None)
@@ -4833,6 +4967,10 @@ class LogicalScheduler:
             fixes.setdefault(pos, {})[tensor] = [[(i, regs[t], regs[src]) for i, t, src in group]
                                                  for regs in regsPerUnroll]
         waitAt.add(consumers[0])
+        if prefetched:
+            # The epoch-start reads are no longer all ahead of the first consumer's wait:
+            # they take MFMA gaps behind it, so every MFMA with a fix-up waits.
+            waitAt.update(placed)
         return True
 
     def build(self, *, stop_after: Optional[Pass] = None) -> Union[
