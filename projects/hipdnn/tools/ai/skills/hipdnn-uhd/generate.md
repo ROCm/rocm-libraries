@@ -143,10 +143,20 @@ binding decides everything below:
    python3 -m uhd_gen generate --graphs <set>/<op> ... --collect-only \
      --engine <engine> --engine-id <signed decimal id> --role <role> \
      --bench <build>/bin/hipdnn_bench --plugin-dir <abs plugin dir> \
-     --descriptor-tree <tree> --output-dir <stage dir> [--shard K/N]
+     --descriptor-tree <tree> --output-dir <stage dir> [--shard K/N] \
+     [--bench-batch 50]
    ```
    `<stage dir>` is any new directory (scratch will do); the collection moves into the store
    below.
+   An L1 (`predict_engine`) collection passes `--bench-batch N` (50 is a good default):
+   without it every graph is its own `hipdnn_bench` process and pays the engine's setup
+   again, and for an engine with costly setup that is most of the run (MIOpen loading its
+   CK grouped-convolution library costs seconds to minutes per process on gfx1151). One
+   process then measures N graphs in turn; a graph the batch fails or leaves unanswered is
+   measured again alone, so a failure stays pinned to its graph (`uhd_gen` README,
+   `--bench-batch`). Point `--plugin-dir` at the engine's plugin library rather than the
+   directory, so the bench loads no other provider. An L2 sweep is not batched (`uhd_gen`
+   refuses it): it already measures a graph's candidates in one process.
    `--descriptor-tree` is the ONE tree the engine loads while it is measured
    (`HIPDNN_DESCRIPTOR_DIR`), so it is the tree the build installs for it: a descriptor
    engine's per-arch root; for an opaque engine, the directory its provider's
