@@ -33,10 +33,13 @@ CODEGEN_DIR = DISPATCHER_DIR / "codegen"
 sys.path[:0] = [str(DISPATCHER_DIR / "python"), str(CODEGEN_DIR)]
 
 import batched_gemm_utils as bgu  # noqa: E402
+import ctypes_utils as cu  # noqa: E402
 import gemm_utils as gu  # noqa: E402
+from arch_filter import ArchFilter, OperatorType  # noqa: E402
 from codegen_common import (  # noqa: E402
     COMP_TDM_RA_BATCHED_REJECT_REASON,
     D_TENSORS_COMP_TDM_V3_REJECT_REASON,
+    TDM_MULTI_D_LAYOUT_REJECT_REASON,
     TileConfig,
     d_row_broadcast_mask_reject_reason,
     gfx1250_pipeline_reject_reason,
@@ -186,10 +189,57 @@ class TestTdmMultiDCodegen(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a TDM epilogue"):
             CKTileKernelGenerator("bf16", "rcr", "gfx942").generate(config)
 
+    def test_col_major_d_or_e_rejected(self):
+        cfg = _sweep(
+            ["comp_tdm"], ["tdm", "tdmstaged"], TDM_WT, multi_d_config=D_BLOCK
+        )
+        for bad_layout in ("rcrc", "rccr", "rcc"):
+            with self.subTest(layout=bad_layout):
+                self.assertEqual(
+                    _codegen(cfg, "multi_d", bad_layout, "gfx1250", self.tmp.name),
+                    {},
+                )
+        # Direct generator guard (_tdm_epilogue_code) also rejects col-major D or E.
+        tdm_cfg = KernelConfig(
+            tile=TileConfig(128, 128, 64, 2, 2, 1, 16, 16, 32),
+            trait=TraitConfig("comp_tdm", "tdm", "intrawave", False, False, False),
+            variant=GemmVariant.MULTI_D,
+            num_d_tensors=1,
+            d_layout="c",
+        )
+        with self.assertRaisesRegex(ValueError, "row-major E and row-major D"):
+            CKTileKernelGenerator("bf16", "rcr", "gfx1250").generate(tdm_cfg)
+        tdm_col_e = KernelConfig(
+            tile=TileConfig(128, 128, 64, 2, 2, 1, 16, 16, 32),
+            trait=TraitConfig("comp_tdm", "tdm", "intrawave", False, False, False),
+            variant=GemmVariant.MULTI_D,
+            num_d_tensors=1,
+            d_layout="r",
+        )
+        with self.assertRaisesRegex(ValueError, "row-major E and row-major D"):
+            CKTileKernelGenerator("bf16", "rcc", "gfx1250").generate(tdm_col_e)
+        # Sweep gate (expand_sweep) rejects col-major D or E for TDM multi_d too.
+        te_path = Path(self.tmp.name) / "tdm_multi_d_sweep.json"
+        te_path.write_text(json.dumps(_te_sweep(cfg)))
+        self.assertTrue(
+            gu.expand_sweep(
+                te_path, "gfx1250", dtype="bf16", layout="rcrr", variant="multi_d"
+            )
+        )
+        for bad_layout in ("rcrc", "rccr", "rcc"):
+            self.assertEqual(
+                gu.expand_sweep(
+                    te_path, "gfx1250", dtype="bf16", layout=bad_layout, variant="multi_d"
+                ),
+                [],
+                bad_layout,
+            )
+
 
 class TestDTensorRejects(unittest.TestCase):
     def _reason(self, pipeline, epilogue="tdm", **kw):
         kw.setdefault("variant_supported", True)
+        kw.setdefault("layout", "rcr")
         return gfx1250_pipeline_reject_reason(
             "gfx1250",
             pipeline,
@@ -199,7 +249,6 @@ class TestDTensorRejects(unittest.TestCase):
             warp_tile_k=32,
             dtype_a="bf16",
             dtype_b="bf16",
-            layout="rcr",
             waves=(4, 4, 1) if pipeline == "comp_tdm_v3" else (2, 2, 1),
             **kw,
         )
@@ -229,6 +278,62 @@ class TestDTensorRejects(unittest.TestCase):
         reason = d_row_broadcast_mask_reject_reason(1, 1, "cshuffle")
         self.assertIn("TDM epilogue", reason)
         self.assertIn("beyond", d_row_broadcast_mask_reject_reason(2, 1, "tdm"))
+
+    def test_tdm_multi_d_layout_rules(self):
+        md = dict(variant_supported=False, variant_name="multi_d", d_tensors=True)
+        # Row-major E + D accepted; col-major E or D rejected across all gates.
+        self.assertEqual(self._reason("comp_tdm", layout="rcrr", **md), "")
+        self.assertEqual(
+            self._reason("comp_tdm", layout="rcrc", **md),
+            TDM_MULTI_D_LAYOUT_REJECT_REASON,
+        )
+        self.assertEqual(
+            self._reason("comp_tdm", layout="rcr", d_layout="c", **md),
+            TDM_MULTI_D_LAYOUT_REJECT_REASON,
+        )
+        self.assertEqual(
+            self._reason("comp_tdm", layout="rcc", **md),
+            TDM_MULTI_D_LAYOUT_REJECT_REASON,
+        )
+        self.assertEqual(
+            self._reason("comp_tdm", layout="rcc", batched=True, d_tensors=True),
+            TDM_MULTI_D_LAYOUT_REJECT_REASON,
+        )
+        # Plain TDM (no D tensors) still allows column-major C.
+        self.assertEqual(self._reason("comp_tdm", layout="rcc"), "")
+        # ArchFilter and ctypes_utils mirror the same rejection.
+        af = ArchFilter("gfx1250")
+        common = dict(
+            datatype_a="bf16", datatype_b="bf16", datatype_c="fp32",
+            tile_m=128, tile_n=128, tile_k=64,
+            warp_m=2, warp_n=2, warp_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", scheduler="intrawave",
+            pad_m=False, pad_n=False, pad_k=False,
+            operator=OperatorType.GEMM_MULTI_D,
+        )
+        self.assertTrue(af.is_kernel_valid(layout="rcrr", **common))
+        self.assertFalse(af.is_kernel_valid(layout="rcrc", **common))
+        self.assertFalse(af.is_kernel_valid(layout="rccr", **common))
+        ct_ok = gu.GemmKernelConfig(
+            dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            layout_a="row", layout_b="col", layout_c="row", d_layout="row",
+            tile_m=128, tile_n=128, tile_k=64,
+            wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", scheduler="intrawave",
+            pad_m=False, pad_n=False, pad_k=False,
+            gfx_arch="gfx1250", variant="multi_d",
+        )
+        self.assertTrue(cu.validate_kernel_config(ct_ok.to_ctypes_config()).is_valid)
+        ct_col_d = gu.GemmKernelConfig(
+            **{**ct_ok.__dict__, "d_layout": "col"}
+        )
+        self.assertFalse(cu.validate_kernel_config(ct_col_d.to_ctypes_config()).is_valid)
+        ct_col_e = gu.GemmKernelConfig(
+            **{**ct_ok.__dict__, "layout_c": "col"}
+        )
+        self.assertFalse(cu.validate_kernel_config(ct_col_e.to_ctypes_config()).is_valid)
 
 
 class TestBatchedDTensors(unittest.TestCase):
@@ -326,6 +431,15 @@ class TestProblemDStrides(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             gu.problem_d_strides(_problem(M, N, ([M, N], [1, M], "bf16")))
+        # Non-unit inner stride or rank mismatch on bias tensors must fail.
+        for bad in (
+            ([N], [2], "bf16"),
+            ([1, N], [N, 2], "bf16"),
+            ([N], [1, 1], "bf16"),
+            ([1, N], [1], "bf16"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                gu.problem_d_strides(_problem(M, N, bad))
 
     def test_batched_rules(self):
         M, N, B = 48, 256, 4
@@ -336,14 +450,54 @@ class TestProblemDStrides(unittest.TestCase):
             ([B], [1], "int64"),  # index_select indices: skipped
             ([B, M * N], [M * N, 1], "bf16"),  # per-batch M x N
             ([B, 2 * M * N], [2 * M * N, 1], "bf16"),  # first half of a slab
+            ([1, N], [N, 1], "bf16"),  # singleton-batch bias -> batch stride 0
+            ([1, M * N], [M * N, 1], "bf16"),  # singleton-batch slab -> batch stride 0
             batch=B,
         )
         self.assertEqual(
             gu.problem_d_strides(p, batched=True),
-            [(0, N), (N, M * N), (N, 2 * M * N)],
+            [(0, N), (N, M * N), (N, 2 * M * N), (0, 0), (N, 0)],
         )
-        with self.assertRaises(ValueError):
-            gu.problem_d_strides(_problem(M, N, ([B, N + 1], [N + 1, 1], "bf16")), True)
+        for bad in (
+            ([B, N + 1], [N + 1, 1], "bf16"),
+            ([2, N], [N, 1], "bf16"),  # mismatched batch extent
+            ([B, N], [N, 2], "bf16"),  # non-unit inner stride
+            ([B, N], [-N, 1], "bf16"),  # negative batch stride
+            ([B, N], [N], "bf16"),  # rank mismatch
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                gu.problem_d_strides(_problem(M, N, bad, batch=B), batched=True)
+
+    def test_dtype_validation(self):
+        M, N, B = 48, 256, 4
+        p_bf16 = _problem(M, N, ([N], [1], "bf16"), ([B], [1], "int64"))
+        self.assertEqual(gu.problem_d_strides(p_bf16, output_dtype="bf16"), [(0, 0)])
+        self.assertEqual(
+            gu.problem_d_strides(
+                _problem(M, N, ([N], [1], "bfloat16")), output_dtype="bf16"
+            ),
+            [(0, 0)],
+        )
+        with self.assertRaisesRegex(ValueError, "output dtype"):
+            gu.problem_d_strides(
+                _problem(M, N, ([N], [1], "fp32")), output_dtype="bf16"
+            )
+        # fp8 batched GEMM outputs fp16: fp16 D passes, fp8 D fails.
+        fp8_out = gu._output_dtype("fp8")
+        self.assertEqual(
+            gu.problem_d_strides(
+                _problem(M, N, ([B, N], [N, 1], "fp16"), batch=B),
+                batched=True,
+                output_dtype=fp8_out,
+            ),
+            [(0, N)],
+        )
+        with self.assertRaisesRegex(ValueError, "output dtype"):
+            gu.problem_d_strides(
+                _problem(M, N, ([B, N], [N, 1], "fp8"), batch=B),
+                batched=True,
+                output_dtype=fp8_out,
+            )
 
     def test_problem_files(self):
         """Every problem of CK_D_TENSOR_PROBLEM_FILES maps to 1 or 2 Ds that stay
@@ -394,7 +548,12 @@ class TestProblemDStrides(unittest.TestCase):
             variant="multi_d", elementwise_op="MultiDAdd", num_d_tensors=2,
             d_row_broadcast_mask=1, epilogue="tdm",
         )  # fmt: skip
-        self.assertTrue(gu.d_tensor_fits(cfg, None))
+        cfg_mask0 = gu.GemmKernelConfig(
+            variant="multi_d", elementwise_op="MultiDAdd", num_d_tensors=2,
+            d_row_broadcast_mask=0, epilogue="tdm",
+        )  # fmt: skip
+        self.assertFalse(gu.d_tensor_fits(cfg, None))  # packed default != bcast1
+        self.assertTrue(gu.d_tensor_fits(cfg_mask0, None))
         self.assertTrue(gu.d_tensor_fits(cfg, [(0, 0), (64, 0)]))
         self.assertFalse(gu.d_tensor_fits(cfg, [(64, 0), (0, 0)]))  # D0 not a bias
         self.assertFalse(gu.d_tensor_fits(cfg, [(0, 0)]))  # D count
@@ -402,6 +561,16 @@ class TestProblemDStrides(unittest.TestCase):
             variant="multi_d", elementwise_op="MultiDMultiply", num_d_tensors=1
         )
         self.assertFalse(gu.d_tensor_fits(mul, [(0, 0)]))
+        # Mixed batched file: plain problem normalized to [] only fits 0-D kernels.
+        plain_k = bgu.BatchedGemmKernelConfig(num_d_tensors=0)
+        d1_k = bgu.BatchedGemmKernelConfig(
+            num_d_tensors=1, elementwise_op="MultiDAdd"
+        )
+        plain_ds = gu.problem_d_strides({"M": 16, "N": 16, "batch_count": 2}, True) or []
+        self.assertTrue(gu.d_tensor_fits(plain_k, plain_ds))
+        self.assertFalse(gu.d_tensor_fits(d1_k, plain_ds))
+        self.assertFalse(gu.d_tensor_fits(plain_k, [(0, 16)]))
+        self.assertTrue(gu.d_tensor_fits(d1_k, [(0, 16)]))
 
 
 class TestStridedAbi(unittest.TestCase):
@@ -419,6 +588,20 @@ class TestStridedAbi(unittest.TestCase):
         self.assertEqual(list(args[3][:2]), [0, 2])
         self.assertEqual(args[4], 2)
         fake.dispatcher_run_multi_d_gemm.assert_not_called()
+        for bad_strides in ([0], [0, 2, 2]):
+            with self.assertRaisesRegex(ValueError, "stride_ds must have 2 entries"):
+                lib.run_multi_d(x, x, [x, x], x, 2, 2, 2, stride_ds=bad_strides)
+
+    def test_multi_d_runner_rejects_mismatched_stride_ds(self):
+        runner = object.__new__(gu.GpuMultiDGemmRunner)
+        runner.lib = mock.MagicMock()
+        runner._kernel_name = "gemm_bf16_rcrr_compv3_cshuffle_intrawave"
+        runner._num_d = 2
+        a = np.zeros((2, 2), np.float32)
+        short_d = np.zeros(1, np.float32)
+        prob = gu.MultiDGemmProblem(M=2, N=2, K=2, num_d=2, stride_ds=[0])
+        with self.assertRaisesRegex(ValueError, "stride_ds must have 2 entries"):
+            runner.run(a, a, [np.zeros(2, np.float32), short_d], prob)
 
     def test_batched_multi_d(self):
         fake = mock.MagicMock()
@@ -435,6 +618,26 @@ class TestStridedAbi(unittest.TestCase):
         self.assertEqual((args[3][0], args[4][0], args[5]), (0, 2, 1))
         self.assertEqual(len(args), 23)
         fake.dispatcher_run_batched.assert_not_called()
+        for bad_strides in (None, [(0, 2)], [(0, 2), (0, 2), (0, 2)]):
+            with self.assertRaisesRegex(ValueError, "d_strides must have 2 entries"):
+                lib.run(x, x, x, 2, 2, 2, 2, Ds=[x, x], d_strides=bad_strides)
+
+    def test_batched_runner_rejects_incomplete_d_strides(self):
+        runner = object.__new__(bgu.GpuBatchedGemmRunner)
+        runner.lib = mock.MagicMock()
+        runner.lib.num_d_tensors.return_value = 2
+        runner._kernel_name = "gemm_bf16_rcr_compv3_cshuffle_intrawave_batched"
+        runner._arch = "gfx942"
+        runner._use_ocp = None
+        a = np.zeros((2, 2, 2), np.float32)
+        d_ok = np.zeros(4, np.float32)
+        d_short = np.zeros(1, np.float32)
+        for bad_strides in (None, [(0, 2)], [(0, 2), (0, 2), (0, 2)]):
+            prob = bgu.BatchedGemmProblem(
+                batch_count=2, M=2, N=2, K=2, d_strides=bad_strides
+            )
+            with self.assertRaisesRegex(ValueError, "d_strides must have 2 entries"):
+                runner.run(a, a, prob, Ds=[d_ok, d_short])
 
 
 if __name__ == "__main__":

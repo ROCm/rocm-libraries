@@ -707,6 +707,9 @@ class GemmKernelConfig:
     def to_ctypes_config(self) -> "_cu.KernelConfig":
         """Convert to the ctypes_utils.KernelConfig used by the codegen/validate
         helpers. ctypes_utils renames the MFMA triple ``warp_*`` (no _tile)."""
+        has_d = self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        )
         return _cu.KernelConfig(
             dtype_a=self.dtype_a,
             dtype_b=self.dtype_b,
@@ -733,6 +736,8 @@ class GemmKernelConfig:
             gfx_arch=self.gfx_arch,
             variant=self.variant,
             persistent=self.persistent,
+            d_layout=_LAYOUT_CHAR[self.d_layout] if has_d else "",
+            num_d_tensors=self.num_d_tensors if has_d else 0,
         )
 
 
@@ -1044,6 +1049,11 @@ class GemmDispatcherLib:
                 *ab, d_arr, num_d, c_ptr, M, N, K, ctypes.byref(time_ms)
             )
         else:
+            if len(stride_ds) != num_d:
+                raise ValueError(
+                    f"stride_ds must have {num_d} entries (one per D tensor), "
+                    f"got {len(stride_ds)}"
+                )
             strides = (ctypes.c_int64 * max(num_d, 1))(*stride_ds)
             status = self._lib.dispatcher_run_multi_d_gemm_strided(
                 *ab, d_arr, strides, num_d, c_ptr, M, N, K, ctypes.byref(time_ms)
@@ -1796,40 +1806,87 @@ class GpuGroupedGemmRunner:
 # ============================================================================
 
 
+_D_DTYPE_ALIASES = {
+    **_DTYPE_ALIASES,
+    "fp32": "fp32",
+    "f32": "fp32",
+    "float": "fp32",
+    "float32": "fp32",
+}
+
+
 def problem_d_strides(
-    problem: Dict[str, Any], batched: bool = False
+    problem: Dict[str, Any],
+    batched: bool = False,
+    output_dtype: Optional[str] = None,
 ) -> Optional[List[Tuple[int, int]]]:
     """(row stride, batch stride) of every D tensor in a problem's ``d_tensors``.
 
     The single mapping from a problem JSON entry (``d_tensors``: ``shape``,
     ``stride``, ``dtype``) to the D strides of the bridge ABI. C and every D are
-    row-major. GEMM: shape [N] or [1, N] is a bias (0, 0); [M, N] has row stride
-    stride[0]. Batched: shape [B, X] with stride [s0, 1] is a per-batch bias
-    (0, s0) when X == N and a per-batch M x N tensor (N, s0) when X >= M * N (a
-    larger slice uses its first M * N elements). Integer tensors (e.g. the int64
-    indices of an index_select) are not epilogue operands and are skipped: the
-    gather is treated as identity. None when the problem has no ``d_tensors``.
+    row-major with unit innermost stride. GEMM: shape [N] or [1, N] is a bias
+    (0, 0); [M, N] has row stride stride[0]. Batched: shape [B_d, X] with
+    B_d in (1, batch_count) and stride [s0, 1] is a per-batch bias (0, bs) when
+    X == N and a per-batch M x N tensor (N, bs) when X >= M * N (a larger slice
+    uses its first M * N elements), with batch stride bs = 0 when B_d == 1 else
+    s0. Integer tensors (e.g. the int64 indices of an index_select) are not
+    epilogue operands and are skipped: the gather is treated as identity. When
+    ``output_dtype`` is given, every remaining D tensor's dtype must match it.
+    None when the problem has no ``d_tensors``.
     """
     if "d_tensors" not in problem:
         return None
     M, N = int(problem["M"]), int(problem["N"])
+    B = int(problem.get("batch_count", 1))
+    if batched and B < 1:
+        raise ValueError(f"batched problem requires batch_count >= 1, got {B}")
+    want_dtype = (
+        _D_DTYPE_ALIASES.get(str(output_dtype).lower(), str(output_dtype).lower())
+        if output_dtype is not None
+        else None
+    )
     out = []
     for d in problem["d_tensors"]:
-        if "int" in d["dtype"]:
+        d_dtype = str(d["dtype"]).lower()
+        if "int" in d_dtype:
             continue
+        if want_dtype is not None:
+            got_dtype = _D_DTYPE_ALIASES.get(d_dtype, d_dtype)
+            if got_dtype != want_dtype:
+                raise ValueError(
+                    f"D tensor dtype {d['dtype']!r} does not match output dtype "
+                    f"{output_dtype!r}"
+                )
         shape, stride = list(d["shape"]), list(d["stride"])
-        if not batched and shape in ([N], [1, N]):
+        contiguous_n = (
+            len(stride) == len(shape) and len(shape) >= 1 and stride[-1] == 1
+        )
+        if not batched and contiguous_n and shape in ([N], [1, N]):
             out.append((0, 0))
-        elif not batched and shape == [M, N] and stride[1] == 1 and stride[0] >= N:
+        elif not batched and contiguous_n and shape == [M, N] and stride[0] >= N:
             out.append((stride[0], 0))
-        elif batched and len(shape) == 2 and stride[1] == 1 and shape[1] == N:
-            out.append((0, stride[0]))
-        elif batched and len(shape) == 2 and stride[1] == 1 and shape[1] >= M * N:
-            out.append((N, stride[0]))
+        elif (
+            batched
+            and contiguous_n
+            and len(shape) == 2
+            and shape[0] in (1, B)
+            and (shape[0] == 1 or stride[0] >= 0)
+            and shape[1] == N
+        ):
+            out.append((0, 0 if shape[0] == 1 else stride[0]))
+        elif (
+            batched
+            and contiguous_n
+            and len(shape) == 2
+            and shape[0] in (1, B)
+            and (shape[0] == 1 or stride[0] >= 0)
+            and shape[1] >= M * N
+        ):
+            out.append((N, 0 if shape[0] == 1 else stride[0]))
         else:
             raise ValueError(
                 f"unsupported D tensor shape {shape} stride {stride} for "
-                f"{'batched ' if batched else ''}M={M} N={N}"
+                f"{'batched B=' + str(B) + ' ' if batched else ''}M={M} N={N}"
             )
     return out
 
@@ -1870,10 +1927,11 @@ def d_tensor_fits(
     """True when ``config`` runs a problem whose D tensors have ``d_strides``
     (problem_d_strides): as many D tensors, the problems' element-wise op (Add)
     and row stride 0 for every D of the row-broadcast mask. A problem without
-    ``d_tensors`` (None) takes every kernel."""
-    if d_strides is None:
-        return True
+    ``d_tensors`` (None) receives packed MxN Ds (row stride N), so it fits only
+    kernels with ``d_row_broadcast_mask == 0``."""
     mask = config.d_row_broadcast_mask
+    if d_strides is None:
+        return mask == 0
     return (
         config.num_d_tensors == len(d_strides)
         and (not d_strides or config.elementwise_op == "MultiDAdd")
@@ -2040,6 +2098,11 @@ class GpuMultiDGemmRunner:
             # The .so copies exactly d_tensor_elems elements of each D buffer.
             if ld != "r":
                 raise ValueError("strided D tensors must be row-major")
+            if len(problem.stride_ds) != len(Ds):
+                raise ValueError(
+                    f"problem.stride_ds must have {len(Ds)} entries (one per D tensor), "
+                    f"got {len(problem.stride_ds)}"
+                )
             for d, rs in zip(Ds, problem.stride_ds):
                 if d.size < d_tensor_elems(M, N, rs):
                     raise ValueError(
@@ -3093,6 +3156,7 @@ def _gfx1250_pipeline_supported(
     tile_k: Optional[int] = None,
     ring: Tuple[int, int] = (0, 0),
     d_tensors: bool = False,
+    d_layout: str = "",
 ) -> bool:
     """False iff the (pipeline, epilogue) pair is a gfx1250 combination that
     the codegen would reject for this arch/variant/trait.
@@ -3131,6 +3195,7 @@ def _gfx1250_pipeline_supported(
         tile_k=tile_k,
         ring=ring,
         d_tensors=d_tensors or variant == "multi_d",
+        d_layout=d_layout,
     )
     return not reason
 
@@ -3191,7 +3256,7 @@ def _arch_filter_accepts(
         pipeline=pipeline,
         epilogue=epilogue,
         scheduler=scheduler,
-        layout=layout[:3],
+        layout=layout[:4] if variant == "multi_d" else layout[:3],
         operator=operator,
         num_slots=num_slots,
         ring_param=ring_param,
@@ -3661,6 +3726,7 @@ def expand_sweep(
             tile_k=tk,
             ring=(num_slots, ring_param),
             d_tensors=d_tensors,
+            d_layout=d_layout_char if variant == "multi_d" else "",
         ):
             continue
         if epi == "cshuffle" and not _cshuffle_store_ok(
@@ -3714,7 +3780,15 @@ def expand_sweep(
                     permute_n=permute_n,
                     num_a_tensors=m_na,
                     num_b_tensors=m_nb,
-                    num_d_tensors=(md_nd if variant == "multi_d" else m_nd),
+                    num_d_tensors=(
+                        md_nd
+                        if variant == "multi_d"
+                        else (
+                            m_nd
+                            if variant == "multi_abd"
+                            else (1 if d_tensors else 0)
+                        )
+                    ),
                     a_elementwise_op=m_aop,
                     b_elementwise_op=m_bop,
                     cde_elementwise_op=m_cdeop,

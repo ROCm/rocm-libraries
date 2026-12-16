@@ -1447,6 +1447,30 @@ def tdm_staged_layout_reject_reason(epilogue: str, layout: str) -> str:
     return ""
 
 
+TDM_MULTI_D_LAYOUT_REJECT_REASON = (
+    "TdmMultiDEpilogue requires row-major E and row-major D tensors"
+)
+
+
+def tdm_multi_d_layout_reject_reason(
+    epilogue: str, layout: str, d_layout: str = ""
+) -> str:
+    """Reason string if TdmMultiDEpilogue gets a column-major E or D, else "".
+
+    TdmMultiDEpilogue static_asserts both row-major E (``layout[2]``) and
+    row-major D (``d_layout`` or ``layout[3]``). An empty layout means the
+    caller did not provide one and is not checked.
+    """
+    if epilogue not in TDM_EPILOGUES:
+        return ""
+    if layout[2:3] not in ("", "r"):
+        return TDM_MULTI_D_LAYOUT_REJECT_REASON
+    d_char = (d_layout[:1] or layout[3:4]).lower()
+    if d_char and d_char != "r":
+        return TDM_MULTI_D_LAYOUT_REJECT_REASON
+    return ""
+
+
 def d_row_broadcast_mask_reject_reason(mask: int, num_d: int, epilogue: str) -> str:
     """Reason string if a D row-broadcast mask is rejected, else "".
 
@@ -1978,6 +2002,7 @@ def gfx1250_pipeline_reject_reason(
     tile_k: Optional[int] = None,
     ring: Tuple[int, int] = (0, 0),
     d_tensors: bool = False,
+    d_layout: str = "",
 ) -> str:
     """Why a comp_async / comp_tdm* / TDM-epilogue (or gfx1250 compv5) GEMM config is rejected.
 
@@ -2058,6 +2083,12 @@ def gfx1250_pipeline_reject_reason(
         staged_reason = tdm_staged_layout_reject_reason(epilogue, layout)
         if staged_reason:
             return staged_reason
+        if d_tensors:
+            multi_d_reason = tdm_multi_d_layout_reject_reason(
+                epilogue, layout, d_layout
+            )
+            if multi_d_reason:
+                return multi_d_reason
         if not streamk and persistent:
             return f"pipeline={pipeline} does not support the persistent kernel"
         if streamk and layout[2:3] not in ("", "r"):
@@ -2083,7 +2114,7 @@ def gfx1250_pipeline_reject_reason(
                     return reason
         if pipeline == COMP_TDM_RA and warp_k is not None and warp_k != 1:
             return COMP_TDM_RA_WARP_K_REJECT_REASON
-        if "fp32" in (dtype_a, dtype_b) and layout and layout != "rcr":
+        if "fp32" in (dtype_a, dtype_b) and layout and layout[:3] != "rcr":
             return GFX1250_TDM_FP32_LAYOUT_REJECT_REASON
         return ""
     # Only the cshuffle epilogue carries DoubleSmemBuffer, matching the Tile

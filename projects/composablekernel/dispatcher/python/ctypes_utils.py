@@ -397,7 +397,9 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
         warp_k=wave_k,
         streamk=variant == "stream_k",
         ring=(num_slots, ring_param),
-        d_tensors=variant == "multi_d",
+        d_tensors=variant == "multi_d"
+        or (variant == "batched" and getattr(config, "num_d_tensors", 0) > 0),
+        d_layout=getattr(config, "d_layout", ""),
     )
     if reason and reason not in errors:
         errors.append(reason)
@@ -1547,6 +1549,8 @@ class KernelConfig:
     # "standard", "preshuffle", "multi_d", or "stream_k"
     variant: str = "standard"
     persistent: bool = False
+    d_layout: str = ""
+    num_d_tensors: int = 0
 
     @property
     def layout(self) -> str:

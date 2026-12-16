@@ -73,6 +73,7 @@ from batched_gemm_utils import (  # noqa: E402
 )
 from gemm_utils import (  # noqa: E402
     STREAMK_BUDGET_ENV,
+    _output_dtype,
     add_streamk_args,
     d_tensor_fits,
     problem_d_strides,
@@ -373,10 +374,17 @@ def main():
 
     problems = load_problems(args.problems)
     # The per-D (row stride, batch stride) of every problem, for the workers.
+    # Plain batched problems (no d_tensors) normalize to [] so they match only
+    # 0-D kernels even in a mixed problem file.
+    out_dtype = _output_dtype(args.dtype)
     problems = [
-        dict(p, d_strides=problem_d_strides(p, batched=True)) for p in problems
+        dict(
+            p,
+            d_strides=problem_d_strides(p, batched=True, output_dtype=out_dtype) or [],
+        )
+        for p in problems
     ]
-    d_counts = sorted({len(p["d_strides"] or []) for p in problems})
+    d_counts = sorted({len(p["d_strides"]) for p in problems})
     vfb = VectorFallback(
         problems, args.layout, args.dtype, "batched", args.no_vector_fallback,
         args.tune_c_vector_width,

@@ -58,6 +58,7 @@ sys.path.insert(0, str(_THIS_DIR))
 
 from gemm_utils import (  # noqa: E402
     MULTI_D_DTYPES,
+    _output_dtype,
     d_tensor_fits,
     expand_sweep,
     problem_d_strides,
@@ -346,7 +347,8 @@ def main():
     vfb.report_rejects()
 
     # Only kernels that fit some problem's D tensors.
-    d_strides = [problem_d_strides(p) for p in problems]
+    out_dtype = _output_dtype(args.dtype)
+    d_strides = [problem_d_strides(p, output_dtype=out_dtype) for p in problems]
     all_configs = [
         c for c in all_configs if any(d_tensor_fits(c, ds) for ds in d_strides)
     ]

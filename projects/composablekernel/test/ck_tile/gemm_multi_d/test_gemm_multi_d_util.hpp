@@ -773,14 +773,15 @@ class TestCkTileGemmMultiD : public ::testing::Test
         auto b           = make_batches<BDataType>(batch_count, K, N, StrideB, BLayout{});
         auto d0          = make_batches<D0DataType>(num_d0, M, N, StrideD0, D0Layout{});
         auto d1          = make_batches<D1DataType>(batch_count, M, N, StrideD1, D1Layout{});
+        uint32_t seed = 11939u;
         for(int i = 0; i < batch_count; ++i)
         {
-            ck_tile::FillUniformDistribution<ADataType>{-5.f, 5.f}(a[i]);
-            ck_tile::FillUniformDistribution<BDataType>{-5.f, 5.f}(b[i]);
-            ck_tile::FillUniformDistribution<D1DataType>{-1.f, 1.f}(d1[i]);
+            ck_tile::FillUniformDistribution<ADataType>{-5.f, 5.f, seed++}(a[i]);
+            ck_tile::FillUniformDistribution<BDataType>{-5.f, 5.f, seed++}(b[i]);
+            ck_tile::FillUniformDistribution<D1DataType>{-1.f, 1.f, seed++}(d1[i]);
         }
         for(auto& t : d0)
-            ck_tile::FillUniformDistribution<D0DataType>{-1.f, 1.f}(t);
+            ck_tile::FillUniformDistribution<D0DataType>{-1.f, 1.f, seed++}(t);
 
         const auto batch_stride = [](const auto& tensors) {
             return static_cast<ck_tile::index_t>(tensors[0].get_element_space_size());

@@ -314,8 +314,8 @@ struct BatchedGemmKernel
         std::array<const void*, NumDTensor> ds_ptr{};
         static_for<0, NumDTensor, 1>{}([&](auto i) {
             using DDataType = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
-            const auto batch_offset_D =
-                amd_wave_read_first_lane(i_batch * kargs.batch_stride_Ds[i]);
+            const auto batch_offset_D = amd_wave_read_first_lane(
+                static_cast<long_index_t>(i_batch) * kargs.batch_stride_Ds[i]);
             ds_ptr[i] = static_cast<const DDataType*>(kargs.ds_ptr[i]) + batch_offset_D;
         });
 

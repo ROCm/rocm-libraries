@@ -42,6 +42,7 @@ from codegen_common import (
     COMP_TDM_V3,
     d_row_broadcast_mask_reject_reason,
     multi_d_name_suffix,
+    tdm_multi_d_layout_reject_reason,
     tdm_pipeline_epilogue,
     TDM_STAGED_EPILOGUE,
     TDM_STAGED_LAYOUT_REJECT_REASON,  # noqa: F401 (re-exported)
@@ -1571,6 +1572,12 @@ using CLayout = {ns_name}::CLayout;
         staged_reason = tdm_staged_layout_reject_reason(epilogue, self.layout)
         if staged_reason:
             raise ValueError(staged_reason)
+        if config.has_d_tensors:
+            multi_d_reason = tdm_multi_d_layout_reject_reason(
+                epilogue, self.layout, config.d_layout
+            )
+            if multi_d_reason:
+                raise ValueError(multi_d_reason)
         if epilogue == TDM_STAGED_EPILOGUE and config.variant == GemmVariant.STREAM_K:
             raise ValueError(f"epilogue={epilogue} is not supported for stream_k")
         if config.variant == GemmVariant.BATCHED:
@@ -2356,6 +2363,7 @@ class UnifiedGemmCodegen:
             tile_k=tile.tile_k,
             ring=(trait.num_slots, trait.ring_param),
             d_tensors=self._d_tensor_config(variant) is not None,
+            d_layout=self.d_layout,
         )
 
     def _is_tile_arch_valid(
@@ -2435,7 +2443,11 @@ class UnifiedGemmCodegen:
             pipeline=pipeline,
             epilogue=epilogue,
             scheduler=scheduler,
-            layout=self.layout,
+            layout=(
+                self.layout + self.d_layout
+                if variant == GemmVariant.MULTI_D
+                else self.layout
+            ),
             operator=operator,
             num_slots=num_slots,
             ring_param=ring_param,

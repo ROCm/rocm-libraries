@@ -425,6 +425,11 @@ class BatchedGemmDispatcherLib:
         ab = (A.ctypes.data_as(ctypes.c_void_p), B.ctypes.data_as(ctypes.c_void_p))
         if Ds:
             n = len(Ds)
+            if d_strides is None or len(d_strides) != n:
+                raise ValueError(
+                    f"d_strides must have {n} entries (one per D tensor), "
+                    f"got {None if d_strides is None else len(d_strides)}"
+                )
             run, d_args = self._lib.dispatcher_run_batched_multi_d, (
                 (ctypes.c_void_p * n)(*[d.ctypes.data_as(ctypes.c_void_p) for d in Ds]),
                 (ctypes.c_int64 * n)(*[rs for rs, _ in d_strides]),
@@ -576,10 +581,16 @@ class GpuBatchedGemmRunner:
             raise ValueError(
                 f"kernel expects {self.lib.num_d_tensors()} D tensors, got {len(Ds)}"
             )
-        # The .so copies exactly d_tensor_elems elements of each D buffer.
-        for d, (rs, bs) in zip(Ds, problem.d_strides or []):
-            if d.size < _gu.d_tensor_elems(M, N, rs, batch, bs):
-                raise ValueError(f"D buffer of {d.size} elements is too short")
+        if Ds:
+            if problem.d_strides is None or len(problem.d_strides) != len(Ds):
+                raise ValueError(
+                    f"problem.d_strides must have {len(Ds)} entries (one per D tensor), "
+                    f"got {None if problem.d_strides is None else len(problem.d_strides)}"
+                )
+            # The .so copies exactly d_tensor_elems elements of each D buffer.
+            for d, (rs, bs) in zip(Ds, problem.d_strides):
+                if d.size < _gu.d_tensor_elems(M, N, rs, batch, bs):
+                    raise ValueError(f"D buffer of {d.size} elements is too short")
         D_h = [_gu._encode_operand(d, out_dtype) for d in Ds]
         d_args = dict(Ds=D_h, d_strides=problem.d_strides)
 
