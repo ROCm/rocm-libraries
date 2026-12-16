@@ -253,6 +253,12 @@ rocsparse_status rocsparse::nrminf_diff(rocsparse_handle          handle_,
             rocsparse_hipMemsetAsync(nrm_, 0, sizeof(floating_data_t<T>), handle_->stream));
     }
 
+    // An empty L or U (a diagonal matrix) has nothing to compare; a zero grid is invalid.
+    if(nitems_ == 0)
+    {
+        return rocsparse_status_success;
+    }
+
     RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::kernel_nrminf_diff<BLOCKSIZE, T>),
                                        blocks,
                                        threads,
