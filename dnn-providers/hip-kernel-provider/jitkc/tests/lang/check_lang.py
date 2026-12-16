@@ -234,6 +234,41 @@ for act in (
             ),
             j if j.get("ok") is not True else sorted(set(isa_ops)),
         )
+# relu, relu with hi and clamp propagate NaN (PyTorch, the unfused pointwise kernels): ordered compares and
+# selects, never minnum / maxnum, which return the non-NaN operand. rmsnorm's output can be NaN.
+RMSNORM = os.path.join(B, "kernels", "norm", "rmsnorm", "rmsnorm.jitkcd.json")
+for name, hook, preds in (
+    ("relu", {"op": "relu"}, {"ole"}),
+    ("relu6", {"op": "relu", "hi": 6.0}, {"ole", "oge"}),
+    ("clamp", {"op": "clamp", "lo": -1.0, "hi": 1.0}, {"olt", "ogt"}),
+):
+    req = os.path.join(tmp, "nan_" + name + ".fusion.json")
+    with open(req, "w", newline="\n") as out:
+        json.dump({"schema": "jitkc.fusion/v0", "hooks": {"y": [hook]}}, out)
+    o = os.path.join(tmp, "nan_" + name)
+    j, _ = jitkc(
+        "compile",
+        RMSNORM,
+        "--target",
+        "gfx942",
+        "--fusion",
+        req,
+        "-o",
+        o,
+        "--emit",
+        "llvm",
+    )
+    ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
+    found = set(re.findall(r"fcmp (?:contract )?(\w+) <\d+ x float>", ll))
+    check(
+        "hooks: %s propagates NaN (compares, no minnum/maxnum)" % name,
+        j.get("ok") is True
+        and "llvm.maxnum" not in ll
+        and "llvm.minnum" not in ll
+        and preds <= found,
+        j if j.get("ok") is not True else sorted(found),
+    )
+
 j, f = case("std_import")
 md = json.loads(f["json"]) if f["json"] else {}
 check(
