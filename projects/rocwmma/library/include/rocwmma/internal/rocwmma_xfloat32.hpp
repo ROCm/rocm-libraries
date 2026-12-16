@@ -198,7 +198,14 @@ private:
     constexpr static ROCWMMA_HOST_DEVICE float truncate_float_to_xfloat32(float f)
     {
         auto u = rocwmma::detail::Bits32{f};
-        u.u32  = u.u32 & 0xffffe000;
+        if(!(~u.u32 & 0x7f800000) && (u.u32 & 0x1fff))
+        {
+            // NaN with payload bits that are dropped: set the least significant
+            // bit of the xfloat32 mantissa, as float_to_xfloat32 does, so that
+            // a NaN whose payload is only in the lower 13 bits does not become Inf.
+            u.u32 |= 0x2000;
+        }
+        u.u32 &= 0xffffe000;
         return u.fp32;
     }
 };
