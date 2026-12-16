@@ -146,6 +146,7 @@ struct KernelSpec
 {
     std::string kind = "prefill";
     std::string dtype = "FP16";
+    std::string kvDtype;
     int64_t headSize = 128;
     int64_t headSizeV = 128;
     std::string maskMode = "causal";
@@ -181,6 +182,7 @@ inline KernelDefinition makeKernel(const KernelSpec& spec)
     kernel.dispatchId
         = hipdnn_flatbuffers_sdk::utilities::parseUuid("00000000-0000-4000-8000-000000000003");
     kernel.metadata = {{"dtype", spec.dtype},
+                       {"kv_dtype", spec.kvDtype},
                        {"kind", spec.kind},
                        {"head_size", spec.headSize},
                        {"head_size_v", spec.headSizeV},
@@ -292,6 +294,11 @@ inline void appendStrides(std::vector<KernelArgument>& abi,
             abi.push_back(scalarArgument(std::string("stride_") + tensor + "_" + axis));
         }
     }
+}
+
+inline void appendFp8KvDescales(std::vector<KernelArgument>& abi)
+{
+    appendScalars(abi, {"k_scale", "v_scale"});
 }
 
 /// The head of wmma_fmha_fwd_v2._declare_params every prefill object shares: the five

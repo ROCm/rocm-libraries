@@ -236,6 +236,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 "Rebuild hipDNN with -DHIPDNN_ENABLE_SDPA=ON to enable it.")
     elseif(_hkp_rdna_attention_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx1151WmmaAttentionDense.cpp
             kernel_ingestor_engine/IntegrationGpuGfx1151WmmaAttentionPaged.cpp
         )
     endif()

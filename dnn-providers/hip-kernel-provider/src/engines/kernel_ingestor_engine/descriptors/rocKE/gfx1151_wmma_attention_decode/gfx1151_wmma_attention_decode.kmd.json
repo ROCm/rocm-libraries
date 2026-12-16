@@ -8,6 +8,11 @@
       "type": "string"
     },
     {
+      "name": "kv_dtype",
+      "type": "string",
+      "default_value": ""
+    },
+    {
       "name": "kind",
       "type": "string"
     },

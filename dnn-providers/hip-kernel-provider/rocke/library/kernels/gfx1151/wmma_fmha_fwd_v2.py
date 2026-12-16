@@ -116,7 +116,7 @@ class WmmaFmhaFwdV2Spec:
     """
 
     dtype: str = "bf16"  # "fp16" | "bf16"
-    head_dim: int = 128  # Q/K head-width bucket (multiple of 16, <= 256)
+    head_dim: int = 128  # Q/K head-width bucket (multiple of 16, <= 512)
     head_dim_v: int = 0  # V head-width bucket (0 -> head_dim)
     mask: str = "none"  # "none" | "causal"
     bias: Optional[str] = None  # additive bias: None | "f32" | "q" (Q dtype)
@@ -132,7 +132,7 @@ class WmmaFmhaFwdV2Spec:
     # Query rows per CTA (16 per wave or wave pair). 0 -> the shipping
     # default: 128 (8 waves), or 64 (8 waves as 4 pairs) with the wave pair.
     block_m: int = 0
-    block_n: int = 32  # keys per tile (multiple of 16, <= 128)
+    block_n: int = 0  # keys per tile (0 -> 16 if max(head_dim, dv) > 256 else 32)
     waves_per_eu: int = 2  # occupancy hint; 0 -> none
     scheduler_strategy: Optional[str] = None  # None -> LLVM default scheduler
     lazy_rescale: bool = True  # skip the O/l rescale while the max barely moves
@@ -200,6 +200,11 @@ class WmmaFmhaFwdV2Spec:
         return self.block_m or (64 if self.pair else 128)
 
     @property
+    def bn(self) -> int:
+        """Keys per K-loop tile."""
+        return self.block_n or (16 if max(self.head_dim, self.dv) > 256 else 32)
+
+    @property
     def threads(self) -> int:
         """Threads per CTA (one wave per 16 query rows, two with the pair)."""
         return 2 * self.bm * (2 if self.pair else 1)
@@ -224,7 +229,7 @@ class WmmaFmhaFwdV2Spec:
             )
             if on
         )
-        geo = f"m{self.bm}n{self.block_n}"
+        geo = f"m{self.bm}n{self.bn}"
         geo += "p" if self.pair else ""
         geo += "_hbq" if self.cta_order == "hbq" else ""
         knobs = ""
@@ -243,7 +248,7 @@ class WmmaFmhaFwdV2Spec:
 
     def normalized(self) -> "WmmaFmhaFwdV2Spec":
         """The same object with the derived V width and block_m filled in."""
-        return replace(self, head_dim_v=self.dv, block_m=self.bm)
+        return replace(self, head_dim_v=self.dv, block_m=self.bm, block_n=self.bn)
 
     # ---- hipDNN catalog metadata ----
     # hipkernel:Gfx1151WmmaAttention ships this spec, and
@@ -321,7 +326,7 @@ def _body_config(spec: WmmaFmhaFwdV2Spec, gfx12: bool):
         head_dim=spec.head_dim,
         head_dim_v=spec.dv,
         block_m=spec.bm,
-        block_n=spec.block_n,
+        block_n=spec.bn,
         causal=spec.mask == "causal",
         gfx12=gfx12,
         lazy_rescale=spec.lazy_rescale,

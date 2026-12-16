@@ -47,6 +47,8 @@ constexpr int64_t RAGGED_OFFSET_UID = 6;
 constexpr int64_t SCALE_UID = 7;
 constexpr int64_t BIAS_UID = 8;
 constexpr int64_t SINK_UID = 9;
+constexpr int64_t DESCALE_K_UID = 10;
+constexpr int64_t DESCALE_V_UID = 11;
 
 enum class ScaleForm
 {
@@ -56,6 +58,13 @@ enum class ScaleForm
     RUNTIME_TENSOR, // runtime pass-by-value host scalar
     DEVICE_TENSOR, // ordinary device tensor (unsupported)
     VALUE_AND_TENSOR, // both forms at once (ill-formed)
+};
+
+struct DescaleSpec
+{
+    ScaleForm form = ScaleForm::CONSTANT_TENSOR;
+    std::optional<float> value = 0.5F;
+    data_objects::DataType dtype = data_objects::DataType::FLOAT;
 };
 
 // An attn_mask tensor: an additive bias over [B|1, H|1, Sq|1, Sk].
@@ -83,6 +92,8 @@ struct GraphSpec
     int64_t kvLength = 65;
     int64_t headSize = 96;
     data_objects::DataType dtype = data_objects::DataType::HALF;
+    std::optional<data_objects::DataType> kDtype;
+    std::optional<data_objects::DataType> vDtype;
     // The SDPA node's compute_data_type.
     data_objects::DataType computeDataType = data_objects::DataType::FLOAT;
     bool bhsd = false;
@@ -119,6 +130,8 @@ struct GraphSpec
     // for cases that must change only that one operand's strides.
     std::optional<std::vector<int64_t>> oStrides;
     std::optional<std::vector<int64_t>> lseStrides;
+    std::optional<DescaleSpec> descaleK;
+    std::optional<DescaleSpec> descaleV;
     // Further SDPA attributes (sequence lengths, FP8, dropout and other features).
     AttributeEdit extraAttributes;
 };
@@ -196,8 +209,8 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
 
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors{
         tensorFor(Q_UID, spec.dtype, qStrides, qDims),
-        tensorFor(K_UID, spec.dtype, kStrides, kDims),
-        tensorFor(V_UID, spec.dtype, vStrides, vDims),
+        tensorFor(K_UID, spec.kDtype.value_or(spec.dtype), kStrides, kDims),
+        tensorFor(V_UID, spec.vDtype.value_or(spec.dtype), vStrides, vDims),
         tensorFor(O_UID, spec.dtype, oStrides, oDims),
     };
     if(spec.returnLse)
@@ -269,6 +282,43 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
     default:
         break;
     }
+    const auto addDescaleTensor = [&](int64_t uid, const std::optional<DescaleSpec>& descale) {
+        if(!descale.has_value())
+        {
+            return;
+        }
+        if(descale->form == ScaleForm::CONSTANT_TENSOR)
+        {
+            const float val = descale->value.value_or(0.5F);
+            const auto valueOffset = builder.CreateStruct(data_objects::Float32Value(val));
+            tensors.push_back(
+                data_objects::CreateTensorAttributesDirect(builder,
+                                                           uid,
+                                                           nullptr,
+                                                           descale->dtype,
+                                                           &scalarDims,
+                                                           &scalarDims,
+                                                           false,
+                                                           data_objects::TensorValue::Float32Value,
+                                                           valueOffset.Union()));
+        }
+        else
+        {
+            tensors.push_back(data_objects::CreateTensorAttributesDirect(
+                builder,
+                uid,
+                nullptr,
+                descale->dtype,
+                &scalarDims,
+                &scalarDims,
+                false,
+                data_objects::TensorValue::NONE,
+                0,
+                descale->form == ScaleForm::RUNTIME_TENSOR));
+        }
+    };
+    addDescaleTensor(DESCALE_K_UID, spec.descaleK);
+    addDescaleTensor(DESCALE_V_UID, spec.descaleV);
 
     data_objects::SdpaAttributesBuilder attributes(builder);
     attributes.add_q_tensor_uid(Q_UID);
@@ -310,6 +360,14 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
     if(spec.sinks)
     {
         attributes.add_sink_token_tensor_uid(SINK_UID);
+    }
+    if(spec.descaleK.has_value())
+    {
+        attributes.add_descale_k_tensor_uid(DESCALE_K_UID);
+    }
+    if(spec.descaleV.has_value())
+    {
+        attributes.add_descale_v_tensor_uid(DESCALE_V_UID);
     }
     attributes.add_implementation(data_objects::AttentionImplementation::AUTO);
     attributes.add_mma_core_mode(data_objects::DataType::FLOAT);
@@ -700,7 +758,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, DeclinesScalesThatAreNotFiniteAndPositive
 
 TEST(TestGfx1151WmmaAttentionMatchers, AcceptsEveryMultipleOfEightHeadWidth)
 {
-    for(const int64_t headDim : {8, 16, 40, 72, 80, 112, 136, 192, 248, 256})
+    for(const int64_t headDim : {8, 16, 40, 72, 80, 112, 136, 192, 248, 256, 264, 384, 512})
     {
         GraphSpec qk;
         qk.headSize = headDim;
@@ -713,7 +771,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, AcceptsEveryMultipleOfEightHeadWidth)
 
 TEST(TestGfx1151WmmaAttentionMatchers, DeclinesUnservedHeadWidths)
 {
-    for(const int64_t headDim : {4, 12, 100, 260, 264})
+    for(const int64_t headDim : {4, 12, 100, 516, 520})
     {
         GraphSpec qk;
         qk.headSize = headDim;
@@ -873,11 +931,11 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachDenseDecline)
         {"descale_k",
          withAttributes(settingUid(&Builder::add_descale_k_tensor_uid)),
          "fp8",
-         "FP8 descale / amax operands"},
+         "descale_k / descale_v require FP8_E4M3 K and V tensors"},
         {"amax_o",
          withAttributes(settingUid(&Builder::add_amax_o_tensor_uid)),
          "fp8",
-         "FP8 descale / amax operands"},
+         "FP8 Q/S/O descale, scale and amax operands"},
         {"seed",
          withAttributes(settingUid(&Builder::add_seed_tensor_uid)),
          "dropout",
@@ -1249,8 +1307,8 @@ TEST(TestGfx1151WmmaAttentionMatchers, DecodeObjectServesTheDispatcherDecodeRule
 
 TEST(TestGfx1151WmmaAttentionMatchers, DecodeObjectIsTheDispatcherBucket)
 {
-    // wmma_fmha_decode_bucket: the smallest of 64/128/256 holding both widths whose
-    // narrowest served Q/K width (16/72/136) is at most head_dim_q.
+    // wmma_fmha_decode_bucket: the smallest of 64/128/256/512 holding both widths whose
+    // narrowest served Q/K width (16/72/136/264) is at most head_dim_q.
     struct Case
     {
         int64_t headDimQ;
@@ -1265,12 +1323,15 @@ TEST(TestGfx1151WmmaAttentionMatchers, DecodeObjectIsTheDispatcherBucket)
                          Case{64, 128, 0},
                          Case{192, 192, 256},
                          Case{136, 64, 256},
-                         Case{128, 256, 0}})
+                         Case{128, 256, 0},
+                         Case{264, 512, 512},
+                         Case{512, 512, 512},
+                         Case{256, 512, 0}})
     {
         GraphSpec spec = decodeGraph();
         spec.headSize = c.headDimQ;
         spec.vHeadSize = c.headDimV;
-        for(const int64_t bucket : {64, 128, 256})
+        for(const int64_t bucket : {64, 128, 256, 512})
         {
             EXPECT_EQ(matchesKernel(spec, decodeKernel(bucket)), bucket == c.bucket)
                 << "Q " << c.headDimQ << " V " << c.headDimV << " bucket " << bucket;
@@ -1418,6 +1479,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, ScorePrefersTheTightestBucketPair)
     EXPECT_GT(scoreOf(prefillKernel(128, 128)), scoreOf(prefillKernel(192, 128)));
     EXPECT_GT(scoreOf(prefillKernel(192, 128)), scoreOf(prefillKernel(256, 128)));
     EXPECT_GT(scoreOf(prefillKernel(256, 128)), scoreOf(prefillKernel(256, 256)));
+    EXPECT_GT(scoreOf(prefillKernel(256, 256)), scoreOf(prefillKernel(512, 512)));
 }
 
 TEST(TestGfx1151WmmaAttentionMatchers, ScorePrefersANoMaskObjectOnlyForUnmaskedGraphs)
@@ -1442,8 +1504,14 @@ using CatalogEntry = std::pair<std::string, KernelSpec>;
 std::vector<CatalogEntry> shippedCatalog(bool gfx12)
 {
     std::vector<CatalogEntry> catalog;
-    for(const auto& [q, v] : std::vector<std::pair<int64_t, int64_t>>{
-            {64, 64}, {96, 96}, {128, 128}, {192, 128}, {256, 128}, {256, 256}})
+    for(const auto& [q, v] : std::vector<std::pair<int64_t, int64_t>>{{64, 64},
+                                                                      {96, 96},
+                                                                      {128, 128},
+                                                                      {192, 128},
+                                                                      {256, 128},
+                                                                      {256, 256},
+                                                                      {512, 128},
+                                                                      {512, 512}})
     {
         auto spec = prefillKernel(q, v);
         if(gfx12 && v <= 128)
@@ -1452,12 +1520,16 @@ std::vector<CatalogEntry> shippedCatalog(bool gfx12)
         }
         catalog.emplace_back("prefill_d" + std::to_string(q) + "v" + std::to_string(v), spec);
     }
-    for(const int64_t bucket : {64, 128, 256})
+    for(const int64_t bucket : {64, 128, 256, 512})
     {
         int64_t dvSplit = 1;
         if(bucket == 256)
         {
             dvSplit = gfx12 ? 4 : 2;
+        }
+        else if(bucket == 512)
+        {
+            dvSplit = 4;
         }
         catalog.emplace_back("decode_d" + std::to_string(bucket),
                              decodeKernel(bucket, "none", dvSplit));
@@ -1508,7 +1580,11 @@ TEST(TestGfx1151WmmaAttentionMatchers, SelectsTheShippedObject)
                          Case{200, 128, "prefill_d256v128"},
                          Case{256, 96, "prefill_d256v128"},
                          Case{128, 192, "prefill_d256v256"},
-                         Case{256, 256, "prefill_d256v256"}})
+                         Case{256, 256, "prefill_d256v256"},
+                         Case{320, 128, "prefill_d512v128"},
+                         Case{512, 128, "prefill_d512v128"},
+                         Case{320, 320, "prefill_d512v512"},
+                         Case{512, 512, "prefill_d512v512"}})
     {
         for(const Device& device : {Device{"gfx1151", 20}, Device{"gfx1201", 32}})
         {
@@ -1613,9 +1689,13 @@ void appendBias(std::vector<KernelArgument>& abi)
 }
 
 /// wmma_fmha_fwd_v2._declare_params for a shipped object (no softcap, sinks, ALiBi).
-std::vector<KernelArgument> rockePrefillAbi(bool bias)
+std::vector<KernelArgument> rockePrefillAbi(bool bias, bool fp8Kv = false)
 {
     auto abi = rockePrefillAbiHead();
+    if(fp8Kv)
+    {
+        appendFp8KvDescales(abi);
+    }
     if(bias)
     {
         appendBias(abi);
@@ -1624,7 +1704,7 @@ std::vector<KernelArgument> rockePrefillAbi(bool bias)
 }
 
 /// wmma_fmha_decode._declare_params for a shipped object.
-std::vector<KernelArgument> rockeDecodeAbi(bool bias)
+std::vector<KernelArgument> rockeDecodeAbi(bool bias, bool fp8Kv = false)
 {
     std::vector<KernelArgument> abi;
     for(const char* name : {"Q", "K", "V", "O", "LSE", "WS_O", "WS_LSE", "WS_CNT"})
@@ -1646,6 +1726,10 @@ std::vector<KernelArgument> rockeDecodeAbi(bool bias)
                    "write_lse",
                    "num_splits"});
     appendStrides(abi, {"q", "k", "v", "o", "lse"});
+    if(fp8Kv)
+    {
+        appendFp8KvDescales(abi);
+    }
     if(bias)
     {
         appendBias(abi);
@@ -1812,6 +1896,157 @@ TEST(TestGfx1151WmmaAttentionMatchers, ComputeDataTypeMustBeServedByFloatAccumul
         spec.computeDataType = computeType;
         EXPECT_FALSE(matchGraph(spec).has_value()) << data_objects::EnumNameDataType(computeType);
     }
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, AcceptsFp8KvCacheAndMatchesOnlyFp8KvKernels)
+{
+    for(const auto qDtype : {data_objects::DataType::HALF, data_objects::DataType::BFLOAT16})
+    {
+        GraphSpec spec;
+        spec.dtype = qDtype;
+        spec.kDtype = data_objects::DataType::FP8_E4M3;
+        spec.vDtype = data_objects::DataType::FP8_E4M3;
+        spec.headSize = 128;
+        const auto bound = matchGraph(spec);
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.fp8_kv"), 1);
+
+        auto fp8Prefill = prefillKernel(128, 128);
+        fp8Prefill.dtype = qDtype == data_objects::DataType::HALF ? "FP16" : "BF16";
+        fp8Prefill.kvDtype = "fp8e4m3";
+        auto plainPrefill = prefillKernel(128, 128);
+        plainPrefill.dtype = fp8Prefill.dtype;
+        EXPECT_TRUE(matchesKernel(spec, fp8Prefill));
+        EXPECT_FALSE(matchesKernel(spec, plainPrefill));
+
+        GraphSpec plainGraph;
+        plainGraph.dtype = qDtype;
+        plainGraph.headSize = 128;
+        EXPECT_FALSE(matchesKernel(plainGraph, fp8Prefill));
+        EXPECT_TRUE(matchesKernel(plainGraph, plainPrefill));
+    }
+
+    GraphSpec mismatched;
+    mismatched.kDtype = data_objects::DataType::FP8_E4M3;
+    mismatched.vDtype = data_objects::DataType::HALF;
+    EXPECT_FALSE(matchGraph(mismatched).has_value());
+}
+
+TEST(TestGfx1151WmmaAttentionSignature, Fp8KvPrefillAndDecodeMarshalDescales)
+{
+    GraphSpec fp8PrefillGraph;
+    fp8PrefillGraph.kDtype = data_objects::DataType::FP8_E4M3;
+    fp8PrefillGraph.vDtype = data_objects::DataType::FP8_E4M3;
+    fp8PrefillGraph.headSize = 128;
+    auto fp8Prefill = prefillKernel(128, 128);
+    fp8Prefill.kvDtype = "fp8e4m3";
+    expectPastTheSignatureCheck(
+        prepareFailure(fp8PrefillGraph, kpackKernel(fp8Prefill, rockePrefillAbi(false, true))),
+        "fp8 kv prefill");
+
+    GraphSpec fp8DecodeGraph = decodeGraph();
+    fp8DecodeGraph.kDtype = data_objects::DataType::FP8_E4M3;
+    fp8DecodeGraph.vDtype = data_objects::DataType::FP8_E4M3;
+    auto fp8Decode = decodeKernel(128);
+    fp8Decode.kvDtype = "fp8e4m3";
+    expectPastTheSignatureCheck(
+        prepareFailure(fp8DecodeGraph, kpackKernel(fp8Decode, rockeDecodeAbi(false, true))),
+        "fp8 kv decode");
+}
+
+TEST(TestGfx1151WmmaAttentionSignature, Fp8KvWithBiasMarshalsDescalesThenBias)
+{
+    GraphSpec fp8PrefillBias;
+    fp8PrefillBias.kDtype = data_objects::DataType::FP8_E4M3;
+    fp8PrefillBias.vDtype = data_objects::DataType::FP8_E4M3;
+    fp8PrefillBias.headSize = 128;
+    fp8PrefillBias = biasedGraph(fp8PrefillBias);
+    auto prefillSpec = prefillKernel(128, 128, "f32");
+    prefillSpec.kvDtype = "fp8e4m3";
+    expectPastTheSignatureCheck(
+        prepareFailure(fp8PrefillBias, kpackKernel(prefillSpec, rockePrefillAbi(true, true))),
+        "fp8 kv + bias prefill");
+
+    GraphSpec fp8DecodeBias = decodeGraph();
+    fp8DecodeBias.kDtype = data_objects::DataType::FP8_E4M3;
+    fp8DecodeBias.vDtype = data_objects::DataType::FP8_E4M3;
+    fp8DecodeBias = biasedGraph(fp8DecodeBias);
+    auto decodeSpec = decodeKernel(128, "f32");
+    decodeSpec.kvDtype = "fp8e4m3";
+    expectPastTheSignatureCheck(
+        prepareFailure(fp8DecodeBias, kpackKernel(decodeSpec, rockeDecodeAbi(true, true))),
+        "fp8 kv + bias decode");
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, RejectsInvalidDescalesAndBindsRuntimeDescales)
+{
+    const auto makeFp8Graph = []() {
+        GraphSpec spec;
+        spec.kDtype = data_objects::DataType::FP8_E4M3;
+        spec.vDtype = data_objects::DataType::FP8_E4M3;
+        spec.headSize = 128;
+        return spec;
+    };
+
+    for(const float badValue : {0.0F,
+                                -0.5F,
+                                std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity()})
+    {
+        GraphSpec badK = makeFp8Graph();
+        badK.descaleK = DescaleSpec{ScaleForm::CONSTANT_TENSOR, badValue};
+        EXPECT_FALSE(matchGraph(badK).has_value()) << "bad descale_k=" << badValue;
+
+        GraphSpec badV = makeFp8Graph();
+        badV.descaleV = DescaleSpec{ScaleForm::CONSTANT_TENSOR, badValue};
+        EXPECT_FALSE(matchGraph(badV).has_value()) << "bad descale_v=" << badValue;
+    }
+
+    GraphSpec deviceK = makeFp8Graph();
+    deviceK.descaleK = DescaleSpec{ScaleForm::DEVICE_TENSOR, std::nullopt};
+    EXPECT_FALSE(matchGraph(deviceK).has_value());
+
+    GraphSpec deviceV = makeFp8Graph();
+    deviceV.descaleV = DescaleSpec{ScaleForm::DEVICE_TENSOR, std::nullopt};
+    EXPECT_FALSE(matchGraph(deviceV).has_value());
+
+    GraphSpec runtimeSpec = makeFp8Graph();
+    runtimeSpec.descaleK = DescaleSpec{ScaleForm::RUNTIME_TENSOR, std::nullopt};
+    runtimeSpec.descaleV = DescaleSpec{ScaleForm::RUNTIME_TENSOR, std::nullopt};
+    const auto bound = matchGraph(runtimeSpec);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.k_scale.uid"), DESCALE_K_UID);
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.k_scale.dtype"),
+              static_cast<int64_t>(data_objects::DataType::FLOAT));
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.v_scale.uid"), DESCALE_V_UID);
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.v_scale.dtype"),
+              static_cast<int64_t>(data_objects::DataType::FLOAT));
+
+    auto fp8Prefill = prefillKernel(128, 128);
+    fp8Prefill.kvDtype = "fp8e4m3";
+    expectPastTheSignatureCheck(
+        prepareFailure(runtimeSpec, kpackKernel(fp8Prefill, rockePrefillAbi(false, true))),
+        "runtime descale fp8 kv prefill");
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, AcceptsOddMultipleOf8HeadDimWithFp8KvAlignment)
+{
+    GraphSpec spec;
+    spec.headSize = 72;
+    spec.kDtype = data_objects::DataType::FP8_E4M3;
+    spec.vDtype = data_objects::DataType::FP8_E4M3;
+    spec.alignment[K_UID] = 8;
+    spec.alignment[V_UID] = 8;
+    EXPECT_TRUE(matchGraph(spec).has_value());
+
+    GraphSpec badK = spec;
+    badK.alignment[K_UID] = 4;
+    EXPECT_FALSE(matchGraph(badK).has_value());
+
+    GraphSpec badQ = spec;
+    badQ.alignment[Q_UID] = 8;
+    EXPECT_FALSE(matchGraph(badQ).has_value());
 }
 
 } // namespace

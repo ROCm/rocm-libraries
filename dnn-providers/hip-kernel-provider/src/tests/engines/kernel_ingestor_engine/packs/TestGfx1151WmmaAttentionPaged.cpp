@@ -93,6 +93,7 @@ struct PagedSpec
     int64_t maxBlocksPerSeq = 8;
     std::optional<int32_t> maxSeqLenKv = 128;
     data_objects::DataType dtype = data_objects::DataType::BFLOAT16;
+    std::optional<data_objects::DataType> kvDtype;
     bool interleavedCache = true;
     std::optional<int64_t> cacheRow; // the cache's token stride (2D or D) when absent
     bool raggedQ = false;
@@ -211,8 +212,8 @@ flatbuffers::FlatBufferBuilder buildPagedGraph(const PagedSpec& spec)
 
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors{
         tensor(Q_UID, spec.dtype, qStrides, qDims, qRagged, multiplier),
-        tensor(K_UID, spec.dtype, cacheStrides, cacheDims),
-        tensor(V_UID, spec.dtype, vCacheStrides, vCacheDims),
+        tensor(K_UID, spec.kvDtype.value_or(spec.dtype), cacheStrides, cacheDims),
+        tensor(V_UID, spec.kvDtype.value_or(spec.dtype), vCacheStrides, vCacheDims),
         tensor(O_UID,
                spec.dtype,
                spec.oStrides.value_or(qStrides),
@@ -780,18 +781,27 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
     using Builder = data_objects::SdpaAttributesBuilder;
     for(const auto& [name, uid] : std::vector<std::pair<const char*, AttributeUid>>{
             {"descale_q", &Builder::add_descale_q_tensor_uid},
-            {"descale_k", &Builder::add_descale_k_tensor_uid},
-            {"descale_v", &Builder::add_descale_v_tensor_uid},
             {"descale_s", &Builder::add_descale_s_tensor_uid},
             {"scale_s", &Builder::add_scale_s_tensor_uid},
             {"scale_o", &Builder::add_scale_o_tensor_uid},
             {"amax_s", &Builder::add_amax_s_tensor_uid},
             {"amax_o", &Builder::add_amax_o_tensor_uid}})
     {
-        add(name, "fp8", "FP8 descale / amax operands", setting(uid));
+        add(name, "fp8", "FP8 Q/S/O descale, scale and amax operands", setting(uid));
         add(std::string(name) + " with a ragged Q",
             "fp8",
-            "FP8 descale / amax operands",
+            "FP8 Q/S/O descale, scale and amax operands",
+            setting(uid),
+            raggedGraph());
+    }
+    for(const auto& [name, uid] : std::vector<std::pair<const char*, AttributeUid>>{
+            {"descale_k", &Builder::add_descale_k_tensor_uid},
+            {"descale_v", &Builder::add_descale_v_tensor_uid}})
+    {
+        add(name, "fp8", "descale_k / descale_v require FP8_E4M3 K and V tensors", setting(uid));
+        add(std::string(name) + " with a ragged Q",
+            "fp8",
+            "descale_k / descale_v require FP8_E4M3 K and V tensors",
             setting(uid),
             raggedGraph());
     }
@@ -963,6 +973,35 @@ TEST(TestGfx1151WmmaAttentionPaged, OnlyTheObjectOfThePageSizeAndQueryFormServes
     // A narrower bucket cannot hold the head; a wider one can.
     EXPECT_FALSE(serves(dense, pagedObject(96, 16, 1, 1)));
     EXPECT_TRUE(serves(dense, pagedObject(256, 16, 1, 1)));
+
+    // FP8 KV-cache paged graphs match only kv_dtype = "fp8e4m3" objects.
+    PagedSpec fp8Paged = dense;
+    fp8Paged.kvDtype = data_objects::DataType::FP8_E4M3;
+    auto fp8Obj = pagedObject(128, 16, 1, 1);
+    fp8Obj.kvDtype = "fp8e4m3";
+    EXPECT_TRUE(serves(fp8Paged, fp8Obj));
+    EXPECT_FALSE(serves(fp8Paged, pagedObject(128, 16, 1, 1)));
+    EXPECT_FALSE(serves(dense, fp8Obj));
+}
+
+TEST(TestGfx1151WmmaAttentionPaged, AcceptsOddMultipleOf8HeadDimWithFp8InterleavedKv)
+{
+    PagedSpec spec;
+    spec.headSize = 72;
+    spec.kvDtype = data_objects::DataType::FP8_E4M3;
+    spec.interleavedCache = true;
+    spec.alignment[K_UID] = 8;
+    spec.alignment[V_UID] = 8;
+    EXPECT_TRUE(matches(spec));
+
+    auto fp8Obj = pagedObject(128, 16, 1, 1);
+    fp8Obj.kvDtype = "fp8e4m3";
+    EXPECT_TRUE(serves(spec, fp8Obj));
+
+    PagedSpec badV = spec;
+    badV.alignment[V_UID] = 4;
+    expectDecline(
+        loggedDecline(badV), PREFILL_ENGINE, "alignment", "V declares a 4-byte alignment");
 }
 
 // -----------------------------------------------------------------------------

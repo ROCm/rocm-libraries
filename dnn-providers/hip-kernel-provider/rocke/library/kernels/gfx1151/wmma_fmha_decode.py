@@ -141,9 +141,9 @@ _MAX_LDS_BYTES = 65536
 _LOG2E = 1.4426950408889634
 _LN2 = 0.6931471805599453
 _FP8_INT_UNIT = 256.0  # the integer FP8 decode yields value / 256 (see _fp8x8)
-_BUCKETS = (64, 128, 256)
+_BUCKETS = (64, 128, 256, 512)
 # Smallest width each bucket serves: K columns below it never need zeroing.
-_BUCKET_MIN = {64: 16, 128: 72, 256: 136}
+_BUCKET_MIN = {64: 16, 128: 72, 256: 136, 512: 264}
 
 
 @dataclass(frozen=True)
@@ -237,11 +237,15 @@ class WmmaFmhaDecodeSpec:
         if self.num_waves not in (1, 2, 4, 8):
             raise ValueError(f"num_waves must be 1, 2, 4 or 8 (got {self.num_waves})")
         # Each V load covers 32 columns of the workgroup's dv slice.
-        if self.dv_split not in (0, 1, 2, 4) or (
+        if self.dv_split not in (0, 1, 2, 4, 8) or (
             self.dv_split and self.head_size // self.dv_split < 32
         ):
             raise ValueError(
                 f"invalid dv_split {self.dv_split} for head_size {self.head_size}"
+            )
+        if self.head_size == 512 and self.dv_split and self.dv_split < 4:
+            raise ValueError(
+                f"head_size 512 requires dv_split >= 4 (got {self.dv_split})"
             )
         if self.q_mode not in ("", "reg", "lds"):
             raise ValueError(f"q_mode must be '', 'reg' or 'lds' (got {self.q_mode!r})")
@@ -416,18 +420,19 @@ def resolve_wmma_fmha_decode_spec(
             f"spec resolved for {spec.wmma_family} cannot build for {arch} ({family})"
         )
     d256 = spec.head_size > 128
+    d512 = spec.head_size > 256
     if gfx12:
         auto = dict(
             dv_split=4 if d256 else 1,
-            q_mode="reg",
+            q_mode="lds" if d512 else "reg",
             v_store_early=True,
-            prefetch=spec.head_size != 128,
+            prefetch=(spec.head_size != 128) and not d512,
             lockstep=True,
             scheduler_strategy=None if d256 else "max-ilp",
         )
     else:
         auto = dict(
-            dv_split=2 if d256 else 1,
+            dv_split=4 if d512 else (2 if d256 else 1),
             q_mode="lds" if d256 else "reg",
             v_store_early=False,
             # FP8 K/V carry half the registers across the prefetch: on below D256.

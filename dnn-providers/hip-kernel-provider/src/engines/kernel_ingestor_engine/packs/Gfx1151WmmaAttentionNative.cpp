@@ -147,6 +147,7 @@ constexpr std::string_view PREFILL_ENGINE_NAME = GFX1151_WMMA_ATTENTION_ENGINE_N
 constexpr std::string_view DECODE_ENGINE_NAME = "hipkernel:Gfx1151WmmaAttentionDecode";
 
 constexpr std::string_view DTYPE_FIELD = "dtype";
+constexpr std::string_view KV_DTYPE_FIELD = "kv_dtype";
 constexpr std::string_view KIND_FIELD = "kind";
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view HEAD_SIZE_V_FIELD = "head_size_v";
@@ -204,6 +205,14 @@ constexpr std::string_view Q_OFFSET_UID_TOKEN = "gfx1151_wmma_attention.q_offset
 constexpr std::string_view SINK_UID_TOKEN = "gfx1151_wmma_attention.sink.uid";
 // With SINK_UID_TOKEN: 1 for a FLOAT sink_token, 0 for one in the Q data type.
 constexpr std::string_view SINK_F32_TOKEN = "gfx1151_wmma_attention.sink.f32";
+// Present only when K / V are FP8 E4M3 ("fp8e4m3").
+constexpr std::string_view FP8_KV_TOKEN = "gfx1151_wmma_attention.fp8_kv";
+constexpr std::string_view K_SCALE_BITS_TOKEN = "gfx1151_wmma_attention.k_scale_bits";
+constexpr std::string_view K_SCALE_UID_TOKEN = "gfx1151_wmma_attention.k_scale.uid";
+constexpr std::string_view K_SCALE_DTYPE_TOKEN = "gfx1151_wmma_attention.k_scale.dtype";
+constexpr std::string_view V_SCALE_BITS_TOKEN = "gfx1151_wmma_attention.v_scale_bits";
+constexpr std::string_view V_SCALE_UID_TOKEN = "gfx1151_wmma_attention.v_scale.uid";
+constexpr std::string_view V_SCALE_DTYPE_TOKEN = "gfx1151_wmma_attention.v_scale.dtype";
 
 constexpr uint32_t BATCH_AXIS = 0;
 constexpr uint32_t HEAD_AXIS = 1;
@@ -211,12 +220,17 @@ constexpr uint32_t SEQ_AXIS = 2;
 constexpr uint32_t HEAD_SIZE_AXIS = 3;
 constexpr uint32_t SDPA_RANK = 4;
 constexpr int64_t UNBOUNDED = -1;
-// Both kernels take runtime head widths in multiples of 8 up to 256 and load whole
-// 16-bit rows as 16-byte vectors, so every outer stride is a multiple of 8 elements.
+// Both kernels take runtime head widths in multiples of 8 up to 512 and load rows
+// in chunks of 8 elements: 16-byte vectors for 16-bit Q/K/V/O, and 8-byte (I32 x 2)
+// vectors for 8-bit FP8_E4M3 K/V.
 constexpr int64_t HEAD_DIM_GRANULE = 8;
-constexpr int64_t MAX_HEAD_DIM = 256;
-constexpr int64_t ROW_ALIGN_ELEMENTS = 8;
+constexpr int64_t MAX_HEAD_DIM = 512;
 constexpr uintptr_t ROW_ALIGN_BYTES = 16;
+
+constexpr uintptr_t rowAlignBytes(int64_t elementBytes)
+{
+    return static_cast<uintptr_t>(elementBytes * HEAD_DIM_GRANULE);
+}
 constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
 
 // ---- the rocKE decode host helpers (kernels/gfx1151/wmma_fmha_decode.py), mirrored ----
@@ -232,8 +246,8 @@ constexpr uint32_t MERGE_THREADS = 64;
 // _DEFAULT_NUM_CUS); HIP reports RDNA multiprocessors as WGPs of two CUs each.
 constexpr int64_t DEFAULT_NUM_CUS = 40;
 
-/// wmma_fmha_decode_bucket: the smallest of 64/128/256 holding both widths whose
-/// smallest served Q/K width (16/72/136; narrower K chunks load unmasked) is at most
+/// wmma_fmha_decode_bucket: the smallest of 64/128/256/512 holding both widths whose
+/// smallest served Q/K width (16/72/136/264; narrower K chunks load unmasked) is at most
 /// head_dim_q.
 std::optional<int64_t> decodeBucket(int64_t headDimQ, int64_t headDimV)
 {
@@ -241,7 +255,8 @@ std::optional<int64_t> decodeBucket(int64_t headDimQ, int64_t headDimV)
     {
         return std::nullopt;
     }
-    constexpr std::array<std::pair<int64_t, int64_t>, 3> BUCKETS{{{64, 16}, {128, 72}, {256, 136}}};
+    constexpr std::array<std::pair<int64_t, int64_t>, 4> BUCKETS{
+        {{64, 16}, {128, 72}, {256, 136}, {512, 264}}};
     for(const auto& [bucket, minimum] : BUCKETS)
     {
         if(std::max(headDimQ, headDimV) <= bucket)
@@ -391,13 +406,15 @@ bool isWellFormedOperand(const data_objects::TensorAttributes& tensor)
     return true;
 }
 
-/// Q/K/V/O rows load as 16-byte vectors: every stride of an extent above 1 other
-/// than the unit head-dim stride is a multiple of 8 16-bit elements.
-bool hasAlignedRows(const data_objects::TensorAttributes& tensor)
+/// Q/K/V/O rows load as 8-element vectors (16 bytes for 16-bit, 8 bytes for FP8):
+/// every stride of an extent above 1 other than the unit head-dim stride is a
+/// multiple of HEAD_DIM_GRANULE elements.
+bool hasAlignedRows(const data_objects::TensorAttributes& tensor, int64_t elementBytes = 2)
 {
+    const int64_t alignElements = static_cast<int64_t>(rowAlignBytes(elementBytes)) / elementBytes;
     for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
-        if(tensor.dims()->Get(axis) > 1 && tensor.strides()->Get(axis) % ROW_ALIGN_ELEMENTS != 0)
+        if(tensor.dims()->Get(axis) > 1 && tensor.strides()->Get(axis) % alignElements != 0)
         {
             return false;
         }
@@ -486,9 +503,10 @@ bool isWellFormedRaggedOperand(const data_objects::TensorAttributes& tensor)
     const int64_t width = dims->Get(HEAD_SIZE_AXIS);
     const int64_t headStride = strides->Get(HEAD_AXIS);
     const int64_t tokenStride = strides->Get(SEQ_AXIS);
+    constexpr int64_t ALIGN_ELEMENTS = static_cast<int64_t>(ROW_ALIGN_BYTES) / 2;
     if((width > 1 && strides->Get(HEAD_SIZE_AXIS) != 1) || tokenStride <= 0
-       || tensor.ragged_offset_multiplier() != tokenStride || tokenStride % ROW_ALIGN_ELEMENTS != 0
-       || (heads > 1 && (headStride < width || headStride % ROW_ALIGN_ELEMENTS != 0)))
+       || tensor.ragged_offset_multiplier() != tokenStride || tokenStride % ALIGN_ELEMENTS != 0
+       || (heads > 1 && (headStride < width || headStride % ALIGN_ELEMENTS != 0)))
     {
         return false;
     }
@@ -611,6 +629,7 @@ struct Problem
     int64_t headDimQ = 0;
     int64_t headDimV = 0;
     data_objects::DataType dataType = data_objects::DataType::UNSET;
+    data_objects::DataType kvDataType = data_objects::DataType::UNSET;
 };
 
 Problem problemFor(const data_objects::TensorAttributes& q,
@@ -625,7 +644,8 @@ Problem problemFor(const data_objects::TensorAttributes& q,
             k.dims()->Get(SEQ_AXIS),
             q.dims()->Get(HEAD_SIZE_AXIS),
             v.dims()->Get(HEAD_SIZE_AXIS),
-            q.data_type()};
+            q.data_type(),
+            k.data_type()};
 }
 
 /// The problem of the graph @p context holds; nullopt when it is not one SDPA node.
@@ -778,6 +798,11 @@ struct Binding
     std::optional<int64_t> sink;
     // 1 when sink_token is FLOAT, 0 when it is in the Q data type (sink_is_f32).
     int32_t sinkIsF32 = 0;
+    bool fp8Kv = false;
+    float kScale = 1.0F;
+    std::optional<hipdnn_plugin_sdk::ScalarOperand> runtimeKScale;
+    float vScale = 1.0F;
+    std::optional<hipdnn_plugin_sdk::ScalarOperand> runtimeVScale;
 };
 
 bool isFloatScalarType(data_objects::DataType type)
@@ -845,6 +870,43 @@ std::optional<ScaleSource> scaleFor(const MatchContext& context,
     return result;
 }
 
+std::optional<ScaleSource>
+    descaleFor(const MatchContext& context, std::optional<int64_t> uid, const char* name)
+{
+    ScaleSource result;
+    if(!uid.has_value())
+    {
+        return result;
+    }
+    const auto* tensor = findTensor(context, *uid);
+    if(tensor == nullptr || !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor)
+       || !isFloatScalarType(tensor->data_type()))
+    {
+        return std::nullopt;
+    }
+    hipdnn_plugin_sdk::ScalarOperand operand;
+    try
+    {
+        operand = hipdnn_plugin_sdk::makeScalarOperand(context.graph.getTensorMap(), *uid, name);
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException&)
+    {
+        return std::nullopt;
+    }
+    if(operand.isRuntimeUserSupplied)
+    {
+        result.runtimeUid = uid;
+        result.runtimeType = tensor->data_type();
+        return result;
+    }
+    result.value = static_cast<float>(hipdnn_plugin_sdk::toDouble(operand.bakedDefault));
+    if(!std::isfinite(result.value) || !(result.value > 0.0F))
+    {
+        return std::nullopt;
+    }
+    return result;
+}
+
 /// hipDNN reports a declined graph only as "no engine configurations"; the cause is
 /// logged at INFO (built only when INFO is on) as a stable key and a reason, under the
 /// name of the engine whose matcher declined it (@p engine): the decode engine reaches
@@ -869,13 +931,11 @@ std::optional<std::pair<std::string_view, std::string_view>>
         return Cause{"alibi", "alibi_mask carries no per-head slopes tensor yet"};
     }
     if(attributes.descale_q_tensor_uid().has_value()
-       || attributes.descale_k_tensor_uid().has_value()
-       || attributes.descale_v_tensor_uid().has_value()
        || attributes.descale_s_tensor_uid().has_value()
        || attributes.scale_s_tensor_uid().has_value() || attributes.scale_o_tensor_uid().has_value()
        || attributes.amax_s_tensor_uid().has_value() || attributes.amax_o_tensor_uid().has_value())
     {
-        return Cause{"fp8", "FP8 descale / amax operands have no K/V-cache semantics yet"};
+        return Cause{"fp8", "FP8 Q/S/O descale, scale and amax operands are not served"};
     }
     if(attributes.seed_tensor_uid().has_value() || attributes.offset_tensor_uid().has_value()
        || attributes.dropout_mask_tensor_uid().has_value()
@@ -922,13 +982,19 @@ bool hasServedAlignment(std::string_view engine,
 {
     for(const auto& [role, tensor] : rows)
     {
-        if(tensor != nullptr && !declaresAlignment(*tensor, static_cast<int64_t>(ROW_ALIGN_BYTES)))
+        if(tensor == nullptr)
+        {
+            continue;
+        }
+        const int64_t elemBytes = tensor->data_type() == data_objects::DataType::FP8_E4M3 ? 1 : 2;
+        const auto alignBytes = static_cast<int64_t>(rowAlignBytes(elemBytes));
+        if(!declaresAlignment(*tensor, alignBytes))
         {
             HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "alignment"})
                                    << role << " declares a " << tensor->alignment()
-                                   << "-byte alignment; the kernels load Q, K, V and O rows as "
-                                      "16-byte vectors, so each must declare a multiple of 16 "
-                                      "bytes");
+                                   << "-byte alignment; the kernels load rows as " << alignBytes
+                                   << "-byte vectors, so each must declare a multiple of "
+                                   << alignBytes << " bytes");
             return false;
         }
     }
@@ -1058,6 +1124,44 @@ bool bindCommon(std::string_view engine,
     {
         bound[std::string(SCALE_UID_TOKEN)] = *scale->runtimeUid;
         bound[std::string(SCALE_DTYPE_TOKEN)] = static_cast<int64_t>(scale->runtimeType);
+    }
+    const auto* kTensor = findTensor(context, attributes.k_tensor_uid());
+    const bool fp8Kv
+        = kTensor != nullptr && kTensor->data_type() == data_objects::DataType::FP8_E4M3;
+    if(fp8Kv)
+    {
+        const auto kScale = descaleFor(context, attributes.descale_k_tensor_uid(), "descale_k");
+        const auto vScale = descaleFor(context, attributes.descale_v_tensor_uid(), "descale_v");
+        if(!kScale.has_value() || !vScale.has_value())
+        {
+            logDecline(engine,
+                       "fp8",
+                       "descale_k / descale_v must be finite positive pass-by-value scalars");
+            return false;
+        }
+        bound[std::string(FP8_KV_TOKEN)] = 1;
+        int32_t kBits = 0;
+        std::memcpy(&kBits, &kScale->value, sizeof(kScale->value));
+        bound[std::string(K_SCALE_BITS_TOKEN)] = static_cast<int64_t>(kBits);
+        if(kScale->runtimeUid.has_value())
+        {
+            bound[std::string(K_SCALE_UID_TOKEN)] = *kScale->runtimeUid;
+            bound[std::string(K_SCALE_DTYPE_TOKEN)] = static_cast<int64_t>(kScale->runtimeType);
+        }
+        int32_t vBits = 0;
+        std::memcpy(&vBits, &vScale->value, sizeof(vScale->value));
+        bound[std::string(V_SCALE_BITS_TOKEN)] = static_cast<int64_t>(vBits);
+        if(vScale->runtimeUid.has_value())
+        {
+            bound[std::string(V_SCALE_UID_TOKEN)] = *vScale->runtimeUid;
+            bound[std::string(V_SCALE_DTYPE_TOKEN)] = static_cast<int64_t>(vScale->runtimeType);
+        }
+    }
+    else if(attributes.descale_k_tensor_uid().has_value()
+            || attributes.descale_v_tensor_uid().has_value())
+    {
+        logDecline(engine, "fp8", "descale_k / descale_v require FP8_E4M3 K and V tensors");
+        return false;
     }
     return true;
 }
@@ -1251,14 +1355,17 @@ std::optional<BoundTokens>
     {
         return std::nullopt;
     }
-    if(k->data_type() != p.dataType || v->data_type() != p.dataType || o->data_type() != p.dataType
-       || !supportedDataTypeName(p.dataType).has_value())
+    const bool fp8Kv = p.kvDataType == data_objects::DataType::FP8_E4M3;
+    if(!supportedDataTypeName(p.dataType).has_value() || o->data_type() != p.dataType
+       || k->data_type() != p.kvDataType || v->data_type() != p.kvDataType
+       || (!fp8Kv && p.kvDataType != p.dataType))
     {
         return std::nullopt;
     }
+    const int64_t kvElementBytes = fp8Kv ? 1 : 2;
     for(const auto* tensor : {k, v})
     {
-        if(!pageFitsI32(*tensor, 2) || !hasAlignedRows(*tensor))
+        if(!pageFitsI32(*tensor, kvElementBytes) || !hasAlignedRows(*tensor, kvElementBytes))
         {
             return std::nullopt;
         }
@@ -1461,14 +1568,24 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     {
         return std::nullopt;
     }
-    if(k->data_type() != p.dataType || v->data_type() != p.dataType || o->data_type() != p.dataType
-       || !supportedDataTypeName(p.dataType).has_value())
+    const bool fp8Kv = p.kvDataType == data_objects::DataType::FP8_E4M3;
+    if(!supportedDataTypeName(p.dataType).has_value() || o->data_type() != p.dataType
+       || k->data_type() != p.kvDataType || v->data_type() != p.kvDataType
+       || (!fp8Kv && p.kvDataType != p.dataType))
     {
         return std::nullopt;
     }
-    for(const auto* tensor : {q, k, v, o})
+    const int64_t kvElementBytes = fp8Kv ? 1 : 2;
+    for(const auto* tensor : {q, o})
     {
-        if(!addressFitsI32(*tensor, 2) || !hasAlignedRows(*tensor))
+        if(!addressFitsI32(*tensor, 2) || !hasAlignedRows(*tensor, 2))
+        {
+            return std::nullopt;
+        }
+    }
+    for(const auto* tensor : {k, v})
+    {
+        if(!addressFitsI32(*tensor, kvElementBytes) || !hasAlignedRows(*tensor, kvElementBytes))
         {
             return std::nullopt;
         }
@@ -1628,6 +1745,31 @@ Binding bindingFor(const BoundTokens& bound)
         }
         binding.sinkIsF32 = static_cast<int32_t>(isF32);
     }
+    binding.fp8Kv
+        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, FP8_KV_TOKEN).value_or(0) != 0;
+    if(binding.fp8Kv)
+    {
+        const auto kBits = static_cast<int32_t>(readBound(bound, K_SCALE_BITS_TOKEN));
+        std::memcpy(&binding.kScale, &kBits, sizeof(binding.kScale));
+        if(const auto kUid = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, K_SCALE_UID_TOKEN))
+        {
+            binding.runtimeKScale = hipdnn_plugin_sdk::ScalarOperand{
+                *kUid,
+                static_cast<data_objects::DataType>(readBound(bound, K_SCALE_DTYPE_TOKEN)),
+                true,
+                0.0};
+        }
+        const auto vBits = static_cast<int32_t>(readBound(bound, V_SCALE_BITS_TOKEN));
+        std::memcpy(&binding.vScale, &vBits, sizeof(binding.vScale));
+        if(const auto vUid = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, V_SCALE_UID_TOKEN))
+        {
+            binding.runtimeVScale = hipdnn_plugin_sdk::ScalarOperand{
+                *vUid,
+                static_cast<data_objects::DataType>(readBound(bound, V_SCALE_DTYPE_TOKEN)),
+                true,
+                0.0};
+        }
+    }
     return binding;
 }
 
@@ -1660,6 +1802,7 @@ struct ObjectTraits
 {
     bool decode = false;
     std::string dtype;
+    std::string kvDtype;
     int64_t headSize = 0;
     int64_t headSizeV = 0;
     std::string maskMode;
@@ -1739,18 +1882,21 @@ std::optional<ObjectTraits> traitsOf(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
+    const auto kvDtype = stringMetadata(kernel, KV_DTYPE_FIELD).value_or("");
     const auto bias = biasKindNamed(*biasName);
     const auto layout = objectLayout(kernel, *kind == KIND_DECODE);
     const auto sinks = integerMetadata(kernel, SINKS_FIELD).value_or(0);
-    if(!bias.has_value() || !layout.has_value() || *headSize <= 0 || *headSize > MAX_HEAD_DIM
-       || *headSizeV <= 0 || *headSizeV > MAX_HEAD_DIM || *blockSize <= 0 || *blockSize > 1024
-       || *blockM <= 0 || *dvSplit <= 0 || *headSizeV % *dvSplit != 0 || (sinks != 0 && sinks != 1)
+    if(!bias.has_value() || !layout.has_value() || (!kvDtype.empty() && kvDtype != "fp8e4m3")
+       || *headSize <= 0 || *headSize > MAX_HEAD_DIM || *headSizeV <= 0 || *headSizeV > MAX_HEAD_DIM
+       || *blockSize <= 0 || *blockSize > 1024 || *blockM <= 0 || *dvSplit <= 0
+       || *headSizeV % *dvSplit != 0 || (sinks != 0 && sinks != 1)
        || (sinks == 1 && *layout == GraphLayout::DENSE))
     {
         return std::nullopt;
     }
     return ObjectTraits{*kind == KIND_DECODE,
                         *dtype,
+                        kvDtype,
                         *headSize,
                         *headSizeV,
                         *maskMode,
@@ -1899,7 +2045,12 @@ std::optional<DecodePlan> catalogDecodePlan(const Problem& problem,
     traits.decode = true;
     traits.blockSize = DECODE_BLOCK_SIZE;
     traits.dvSplit = 1;
-    if(decodeBucket(problem.headDimQ, problem.headDimV) == MAX_HEAD_DIM)
+    const auto bucket = decodeBucket(problem.headDimQ, problem.headDimV);
+    if(bucket == 512)
+    {
+        traits.dvSplit = 4;
+    }
+    else if(bucket == 256)
     {
         traits.dvSplit = isGfx12(device) ? 4 : 2;
     }
@@ -1930,7 +2081,9 @@ bool kernelMatchesFor(bool decodeEngine,
         return false;
     }
     const auto dtype = supportedDataTypeName(problem->dataType);
-    if(!dtype.has_value() || traits->dtype != *dtype
+    const std::string_view expectedKvDtype
+        = problem->kvDataType == data_objects::DataType::FP8_E4M3 ? "fp8e4m3" : "";
+    if(!dtype.has_value() || traits->dtype != *dtype || traits->kvDtype != expectedKvDtype
        || traits->bias != static_cast<BiasKind>(readBound(bound, BIAS_TOKEN)))
     {
         return false;
@@ -2123,6 +2276,11 @@ std::vector<KernelArgument> prefillSignature(const ObjectTraits& traits)
             builder.i32(name);
         }
     }
+    if(!traits.kvDtype.empty())
+    {
+        builder.f32("k_scale");
+        builder.f32("v_scale");
+    }
     if(traits.bias != BiasKind::NONE)
     {
         addBiasArguments(builder);
@@ -2154,6 +2312,11 @@ std::vector<KernelArgument> decodeSignature(const ObjectTraits& traits)
         builder.i32(name);
     }
     builder.strides({"q", "k", "v", "o", "lse"});
+    if(!traits.kvDtype.empty())
+    {
+        builder.f32("k_scale");
+        builder.f32("v_scale");
+    }
     if(traits.bias != BiasKind::NONE)
     {
         addBiasArguments(builder);
@@ -2326,14 +2489,17 @@ void requireLaunchRange(int64_t value, int64_t maximum, const char* what)
     }
 }
 
-void requireRowAligned(const void* pointer, const char* name)
+void requireRowAligned(const void* pointer,
+                       const char* name,
+                       uintptr_t alignBytes = ROW_ALIGN_BYTES)
 {
-    if(reinterpret_cast<uintptr_t>(pointer) % ROW_ALIGN_BYTES != 0)
+    if(reinterpret_cast<uintptr_t>(pointer) % alignBytes != 0)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            std::string("gfx1151 WMMA attention ") + name
-                + " must be 16-byte aligned: the kernels load whole rows as 16-byte vectors");
+            std::string("gfx1151 WMMA attention ") + name + " must be " + std::to_string(alignBytes)
+                + "-byte aligned: the kernels load rows as " + std::to_string(alignBytes)
+                + "-byte vectors");
     }
 }
 
@@ -2467,9 +2633,10 @@ public:
         void* v = find(binding.v);
         void* o = find(binding.o);
         void* lse = find(binding.lse);
+        const uintptr_t kvAlignBytes = rowAlignBytes(binding.fp8Kv ? 1 : 2);
         requireRowAligned(q, "Q");
-        requireRowAligned(k, "K");
-        requireRowAligned(v, "V");
+        requireRowAligned(k, "K", kvAlignBytes);
+        requireRowAligned(v, "V", kvAlignBytes);
         requireRowAligned(o, "O");
         float scale = binding.scale;
         if(binding.runtimeScale.has_value())
@@ -2485,6 +2652,27 @@ public:
             }
         }
         const float scaleLog2 = scale * 1.4426950408889634F;
+        const auto resolveDescale
+            = [&](float baked, const std::optional<hipdnn_plugin_sdk::ScalarOperand>& runtime) {
+                  float value = baked;
+                  if(runtime.has_value())
+                  {
+                      value = static_cast<float>(
+                          hipdnn_plugin_sdk::toDouble(hipdnn_plugin_sdk::resolveScalarOperand(
+                              *runtime, deviceBuffers, numDeviceBuffers)));
+                      if(!std::isfinite(value) || !(value > 0.0F))
+                      {
+                          throw hipdnn_plugin_sdk::HipdnnPluginException(
+                              HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                              "gfx1151 WMMA attention descale must be finite and positive");
+                      }
+                  }
+                  return value;
+              };
+        const float kScale
+            = binding.fp8Kv ? resolveDescale(binding.kScale, binding.runtimeKScale) : 1.0F;
+        const float vScale
+            = binding.fp8Kv ? resolveDescale(binding.vScale, binding.runtimeVScale) : 1.0F;
         void* bias = p.attnBias ? find(binding.bias.uid) : nullptr;
         hipStream_t stream = handle.getStream();
         const auto& kernel = state.kernelForStream(stream);
@@ -2549,35 +2737,61 @@ public:
                 void* seqLenKv = findI32(paged.seqLenKv, "seq_len_kv");
                 void* pageTable = findI32(paged.pageTable, "page table K");
                 void* pageTableV = findI32(paged.pageTableV, "page table V");
+                const auto launchPagedTail = [&](const auto&... prefix) {
+                    if(binding.fp8Kv)
+                    {
+                        launchPrefill(prefix...,
+                                      seqLenKv,
+                                      pageTable,
+                                      pageTableV,
+                                      p.pageTableStride,
+                                      p.kPageStride,
+                                      p.vPageStride,
+                                      p.numPages,
+                                      kScale,
+                                      vScale);
+                    }
+                    else
+                    {
+                        launchPrefill(prefix...,
+                                      seqLenKv,
+                                      pageTable,
+                                      pageTableV,
+                                      p.pageTableStride,
+                                      p.kPageStride,
+                                      p.vPageStride,
+                                      p.numPages);
+                    }
+                };
                 if(binding.sink.has_value())
                 {
-                    launchPrefill(sink,
-                                  binding.sinkIsF32,
-                                  query...,
-                                  seqLenKv,
-                                  pageTable,
-                                  pageTableV,
-                                  p.pageTableStride,
-                                  p.kPageStride,
-                                  p.vPageStride,
-                                  p.numPages);
+                    launchPagedTail(sink, binding.sinkIsF32, query...);
                 }
                 else
                 {
-                    launchPrefill(query...,
-                                  seqLenKv,
-                                  pageTable,
-                                  pageTableV,
-                                  p.pageTableStride,
-                                  p.kPageStride,
-                                  p.vPageStride,
-                                  p.numPages);
+                    launchPagedTail(query...);
                 }
             };
             switch(binding.layout)
             {
             case GraphLayout::DENSE:
-                if(p.attnBias)
+                if(binding.fp8Kv)
+                {
+                    if(p.attnBias)
+                    {
+                        launchPrefill(kScale,
+                                      vScale,
+                                      bias,
+                                      p.biasStrides[0],
+                                      p.biasStrides[1],
+                                      p.biasStrides[2]);
+                    }
+                    else
+                    {
+                        launchPrefill(kScale, vScale);
+                    }
+                }
+                else if(p.attnBias)
                 {
                     launchPrefill(bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
                 }
@@ -2664,7 +2878,19 @@ public:
                           p.lseStrides[2],
                           tail...);
         };
-        if(p.attnBias)
+        if(binding.fp8Kv)
+        {
+            if(p.attnBias)
+            {
+                launchDecode(
+                    kScale, vScale, bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
+            }
+            else
+            {
+                launchDecode(kScale, vScale);
+            }
+        }
+        else if(p.attnBias)
         {
             launchDecode(bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
         }

@@ -82,8 +82,11 @@ constexpr int64_t SEQ_LEN_Q_UID = 8;
 constexpr int64_t Q_OFFSET_UID = 9;
 constexpr int64_t SINK_UID = 10;
 constexpr int64_t PAGE_TABLE_V_UID = 11;
+constexpr int64_t DESCALE_K_UID = 12;
+constexpr int64_t DESCALE_V_UID = 13;
 
 constexpr uint16_t NAN_BITS = 0xFFFF; // a NaN in both FP16 and BF16
+constexpr uint8_t FP8_NAN_BITS = 0x7F; // a NaN in FP8 E4M3
 constexpr int32_t UNUSED_BLOCK = std::numeric_limits<int32_t>::max();
 constexpr int32_t RAGGED_OFFSET_END_POISON = -7; // ragged_offset[B], which is not read
 
@@ -122,6 +125,10 @@ struct PagedCase
     bool paddedV = false;
     // With sinks: sink_token is FLOAT (hipDNN's form) rather than in the I/O data type.
     bool floatSink = false;
+    // Store K and V in FP8_E4M3 with optional pass-by-value descale_k / descale_v.
+    bool fp8Kv = false;
+    float kScale = 1.0F;
+    float vScale = 1.0F;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -175,11 +182,17 @@ Geometry geometryOf(const PagedCase& paged)
 }
 
 using hipdnn_data_sdk::types::bfloat16;
+using hipdnn_data_sdk::types::fp8_e4m3;
 using hipdnn_data_sdk::types::half;
 
 uint16_t toBits(float value, DataType dataType)
 {
     return dataType == DataType::HALF ? half(value).data : bfloat16(value).data;
+}
+
+uint8_t toFp8Bits(float value)
+{
+    return fp8_e4m3(value).data;
 }
 
 double fromBits(uint16_t bits, DataType dataType)
@@ -198,6 +211,8 @@ struct Batch
     std::vector<uint16_t> q; // [totalRows, Hq, D]
     std::vector<uint16_t> k; // [numBlocks, Hkv, page, row]
     std::vector<uint16_t> v; // V's own plane; empty for the interleaved cache
+    std::vector<uint8_t> kFp8; // FP8_E4M3 cache when fp8Kv is true
+    std::vector<uint8_t> vFp8;
     std::vector<int32_t> pageTable; // [B, M]
     std::vector<int32_t> pageTableV; // [B, M], separate V table only
     std::vector<uint16_t> sinks; // [Hq], Q-dtype attention sinks only
@@ -272,10 +287,22 @@ public:
         // Shuffle the physical blocks; NaN-poison every slot no sequence owns.
         const auto cacheElems
             = static_cast<size_t>(_g.numBlocks * _case.kvHeads * _case.pageSize * cacheRow());
-        batch.k.assign(cacheElems, NAN_BITS);
-        if(!_case.interleavedCache)
+        if(_case.fp8Kv)
         {
-            batch.v.assign(static_cast<size_t>(_g.numBlocks * vStridesOf(_case)[0]), NAN_BITS);
+            batch.kFp8.assign(cacheElems, FP8_NAN_BITS);
+            if(!_case.interleavedCache)
+            {
+                batch.vFp8.assign(static_cast<size_t>(_g.numBlocks * vStridesOf(_case)[0]),
+                                  FP8_NAN_BITS);
+            }
+        }
+        else
+        {
+            batch.k.assign(cacheElems, NAN_BITS);
+            if(!_case.interleavedCache)
+            {
+                batch.v.assign(static_cast<size_t>(_g.numBlocks * vStridesOf(_case)[0]), NAN_BITS);
+            }
         }
         std::vector<int32_t> order(static_cast<size_t>(_g.numBlocks));
         std::iota(order.begin(), order.end(), 0);
@@ -316,11 +343,23 @@ public:
                         const auto row = static_cast<size_t>(
                             ((block * _case.kvHeads + h) * _case.pageSize + t) * cacheRow());
                         const auto rowV = vElement(blockV, h, t);
-                        auto& vPlane = _case.interleavedCache ? batch.k : batch.v;
-                        for(size_t i = 0; i < d; ++i)
+                        if(_case.fp8Kv)
                         {
-                            batch.k[row + i] = toBits(uniform(rng), dt);
-                            vPlane[rowV + i] = toBits(uniform(rng), dt);
+                            auto& vPlane = _case.interleavedCache ? batch.kFp8 : batch.vFp8;
+                            for(size_t i = 0; i < d; ++i)
+                            {
+                                batch.kFp8[row + i] = toFp8Bits(uniform(rng));
+                                vPlane[rowV + i] = toFp8Bits(uniform(rng));
+                            }
+                        }
+                        else
+                        {
+                            auto& vPlane = _case.interleavedCache ? batch.k : batch.v;
+                            for(size_t i = 0; i < d; ++i)
+                            {
+                                batch.k[row + i] = toBits(uniform(rng), dt);
+                                vPlane[rowV + i] = toBits(uniform(rng), dt);
+                            }
                         }
                     }
                 }
@@ -347,18 +386,29 @@ public:
     /// LSE is [b][h][r]. The sink upcasts exactly to the reference's FLOAT sink.
     void reference(Batch batch, std::vector<double>& out, std::vector<double>& lse) const
     {
-        if(_case.dataType == DataType::BFLOAT16)
+        if(_case.fp8Kv)
         {
-            referenceAs<bfloat16>(batch, out, lse);
+            if(_case.dataType == DataType::BFLOAT16)
+            {
+                referenceAs<bfloat16, fp8_e4m3>(batch, out, lse);
+            }
+            else
+            {
+                referenceAs<half, fp8_e4m3>(batch, out, lse);
+            }
+        }
+        else if(_case.dataType == DataType::BFLOAT16)
+        {
+            referenceAs<bfloat16, bfloat16>(batch, out, lse);
         }
         else
         {
-            referenceAs<half>(batch, out, lse);
+            referenceAs<half, half>(batch, out, lse);
         }
     }
 
 private:
-    template <typename T>
+    template <typename T, typename KV>
     void referenceAs(Batch& batch, std::vector<double>& out, std::vector<double>& lse) const
     {
         using hipdnn_data_sdk::utilities::ShallowTensor;
@@ -394,15 +444,34 @@ private:
         }
 
         const std::vector<int64_t> cacheDims{_g.numBlocks, _case.kvHeads, _case.pageSize, d};
-        const ShallowTensor<T> kCache(batch.k.data(),
-                                      cacheDims,
-                                      {_case.kvHeads * _case.pageSize * cacheRow(),
-                                       _case.pageSize * cacheRow(),
-                                       cacheRow(),
-                                       1});
+        const auto cachePlane = [&](bool isV) -> KV* {
+            if constexpr(std::is_same_v<KV, fp8_e4m3>)
+            {
+                auto* kPtr = reinterpret_cast<KV*>(batch.kFp8.data());
+                if(!isV)
+                {
+                    return kPtr;
+                }
+                return _case.interleavedCache ? kPtr + d : reinterpret_cast<KV*>(batch.vFp8.data());
+            }
+            else
+            {
+                auto* kPtr = reinterpret_cast<KV*>(batch.k.data());
+                if(!isV)
+                {
+                    return kPtr;
+                }
+                return _case.interleavedCache ? kPtr + d : reinterpret_cast<KV*>(batch.v.data());
+            }
+        };
+        const ShallowTensor<KV> kCache(cachePlane(false),
+                                       cacheDims,
+                                       {_case.kvHeads * _case.pageSize * cacheRow(),
+                                        _case.pageSize * cacheRow(),
+                                        cacheRow(),
+                                        1});
         const auto vS = vStridesOf(_case);
-        uint16_t* vPlane = _case.interleavedCache ? batch.k.data() + d : batch.v.data();
-        const ShallowTensor<T> vCache(vPlane, cacheDims, {vS[0], vS[1], vS[2], 1});
+        const ShallowTensor<KV> vCache(cachePlane(true), cacheDims, {vS[0], vS[1], vS[2], 1});
         const std::vector<int64_t> tableDims{_g.batch, 1, _g.maxBlocksPerSeq, 1};
         const std::vector<int64_t> tableStrides{_g.maxBlocksPerSeq, _g.maxBlocksPerSeq, 1, 1};
         const ShallowTensor<int32_t> table(batch.pageTable.data(), tableDims, tableStrides);
@@ -417,11 +486,19 @@ private:
         Tensor<double> o({_g.batch, heads, rows, d});
         Tensor<float> stats({_g.batch, heads, rows, 1});
         Tensor<float> sink({1, heads, 1, 1});
+        Tensor<float> descaleK({1});
+        Tensor<float> descaleV({1});
         auto options = SdpaFwdOptions<double>{}
                            .setScale(1.0F / std::sqrt(static_cast<float>(d)))
                            .setBand(_case.leftBound, 0, false)
                            .setSeqLens(&seqLenQ, &seqLenKv)
                            .setLse(&stats);
+        if(_case.fp8Kv)
+        {
+            descaleK.setHostValue(_case.kScale, {0});
+            descaleV.setHostValue(_case.vScale, {0});
+            options.setDescales(nullptr, &descaleK, &descaleV);
+        }
         if(_case.sinks)
         {
             for(int64_t h = 0; h < heads; ++h)
@@ -434,7 +511,7 @@ private:
             }
             options.setSink(&sink);
         }
-        CpuFpReferenceSdpa::forward<T, T, T, double, double>(q, k, v, o, options);
+        CpuFpReferenceSdpa::forward<T, KV, KV, double, double>(q, k, v, o, options);
 
         out.assign(static_cast<size_t>(_g.totalRows * token), 0.0);
         lse.assign(static_cast<size_t>(_g.batch * heads * rows), 0.0);
@@ -546,9 +623,10 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
     const std::vector<int64_t> cacheDims{g.numBlocks, paged.kvHeads, paged.pageSize, d};
     const std::vector<int64_t> cacheStrides{
         paged.kvHeads * paged.pageSize * row, paged.pageSize * row, row, 1};
-    const auto k = makeTensor(K_UID, "K", paged.dataType, cacheDims, cacheStrides);
+    const DataType kvType = paged.fp8Kv ? DataType::FP8_E4M3 : paged.dataType;
+    const auto k = makeTensor(K_UID, "K", kvType, cacheDims, cacheStrides);
     const auto vS = vStridesOf(paged);
-    const auto v = makeTensor(V_UID, "V", paged.dataType, cacheDims, {vS[0], vS[1], vS[2], 1});
+    const auto v = makeTensor(V_UID, "V", kvType, cacheDims, {vS[0], vS[1], vS[2], 1});
     const std::vector<int64_t> tableDims{g.batch, 1, g.maxBlocksPerSeq, 1};
     const std::vector<int64_t> tableStrides{g.maxBlocksPerSeq, g.maxBlocksPerSeq, 1, 1};
     const auto table
@@ -590,6 +668,16 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
     if(paged.leftBound >= 0)
     {
         attributes.set_diagonal_band_left_bound(paged.leftBound);
+    }
+    if(paged.fp8Kv && (paged.kScale != 1.0F || paged.vScale != 1.0F))
+    {
+        const auto makeDescale = [](int64_t uid, const char* name, float val) {
+            auto t = std::make_shared<TensorAttributes>();
+            t->set_uid(uid).set_name(name).set_value(val);
+            return t;
+        };
+        attributes.set_descale_k(makeDescale(DESCALE_K_UID, "descale_k", paged.kScale));
+        attributes.set_descale_v(makeDescale(DESCALE_V_UID, "descale_v", paged.vScale));
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
@@ -855,6 +943,89 @@ std::vector<PagedCase> pagedCases()
          {0, 0, 0, 0, 0},
          100,
          true},
+        {"decode_bf16_d512_p64_lse",
+         bf16,
+         QueryForm::DENSE,
+         8,
+         2,
+         512,
+         64,
+         {0, 1, 64, 100},
+         {1, 1, 1, 1},
+         {0, 0, 0, 0},
+         -1,
+         true},
+        {"ragged_fp16_d512_p32_window",
+         fp16,
+         QueryForm::RAGGED,
+         4,
+         2,
+         512,
+         32,
+         {65, 17, 0},
+         {8, 1, 0},
+         {0, 2, 1},
+         32},
+        {"decode_fp16_fp8kv_d128_p64_lse",
+         fp16,
+         QueryForm::DENSE,
+         8,
+         2,
+         128,
+         64,
+         {0, 1, 64, 150},
+         {1, 1, 1, 1},
+         {0, 0, 0, 0},
+         -1,
+         true,
+         true,
+         false,
+         false,
+         false,
+         false,
+         true,
+         0.5F,
+         1.25F},
+        {"ragged_bf16_fp8kv_d128_p32_planes",
+         bf16,
+         QueryForm::RAGGED,
+         4,
+         2,
+         128,
+         32,
+         {70, 20, 0},
+         {6, 1, 0},
+         {0, 1, 2},
+         -1,
+         false,
+         false,
+         false,
+         false,
+         false,
+         false,
+         true,
+         0.75F,
+         0.5F},
+        {"decode_bf16_fp8kv_d512_p64_lse",
+         bf16,
+         QueryForm::DENSE,
+         8,
+         2,
+         512,
+         64,
+         {0, 1, 64, 100},
+         {1, 1, 1, 1},
+         {0, 0, 0, 0},
+         -1,
+         true,
+         true,
+         false,
+         false,
+         false,
+         false,
+         true,
+         1.5F,
+         0.5F},
     };
     // Each sink case again with hipDNN's FLOAT sink_token, which needs no frontend change.
     const std::map<std::string, const char*> floatNames{
@@ -939,10 +1110,10 @@ struct DeviceInputs
         : q(static_cast<size_t>(g.totalRows * problem.tokenStride()) * sizeof(uint16_t))
         , o(static_cast<size_t>(g.totalRows * problem.tokenStride()) * sizeof(uint16_t))
         , k(static_cast<size_t>(g.numBlocks * paged.kvHeads * paged.pageSize * problem.cacheRow())
-            * sizeof(uint16_t))
-        , v(paged.interleavedCache
-                ? 16
-                : static_cast<size_t>(g.numBlocks * vStridesOf(paged)[0]) * sizeof(uint16_t))
+            * (paged.fp8Kv ? sizeof(uint8_t) : sizeof(uint16_t)))
+        , v(paged.interleavedCache ? 16
+                                   : static_cast<size_t>(g.numBlocks * vStridesOf(paged)[0])
+                                         * (paged.fp8Kv ? sizeof(uint8_t) : sizeof(uint16_t)))
         , lse(static_cast<size_t>(g.batch * paged.queryHeads * g.queryRows) * sizeof(float))
         , table(static_cast<size_t>(g.batch * g.maxBlocksPerSeq) * sizeof(int32_t))
         , tableV(paged.separateVTable ? table.size : 16)
@@ -954,7 +1125,8 @@ struct DeviceInputs
     {
         auto* cache = static_cast<char*>(k.buffer.get());
         // V is K's buffer at +D elements in the interleaved cache.
-        const size_t vOffset = static_cast<size_t>(paged.headSize) * sizeof(uint16_t);
+        const size_t vOffset = static_cast<size_t>(paged.headSize)
+                               * (paged.fp8Kv ? sizeof(uint8_t) : sizeof(uint16_t));
         void* vPointer
             = paged.interleavedCache ? static_cast<void*>(cache + vOffset) : v.buffer.get();
         variantPack = {{Q_UID, q.buffer.get()},
@@ -997,10 +1169,21 @@ struct DeviceInputs
     void upload(const PagedCase& paged, const Batch& batch) const
     {
         q.buffer.upload(batch.q);
-        k.buffer.upload(batch.k);
-        if(!paged.interleavedCache)
+        if(paged.fp8Kv)
         {
-            v.buffer.upload(batch.v);
+            k.buffer.upload(batch.kFp8);
+            if(!paged.interleavedCache)
+            {
+                v.buffer.upload(batch.vFp8);
+            }
+        }
+        else
+        {
+            k.buffer.upload(batch.k);
+            if(!paged.interleavedCache)
+            {
+                v.buffer.upload(batch.v);
+            }
         }
         table.buffer.upload(batch.pageTable);
         if(paged.separateVTable)

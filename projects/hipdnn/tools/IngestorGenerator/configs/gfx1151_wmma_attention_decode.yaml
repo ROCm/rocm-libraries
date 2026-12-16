@@ -37,6 +37,9 @@ engine:
 kmd_fields:
 - name: dtype
   type: string
+- name: kv_dtype
+  type: string
+  default_value: ""
 - name: kind
   type: string
 - name: head_size
@@ -57,6 +60,7 @@ kmd_fields:
 specialization:
   metadata_fields:
   - dtype
+  - kv_dtype
   - kind
   - head_size
   - head_size_v
@@ -69,6 +73,7 @@ specialization:
     dtype: {bf16: BF16, fp16: FP16}
   bindings:
     dtype: {field: dtype}
+    kv_dtype: {field: kv_dtype}
     kind: {method: catalog_kind}
     head_size: {method: catalog_head_size}
     head_size_v: {method: catalog_head_size_v}
@@ -97,7 +102,7 @@ packs:
   variants:
   # Decode, D64/D128 on both families (one O slice per workgroup).
   - name: wmma_decode.{dtype}_d{head_size}_dvs{dv_split}_{tag}
-    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [head_size, dtype, bias, dv_split]
@@ -111,12 +116,12 @@ packs:
       - {bias: f32, tag: bias_f32}
       - {bias: q, tag: bias_q}
     shapes:
-    - {head_size: 64, knobs: bias, resolved: {kind: decode, head_size_v: 64, mask_mode: runtime, block_size: 128, block_m: 16}}
-    - {head_size: 128, knobs: bias, resolved: {kind: decode, head_size_v: 128, mask_mode: runtime, block_size: 128, block_m: 16}}
+    - {head_size: 64, knobs: bias, resolved: {kind: decode, head_size_v: 64, mask_mode: runtime, block_size: 128, block_m: 16, kv_dtype: ""}}
+    - {head_size: 128, knobs: bias, resolved: {kind: decode, head_size_v: 128, mask_mode: runtime, block_size: 128, block_m: 16, kv_dtype: ""}}
   # Decode, D256 on gfx11: O columns split over 2 workgroups.
   - name: wmma_decode.{dtype}_d{head_size}_dvs{dv_split}_{tag}
     arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153]
-    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [head_size, dtype, bias, dv_split]
@@ -130,11 +135,11 @@ packs:
       - {bias: f32, tag: bias_f32}
       - {bias: q, tag: bias_q}
     shapes:
-    - {head_size: 256, knobs: bias, resolved: {kind: decode, head_size_v: 256, mask_mode: runtime, block_size: 128, block_m: 16}}
+    - {head_size: 256, knobs: bias, resolved: {kind: decode, head_size_v: 256, mask_mode: runtime, block_size: 128, block_m: 16, kv_dtype: ""}}
   # Decode, D256 on gfx12: O columns split over 4 workgroups.
   - name: wmma_decode.{dtype}_d{head_size}_dvs{dv_split}_{tag}
     arch: [gfx1200, gfx1201]
-    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [head_size, dtype, bias, dv_split]
@@ -148,4 +153,93 @@ packs:
       - {bias: f32, tag: bias_f32}
       - {bias: q, tag: bias_q}
     shapes:
+    - {head_size: 256, knobs: bias, resolved: {kind: decode, head_size_v: 256, mask_mode: runtime, block_size: 128, block_m: 16, kv_dtype: ""}}
+  # Decode, D512 on both families: O columns split over 4 workgroups.
+  - name: wmma_decode.{dtype}_d{head_size}_dvs{dv_split}_{tag}
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [head_size, dtype, bias, dv_split]
+    spec_defaults:
+      dv_split: 4
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      bias:
+      - {tag: nobias, metadata: {bias: none}}
+      - {bias: f32, tag: bias_f32}
+      - {bias: q, tag: bias_q}
+    shapes:
+    - {head_size: 512, knobs: bias, resolved: {kind: decode, head_size_v: 512, mask_mode: runtime, block_size: 128, block_m: 16, kv_dtype: ""}}
+  # FP8 KV-cache decode (Q/O in fp16/bf16, K/V in fp8e4m3).
+  - name: wmma_decode.{dtype}_fp8kv_d{head_size}_dvs{dv_split}_{tag}
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [head_size, dtype, bias, dv_split, kv_dtype]
+    spec_defaults:
+      dv_split: 1
+      kv_dtype: fp8e4m3
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      bias:
+      - {tag: nobias, metadata: {bias: none}}
+      - {bias: f32, tag: bias_f32}
+      - {bias: q, tag: bias_q}
+    shapes:
+    - {head_size: 64, knobs: bias, resolved: {kind: decode, head_size_v: 64, mask_mode: runtime, block_size: 128, block_m: 16}}
+    - {head_size: 128, knobs: bias, resolved: {kind: decode, head_size_v: 128, mask_mode: runtime, block_size: 128, block_m: 16}}
+  - name: wmma_decode.{dtype}_fp8kv_d{head_size}_dvs{dv_split}_{tag}
+    arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153]
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [head_size, dtype, bias, dv_split, kv_dtype]
+    spec_defaults:
+      dv_split: 2
+      kv_dtype: fp8e4m3
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      bias:
+      - {tag: nobias, metadata: {bias: none}}
+      - {bias: f32, tag: bias_f32}
+      - {bias: q, tag: bias_q}
+    shapes:
     - {head_size: 256, knobs: bias, resolved: {kind: decode, head_size_v: 256, mask_mode: runtime, block_size: 128, block_m: 16}}
+  - name: wmma_decode.{dtype}_fp8kv_d{head_size}_dvs{dv_split}_{tag}
+    arch: [gfx1200, gfx1201]
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [head_size, dtype, bias, dv_split, kv_dtype]
+    spec_defaults:
+      dv_split: 4
+      kv_dtype: fp8e4m3
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      bias:
+      - {tag: nobias, metadata: {bias: none}}
+      - {bias: f32, tag: bias_f32}
+      - {bias: q, tag: bias_q}
+    shapes:
+    - {head_size: 256, knobs: bias, resolved: {kind: decode, head_size_v: 256, mask_mode: runtime, block_size: 128, block_m: 16}}
+  - name: wmma_decode.{dtype}_fp8kv_d{head_size}_dvs{dv_split}_{tag}
+    metadata: [dtype, kv_dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [head_size, dtype, bias, dv_split, kv_dtype]
+    spec_defaults:
+      dv_split: 4
+      kv_dtype: fp8e4m3
+    shape_axes:
+      dtype: [fp16, bf16]
+    knob_sets:
+      bias:
+      - {tag: nobias, metadata: {bias: none}}
+      - {bias: f32, tag: bias_f32}
+      - {bias: q, tag: bias_q}
+    shapes:
+    - {head_size: 512, knobs: bias, resolved: {kind: decode, head_size_v: 512, mask_mode: runtime, block_size: 128, block_m: 16}}

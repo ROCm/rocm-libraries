@@ -146,10 +146,10 @@ bool rocke_rdna_attn_config_validate(const rocke_rdna_attn_config_t* cfg,
     } widths[] = {{"head_dim", cfg->head_dim}, {"head_dim_v", cfg->head_dim_v}};
     for(const auto& w : widths)
     {
-        if(w.d <= 0 || w.d % 16 || w.d > 256)
+        if(w.d <= 0 || w.d % 16 || w.d > 512)
         {
             snprintf(
-                msg, sizeof(msg), "%s must be a multiple of 16 in 16..256, got %d", w.name, w.d);
+                msg, sizeof(msg), "%s must be a multiple of 16 in 16..512, got %d", w.name, w.d);
             rocke_spec_set_reason(reason, reason_cap, msg);
             return false;
         }
@@ -171,6 +171,15 @@ bool rocke_rdna_attn_config_validate(const rocke_rdna_attn_config_t* cfg,
     if(cfg->block_n % 16 || cfg->block_n < 16)
     {
         snprintf(msg, sizeof(msg), "block_n must be a multiple of 16, got %d", cfg->block_n);
+        rocke_spec_set_reason(reason, reason_cap, msg);
+        return false;
+    }
+    if((cfg->head_dim > 256 || cfg->head_dim_v > 256) && cfg->block_n != 16)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "block_n must be 16 when head_dim or head_dim_v > 256, got %d",
+                 cfg->block_n);
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }

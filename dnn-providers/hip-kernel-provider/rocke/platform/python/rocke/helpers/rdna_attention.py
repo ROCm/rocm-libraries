@@ -132,8 +132,8 @@ class RdnaAttentionConfig:
         if self.dtype not in ("fp16", "bf16"):
             raise ValueError(f"dtype must be fp16/bf16, got {self.dtype!r}")
         for name, d in (("head_dim", self.head_dim), ("head_dim_v", self.head_dim_v)):
-            if d <= 0 or d % 16 or d > 256:
-                raise ValueError(f"{name} must be a multiple of 16 in 16..256, got {d}")
+            if d <= 0 or d % 16 or d > 512:
+                raise ValueError(f"{name} must be a multiple of 16 in 16..512, got {d}")
         if self.pair and (self.head_dim % 32 or self.head_dim_v % 32):
             raise ValueError(
                 "the wave-pair split needs head widths that are multiples of 32"
@@ -142,6 +142,10 @@ class RdnaAttentionConfig:
             raise ValueError(f"block_m {self.block_m} gives {self.waves} waves (1..16)")
         if self.block_n % 16 or self.block_n < 16:
             raise ValueError(f"block_n must be a multiple of 16, got {self.block_n}")
+        if (self.head_dim > 256 or self.head_dim_v > 256) and self.block_n != 16:
+            raise ValueError(
+                f"block_n must be 16 when head_dim or head_dim_v > 256, got {self.block_n}"
+            )
         if self.k_pad % 8 or self.v_pad % 8:
             raise ValueError("LDS paddings must keep 16-byte row alignment")
         if self.bias not in (None, "f32", "q"):

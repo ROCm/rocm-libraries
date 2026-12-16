@@ -178,7 +178,7 @@ _RDNA_CAP = Capability(
     arches=RDNA_WMMA_ARCHES,
     dtypes=("fp16", "bf16"),
     shapes=(
-        ShapeRange(frozenset({"hdim_q", "hdim_v"}), min=8, max=256, multiple_of=8),
+        ShapeRange(frozenset({"hdim_q", "hdim_v"}), min=8, max=512, multiple_of=8),
     ),
     relations=(DimRelation("nhead_q", "multiple_of", "nhead_k"),),  # GQA grouping
     supports_features=_RDNA_FEATURES,
@@ -187,20 +187,20 @@ _RDNA_CAP = Capability(
 # Prefill head-width buckets. Q/K and V/O are bucketed independently; the
 # 192-wide Q/K bucket exists only beside a V/O bucket of at most 128 (MLA-style
 # Q192/V128 runs one wave per 16 rows on gfx12 instead of a 256-wide pair).
-_PREFILL_QK_BUCKETS = (64, 96, 128, 192, 256)
-_PREFILL_V_BUCKETS = (64, 96, 128, 256)
+_PREFILL_QK_BUCKETS = (64, 96, 128, 192, 256, 512)
+_PREFILL_V_BUCKETS = (64, 96, 128, 256, 512)
 
 
 def prefill_head_buckets(head_dim_q: int, head_dim_v: int) -> Tuple[int, int]:
     """``(Q/K bucket, V/O bucket)`` of the prefill object serving these widths.
 
-    The smallest V bucket in 64/96/128/256 holding ``head_dim_v``, and the
-    smallest Q bucket in 64/96/128/192/256 holding ``head_dim_q`` (192 only when
-    the V bucket is at most 128). Raises ``ValueError`` above 256.
+    The smallest V bucket in 64/96/128/256/512 holding ``head_dim_v``, and the
+    smallest Q bucket in 64/96/128/192/256/512 holding ``head_dim_q`` (192 only
+    when the V bucket is at most 128). Raises ``ValueError`` above 512.
     """
     hv = next((b for b in _PREFILL_V_BUCKETS if head_dim_v <= b), None)
-    if hv is None or head_dim_q > 256:
-        raise ValueError(f"head widths {head_dim_q}/{head_dim_v} exceed 256")
+    if hv is None or head_dim_q > 512:
+        raise ValueError(f"head widths {head_dim_q}/{head_dim_v} exceed 512")
     hq = next(
         b for b in _PREFILL_QK_BUCKETS if head_dim_q <= b and (b != 192 or hv <= 128)
     )
@@ -329,7 +329,9 @@ def _prefill_spec(req: AttentionRequest) -> WmmaFmhaFwdV2Spec:
     layout = _resolve_layout(req)
     hq, hv = prefill_head_buckets(int(req.hdim_q), int(req.hdim_v))
     # gfx12 keeps Q/K up to 256 in one wave while V/O fits 128.
-    pair = max(hq, hv) > 128 and not (is_gfx12_family(req.arch) and hv <= 128)
+    pair = max(hq, hv) > 128 and not (
+        is_gfx12_family(req.arch) and hq <= 256 and hv <= 128
+    )
     mask_type = AttentionMaskType(int(req.mask_type))
     masked = _windowed(req) or mask_type != AttentionMaskType.NO_MASK
     return WmmaFmhaFwdV2Spec(
@@ -348,6 +350,7 @@ def _prefill_spec(req: AttentionRequest) -> WmmaFmhaFwdV2Spec:
         seqused_q=req.seqused_q,
         kv_dtype="fp8e4m3" if bool(req.use_fp8) else "",
         block_m=64 if pair else 128,
+        block_n=16 if max(hq, hv) > 256 else 32,
         wave_pair=pair,
     )
 
