@@ -711,24 +711,6 @@ __device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3(
     srcPtr_f24->f4[5] = rpp_hip_unpack(src_ui6.ui1[5]);  // write B04-B07
 }
 
-__device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3_mirror(
-    uchar* srcPtr, uint increment, d_float24* srcPtr_f24) {
-    d_uint6 src_ui6;
-
-    src_ui6.ui2[0] = *(uint2*)srcPtr;
-    srcPtr += increment;
-    src_ui6.ui2[1] = *(uint2*)srcPtr;
-    srcPtr += increment;
-    src_ui6.ui2[2] = *(uint2*)srcPtr;
-
-    srcPtr_f24->f4[0] = rpp_hip_unpack_mirror(src_ui6.ui1[1]);  // write R07-R04 (mirrored load)
-    srcPtr_f24->f4[1] = rpp_hip_unpack_mirror(src_ui6.ui1[0]);  // write R03-R00 (mirrored load)
-    srcPtr_f24->f4[2] = rpp_hip_unpack_mirror(src_ui6.ui1[3]);  // write G07-G04 (mirrored load)
-    srcPtr_f24->f4[3] = rpp_hip_unpack_mirror(src_ui6.ui1[2]);  // write G03-G00 (mirrored load)
-    srcPtr_f24->f4[4] = rpp_hip_unpack_mirror(src_ui6.ui1[5]);  // write B07-B04 (mirrored load)
-    srcPtr_f24->f4[5] = rpp_hip_unpack_mirror(src_ui6.ui1[4]);  // write B03-B00 (mirrored load)
-}
-
 // F32 loads without layout toggle PLN3 to PLN3 (24 F32 pixels)
 
 __device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3(
@@ -738,24 +720,6 @@ __device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3(
     *(d_float8_s*)&srcPtr_f24->f8[1] = *(d_float8_s*)srcPtr;  // write G00-G07
     srcPtr += increment;
     *(d_float8_s*)&srcPtr_f24->f8[2] = *(d_float8_s*)srcPtr;  // write B00-B07
-}
-
-__device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3_mirror(
-    float* srcPtr, uint increment, d_float24* srcPtr_f24) {
-    d_float24 src_f24;
-
-    *(d_float8_s*)&src_f24.f8[0] = *(d_float8_s*)srcPtr;  // write R00-R07
-    srcPtr += increment;
-    *(d_float8_s*)&src_f24.f8[1] = *(d_float8_s*)srcPtr;  // write G00-G07
-    srcPtr += increment;
-    *(d_float8_s*)&src_f24.f8[2] = *(d_float8_s*)srcPtr;  // write B00-B07
-
-    srcPtr_f24->f4[0] = rpp_hip_unpack_mirror(src_f24.f4[1]);  // write R07-R04 (mirrored load)
-    srcPtr_f24->f4[1] = rpp_hip_unpack_mirror(src_f24.f4[0]);  // write R03-R00 (mirrored load)
-    srcPtr_f24->f4[2] = rpp_hip_unpack_mirror(src_f24.f4[3]);  // write G07-G04 (mirrored load)
-    srcPtr_f24->f4[3] = rpp_hip_unpack_mirror(src_f24.f4[2]);  // write G03-G00 (mirrored load)
-    srcPtr_f24->f4[4] = rpp_hip_unpack_mirror(src_f24.f4[5]);  // write B07-B04 (mirrored load)
-    srcPtr_f24->f4[5] = rpp_hip_unpack_mirror(src_f24.f4[4]);  // write B03-B00 (mirrored load)
 }
 
 // I8 loads without layout toggle PLN3 to PLN3 (24 I8 pixels)
@@ -776,30 +740,6 @@ __device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3(
     srcPtr_f24->f4[3] = rpp_hip_unpack_from_i8(src_i6.i1[3]);  // write G04-G07
     srcPtr_f24->f4[4] = rpp_hip_unpack_from_i8(src_i6.i1[4]);  // write B00-B03
     srcPtr_f24->f4[5] = rpp_hip_unpack_from_i8(src_i6.i1[5]);  // write B04-B07
-}
-
-__device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3_mirror(
-    schar* srcPtr, uint increment, d_float24* srcPtr_f24) {
-    d_int6 src_i6;
-
-    src_i6.i2[0] = *(int2*)srcPtr;
-    srcPtr += increment;
-    src_i6.i2[1] = *(int2*)srcPtr;
-    srcPtr += increment;
-    src_i6.i2[2] = *(int2*)srcPtr;
-
-    srcPtr_f24->f4[0] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[1]);  // write R07-R04 (mirrored load)
-    srcPtr_f24->f4[1] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[0]);  // write R03-R00 (mirrored load)
-    srcPtr_f24->f4[2] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[3]);  // write G07-G04 (mirrored load)
-    srcPtr_f24->f4[3] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[2]);  // write G03-G00 (mirrored load)
-    srcPtr_f24->f4[4] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[5]);  // write B07-B04 (mirrored load)
-    srcPtr_f24->f4[5] =
-        rpp_hip_unpack_from_i8_mirror(src_i6.i1[4]);  // write B03-B00 (mirrored load)
 }
 
 // F16 loads without layout toggle PLN3 to PLN3 (24 F16 pixels)
@@ -826,42 +766,6 @@ __device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3(
     srcPtr_f24->f2[9] = __half22float2(src_h24.h2[9]);    // write B02B03
     srcPtr_f24->f2[10] = __half22float2(src_h24.h2[10]);  // write B04B05
     srcPtr_f24->f2[11] = __half22float2(src_h24.h2[11]);  // write B06B07
-}
-
-__device__ __forceinline__ void rpp_hip_load24_pln3_and_unpack_to_float24_pln3_mirror(
-    half* srcPtr, uint increment, d_float24* srcPtr_f24) {
-    d_half24 src_h24;
-
-    src_h24.h8[0] = *(d_half8*)srcPtr;
-    srcPtr += increment;
-    src_h24.h8[1] = *(d_half8*)srcPtr;
-    srcPtr += increment;
-    src_h24.h8[2] = *(d_half8*)srcPtr;
-
-    srcPtr_f24->f2[0] =
-        __half22float2(__halves2half2(src_h24.h1[7], src_h24.h1[6]));  // write R07R06
-    srcPtr_f24->f2[1] =
-        __half22float2(__halves2half2(src_h24.h1[5], src_h24.h1[4]));  // write R05R04
-    srcPtr_f24->f2[2] =
-        __half22float2(__halves2half2(src_h24.h1[3], src_h24.h1[2]));  // write R03R02
-    srcPtr_f24->f2[3] =
-        __half22float2(__halves2half2(src_h24.h1[1], src_h24.h1[0]));  // write R01R00
-    srcPtr_f24->f2[4] =
-        __half22float2(__halves2half2(src_h24.h1[15], src_h24.h1[14]));  // write G07G06
-    srcPtr_f24->f2[5] =
-        __half22float2(__halves2half2(src_h24.h1[13], src_h24.h1[12]));  // write G05G04
-    srcPtr_f24->f2[6] =
-        __half22float2(__halves2half2(src_h24.h1[11], src_h24.h1[10]));  // write G03G02
-    srcPtr_f24->f2[7] =
-        __half22float2(__halves2half2(src_h24.h1[9], src_h24.h1[8]));  // write G01G00
-    srcPtr_f24->f2[8] =
-        __half22float2(__halves2half2(src_h24.h1[23], src_h24.h1[22]));  // write B07B06
-    srcPtr_f24->f2[9] =
-        __half22float2(__halves2half2(src_h24.h1[21], src_h24.h1[20]));  // write B05B04
-    srcPtr_f24->f2[10] =
-        __half22float2(__halves2half2(src_h24.h1[19], src_h24.h1[18]));  // write B03B02
-    srcPtr_f24->f2[11] =
-        __half22float2(__halves2half2(src_h24.h1[17], src_h24.h1[16]));  // write B01B00
 }
 
 // WITH LAYOUT TOGGLE

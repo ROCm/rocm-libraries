@@ -1288,51 +1288,6 @@ inline void rpp_load48_u8pkd3_to_f32pkd3_avx(Rpp8u* srcPtr, __m256* p) {
                           _mm_shuffle_epi8(px[3], xmm_pxMask09To11))); /* Contains RGB 15-16 */
 }
 
-inline void rpp_load48_u8pkd3_to_f32pkd3_mirror_avx(Rpp8u* srcPtr, __m256* p) {
-    __m128i px[4];
-
-    px[0] = _mm_loadu_si128(
-        (__m128i*)srcPtr); /* load [R01|G01|B01|R02|G02|B02|R03|G03|B03|R04|G04|B04|R05|G05|B05|R06]
-                              - Need RGB 01-04 */
-    px[1] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   12)); /* load [R05|G05|B05|R06|G06|B06|R07|G07|B07|R08|G08|B08|R09|G09|B09|R10] -
-                            Need RGB 05-08 */
-    px[2] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
-                            Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
-
-    p[0] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMask09To11),
-                          _mm_shuffle_epi8(px[3], xmm_pxMask06To08))); /* Contains RGB 16-15 */
-    p[1] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMask03To05),
-                          _mm_shuffle_epi8(px[3], xmm_pxMask00To02))); /* Contains RGB 14-13 */
-    p[2] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask09To11),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask06To08))); /* Contains RGB 12-11 */
-    p[3] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask03To05),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask00To02))); /* Contains RGB 10-09 */
-    p[4] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask09To11),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask06To08))); /* Contains RGB 08-07 */
-    p[5] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask03To05),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask00To02))); /* Contains RGB 06-05 */
-    p[6] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask09To11),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask06To08))); /* Contains RGB 04-03 */
-    p[7] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask03To05),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask00To02))); /* Contains RGB 02-01 */
-}
-
 inline void rpp_store48_f32pkd3_to_f32pkd3_avx(Rpp32f* dstPtr, __m256* p) {
     __m128 p128[4];
     p128[0] = _mm256_extractf128_ps(p[0], 0);
@@ -1906,39 +1861,6 @@ inline void rpp_load48_u8pln3_to_f32pln3_avx(Rpp8u* srcPtrR, Rpp8u* srcPtrG, Rpp
                           _mm_shuffle_epi8(px[2], xmm_pxMask12To15))); /* Contains B09-16 */
 }
 
-inline void rpp_load48_u8pln3_to_f32pln3_mirror_avx(Rpp8u* srcPtrR, Rpp8u* srcPtrG, Rpp8u* srcPtrB,
-                                                    __m256* p) {
-    __m128i px[3];
-
-    px[0] = _mm_loadu_si128(
-        (__m128i*)
-            srcPtrR); /* load [R01|R02|R03|R04|R05|R06|R07|R08|R09|R10|R11|R12|R13|R14|R15|R16] */
-    px[1] = _mm_loadu_si128(
-        (__m128i*)
-            srcPtrG); /* load [G01|G02|G03|G04|G05|G06|G07|G08|G09|G10|G11|G12|G13|G14|G15|G16] */
-    px[2] = _mm_loadu_si128(
-        (__m128i*)
-            srcPtrB); /* load [B01|B02|B03|B04|B05|B06|B07|B08|B09|B10|B11|B12|B13|B14|B15|B16] */
-    p[0] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask11To08))); /* Contains R16-09 */
-    p[1] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask03To00))); /* Contains R01-08 */
-    p[2] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask11To08))); /* Contains G16-09 */
-    p[3] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask03To00))); /* Contains G01-08 */
-    p[4] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask11To08))); /* Contains B16-09 */
-    p[5] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask03To00))); /* Contains B01-08 */
-}
-
 inline void rpp_store48_f32pln3_to_u8pkd3_avx(Rpp8u* dstPtr, __m256* p) {
     __m256i pxCvt[3];
     __m128i px[5];
@@ -2352,35 +2274,6 @@ inline void rpp_load48_f16pln3_to_f32pln3_avx(Rpp16f* srcPtrR, Rpp16f* srcPtrG, 
     p[5] = _mm256_cvtph_ps(_mm_castps_si128(_mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtrB + 8))));
 }
 
-inline void rpp_load24_f32pln3_to_f32pln3_mirror_avx(Rpp32f* srcPtrR, Rpp32f* srcPtrG,
-                                                     Rpp32f* srcPtrB, __m256* p) {
-    __m256i pxMask = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-
-    p[0] = _mm256_loadu_ps(srcPtrR); /* loads pixels R01-R08 */
-    p[1] = _mm256_loadu_ps(srcPtrG); /* loads pixels G01-G08 */
-    p[2] = _mm256_loadu_ps(srcPtrB); /* loads pixels G01-B08 */
-
-    p[0] = _mm256_permutevar8x32_ps(p[0], pxMask); /* shuffle as R08-R01 */
-    p[1] = _mm256_permutevar8x32_ps(p[1], pxMask); /* shuffle as G08-G01 */
-    p[2] = _mm256_permutevar8x32_ps(p[2], pxMask); /* shuffle as B08-B01 */
-}
-
-inline void rpp_load24_f16pln3_to_f32pln3_mirror_avx(Rpp16f* srcPtrR, Rpp16f* srcPtrG,
-                                                     Rpp16f* srcPtrB, __m256* p) {
-    __m256i pxMask = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-
-    p[0] = _mm256_cvtph_ps(_mm_castps_si128(
-        _mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtrR)))); /* loads pixels R01-R08 */
-    p[1] = _mm256_cvtph_ps(_mm_castps_si128(
-        _mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtrG)))); /* loads pixels G01-G08 */
-    p[2] = _mm256_cvtph_ps(_mm_castps_si128(
-        _mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtrB)))); /* loads pixels G01-B08 */
-
-    p[0] = _mm256_permutevar8x32_ps(p[0], pxMask); /* shuffle as R08-R01 */
-    p[1] = _mm256_permutevar8x32_ps(p[1], pxMask); /* shuffle as G08-G01 */
-    p[2] = _mm256_permutevar8x32_ps(p[2], pxMask); /* shuffle as B08-B01 */
-}
-
 inline void rpp_store24_f32pln3_to_f32pkd3_avx(Rpp32f* dstPtr, __m256* p) {
     __m256 pTemp[4], pRow[4];
     pTemp[0] =
@@ -2706,48 +2599,6 @@ inline void rpp_load48_i8pln3_to_f32pln3_avx(Rpp8s* srcPtrR, Rpp8s* srcPtrG, Rpp
     p[5] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask08To11),
                           _mm_shuffle_epi8(px[2], xmm_pxMask12To15))); /* Contains B09-16 */
-}
-
-inline void rpp_load48_i8pln3_to_f32pln3_mirror_avx(Rpp8s* srcPtrR, Rpp8s* srcPtrG, Rpp8s* srcPtrB,
-                                                    __m256* p) {
-    __m128i px[3];
-
-    px[0] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128((
-            __m128i*)srcPtrR)); /* add I8 conversion param to load
-                                   [R01|R02|R03|R04|R05|R06|R07|R08|R09|R10|R11|R12|R13|R14|R15|R16]
-                                 */
-    px[1] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128((
-            __m128i*)srcPtrG)); /* add I8 conversion param to load
-                                   [G01|G02|G03|G04|G05|G06|G07|G08|G09|G10|G11|G12|G13|G14|G15|G16]
-                                 */
-    px[2] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128((
-            __m128i*)srcPtrB)); /* add I8 conversion param to load
-                                   [B01|B02|B03|B04|B05|B06|B07|B08|B09|B10|B11|B12|B13|B14|B15|B16]
-                                 */
-    p[0] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask11To08))); /* Contains R01-08 */
-    p[1] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[0], xmm_pxMask03To00))); /* Contains R09-16 */
-    p[2] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask11To08))); /* Contains G01-08 */
-    p[3] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[1], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[1], xmm_pxMask03To00))); /* Contains G09-16 */
-    p[4] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask15To12),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask11To08))); /* Contains B01-08 */
-    p[5] = _mm256_cvtepi32_ps(
-        _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMask07To04),
-                          _mm_shuffle_epi8(px[2], xmm_pxMask03To00))); /* Contains B09-16 */
 }
 
 inline void rpp_store48_f32pln3_to_i8pkd3_avx(Rpp8s* dstPtr, __m256* p) {
