@@ -408,10 +408,11 @@ vars: `quick` → `ROCALUTION_EMULATION_SMOKE=1`, `comprehensive` → `ROCALUTIO
 `full` → complete parameter sweep (no emulation var). Scope widens per PR via labels
 (`test_filter:comprehensive` / `test_filter:full` select a broader level; `ci:gfx<family>` adds a
 GPU family). rocALUTION has no `test:<project>` label yet, so a PR that does not change rocALUTION
-cannot add its tests that way. See [TheRock's CI behavior
-page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md) for
-the other labels, though its wording for `test:<project>` still describes the old limiting
-behaviour. Doc-only changes (`*.md`, `docs/*`) skip CI.
+cannot add its tests that way. See
+[TheRock's CI behavior page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)
+and this repo's [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)
+for the other labels, though both still describe `test:<project>` as limiting testing to the named
+project. Doc-only changes (`*.md`, `docs/*`) skip CI.
 
 The default PR run reaches MI300 on Linux and RDNA3 on Windows only. Which GPU families each CI
 system reaches is in [Supported Configurations](#supported-configurations).

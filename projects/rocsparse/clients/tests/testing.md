@@ -349,10 +349,11 @@ with `-L ex_gpu_gfx1151`. The scope can be widened per PR with labels (`test:roc
 project's tests to a scoped run, since the TheRock bump in #17694 (before it, the label limited
 testing to the named project), and `ci:no-downstream-test` skips the direct consumers' tests;
 `test_filter:comprehensive` / `test_filter:full` select a broader level; `ci:gfx<family>` adds a GPU
-family; see [TheRock's CI behavior
-page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md) for
-the other labels, though its wording for `test:<project>` still describes the old limiting
-behaviour); doc-only changes (`*.md`, `docs/*`) skip CI. A rocSPARSE change also tests its direct
+family; see
+[TheRock's CI behavior page](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)
+and this repo's [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)
+for the other labels, though both still describe `test:<project>` as limiting testing to the named
+project); doc-only changes (`*.md`, `docs/*`) skip CI. A rocSPARSE change also tests its direct
 consumers, for example hipSPARSE. Broader tiers run in the TheRock nightly workflow
 (`therock-multi-arch-ci-nightly.yml`) and the dedicated ASAN workflows
 (`therock-multi-arch-ci-asan*.yml`). Repo-wide quality workflows (`pre-commit`, `clang-tidy`,
