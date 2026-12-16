@@ -243,8 +243,10 @@ A-stationary kernel is 1.20x faster.
 #### Limits
 
 - `GemmEPermuteKernel` (v1): row-major E, no D tensors, one A and one B tensor, no split-K, no
-  TDM epilogue. `IsSupportedArgument` rejects views that overlap themselves, non-positive
-  strides, `N1` not a multiple of the vector size and an E span of 2 GB or more; gapped targets
+  TDM epilogue. `IsSupportedArgument` rejects views that may overlap themselves (sorted by
+  stride, each dimension must start at or past the span of the ones below it), non-positive
+  strides, `N1` or the stride of a longer-than-1 `M0`/`M1`/`N0` not a multiple of the vector
+  size, sub-length products that overflow 32 bits, and an E span of 2 GB or more; gapped targets
   and ragged `M0`/`M1` are accepted. For the example's library kernel this means any T >= 1 and
   B >= 1 whose Y span stays below 2 GB (B = 1024 at T = 768 is rejected); N must be a multiple of
   the N tile, except with a pipeline that sets `kPadN` (tested with TDM V3).

@@ -6,6 +6,7 @@
 // the Pipeline<Problem> template and DeviceSupported().
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -149,20 +150,43 @@ class GemmEPermute : public ::testing::Test
     protected:
     void SetUp() override
     {
-        if(!Cfg::DeviceSupported())
-            GTEST_SKIP() << "tile config not built for " << ck_tile::get_device_name();
+        if(Cfg::DeviceSupported())
+            return;
+        // CMakeLists.txt sets CK_TILE_REQUIRE_GFX125=1 on the gfx125 targets of a gfx125-only
+        // build, whose runner must be gfx1250: there a skip would pass CTest on a broken runner.
+        const char* require_gfx125 = std::getenv("CK_TILE_REQUIRE_GFX125");
+        if(require_gfx125 != nullptr && require_gfx125[0] == '1' && !ck_tile::is_gfx125_supported())
+            FAIL() << "CK_TILE_REQUIRE_GFX125=1 but the device reports '"
+                   << ck_tile::get_device_name() << "'";
+        GTEST_SKIP() << "tile config not built for " << ck_tile::get_device_name();
     }
 };
 
 // Host-only rejections, before any launch.
 TEST_F(GemmEPermute, RejectsN1NotMultipleOfVectorSize)
 {
-    // N = N_Tile and N % VecC == 0, so the base accepts it; only N1 = VecC / 2 is wrong.
+    // N = N_Tile and N % VecC == 0, so the base accepts it; only N1 = VecC / 2 is wrong (the
+    // strides are multiples of VecC, which leaves a gap after each head).
     static_assert(Kernel::VecC >= 2);
-    const auto kargs =
-        host_kargs(meta_desc(4, 128, 2 * Cfg::N_Tile / Kernel::VecC, Kernel::VecC / 2), 64);
+    constexpr index_t V = Kernel::VecC, H = 2 * Cfg::N_Tile / V;
+    const auto kargs = host_kargs({4, 128, H, V / 2, H * V, 4 * H * V, V}, 64);
     EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
+}
+
+// No overlap, N1 = 256, but row m = 1 starts at element 513: its vector stores are misaligned.
+TEST_F(GemmEPermute, RejectsStrideNotMultipleOfVectorSize)
+{
+    const auto kargs = host_kargs({2, 128, 2, 256, 256, 513, 65664}, 64);
+    EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
+    EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
+}
+
+// M0 * M1 = 2^32 does not fit index_t: the arguments are built without overflow, then rejected.
+TEST_F(GemmEPermute, RejectsSubLengthProductOverflow)
+{
+    EXPECT_FALSE(
+        Kernel::IsSupportedArgument(host_kargs({1 << 16, 1 << 16, 2, 256, 256, 1 << 24, 256}, 64)));
 }
 
 TEST_F(GemmEPermute, RejectsSubLengthsNotMatchingMN)
@@ -268,6 +292,10 @@ TEST_F(GemmEPermute, GappedTarget)
 {
     run_and_check(meta_desc(67, 5, 2, 256, 67 * 5 * 256 + 9 * Kernel::VecC), 64);
 }
+
+// stride_M0 = 768 is below stride_M1 * M1 = 1024 but not below the 768 elements that n and m1
+// reach: m0 fills the gap m1 leaves, with no aliasing. The gaps must keep the sentinel.
+TEST_F(GemmEPermute, InterleavedGappedTarget) { run_and_check({2, 2, 1, 256, 768, 512, 256}, 64); }
 
 // The identity view stores exactly what the stock GemmKernel stores: both are bit-equal to the
 // same reference.

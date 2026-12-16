@@ -311,6 +311,13 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             endforeach()
             target_compile_definitions(test_ck_tile_gemm_e_permute_tdm_v3 PRIVATE E_PERMUTE_TDM_V3)
             list(APPEND CK_TILE_GEMM_TEST_TARGETS ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
+            # As for tdm_run_ahead_wmma: fail, not skip, on a non-gfx125 runner of a gfx125-only build.
+            foreach(test_target test_ck_tile_gemm_e_permute_wmma ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
+                if(NOT _ra_non_gfx125_targets AND TEST ${test_target})
+                    set_property(TEST ${test_target}
+                        APPEND PROPERTY ENVIRONMENT "CK_TILE_REQUIRE_GFX125=1")
+                endif()
+            endforeach()
         endif()
     endif()
 
@@ -319,10 +326,11 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
         set_tests_properties(${test_target} PROPERTIES LABELS "CK_TILE_GEMM_TESTS")
     endforeach()
     # The loop above replaces the SMOKE_TEST label, and the gfx1250 CI stage only runs "ninja smoke".
-    # Keep the gfx125 async-LDS tests, the TDM LDS padding test and the E-permute tests in that set;
-    # all of them fit the smoke time budget on the gfx1250 emulator.
+    # Keep the gfx125 async-LDS tests, the TDM LDS padding test and the E-permute tests (gfx950 XDL
+    # and gfx125) in that set; the gfx125 ones fit the smoke time budget on the gfx1250 emulator.
     foreach(test_target ${CK_TILE_GEMM_ASYNC_WMMA_TARGETS} test_ck_tile_gemm_pipeline_tdm_lds_padding_wmma
-                        test_ck_tile_gemm_e_permute_wmma ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
+                        test_ck_tile_gemm_e_permute test_ck_tile_gemm_e_permute_wmma
+                        ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
         if(TEST ${test_target})
             set_property(TEST ${test_target} APPEND PROPERTY LABELS "SMOKE_TEST")
         endif()
