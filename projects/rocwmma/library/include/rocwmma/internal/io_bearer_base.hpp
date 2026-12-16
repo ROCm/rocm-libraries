@@ -81,6 +81,7 @@ namespace rocwmma
         //! @tparam BufferT The buffer segment for the current recursion depth
         //! @tparam Coord2d The type of the given 2d coordinate object
         //! @tparam ExternDataT The type of the pointer given by the user
+        //! @param dataPtr Address of the element at baseOffset2d (not of the tile origin)
         //! @note This class is used for both load / store transactions, so the ExternDataT
         //! is intended to be opaque on the const-ness.
         template <size_t Depth = 0, typename BufferT, typename Coord2d, typename ExternDataT>

@@ -102,7 +102,9 @@ namespace rocwmma
             ROCWMMA_DEVICE constexpr static inline auto leadingDim(MatrixSizeT const& matrixSize);
 
             // Global data coordinate space (1d element) transform for a matrix coordinate.
-            ROCWMMA_DEVICE constexpr static inline auto
+            // The offset is computed in 64 bits: major * leadingDim + minor can exceed
+            // 32 bits for large leading dimensions, even if each operand fits.
+            ROCWMMA_DEVICE constexpr static inline uint64_t
                 fromMatrixCoord(MatrixCoordT const& matrixCoord, uint32_t leadingDim);
         };
 
@@ -194,8 +196,8 @@ workgroup.
         // Convert from any block coord to matrix coord
         ROCWMMA_DEVICE static inline MatrixCoordT matrixCoord(BlockCoordT const& blockCoord);
 
-        // Convert from any matrix coord to data offset
-        ROCWMMA_DEVICE static inline uint32_t dataOffset(MatrixCoordT const& matrixCoord,
+        // Convert from any matrix coord to data offset (64-bit element offset)
+        ROCWMMA_DEVICE static inline uint64_t dataOffset(MatrixCoordT const& matrixCoord,
                                                          uint32_t            ldm);
 
         // Convert from any matrix coord to data address

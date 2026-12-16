@@ -43,8 +43,8 @@ namespace rocwmma
         template <uint32_t TBlockX, uint32_t TBlockY>
         constexpr /* static */ inline auto RowMajor2d<TBlockX, TBlockY>::waveIndex()
         {
-            return DataSpace::fromMatrixCoord(WaveSpace::localWaveCoord(),
-                                              get<1>(WaveSpace::workgroupDim()));
+            return static_cast<uint32_t>(DataSpace::fromMatrixCoord(
+                WaveSpace::localWaveCoord(), get<1>(WaveSpace::workgroupDim())));
         }
 
         template <uint32_t TBlockX, uint32_t TBlockY>
@@ -56,8 +56,8 @@ namespace rocwmma
         template <uint32_t TBlockX, uint32_t TBlockY>
         constexpr /* static */ inline auto ColMajor2d<TBlockX, TBlockY>::waveIndex()
         {
-            return DataSpace::fromMatrixCoord(WaveSpace::localWaveCoord(),
-                                              get<0>(WaveSpace::workgroupDim()));
+            return static_cast<uint32_t>(DataSpace::fromMatrixCoord(
+                WaveSpace::localWaveCoord(), get<0>(WaveSpace::workgroupDim())));
         }
 
         template <uint32_t TBlockX, uint32_t TBlockY>

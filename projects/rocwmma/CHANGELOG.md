@@ -22,6 +22,7 @@ Documentation for rocWMMA is available at
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
+* Fixed `load_matrix_sync` and `store_matrix_sync` accessing the wrong address when the element offset in the tile, row times `ldm` plus column for row-major data, is 2^32 or more. The offset was computed in 32 bits and wrapped, so loads returned other data and stores overwrote memory outside the tile. Offsets are now computed in 64 bits, and `ldm` is still `uint32_t`.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 

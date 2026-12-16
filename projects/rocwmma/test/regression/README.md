@@ -6,7 +6,7 @@ for FP64 fragments with K=1 and K=2. Compile-time assertions check the GEMM disp
 including FP32 on gfx1250 and gfx1251, rejection of FP64 on gfx1250, and
 unsupported tile and wave sizes.
 
-The unfiltered `regression_tests` CTest entry includes all six device cases.
+The `regression_tests` CTest entry includes all six device cases.
 The `regression_gfx1251_wmma` entry runs the same cases in a separate process so
 an abort in another regression cannot prevent them from running. Both entries
 are registered in the build tree and the installed `rocwmma`, `rocwmma/smoke`,
@@ -48,4 +48,21 @@ architecture dispatch:
 ```sh
 cmake --build build-gfx1251 --target gemm_PGR0_LB0_MP0_SB_NC-validate -j4
 build-gfx1251/test/gemm/gemm_PGR0_LB0_MP0_SB_NC-validate --emulation smoke
+```
+
+# Large leading dimensions
+
+The `LargeLdm` cases (ROCM-36468) load and store int8 tiles whose element
+offsets reach 2^32 or more, which needs up to about 4.5 GB of device memory per
+case. Each case skips if the device does not have enough free memory.
+
+To keep them out of the quick test tiers, `regression_tests` excludes them with
+`--gtest_filter=-*LargeLdm.*`, and the `regression_large_ldm` CTest entry runs
+them. That entry is registered in the build tree and in the installed `rocwmma`
+test directory only, so it carries the `standard`, `comprehensive` and `full`
+labels, but not `quick` or `ffm-quick`. To run the cases directly:
+
+```sh
+ctest --test-dir build -R '^regression_large_ldm$' --output-on-failure
+build/test/regression/rocwmma_regression_tests --gtest_filter='*LargeLdm.*'
 ```
