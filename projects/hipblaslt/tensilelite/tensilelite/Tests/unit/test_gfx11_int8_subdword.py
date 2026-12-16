@@ -5,7 +5,9 @@
 - sub-dword global reads (GlobalReadVectorWidth 1 or 2 for int8) must stage every load in its own register, as on
   gfx12: before, the 4 byte loads of a dword shared one register and 3 of every 4 bytes were lost (wrong results);
 - the pack buffer that rebuilds int8 WMMA operands from M/N-major LDS needs one region per block on gfx11 (bytes 1 and 3
-  share one temp), not 4/bpe - 1 = 3: the 128x128x16 4-wave int8 NT tile overflowed 256 VGPRs (277) before.
+  share one temp), not 4/bpe - 1 = 3: the 128x128x16 4-wave int8 NT tile overflowed 256 VGPRs (277) before;
+- 16-bit operands need no pack region at all on gfx11 (both halves load straight into the operand register): the
+  128x128x16 4-wave f16/bf16 NT tile overflowed 256 VGPRs (289) before.
 
 CPU-only: the kernels are emitted, not run.
 """
@@ -94,9 +96,28 @@ def test_gfx11_int8_nt_128x128_tile_fits_vgprs(gp_gfx1151, gfx1151_iim, assemble
     assert nextFree <= 256
 
 
+@pytest.mark.parametrize("dataType, computeType", [("H", "S"), ("B", "S")], ids=["f16", "bf16"])
+def test_gfx11_16bit_nt_128x128_tile_fits_vgprs(gp_gfx1151, gfx1151_iim, assembler, capsys, dataType, computeType):
+    """The 128x128x16 4-wave f16/bf16 NT tile (rocBLAS Tensile's shape for this layout) fits in 256 VGPRs, and its
+    operands are loaded straight into ValuA/B (no pack registers used)."""
+    from emit_test_helpers import emit_asm
+
+    params = _int8NTParams(gfx1151_iim, [4, 4], [2, 2], [32, 4, 1], 16, (8, 8), PrefetchGlobalRead=1,
+                           ScheduleIterAlg=1, LdsPadA=0, LdsPadB=0, LocalReadVectorWidth=16, **{"1LDSBuffer": 0})
+    params["ProblemType"] = dict(params["ProblemType"], DataType=dataType, DestDataType=dataType, ComputeDataType=computeType)
+    sol, asm = emit_asm(gfx1151_iim, assembler, params)
+    out = capsys.readouterr().out
+    assert sol.get("Valid"), out
+    assert "overflowed max VGPRS" not in out, out
+    assert int(re.search(r"\.amdhsa_next_free_vgpr\s+(\d+)", asm).group(1)) <= 256
+    loop = _mainLoop(asm)
+    assert "ds_load_u16_d16_hi v[vgprValuA_X0_I0" in loop
+    assert not re.search(r"vgprValu[AB]_X\d_I\d_D\d", loop), "16-bit gfx11 NT kernels must not use pack registers"
+
+
 @pytest.mark.parametrize("hasWmmaV1, hasEccHalf, bpeDS, expected", [
     (True, False, 1, 1),   # gfx11 int8: bytes 1 and 3 share one temp region
-    (True, False, 2, 1),   # gfx11 16-bit: unchanged
+    (True, False, 2, 0),   # gfx11 16-bit: both halves load straight into the operand register
     (False, False, 1, 3),  # gfx12 int8: unchanged
     (True, True, 1, 3),    # ECC-half pack path: unchanged
 ])

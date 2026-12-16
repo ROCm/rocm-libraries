@@ -12114,10 +12114,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   def _numPackDataRegs(self, tP) -> int:
     """Pack-buffer regions per ValuA/B block for sub-dword operands read from M/N-major LDS: one per extra element of a
-    dword (int8: 3). gfx11 (WMMA_V1, no ECC-half) packs int8 with a single temp region (bytes 1 and 3 in the low and high
-    half of one register, bytes 0 and 2 straight into the destination, one v_lshl_or), so it needs one."""
-    if tP["bpeDS"] == 1 and self.states.asmCaps["HasWMMA_V1"] and not self.states.archCaps["HasEccHalf"]:
-      return 1
+    dword (int8: 3, 16-bit: 1). gfx11 (WMMA_V1, no ECC-half) packs int8 with a single temp region (bytes 1 and 3 in the
+    low and high half of one register, bytes 0 and 2 straight into the destination, one v_lshl_or), and 16-bit with
+    none (ds_load_u16 / ds_load_u16_d16_hi fill both halves of the operand register directly)."""
+    if self.states.asmCaps["HasWMMA_V1"] and not self.states.archCaps["HasEccHalf"]:
+      if tP["bpeDS"] == 1:
+        return 1
+      if tP["bpeDS"] == 2:
+        return 0
     return int(4/tP["bpeDS"]) - 1
 
   @abc.abstractmethod
