@@ -940,9 +940,22 @@ TEST(TestGfx1151WmmaAttentionPaged, DeclinesOperandsDeclaringLessThanTheKernelsL
 // Kernel match and score
 // -----------------------------------------------------------------------------
 
+PagedSpec prefillGraph()
+{
+    PagedSpec spec;
+    spec.batch = 8;
+    spec.queryHeads = 32;
+    spec.kvHeads = 1;
+    spec.queryLength = 128;
+    spec.maxBlocksPerSeq = 64;
+    spec.numBlocks = 512;
+    spec.maxSeqLenKv = 1024;
+    return spec;
+}
+
 TEST(TestGfx1151WmmaAttentionPaged, OnlyTheObjectOfThePageSizeAndQueryFormServes)
 {
-    const PagedSpec dense;
+    const PagedSpec dense = prefillGraph();
     const PagedSpec ragged = raggedGraph();
 
     EXPECT_TRUE(serves(dense, pagedObject(128, 16, 1, 1)));
@@ -1036,7 +1049,7 @@ TEST(TestGfx1151WmmaAttentionPaged, OnlyTheSinksObjectServesASinksGraph)
         PagedSpec graph;
         int64_t denseQ;
     };
-    for(const auto& c : {Case{PagedSpec{}, 1}, Case{raggedGraph(), 0}})
+    for(const auto& c : {Case{prefillGraph(), 1}, Case{raggedGraph(), 0}})
     {
         const auto plain = pagedObject(128, 16, c.denseQ, 1);
         EXPECT_TRUE(serves(withSinks(c.graph), sinksObject(plain)));
@@ -1051,14 +1064,14 @@ TEST(TestGfx1151WmmaAttentionPaged, OnlyTheSinksObjectServesASinksGraph)
     // sinks is 0 or 1.
     auto malformed = pagedObject(128, 16, 1, 1);
     malformed.sinks = 2;
-    EXPECT_FALSE(serves(withSinks(PagedSpec{}), malformed));
-    EXPECT_FALSE(serves(PagedSpec{}, malformed));
+    EXPECT_FALSE(serves(withSinks(prefillGraph()), malformed));
+    EXPECT_FALSE(serves(prefillGraph(), malformed));
 }
 
-// A paged graph is the prefill engine's whatever its query length, even a decode-shaped
-// one (one query row, a small batch, long sequences): the dense decode rule, which reads
-// a dense key length, never declines it, and the decode objects are dense.
-TEST(TestGfx1151WmmaAttentionPaged, ThePrefillEngineServesAPagedDecodeShapedGraph)
+// A decode-shaped paged graph (one query row, small batch, long sequences) is routed
+// using max_seq_len_kv (not page_block_size) to hipkernel:Gfx1151WmmaAttentionDecode,
+// and the prefill engine declines it.
+TEST(TestGfx1151WmmaAttentionPaged, TheDecodeEngineServesAPagedDecodeShapedGraph)
 {
     PagedSpec decodeShaped;
     decodeShaped.batch = 1;
@@ -1067,37 +1080,51 @@ TEST(TestGfx1151WmmaAttentionPaged, ThePrefillEngineServesAPagedDecodeShapedGrap
     decodeShaped.numBlocks = 512;
     decodeShaped.maxSeqLenKv = 8192;
 
-    EXPECT_TRUE(serves(decodeShaped, pagedObject(128, 16, 1, 1)));
-    EXPECT_TRUE(serves(PagedSpec{}, pagedObject(128, 16, 1, 1)));
-}
-
-TEST(TestGfx1151WmmaAttentionPaged, TheDecodeEngineDeclinesEveryPagedGraph)
-{
-    PagedSpec decodeShaped;
-    decodeShaped.batch = 1;
-    decodeShaped.maxBlocksPerSeq = 512;
-    decodeShaped.numBlocks = 512;
-    decodeShaped.maxSeqLenKv = 8192;
-    // Sinks objects are paged prefill objects, so graphs with sinks are declined too.
-    for(const auto& graph : {PagedSpec{},
-                             decodeShaped,
-                             raggedGraph(),
-                             withSinks(PagedSpec{}),
-                             withSinks(raggedGraph())})
+    for(const auto& graph : {decodeShaped, withSinks(decodeShaped)})
     {
         const auto fixture = fixtureFor(graph);
         ASSERT_TRUE(fixture.bound().has_value());
-        // Its graph matcher binds no paged graph, and says so under its own name ...
-        expectDecline(loggedDecline(graph, DECODE_SYMBOLS),
-                      DECODE_ENGINE,
-                      "page_table",
-                      "the decode objects read dense K/V");
-        // ... and its kernel matcher admits no object for one, its own or a paged one.
-        EXPECT_FALSE(decodeEngineServes(graph, decodeObject(128)));
-        EXPECT_FALSE(decodeEngineServes(graph, pagedObject(128, 16, 1, 1)));
-        EXPECT_FALSE(decodeEngineServes(graph, pagedObject(128, 16, 0, 1)));
-        EXPECT_FALSE(decodeEngineServes(graph, sinksObject(pagedObject(128, 16, 1, 1))));
+        EXPECT_FALSE(serves(graph, pagedObject(128, 16, 1, 1)));
+        EXPECT_FALSE(serves(graph, sinksObject(pagedObject(128, 16, 1, 1))));
     }
+
+    KernelSpec pagedDecodeDense = pagedObject(128, 16, 1, 1);
+    pagedDecodeDense.kind = "decode";
+    pagedDecodeDense.maskMode = "runtime";
+    pagedDecodeDense.blockSize = 128;
+    pagedDecodeDense.blockM = 16;
+
+    KernelSpec pagedDecodeRagged = pagedObject(128, 16, 0, 1);
+    pagedDecodeRagged.kind = "decode";
+    pagedDecodeRagged.maskMode = "runtime";
+    pagedDecodeRagged.blockSize = 128;
+    pagedDecodeRagged.blockM = 16;
+
+    EXPECT_TRUE(decodeEngineServes(decodeShaped, pagedDecodeDense));
+    EXPECT_FALSE(decodeEngineServes(decodeShaped, pagedDecodeRagged));
+    EXPECT_FALSE(decodeEngineServes(decodeShaped, decodeObject(128)));
+    EXPECT_TRUE(decodeEngineServes(withSinks(decodeShaped), sinksObject(pagedDecodeDense)));
+    EXPECT_FALSE(decodeEngineServes(withSinks(decodeShaped), pagedDecodeDense));
+
+    PagedSpec raggedDecode = decodeShaped;
+    raggedDecode.raggedQ = true;
+    EXPECT_TRUE(decodeEngineServes(raggedDecode, pagedDecodeRagged));
+    EXPECT_FALSE(decodeEngineServes(raggedDecode, pagedDecodeDense));
+    EXPECT_TRUE(decodeEngineServes(withSinks(raggedDecode), sinksObject(pagedDecodeRagged)));
+}
+
+TEST(TestGfx1151WmmaAttentionPaged, ThePrefillEngineServesLargeQueryPagedGraphs)
+{
+    const PagedSpec prefillShaped = prefillGraph();
+
+    EXPECT_TRUE(serves(prefillShaped, pagedObject(128, 16, 1, 1)));
+
+    KernelSpec pagedDecodeDense = pagedObject(128, 16, 1, 1);
+    pagedDecodeDense.kind = "decode";
+    pagedDecodeDense.maskMode = "runtime";
+    pagedDecodeDense.blockSize = 128;
+    pagedDecodeDense.blockM = 16;
+    EXPECT_FALSE(decodeEngineServes(prefillShaped, pagedDecodeDense));
 }
 
 TEST(TestGfx1151WmmaAttentionPaged, ScorePrefersTheTightestBucket)

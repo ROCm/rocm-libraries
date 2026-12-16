@@ -70,6 +70,7 @@ namespace
 {
 
 constexpr const char* ENGINE_NAME = "hipkernel:Gfx1151WmmaAttention";
+constexpr const char* DECODE_ENGINE_NAME = "hipkernel:Gfx1151WmmaAttentionDecode";
 
 constexpr int64_t Q_UID = 1;
 constexpr int64_t K_UID = 2;
@@ -122,6 +123,8 @@ struct PagedCase
     bool paddedV = false;
     // With sinks: sink_token is FLOAT (hipDNN's form) rather than in the I/O data type.
     bool floatSink = false;
+    // If non-null, pin this exact engine; otherwise try decode then prefill.
+    const char* expectedEngine = nullptr;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -855,6 +858,99 @@ std::vector<PagedCase> pagedCases()
          {0, 0, 0, 0, 0},
          100,
          true},
+        // Explicit multi-split paged decode cases pinned to Gfx1151WmmaAttentionDecode.
+        {"paged_decode_multisplit_bf16_d128_p16_lse",
+         bf16,
+         QueryForm::DENSE,
+         8,
+         2,
+         128,
+         16,
+         {2048},
+         {1},
+         {0},
+         -1,
+         true,
+         true,
+         false,
+         false,
+         false,
+         false,
+         DECODE_ENGINE_NAME},
+        {"paged_decode_multisplit_denseq_fp16_d64_p32_lse",
+         fp16,
+         QueryForm::DENSE_SEQ_LEN_Q,
+         8,
+         2,
+         64,
+         32,
+         {2048, 1025},
+         {2, 1},
+         {1, 2},
+         -1,
+         true,
+         false,
+         false,
+         true,
+         false,
+         false,
+         DECODE_ENGINE_NAME},
+        {"paged_decode_multisplit_ragged_bf16_d128_p64_sinks",
+         bf16,
+         QueryForm::RAGGED,
+         8,
+         2,
+         128,
+         64,
+         {2048, 129},
+         {2, 1},
+         {1, 2},
+         -1,
+         false,
+         true,
+         true,
+         false,
+         false,
+         true,
+         DECODE_ENGINE_NAME},
+        {"paged_decode_multisplit_fp16_d256_p16_lse",
+         fp16,
+         QueryForm::DENSE,
+         8,
+         2,
+         256,
+         16,
+         {2048},
+         {1},
+         {0},
+         -1,
+         true,
+         true,
+         false,
+         false,
+         false,
+         false,
+         DECODE_ENGINE_NAME},
+        // Odd max_blocks_per_seq (M = 3) with page_block_size == 16 so the second half
+        // of the final 32-key tile must not read past block_table / block_table_v.
+        {"paged_decode_odd_blocks_bf16_d128_p16_lse",
+         bf16,
+         QueryForm::DENSE,
+         8,
+         2,
+         128,
+         16,
+         {45, 16, 48},
+         {1, 1, 1},
+         {0, 0, 0},
+         -1,
+         true,
+         true,
+         false,
+         false,
+         false,
+         false,
+         DECODE_ENGINE_NAME},
     };
     // Each sink case again with hipDNN's FLOAT sink_token, which needs no frontend change.
     const std::map<std::string, const char*> floatNames{
@@ -864,7 +960,7 @@ std::vector<PagedCase> pagedCases()
     const size_t authored = cases.size();
     for(size_t i = 0; i < authored; ++i)
     {
-        if(cases[i].sinks)
+        if(cases[i].sinks && !cases[i].floatSink)
         {
             PagedCase floatCase = cases[i];
             floatCase.name = floatNames.at(cases[i].name);
@@ -914,21 +1010,40 @@ protected:
         }
     }
 
-    /// Builds the engine's plan for @p graph; a decline fails the case.
-    void buildPinnedPlan(Graph& graph)
+    /// Builds the pinned or matched engine's plan for @p graph; a decline fails the case.
+    void buildPinnedPlan(Graph& graph, const char* expectedEngine, int64_t& workspaceOut)
     {
         auto result = graph.build_operation_graph(_handle);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        result = graph.create_execution_plan_ext(
-            hipdnn_data_sdk::utilities::engineNameToId(ENGINE_NAME), {});
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        result = graph.check_support();
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const std::vector<const char*> candidates
+            = expectedEngine != nullptr ? std::vector<const char*>{expectedEngine}
+                                        : std::vector<const char*>{DECODE_ENGINE_NAME, ENGINE_NAME};
+        bool built = false;
+        std::string lastErr;
+        for(const char* engine : candidates)
+        {
+            result = graph.create_execution_plan_ext(
+                hipdnn_data_sdk::utilities::engineNameToId(engine), {});
+            if(result.code != ErrorCode::OK)
+            {
+                lastErr = result.err_msg;
+                continue;
+            }
+            result = graph.check_support();
+            if(result.code != ErrorCode::OK)
+            {
+                lastErr = result.err_msg;
+                continue;
+            }
+            built = true;
+            break;
+        }
+        ASSERT_TRUE(built) << "no gfx1151 WMMA attention engine accepted graph: " << lastErr;
         result = graph.build_plans();
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        int64_t workspace = -1;
-        ASSERT_EQ(graph.get_workspace_size(workspace).code, ErrorCode::OK);
-        ASSERT_EQ(workspace, 0) << "the paged prefill object needs no workspace";
+        workspaceOut = -1;
+        ASSERT_EQ(graph.get_workspace_size(workspaceOut).code, ErrorCode::OK);
+        ASSERT_GE(workspaceOut, 0);
     }
 };
 
@@ -1143,19 +1258,22 @@ TEST_P(IntegrationGpuGfx1151WmmaAttentionPaged, MatchesTheHipdnnReferenceAndRepl
     const auto g = geometryOf(paged);
     const PagedProblem problem(paged, g);
     const auto graph = buildPagedGraph(paged, g);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(*graph));
+    int64_t workspaceBytes = 0;
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(*graph, paged.expectedEngine, workspaceBytes));
+    const DeviceBuffer workspace(static_cast<size_t>(std::max<int64_t>(workspaceBytes, 1)));
+    void* const workspacePtr = workspaceBytes > 0 ? workspace.get() : nullptr;
 
     DeviceInputs device(paged, g, problem);
     const auto first = problem.makeBatch(paged.seqLenKv, paged.seqLenQ, paged.gaps, 1);
     ASSERT_NO_FATAL_FAILURE(device.upload(paged, first));
-    auto result = graph->execute(_handle, device.variantPack, nullptr);
+    auto result = graph->execute(_handle, device.variantPack, workspacePtr);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     expectMatchesReference(paged, g, problem, first, device, "direct execute");
 
     hipGraph_t captured = nullptr;
     ASSERT_EQ(hipStreamBeginCapture(_stream, hipStreamCaptureModeThreadLocal), hipSuccess);
-    result = graph->execute(_handle, device.variantPack, nullptr);
+    result = graph->execute(_handle, device.variantPack, workspacePtr);
     ASSERT_EQ(hipStreamEndCapture(_stream, &captured), hipSuccess);
     ASSERT_EQ(result.code, ErrorCode::OK) << "execute under capture: " << result.err_msg;
     hipGraphExec_t replay = nullptr;

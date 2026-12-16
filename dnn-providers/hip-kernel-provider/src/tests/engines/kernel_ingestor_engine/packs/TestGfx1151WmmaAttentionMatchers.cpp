@@ -869,7 +869,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachDenseDecline)
          withAttributes([](Builder& a) { a.add_padding_mask(true); }),
          "padding",
          paddedBatch},
-        {"sinks", sinks, "sinks", "only the paged prefill objects take attention sinks"},
+        {"sinks", sinks, "sinks", "only the paged objects take attention sinks"},
         {"descale_k",
          withAttributes(settingUid(&Builder::add_descale_k_tensor_uid)),
          "fp8",

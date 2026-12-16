@@ -373,6 +373,8 @@ def _decode_spec(req: AttentionRequest) -> WmmaFmhaDecodeSpec:
         kv_dtype="fp8e4m3" if bool(req.use_fp8) else "",
         layout=layout,
         page_block_size=int(req.kv_block_size) if layout == "paged" else 0,
+        dense_q=bool(req.dense_q),
+        seqused_q=bool(req.seqused_q),
     )
     return resolve_wmma_fmha_decode_spec(spec, arch=req.arch)
 
@@ -566,8 +568,6 @@ def _prefill_refusal(req: AttentionRequest) -> Optional[str]:
 
 
 def _decode_refusal(req: AttentionRequest) -> Optional[str]:
-    if req.dense_q or req.seqused_q:
-        return "dense_q / seqused_q requests run on the prefill kernel"
     try:
         spec = _decode_spec(req)
     except ValueError as error:

@@ -284,7 +284,7 @@ PagedGeometry geometryOf(const PagedRow& row)
     const int64_t queryHeads = row.headSize == 256 ? 4 : 8;
     if(row.form == PagedForm::DENSE_PADDED)
     {
-        return {3, queryHeads, kvHeads, {20, 7, 1}, {4, 17, 23}, {150, 70, 33}};
+        return {3, queryHeads, kvHeads, {260, 9, 1}, {4, 17, 23}, {300, 90, 50}};
     }
     if(row.form == PagedForm::DENSE_DECODE)
     {
@@ -539,14 +539,18 @@ PreparedGraph preparePaged(const PagedRow& row)
 DeterminismRow pagedRow(const PagedRow& row)
 {
     DeterminismRow result;
-    result.meta = RowMeta{PREFILL_ENGINE,
-                          pagedToken(row),
-                          runArchs(),
-                          Sku::ANY,
-                          Disposition::PROVEN,
-                          KnobClass::TILE_SCHEDULE,
-                          {{"head_size", row.headSize}, {"head_size_v", row.headSize}},
-                          false};
+    const bool isDecode = row.form == PagedForm::DENSE_DECODE;
+    const int64_t decodeHeadSize = row.headSize == 96 ? 128 : row.headSize;
+    result.meta = RowMeta{
+        isDecode ? "hipkernel:Gfx1151WmmaAttentionDecode" : PREFILL_ENGINE,
+        pagedToken(row),
+        runArchs(),
+        Sku::ANY,
+        Disposition::PROVEN,
+        (isDecode && decodeHeadSize == 256) ? KnobClass::STRUCTURE : KnobClass::TILE_SCHEDULE,
+        isDecode ? KnobList{{"head_size", decodeHeadSize}}
+                 : KnobList{{"head_size", row.headSize}, {"head_size_v", row.headSize}},
+        false};
     result.name = sdpa_detail::rowName(result.meta);
     result.direction = Direction::FORWARD;
     result.build = [row](const DeterminismRow& /*self*/) { return preparePaged(row); };

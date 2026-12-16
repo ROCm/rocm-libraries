@@ -820,6 +820,8 @@ def _rdna_view(spec) -> _RdnaView:
             v_bucket=spec.head_size,
             layout=spec.layout,
             page_block_size=spec.page_block_size,
+            dense_q=spec.dense_q,
+            seqused_q=spec.seqused_q,
             kv_fp8=bool(spec.kv_dtype),
             softcap=spec.softcap,
             sinks=spec.sinks,
@@ -1086,10 +1088,9 @@ def _rdna_validate_and_collect(
             raise ValueError(f"{name} must be rank-{rank} for {layout} layout")
     _check_rdna_device(tensors)
     kv_bytes = 1 if view.kv_fp8 else 2
-    # The prefill kernel addresses paged K / V heads and pages in 64 bits; the
-    # decode kernel forms its head and per-row page offsets in I32, so its
-    # caches keep the whole-tensor cap.
-    paged_kv = layout == "paged" and not view.decode
+    # Prefill and decode (page_block_size >= 16) address paged K / V heads and
+    # pages in 64 bits; sub-16 decode page sizes form per-row offsets in I32.
+    paged_kv = layout == "paged" and not (view.decode and view.page_block_size < 16)
     for name, tensor, element_bytes, paged in (
         ("q", q, 2, False),
         ("k", k, kv_bytes, paged_kv),
@@ -1388,17 +1389,15 @@ def _rdna_validate_and_collect(
         if sinks is None:
             raise ValueError("sinks require tensors['sinks']")
         sink_kind = _dtype_kind(sinks, "sinks")
-        # The prefill kernel reads f32 or Q-dtype sinks (sink_is_f32); the decode
-        # kernel reads the Q dtype only.
-        if sink_kind != q_kind and (view.decode or sink_kind != "fp32"):
-            allowed = q_kind if view.decode else f"{q_kind} or float32"
+        # Both prefill and decode read f32 or Q-dtype sinks (sink_is_f32).
+        if sink_kind != q_kind and sink_kind != "fp32":
+            allowed = f"{q_kind} or float32"
             raise ValueError(f"sinks dtype must be {allowed}, got {sink_kind}")
         if _shape(sinks, "sinks") != (int(request.nhead_q),):
             raise ValueError(f"sinks must have shape [{request.nhead_q}]")
         _check_last_dim_contiguous(sinks, "sinks")
         values["sink_ptr"] = sinks
-        if not view.decode:
-            values["sink_is_f32"] = int(sink_kind == "fp32")
+        values["sink_is_f32"] = int(sink_kind == "fp32")
     if view.alibi:
         alibi = tensors.get("alibi_slopes")
         if alibi is None:
@@ -1629,8 +1628,10 @@ def bind_rdna_decode_torch(
     ) + tuple(
         f"stride_{t}_{a}" for t in ("o", "lse") for a in ("batch", "token", "head")
     )
-    if spec.packed:
+    if spec.packed and not spec.dense_q:
         merge_keys += ("cu_seqlens_q",)
+    if spec.seqused_q:
+        merge_keys += ("seqused_q",)
 
     def launch(**_kw):
         from rocke.runtime.launcher import LaunchConfig

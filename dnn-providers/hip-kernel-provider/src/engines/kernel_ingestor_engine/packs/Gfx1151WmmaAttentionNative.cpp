@@ -1491,7 +1491,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     }
     if(attributes.sink_token_tensor_uid().has_value())
     {
-        logDecline(engine, "sinks", "only the paged prefill objects take attention sinks");
+        logDecline(engine, "sinks", "only the paged objects take attention sinks");
         return std::nullopt;
     }
     const auto lse = lseFor(engine, context, attributes, p);
@@ -1530,21 +1530,9 @@ std::optional<BoundTokens> gfx1151WmmaAttentionGraphMatches(const MatchContext& 
     return graphMatchesFor(PREFILL_ENGINE_NAME, context);
 }
 
-/// The decode engine's graph matcher: its objects are dense, so it declines every paged
-/// graph (one with a page table), which is the prefill engine's alone.
+/// The decode engine's graph matcher: serves both dense and paged graphs.
 std::optional<BoundTokens> gfx1151WmmaAttentionDecodeGraphMatches(const MatchContext& context)
 {
-    const auto* attributes = sdpaNode(context);
-    if(attributes != nullptr
-       && (attributes->page_table_k_tensor_uid().has_value()
-           || attributes->page_table_v_tensor_uid().has_value()))
-    {
-        logDecline(DECODE_ENGINE_NAME,
-                   "page_table",
-                   "a paged graph: the decode objects read dense K/V, and "
-                   "hipkernel:Gfx1151WmmaAttention serves paged graphs");
-        return std::nullopt;
-    }
     return graphMatchesFor(DECODE_ENGINE_NAME, context);
 }
 
@@ -1677,7 +1665,7 @@ struct ObjectTraits
 /// seqused_q) metadata; nullopt for a layout this engine cannot bind (the kernels'
 /// ragged K/V, or a paged object without seqused_q: hipDNN's paged graphs always carry
 /// seq_len_q).
-std::optional<GraphLayout> objectLayout(const KernelDefinition& kernel, bool decode)
+std::optional<GraphLayout> objectLayout(const KernelDefinition& kernel)
 {
     const auto layout = stringMetadata(kernel, LAYOUT_FIELD).value_or("dense");
     const auto pageSize = integerMetadata(kernel, PAGE_BLOCK_SIZE_FIELD).value_or(0);
@@ -1689,7 +1677,7 @@ std::optional<GraphLayout> objectLayout(const KernelDefinition& kernel, bool dec
                    ? std::optional<GraphLayout>(GraphLayout::DENSE)
                    : std::nullopt;
     }
-    if(layout != "paged" || decode || pageSize <= 0 || (pageSize & (pageSize - 1)) != 0)
+    if(layout != "paged" || pageSize <= 0 || (pageSize & (pageSize - 1)) != 0)
     {
         return std::nullopt;
     }
@@ -1740,7 +1728,7 @@ std::optional<ObjectTraits> traitsOf(const KernelDefinition& kernel)
         return std::nullopt;
     }
     const auto bias = biasKindNamed(*biasName);
-    const auto layout = objectLayout(kernel, *kind == KIND_DECODE);
+    const auto layout = objectLayout(kernel);
     const auto sinks = integerMetadata(kernel, SINKS_FIELD).value_or(0);
     if(!bias.has_value() || !layout.has_value() || *headSize <= 0 || *headSize > MAX_HEAD_DIM
        || *headSizeV <= 0 || *headSizeV > MAX_HEAD_DIM || *blockSize <= 0 || *blockSize > 1024
@@ -1953,20 +1941,25 @@ bool kernelMatchesFor(bool decodeEngine,
     {
         return false;
     }
+    Problem effectiveProblem = *problem;
+    if(layout != GraphLayout::DENSE)
+    {
+        // A paged graph's K tensor seq axis is the page size; max_seq_len_kv is the key
+        // length bound used by the decode heuristic and split-KV planner.
+        effectiveProblem.seqLenK = readBound(bound, MAX_SEQ_LEN_KV_TOKEN);
+    }
     if(decodeEngine)
     {
         // Exactly the dispatcher's object: decode by its rule, in the bucket
-        // wmma_fmha_decode_bucket picks (which also bounds Q/K below). The decode objects
-        // are dense, so a paged graph is never the decode engine's.
-        return layout == GraphLayout::DENSE && usesDecode(*problem, mask, context.deviceProperties)
-               && decodeBucket(problem->headDimQ, problem->headDimV) == traits->headSize
-               && decodePlanFor(*problem, mask, *traits, context.deviceProperties).has_value();
+        // wmma_fmha_decode_bucket picks (which also bounds Q/K below).
+        return usesDecode(effectiveProblem, mask, context.deviceProperties)
+               && decodeBucket(effectiveProblem.headDimQ, effectiveProblem.headDimV)
+                      == traits->headSize
+               && decodePlanFor(effectiveProblem, mask, *traits, context.deviceProperties)
+                      .has_value();
     }
-    // What the decode engine serves is not the prefill engine's. That is a dense graph
-    // only: a paged graph's key length is its page size, not its sequence length, so the
-    // dense decode rule does not apply, and every paged graph is the prefill engine's.
-    if(layout == GraphLayout::DENSE
-       && catalogDecodePlan(*problem, mask, context.deviceProperties).has_value())
+    // What the decode engine serves is not the prefill engine's.
+    if(catalogDecodePlan(effectiveProblem, mask, context.deviceProperties).has_value())
     {
         return false;
     }
@@ -2154,6 +2147,27 @@ std::vector<KernelArgument> decodeSignature(const ObjectTraits& traits)
         builder.i32(name);
     }
     builder.strides({"q", "k", "v", "o", "lse"});
+    if(traits.sinks)
+    {
+        builder.pointer("sink_ptr");
+        builder.i32("sink_is_f32");
+    }
+    if(traits.layout != GraphLayout::DENSE)
+    {
+        if(traits.layout == GraphLayout::PAGED_RAGGED_Q)
+        {
+            builder.pointer("cu_seqlens_q");
+        }
+        builder.pointer("seqused_q");
+        builder.pointer("seqused_k");
+        builder.pointer("block_table");
+        builder.pointer("block_table_v");
+        for(const char* name :
+            {"block_table_stride", "stride_k_block", "stride_v_block", "num_blocks"})
+        {
+            builder.i32(name);
+        }
+    }
     if(traits.bias != BiasKind::NONE)
     {
         addBiasArguments(builder);
@@ -2161,7 +2175,7 @@ std::vector<KernelArgument> decodeSignature(const ObjectTraits& traits)
     return builder.take();
 }
 
-std::vector<KernelArgument> mergeSignature()
+std::vector<KernelArgument> mergeSignature(const ObjectTraits& traits)
 {
     SignatureBuilder builder;
     for(const char* name : {"O", "LSE", "WS_O", "WS_LSE"})
@@ -2173,6 +2187,14 @@ std::vector<KernelArgument> mergeSignature()
         builder.i32(name);
     }
     builder.strides({"o", "lse"});
+    if(traits.layout == GraphLayout::PAGED_RAGGED_Q)
+    {
+        builder.pointer("cu_seqlens_q");
+    }
+    if(traits.layout != GraphLayout::DENSE)
+    {
+        builder.pointer("seqused_q");
+    }
     return builder.take();
 }
 
@@ -2424,7 +2446,7 @@ public:
         const auto decodeKernel = launchKernelDefinition(kernel, DECODE_LAUNCH);
         const auto mergeKernel = launchKernelDefinition(kernel, MERGE_LAUNCH);
         requireSignatureMatch(mergeKernel.source.signature,
-                              mergeSignature(),
+                              mergeSignature(traits),
                               mergeKernel.source.symbol,
                               describeDescriptor("kernel", kernel.name, kernel.kernelId));
         auto code
@@ -2432,7 +2454,8 @@ public:
         code.setBlockSize(static_cast<uint32_t>(traits.blockSize), 1, 1);
         code.setGridSize(static_cast<uint32_t>(plan.grid), 1, 1);
         // The merge kernel resolves out of the decode object's own code object.
-        auto merge = buildIngestorKernelCode(_kpackLoader, context, mergeKernel, mergeSignature());
+        auto merge
+            = buildIngestorKernelCode(_kpackLoader, context, mergeKernel, mergeSignature(traits));
         merge.setBlockSize(MERGE_THREADS, 1, 1);
         merge.setGridSize(static_cast<uint32_t>(plan.mergeGrid), 1, 1);
         return std::make_unique<PreparedGfx1151WmmaAttention>(
@@ -2664,32 +2687,112 @@ public:
                           p.lseStrides[2],
                           tail...);
         };
-        if(p.attnBias)
+        const auto& paged = binding.paged;
+        void* sink = nullptr;
+        if(binding.sink.has_value())
         {
-            launchDecode(bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
+            sink = find(*binding.sink);
+            const uintptr_t align = binding.sinkIsF32 != 0 ? alignof(float) : alignof(uint16_t);
+            if(reinterpret_cast<uintptr_t>(sink) % align != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    binding.sinkIsF32 != 0
+                        ? "gfx1151 WMMA attention FLOAT sink_token must be 4-byte aligned"
+                        : "gfx1151 WMMA attention sink_token must be 2-byte aligned");
+            }
         }
-        else
+        const auto launchPagedDecode = [&](const auto&... query) {
+            void* seqLenKv = findI32(paged.seqLenKv, "seq_len_kv");
+            void* pageTable = findI32(paged.pageTable, "page table K");
+            void* pageTableV = findI32(paged.pageTableV, "page table V");
+            if(binding.sink.has_value())
+            {
+                launchDecode(sink,
+                             binding.sinkIsF32,
+                             query...,
+                             seqLenKv,
+                             pageTable,
+                             pageTableV,
+                             p.pageTableStride,
+                             p.kPageStride,
+                             p.vPageStride,
+                             p.numPages);
+            }
+            else
+            {
+                launchDecode(query...,
+                             seqLenKv,
+                             pageTable,
+                             pageTableV,
+                             p.pageTableStride,
+                             p.kPageStride,
+                             p.vPageStride,
+                             p.numPages);
+            }
+        };
+        switch(binding.layout)
         {
-            launchDecode();
+        case GraphLayout::DENSE:
+            if(p.attnBias)
+            {
+                launchDecode(bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
+            }
+            else
+            {
+                launchDecode();
+            }
+            break;
+        case GraphLayout::PAGED_DENSE_Q:
+            launchPagedDecode(findI32(paged.seqLenQ, "seq_len_q"));
+            break;
+        case GraphLayout::PAGED_RAGGED_Q:
+            launchPagedDecode(findI32(paged.qOffset, "Q ragged offsets"),
+                              findI32(paged.seqLenQ, "seq_len_q"));
+            break;
+        default:
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "gfx1151 WMMA attention bound an unknown layout");
         }
         if(plan.numSplits > 1)
         {
-            state.mergeForStream(stream).launch(stream,
-                                                o,
-                                                lse,
-                                                wsO,
-                                                wsLse,
-                                                p.seqLenQ,
-                                                p.queryHeads,
-                                                p.headDimV,
-                                                numSplits,
-                                                p.writeLse,
-                                                p.oStrides[0],
-                                                p.oStrides[1],
-                                                p.oStrides[2],
-                                                p.lseStrides[0],
-                                                p.lseStrides[1],
-                                                p.lseStrides[2]);
+            const auto launchMerge = [&](const auto&... tail) {
+                state.mergeForStream(stream).launch(stream,
+                                                    o,
+                                                    lse,
+                                                    wsO,
+                                                    wsLse,
+                                                    p.seqLenQ,
+                                                    p.queryHeads,
+                                                    p.headDimV,
+                                                    numSplits,
+                                                    p.writeLse,
+                                                    p.oStrides[0],
+                                                    p.oStrides[1],
+                                                    p.oStrides[2],
+                                                    p.lseStrides[0],
+                                                    p.lseStrides[1],
+                                                    p.lseStrides[2],
+                                                    tail...);
+            };
+            switch(binding.layout)
+            {
+            case GraphLayout::DENSE:
+                launchMerge();
+                break;
+            case GraphLayout::PAGED_DENSE_Q:
+                launchMerge(findI32(paged.seqLenQ, "seq_len_q"));
+                break;
+            case GraphLayout::PAGED_RAGGED_Q:
+                launchMerge(findI32(paged.qOffset, "Q ragged offsets"),
+                            findI32(paged.seqLenQ, "seq_len_q"));
+                break;
+            default:
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "gfx1151 WMMA attention bound an unknown layout");
+            }
         }
     }
 
@@ -2716,7 +2819,12 @@ private:
                                  const BoundTokens& bound,
                                  const ObjectTraits& traits)
     {
-        const auto problem = problemFor(context);
+        auto problem = problemFor(context);
+        if(problem.has_value()
+           && static_cast<GraphLayout>(readBound(bound, LAYOUT_TOKEN)) != GraphLayout::DENSE)
+        {
+            problem->seqLenK = readBound(bound, MAX_SEQ_LEN_KV_TOKEN);
+        }
         const auto plan
             = problem.has_value()
                   ? decodePlanFor(*problem, boundMask(bound), traits, context.deviceProperties)

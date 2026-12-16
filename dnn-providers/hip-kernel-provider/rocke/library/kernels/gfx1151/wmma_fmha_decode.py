@@ -176,6 +176,8 @@ class WmmaFmhaDecodeSpec:
     )
     layout: str = "dense"  # "dense" | "ragged" (cu_seqlens_q/k) | "paged" (block_table)
     page_block_size: int = 0  # paged: keys per page, a power of two
+    dense_q: bool = False  # paged only: Q / O / LSE are batch-strided (no cu_seqlens_q)
+    seqused_q: bool = False  # packed only: live query count per sequence in seqused_q
     num_waves: int = 4  # waves per workgroup (1, 2, 4 or 8)
     dv_split: int = (
         0  # workgroups sharing one O row, head_size / dv_split columns each; 0 = auto
@@ -234,6 +236,10 @@ class WmmaFmhaDecodeSpec:
                 )
         elif ps:
             raise ValueError("page_block_size is only meaningful for the paged layout")
+        if self.dense_q and self.layout != "paged":
+            raise ValueError("dense_q is only valid for the paged layout")
+        if self.seqused_q and self.layout == "dense":
+            raise ValueError("seqused_q requires a packed layout")
         if self.num_waves not in (1, 2, 4, 8):
             raise ValueError(f"num_waves must be 1, 2, 4 or 8 (got {self.num_waves})")
         # Each V load covers 32 columns of the workgroup's dv slice.
@@ -318,6 +324,26 @@ class WmmaFmhaDecodeSpec:
         """Workgroups sharing one O row; the spec must state it (or be resolved)."""
         return self.resolved_dv_split
 
+    def catalog_layout(self) -> str:
+        """Query/KV layout: ``"dense"``, ``"ragged"`` or ``"paged"``."""
+        return self.layout
+
+    def catalog_page_block_size(self) -> int:
+        """Paged KV block size (0 for non-paged)."""
+        return self.page_block_size
+
+    def catalog_dense_q(self) -> int:
+        """Nonzero when paged Q/O/LSE are batch-strided."""
+        return int(self.dense_q)
+
+    def catalog_seqused_q(self) -> int:
+        """Nonzero when packed/paged query lengths come from seqused_q."""
+        return int(self.seqused_q)
+
+    def catalog_sinks(self) -> int:
+        """Nonzero when the kernel takes sink_ptr and sink_is_f32."""
+        return int(self.sinks)
+
     def kernel_name(self) -> str:
         """Symbol name; a resolved spec names every resolved knob (``t16`` / ``khalf``
         / ``si`` mark the fixed 16-key tile, gfx11 half-K loads and interleaved splits).
@@ -339,6 +365,10 @@ class WmmaFmhaDecodeSpec:
             parts.append("ragged")
         elif self.layout == "paged":
             parts.append(f"paged{self.page_block_size}")
+        if self.dense_q:
+            parts.append("denseq")
+        if self.seqused_q:
+            parts.append("sequsedq")
         if self.dv_split:
             parts.append(f"dvs{self.dv_split}")
         if self.wmma_family:
@@ -553,6 +583,7 @@ def _declare_params(b: IRBuilder, spec: WmmaFmhaDecodeSpec):
         p["sink_ptr"] = b.param(
             "sink_ptr", PtrType(elem, "global"), noalias=True, readonly=True, align=2
         )
+        p["sink_is_f32"] = b.param("sink_is_f32", I32)
     if spec.alibi:
         p["alibi_slopes_ptr"] = b.param(
             "alibi_slopes_ptr",
@@ -569,10 +600,27 @@ def _declare_params(b: IRBuilder, spec: WmmaFmhaDecodeSpec):
             p[name] = b.param(name, I32)
     i32p = PtrType(I32, "global")
     if spec.layout == "ragged":
-        for name in ("cu_seqlens_q", "cu_seqlens_k"):
-            p[name] = b.param(name, i32p, noalias=True, readonly=True, align=4)
+        if not spec.dense_q:
+            p["cu_seqlens_q"] = b.param(
+                "cu_seqlens_q", i32p, noalias=True, readonly=True, align=4
+            )
+        p["cu_seqlens_k"] = b.param(
+            "cu_seqlens_k", i32p, noalias=True, readonly=True, align=4
+        )
+        if spec.seqused_q:
+            p["seqused_q"] = b.param(
+                "seqused_q", i32p, noalias=True, readonly=True, align=4
+            )
     elif spec.layout == "paged":
-        for name in ("cu_seqlens_q", "seqused_k", "block_table"):
+        if not spec.dense_q:
+            p["cu_seqlens_q"] = b.param(
+                "cu_seqlens_q", i32p, noalias=True, readonly=True, align=4
+            )
+        if spec.seqused_q:
+            p["seqused_q"] = b.param(
+                "seqused_q", i32p, noalias=True, readonly=True, align=4
+            )
+        for name in ("seqused_k", "block_table", "block_table_v"):
             p[name] = b.param(name, i32p, noalias=True, readonly=True, align=4)
         for name in (
             "block_table_stride",
@@ -684,10 +732,9 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
 
     # ---- per-sequence lengths. Packed layouts (ragged / paged) pass the maxima as
     # seqlen_q / seqlen_k (grid, workspace rows) and read each sequence's own lengths.
+    batch_q = spec.packed and not spec.dense_q
+    dense_pad_q = spec.dense_q and spec.seqused_q
     if spec.packed:
-        cuq = p["cu_seqlens_q"]
-        q_start = b.global_load_i32(cuq, batch)
-        Sq_b = b.sub(b.global_load_i32(cuq, b.add(batch, c1)), q_start)
         if spec.layout == "ragged":
             k_start = b.global_load_i32(p["cu_seqlens_k"], batch)
             Sk_b = b.sub(
@@ -698,18 +745,33 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
             # checks it against the table width * page); a longer seqused_k is
             # clamped so the page lookup stays within this sequence's row.
             Sk_b = b.smin(b.global_load_i32(p["seqused_k"], batch), Sk)
-        rows_b = b.mul(g, Sq_b)
-        Sq_d = b.smax(
-            Sq_b, c1
-        )  # row -> (head, position) divisor; empty sequences have no rows
+        if batch_q:
+            cuq = p["cu_seqlens_q"]
+            q_start = b.global_load_i32(cuq, batch)
+            if spec.seqused_q:
+                Sq_b = b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
+            else:
+                Sq_b = b.smin(b.sub(b.global_load_i32(cuq, b.add(batch, c1)), q_start), Sq)
+            rows_b = b.mul(g, Sq_b)
+            Sq_d = b.smax(
+                Sq_b, c1
+            )  # row -> (head, position) divisor; empty sequences have no rows
+        else:
+            Sq_b = (
+                b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
+                if spec.seqused_q
+                else Sq
+            )
+            rows_b, Sq_d = rows, Sq
     else:
         Sq_b, Sk_b, rows_b, Sq_d = Sq, Sk, rows, Sq
 
     r = b.add(b.mul(rt, c16), col)
-    row_ok = b.cmp_lt(r, rows_b)
-    r = b.select(row_ok, r, c0)
+    row_in_q = b.cmp_lt(r, rows_b)
+    r = b.select(row_in_q, r, c0)
     hq = b.add(b.mul(pg, g), b.div(r, Sq_d))
     qpos = b.mod(r, Sq_d)
+    row_ok = b.land(row_in_q, b.cmp_lt(qpos, Sq_b)) if dense_pad_q else row_in_q
 
     # ---- mask: this row's visible keys [first, end); the tile's union [lo, hi).
     ctx = b.select(b.cmp_ne(p["bottom_right"], c0), b.sub(Sk_b, Sq_b), c0)
@@ -754,7 +816,7 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
     def scaled_ptr(ptr, idx, stride, elem_bytes):
         return rdna_attention_scaled_ptr(b, ptr, idx, stride, elem_bytes)
 
-    if spec.packed:
+    if batch_q:
         # An empty trailing sequence starts one past the last Q row; its (dead) Q loads
         # read the first row instead.
         q_base = b.select(b.cmp_gt(Sq_b, c0), q_start, c0)
@@ -775,13 +837,15 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         return p[name]
 
     k_base = kv_base("K", "stride_k_batch", k_ss)
-    k_slice = b.global_ptr_add(k_base, kv_bytes(b.mul(kvh, p["stride_k_head"])))
+    k_slice = scaled_ptr(k_base, kvh, p["stride_k_head"], kv_eb)
     v_base = kv_base("V", "stride_v_batch", v_ss)
-    v_slice = b.global_ptr_add(v_base, kv_bytes(b.mul(vh, p["stride_v_head"])))
-    sk1 = b.sub(Sk_b, c1)
-    k_extent = kv_bytes(b.add(b.mul(sk1, k_ss), d_rt))
-    v_extent = kv_bytes(b.add(b.mul(sk1, v_ss), b.add(dv0, ci(DVT))))
-    v_extent = b.smin(v_extent, kv_bytes(b.add(b.mul(sk1, v_ss), dv_rt)))
+    v_slice = scaled_ptr(v_base, vh, p["stride_v_head"], kv_eb)
+    paged = spec.layout == "paged"
+    if not paged:
+        sk1 = b.sub(Sk_b, c1)
+        k_extent = kv_bytes(b.add(b.mul(sk1, k_ss), d_rt))
+        v_extent = kv_bytes(b.add(b.mul(sk1, v_ss), b.add(dv0, ci(DVT))))
+        v_extent = b.smin(v_extent, kv_bytes(b.add(b.mul(sk1, v_ss), dv_rt)))
     k_row_bytes = kv_bytes(k_ss)
     v_row_bytes = kv_bytes(v_ss)
     k_tile_bytes = b.mul(k_row_bytes, ci(T))
@@ -794,61 +858,93 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         if valid is not None:
             nrec = b.select(valid, nrec, c0)
         return b.buffer_rsrc(b.global_ptr_add(slice_ptr, off), nrec)
-
-    paged = spec.layout == "paged"
+    page_two = paged and spec.page_block_size == 16  # 32-key tile spans two 16-row pages
     page_rows = (
-        paged and spec.page_block_size < T
-    )  # a tile spans pages: per-row lookups
+        paged and spec.page_block_size < 16
+    )  # sub-16 pages: per-row 32-bit lookups
     if paged:
         ps = spec.page_block_size
         page_shift = ci(ps.bit_length() - 1)
         page_mask = ci(ps - 1)
         bt_row = b.mul(batch, p["block_table_stride"])
 
-        def page_of(key, valid):
+        def page_of(table, key, valid):
             """Physical page holding logical ``key`` (table index 0 when not ``valid``)."""
             blk = b.lshr(key, page_shift)
             if valid is not None:
                 blk = b.select(valid, blk, c0)
-            return b.global_load_i32(p["block_table"], b.add(bt_row, blk))
+            return b.global_load_i32(table, b.add(bt_row, blk))
 
         def page_ok(phys):
             """``phys`` names a page of the cache: ``0 <= phys < num_blocks``. The
             table's values are caller data; a page outside the cache reads as zeros."""
             return b.land(b.cmp_ge(phys, c0), b.cmp_lt(phys, p["num_blocks"]))
 
-    def paged_tile_rsrc(slice_ptr, extent, row_bytes, blk_stride, t, valid):
-        """A key tile is aligned and no larger than a page, so it lies in one page:
-        one wave-uniform block-table read per tile moves the tile's resource base."""
-        kv0_ = b.mul(t, ci(T))
-        phys = b.readfirstlane(page_of(kv0_, valid))
+    def paged_key_rsrc(
+        slice_ptr, row_stride, row_bytes, tail_cols, blk_stride, table, kv0_, valid
+    ):
+        """64-bit page-addressed buffer resource starting at logical key ``kv0_``."""
+        phys = b.readfirstlane(page_of(table, kv0_, valid))
         in_cache = page_ok(phys)
         # A page id outside [0, num_blocks) is based at page 0 instead (its
         # resource has no records), so no out-of-cache pointer is formed.
         phys = b.select(in_cache, phys, c0)
+        in_page = b.land(kv0_, page_mask)
         page_off = b.mul(
             b.mul(b.zext(phys, I64), b.zext(blk_stride, I64)), b.const_i64(kv_eb)
         )
-        page_off = b.add(
-            page_off, b.zext(b.mul(b.land(kv0_, page_mask), row_bytes), I64)
-        )
-        nrec = b.smax(b.sub(extent, b.mul(kv0_, row_bytes)), c0)
+        page_off = b.add(page_off, b.zext(b.mul(in_page, row_bytes), I64))
+        rem_rows = b.smin(b.smax(b.sub(Sk_b, kv0_), c0), b.sub(ci(ps), in_page))
+        nrec = kv_bytes(b.add(b.mul(b.sub(rem_rows, c1), row_stride), tail_cols))
+        nrec = b.select(b.cmp_gt(rem_rows, c0), nrec, c0)
         if valid is not None:
             nrec = b.select(valid, nrec, c0)
         nrec = b.select(in_cache, nrec, c0)
         return b.buffer_rsrc(b.global_ptr_add(slice_ptr, page_off), nrec)
 
+    def paged_tile_rsrc(
+        slice_ptr, row_stride, row_bytes, tail_cols, blk_stride, table, t, valid
+    ):
+        """A key tile is aligned and no larger than a page, so it lies in one page:
+        one wave-uniform block-table read per tile moves the tile's resource base."""
+        return paged_key_rsrc(
+            slice_ptr,
+            row_stride,
+            row_bytes,
+            tail_cols,
+            blk_stride,
+            table,
+            b.mul(t, ci(T)),
+            valid,
+        )
+
+    v_tail_cols = b.smin(b.add(dv0, ci(DVT)), dv_rt)
+
     def k_rsrc(t, valid=None):
         if paged:
             return paged_tile_rsrc(
-                k_slice, k_extent, k_row_bytes, p["stride_k_block"], t, valid
+                k_slice,
+                k_ss,
+                k_row_bytes,
+                d_rt,
+                p["stride_k_block"],
+                p["block_table"],
+                t,
+                valid,
             )
         return tile_rsrc(k_slice, k_extent, k_tile_bytes, t, valid)
 
     def v_rsrc(t, valid=None):
         if paged:
             return paged_tile_rsrc(
-                v_slice, v_extent, v_row_bytes, p["stride_v_block"], t, valid
+                v_slice,
+                v_ss,
+                v_row_bytes,
+                v_tail_cols,
+                p["stride_v_block"],
+                p["block_table_v"],
+                t,
+                valid,
             )
         return tile_rsrc(v_slice, v_extent, v_tile_bytes, t, valid)
 
@@ -877,7 +973,7 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         k_col_lane = kv_bytes(b.mul(half, ci(8)))
         v_col_lane = kv_bytes(b.add(b.mul(vcg, ci(8)), dv0))
 
-        def row_offs(t, valid, rel_rows, blk_stride, row_stride, col_off):
+        def row_offs(table, t, valid, rel_rows, blk_stride, row_stride, col_off):
             kv0_ = b.mul(t, ci(T))
             out = []
             for rel in rel_rows:
@@ -885,7 +981,7 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                 ok = b.cmp_lt(key, Sk_b)
                 if valid is not None:
                     ok = b.land(ok, valid)
-                phys = page_of(key, ok)
+                phys = page_of(table, key, ok)
                 ok = b.land(ok, page_ok(phys))
                 off = b.add(
                     b.mul(phys, blk_stride), b.mul(b.land(key, page_mask), row_stride)
@@ -896,11 +992,36 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
 
         def k_row_offs(t, valid):
             rel = [b.add(ci(a * 16), col) for a in range(NSUB)]
-            return row_offs(t, valid, rel, p["stride_k_block"], k_ss, k_col_lane)
+            return row_offs(
+                p["block_table"], t, valid, rel, p["stride_k_block"], k_ss, k_col_lane
+            )
 
         def v_row_offs(t, valid):
             rel = [b.mul(vp, c2), b.add(b.mul(vp, c2), c1)]
-            return row_offs(t, valid, rel, p["stride_v_block"], v_ss, v_col_lane)
+            return row_offs(
+                p["block_table_v"], t, valid, rel, p["stride_v_block"], v_ss, v_col_lane
+            )
+
+    if page_two:
+        k_lane_p16 = b.add(
+            b.mul(col, k_row_bytes), b.mul(half, c16 if kv_eb == 2 else ci(8))
+        )
+        vp_lo = b.cmp_lt(vp, ci(8))
+        v_lane_p0 = b.add(
+            b.mul(b.mul(vp, c2), v_row_bytes), kv_bytes(b.add(b.mul(vcg, ci(8)), dv0))
+        )
+        v_lane_p1 = b.add(
+            b.mul(b.mul(b.sub(vp, ci(8)), c2), v_row_bytes),
+            kv_bytes(b.add(b.mul(vcg, ci(8)), dv0)),
+        )
+        v_lanes_p0 = [
+            b.select(vp_lo, v_lane_p0, ci(0x7FFF8000)),
+            b.select(vp_lo, b.add(v_lane_p0, v_row_bytes), ci(0x7FFF8000)),
+        ]
+        v_lanes_p1 = [
+            b.select(vp_lo, ci(0x7FFF8000), v_lane_p1),
+            b.select(vp_lo, ci(0x7FFF8000), b.add(v_lane_p1, v_row_bytes)),
+        ]
 
     # ---- Q: B operand of S^T = K Q^T (lane = query row, K = head dim).
     q_off = b.add(b.mul(hq, p["stride_q_head"]), b.mul(qpos, p["stride_q_token"]))
@@ -938,6 +1059,8 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
             c8 = b.mod(ch, ci(per_row))
             rq = b.add(b.mul(rt, c16), qrow)
             rq_ok = b.cmp_lt(rq, rows_b)
+            if dense_pad_q:
+                rq_ok = b.land(rq_ok, b.cmp_lt(b.mod(rq, Sq_d), Sq_b))
             rq = b.select(rq_ok, rq, c0)
             colq = b.mul(c8, ci(8))
             ok = b.land(b.land(ch_ok, rq_ok), b.cmp_lt(colq, d_rt))
@@ -1162,22 +1285,54 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         """``voff`` while column chunk ``colv`` is inside ``width``, else out of range."""
         return b.select(b.cmp_lt(colv, width), voff, big_off)
 
+    def k_part(rsrc, lane_off, cbase):
+        voff = b.add(lane_off, ci(cbase * kv_eb))
+        if cbase + 16 > _BUCKET_MIN[D]:
+            colv = b.add(ci(cbase), b.mul(half, ci(8)))
+            voff = live_off(voff, colv, d_rt)
+        if fp8:
+            return b.buffer_load_vN(rsrc, voff, c0, I32, 2)
+        return b.buffer_load_vN(rsrc, voff, c0, elem, 8)
+
     def k_parts(rsrc, lanes):
         """Raw K loads of one tile: per (sub-tile, K step), the 8-column parts (FP8: the
         raw 8 bytes, decoded at use so prefetch carries half the registers)."""
-
-        def part(a, cbase):
-            voff = b.add(lanes[a], ci(cbase * kv_eb))
-            if cbase + 16 > _BUCKET_MIN[D]:
-                colv = b.add(ci(cbase), b.mul(half, ci(8)))
-                voff = live_off(voff, colv, d_rt)
-            if fp8:
-                return b.buffer_load_vN(rsrc, voff, c0, I32, 2)
-            return b.buffer_load_vN(rsrc, voff, c0, elem, 8)
-
-        return [part(a, ks * 16) for a in range(NSUB) for ks in range(n_ks)]
+        return [
+            k_part(rsrc, lanes[a], ks * 16) for a in range(NSUB) for ks in range(n_ks)
+        ]
 
     def k_load(t, valid=None):
+        if page_two:
+            kv0_ = b.mul(t, ci(T))
+            r0 = paged_key_rsrc(
+                k_slice,
+                k_ss,
+                k_row_bytes,
+                d_rt,
+                p["stride_k_block"],
+                p["block_table"],
+                kv0_,
+                valid,
+            )
+            kv1_ = b.add(kv0_, c16)
+            v1 = b.cmp_lt(kv1_, Sk_b)
+            if valid is not None:
+                v1 = b.land(valid, v1)
+            r1 = paged_key_rsrc(
+                k_slice,
+                k_ss,
+                k_row_bytes,
+                d_rt,
+                p["stride_k_block"],
+                p["block_table"],
+                kv1_,
+                v1,
+            )
+            return [
+                k_part(r0 if a == 0 else r1, k_lane_p16, ks * 16)
+                for a in range(NSUB)
+                for ks in range(n_ks)
+            ]
         if page_rows:
             return k_parts(k_all, k_row_offs(t, valid))
         return k_parts(k_rsrc(t, valid), k_lane)
@@ -1256,6 +1411,38 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         return b.vec_bitcast(b.vec_pack(outs, I32), VectorType(elem, 16))
 
     def v_load(t, valid=None):
+        if page_two:
+            kv0_ = b.mul(t, ci(T))
+            r0 = paged_key_rsrc(
+                v_slice,
+                v_ss,
+                v_row_bytes,
+                v_tail_cols,
+                p["stride_v_block"],
+                p["block_table_v"],
+                kv0_,
+                valid,
+            )
+            kv1_ = b.add(kv0_, c16)
+            v1 = b.cmp_lt(kv1_, Sk_b)
+            if valid is not None:
+                v1 = b.land(valid, v1)
+            r1 = paged_key_rsrc(
+                v_slice,
+                v_ss,
+                v_row_bytes,
+                v_tail_cols,
+                p["stride_v_block"],
+                p["block_table_v"],
+                kv1_,
+                v1,
+            )
+            out = []
+            for j in range(n_vj):
+                p0 = v_rows(r0, v_lanes_p0, j)
+                p1 = v_rows(r1, v_lanes_p1, j)
+                out.extend([b.select(vp_lo, p0[rr], p1[rr]) for rr in range(2)])
+            return out
         if page_rows:
             rsrc, lanes = v_all, v_row_offs(t, valid)
         else:
@@ -1425,7 +1612,16 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
         # for a row without visible keys). Every dv slice of split 0 applies it alike.
         # Natural-log units keep the sink and the max as is; log2 units scale both.
         nat = spec.natural_scores
-        sink = b.cast_to_f32(b.global_load(p["sink_ptr"], hq, elem, align=2))
+        is_f32 = b.cmp_ne(p["sink_is_f32"], c0)
+        word_lo = b.mul(hq, c2)
+        lo_idx = b.select(is_f32, word_lo, hq)
+        hi_idx = b.select(is_f32, b.add(word_lo, c1), hq)
+        lo_s = b.global_load(p["sink_ptr"], lo_idx, I16, align=2)
+        hi_s = b.global_load(p["sink_ptr"], hi_idx, I16, align=2)
+        word_s = b.lor(b.shl(b.zext(hi_s, I32), c16), b.zext(lo_s, I32))
+        sink = b.select(
+            is_f32, b.bitcast(word_s, F32), b.cast_to_f32(b.bitcast(lo_s, elem))
+        )
         sink2 = sink if nat else b.fmul(sink, b.const_f32(_LOG2E))
         sink2 = b.select(b.cmp_eq(split, c0), sink2, ninf)
         live = b.fcmp("ogt", l_all, f0)
@@ -1485,9 +1681,12 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                 out.append(b.select(lo_half, recv[k], o[4 + k]))
             o = out
         colv = b.add(b.add(dv0, b.mul(dc, c16)), b.mul(half, ci(8)))
-        ok = b.land(b.land(row_ok, b.cmp_lt(colv, dv_rt)), b.cmp_lt(dc, ci(n_dc)))
-        with b.scf_if(b.land(ok, single)):
-            vec = b.vec_cast_f32_to(b.vec_pack(o, F32), elem)
+        col_ok = b.land(b.cmp_lt(colv, dv_rt), b.cmp_lt(dc, ci(n_dc)))
+        ok = b.land(row_ok, col_ok)
+        ok_store = b.land(row_in_q, col_ok) if dense_pad_q else ok
+        with b.scf_if(b.land(ok_store, single)):
+            o_out = [b.select(row_ok, x, f0) for x in o] if dense_pad_q else o
+            vec = b.vec_cast_f32_to(b.vec_pack(o_out, F32), elem)
             ptr = b.global_ptr_add(Ob, b.mul(b.add(o_row, colv), c2))
             b.global_store(ptr, c0, vec, align=16)
         with b.scf_if(b.land(ok, b.lnot(single))):
@@ -1498,14 +1697,17 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
 
     def lse_seq():
         """LSE offset of the sequence's first row (packed: its first token)."""
-        if spec.packed:
+        if batch_q:
             return b.mul(q_start, p["stride_lse_token"])
         return b.mul(batch, p["stride_lse_batch"])
 
     stats = b.land(b.land(row_ok, lo_half), b.cmp_eq(wave, c0))
+    stats_store = (
+        b.land(b.land(row_in_q, lo_half), b.cmp_eq(wave, c0)) if dense_pad_q else stats
+    )
     with b.scf_if(
         b.land(
-            b.land(stats, b.cmp_eq(dvi, c0)),
+            b.land(stats_store, b.cmp_eq(dvi, c0)),
             b.land(single, b.cmp_ne(p["write_lse"], c0)),
         )
     ):
@@ -1513,7 +1715,8 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
             lse_seq(),
             b.add(b.mul(hq, p["stride_lse_head"]), b.mul(qpos, p["stride_lse_token"])),
         )
-        b.global_store(p["LSE"], lse_off, lse, align=4)
+        lse_out = b.select(row_ok, lse, ninf) if dense_pad_q else lse
+        b.global_store(p["LSE"], lse_off, lse_out, align=4)
     with b.scf_if(b.land(stats, b.lnot(single))):
         # Every dv slice stores the (identical) partial LSE: a fused merge waits only for
         # its own slice's splits, so it must not read an LSE another slice writes. The
@@ -1545,23 +1748,35 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                 mrow = b.div(tid, ci(tpr))
                 mcg = b.mod(tid, ci(tpr))
                 rm = b.add(b.mul(rt, c16), mrow)
-                rm_ok = b.cmp_lt(rm, rows_b)
-                rm = b.select(rm_ok, rm, c0)
+                rm_in_q = b.cmp_lt(rm, rows_b)
+                rm = b.select(rm_in_q, rm, c0)
                 hq_m = b.add(b.mul(pg, g), b.div(rm, Sq_d))
                 qpos_m = b.mod(rm, Sq_d)
+                rm_ok = (
+                    b.land(rm_in_q, b.cmp_lt(qpos_m, Sq_b)) if dense_pad_q else rm_in_q
+                )
                 row_ns = b.mul(
                     b.add(b.mul(b.add(b.mul(batch, Hq), hq_m), Sq), qpos_m), ns
                 )
                 n_c4 = max(1, (DVT // _MERGE_COLS + tpr - 1) // tpr)
-                cols, oks = [], []
+                cols, oks, colvs = [], [], []
                 for k in range(n_c4):
                     rel = b.mul(b.add(mcg, ci(k * tpr)), ci(_MERGE_COLS))
                     colv = b.add(dv0, rel)
                     ok = b.land(
                         rm_ok, b.land(b.cmp_lt(rel, ci(DVT)), b.cmp_lt(colv, dv_rt))
                     )
+                    ok_store = (
+                        b.land(
+                            rm_in_q,
+                            b.land(b.cmp_lt(rel, ci(DVT)), b.cmp_lt(colv, dv_rt)),
+                        )
+                        if dense_pad_q
+                        else ok
+                    )
                     cols.append(b.select(ok, colv, c0))
-                    oks.append(ok)
+                    oks.append(ok_store)
+                    colvs.append(colv)
                 m_sf, l_all, accs_m = _split_merge(
                     b, p["WS_O"], p["WS_LSE"], row_ns, ns, dv_rt, cols
                 )
@@ -1572,9 +1787,12 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                 o_row_m = b.add(
                     b.mul(hq_m, p["stride_o_head"]), b.mul(qpos_m, p["stride_o_token"])
                 )
-                for colv, ok, acc in zip(cols, oks, accs_m):
-                    with b.scf_if(ok):
+                zero_m = b.zero_vec(elem, _MERGE_COLS)
+                for colv, ok_store, acc in zip(colvs, oks, accs_m):
+                    with b.scf_if(ok_store):
                         vec = b.vec_cast_f32_to(b.fmul(acc, inv_l), elem)
+                        if dense_pad_q:
+                            vec = b.select(rm_ok, vec, zero_m)
                         b.global_store(
                             b.global_ptr_add(Ob, b.mul(b.add(o_row_m, colv), c2)),
                             c0,
@@ -1582,7 +1800,7 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                             align=8,
                         )
                 lse_ok = b.land(
-                    b.land(rm_ok, b.cmp_eq(mcg, c0)),
+                    b.land(rm_in_q if dense_pad_q else rm_ok, b.cmp_eq(mcg, c0)),
                     b.land(b.cmp_eq(dvi, c0), b.cmp_ne(p["write_lse"], c0)),
                 )
                 with b.scf_if(lse_ok):
@@ -1594,6 +1812,8 @@ def build_wmma_fmha_decode(spec: WmmaFmhaDecodeSpec, *, arch: str) -> KernelDef:
                         ),
                     )
                     val = _lse_nat(b, m_sf, l_all, has, ninf)
+                    if dense_pad_q:
+                        val = b.select(rm_ok, val, ninf)
                     b.global_store(p["LSE"], lse_off, val, align=4)
                 with b.scf_if(b.cmp_eq(tid, c0)):
                     b.global_store(p["WS_CNT"], grp, c0, align=4)
@@ -1722,9 +1942,9 @@ def _fp8x8(b, raw, elem, native):
 
 
 def _merge_name(spec: WmmaFmhaDecodeSpec) -> str:
-    return f"rocke_wmma_fmha_decode_merge_{spec.dtype}" + (
-        "_packed" if spec.packed else ""
-    )
+    batch_q = spec.packed and not spec.dense_q
+    suffix = ("_packed" if batch_q else "") + ("_sequsedq" if spec.seqused_q else "")
+    return f"rocke_wmma_fmha_decode_merge_{spec.dtype}{suffix}"
 
 
 def _declare_merge_params(b: IRBuilder, spec: WmmaFmhaDecodeSpec):
@@ -1754,9 +1974,13 @@ def _declare_merge_params(b: IRBuilder, spec: WmmaFmhaDecodeSpec):
     for tensor in ("o", "lse"):
         for axis in ("batch", "token", "head"):
             p[f"stride_{tensor}_{axis}"] = b.param(f"stride_{tensor}_{axis}", I32)
-    if spec.packed:
+    if spec.packed and not spec.dense_q:
         p["cu_seqlens_q"] = b.param(
             "cu_seqlens_q", PtrType(I32, "global"), noalias=True, readonly=True, align=4
+        )
+    if spec.seqused_q:
+        p["seqused_q"] = b.param(
+            "seqused_q", PtrType(I32, "global"), noalias=True, readonly=True, align=4
         )
     return p
 
@@ -1767,9 +1991,7 @@ def build_wmma_fmha_decode_merge(spec: WmmaFmhaDecodeSpec, *, arch: str) -> Kern
     One workgroup of :data:`MERGE_THREADS` per output row ``(batch, head,
     position)`` (grid :func:`wmma_fmha_decode_merge_grid`); thread ``t`` owns
     columns ``4t .. 4t+3`` (head dims up to 256). Only the output dtype and, for
-    ragged / paged specs, the packed row layout are baked: a packed merge
-    (``_packed``) takes ``cu_seqlens_q`` last, addresses O / LSE rows from each
-    sequence's first token and skips positions past its length.
+    packed specs, the query row layout (``cu_seqlens_q`` / ``seqused_q``) are baked.
     """
     _layout(arch, spec.dtype)
     elem = _elem(spec)
@@ -1795,40 +2017,69 @@ def build_wmma_fmha_decode_merge(spec: WmmaFmhaDecodeSpec, *, arch: str) -> Kern
     d_ok = b.cmp_lt(d, dv)
     d_safe = b.select(d_ok, d, c0)
     row_ns = b.mul(row, ns)
+    batch_q = spec.packed and not spec.dense_q
+    dense_pad_q = spec.dense_q and spec.seqused_q
     row_ok = None
-    if spec.packed:
+    if batch_q:
+        from rocke.helpers.rdna_attention import rdna_attention_scaled_ptr
+
         q_start = b.global_load_i32(p["cu_seqlens_q"], batch)
-        row_ok = b.cmp_lt(
-            qpos, b.sub(b.global_load_i32(p["cu_seqlens_q"], b.add(batch, c1)), q_start)
-        )
-        o_seq = b.mul(q_start, p["stride_o_token"])
+        if spec.seqused_q:
+            Sq_b = b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
+        else:
+            Sq_b = b.sub(b.global_load_i32(p["cu_seqlens_q"], b.add(batch, c1)), q_start)
+        row_ok = b.cmp_lt(qpos, Sq_b)
+        o_base = rdna_attention_scaled_ptr(b, p["O"], q_start, p["stride_o_token"], 2)
         lse_seq = b.mul(q_start, p["stride_lse_token"])
     else:
-        o_seq = None
+        if spec.seqused_q:
+            Sq_b = b.smin(b.global_load_i32(p["seqused_q"], batch), Sq)
+            row_ok = b.cmp_lt(qpos, Sq_b)
+        o_base = p["O"]
+        lse_seq = None
 
-    m_safe, l_all, (acc,) = _split_merge(
-        b, p["WS_O"], p["WS_LSE"], row_ns, ns, dv, [d_safe]
-    )
-    has = b.fcmp("ogt", l_all, f0)
-    inv_l = b.select(has, b.fdiv(b.const_f32(1.0), l_all), f0)
-    out = b.vec_cast_f32_to(b.fmul(acc, b.vector_splat(inv_l, _MERGE_COLS)), elem)
+    o_seq_off = c0 if batch_q else b.mul(batch, p["stride_o_batch"])
     o_off = b.add(
-        b.add(
-            b.mul(batch, p["stride_o_batch"]) if o_seq is None else o_seq,
-            b.mul(qpos, p["stride_o_token"]),
-        ),
+        b.add(o_seq_off, b.mul(qpos, p["stride_o_token"])),
         b.add(b.mul(hq, p["stride_o_head"]), d_safe),
     )
-    with b.scf_if(d_ok if row_ok is None else b.land(d_ok, row_ok)):
-        b.global_store(b.global_ptr_add(p["O"], b.mul(o_off, ci(2))), c0, out, align=8)
+    lse_off = b.add(
+        b.mul(batch, p["stride_lse_batch"]) if lse_seq is None else lse_seq,
+        b.add(b.mul(hq, p["stride_lse_head"]), b.mul(qpos, p["stride_lse_token"])),
+    )
     lse_ok = b.land(b.cmp_eq(tid, c0), b.cmp_ne(p["write_lse"], c0))
-    with b.scf_if(lse_ok if row_ok is None else b.land(lse_ok, row_ok)):
-        lse = _lse_nat(b, m_safe, l_all, has, ninf)
-        lse_off = b.add(
-            lse_seq if spec.packed else b.mul(batch, p["stride_lse_batch"]),
-            b.add(b.mul(hq, p["stride_lse_head"]), b.mul(qpos, p["stride_lse_token"])),
+
+    def emit_merge():
+        m_safe, l_all, (acc,) = _split_merge(
+            b, p["WS_O"], p["WS_LSE"], row_ns, ns, dv, [d_safe]
         )
-        b.global_store(p["LSE"], lse_off, lse, align=4)
+        has = b.fcmp("ogt", l_all, f0)
+        inv_l = b.select(has, b.fdiv(b.const_f32(1.0), l_all), f0)
+        out = b.vec_cast_f32_to(b.fmul(acc, b.vector_splat(inv_l, _MERGE_COLS)), elem)
+        with b.scf_if(d_ok):
+            b.global_store(
+                b.global_ptr_add(o_base, b.mul(o_off, ci(2))), c0, out, align=8
+            )
+        with b.scf_if(lse_ok):
+            lse = _lse_nat(b, m_safe, l_all, has, ninf)
+            b.global_store(p["LSE"], lse_off, lse, align=4)
+
+    if row_ok is None:
+        emit_merge()
+    else:
+        with b.scf_if(row_ok):
+            emit_merge()
+        if dense_pad_q:
+            with b.scf_if(b.lnot(row_ok)):
+                with b.scf_if(d_ok):
+                    b.global_store(
+                        b.global_ptr_add(o_base, b.mul(o_off, ci(2))),
+                        c0,
+                        b.zero_vec(elem, _MERGE_COLS),
+                        align=8,
+                    )
+                with b.scf_if(lse_ok):
+                    b.global_store(p["LSE"], lse_off, ninf, align=4)
     b.ret()
     return b.kernel
 

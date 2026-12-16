@@ -23,7 +23,12 @@
             "bias",
             "block_size",
             "block_m",
-            "dv_split"
+            "dv_split",
+            "layout",
+            "page_block_size",
+            "dense_q",
+            "seqused_q",
+            "sinks"
           ],
           "matcher_only_fields": [],
           "bindings": {
@@ -53,6 +58,21 @@
             },
             "dv_split": {
               "method": "catalog_dv_split"
+            },
+            "layout": {
+              "method": "catalog_layout"
+            },
+            "page_block_size": {
+              "method": "catalog_page_block_size"
+            },
+            "dense_q": {
+              "method": "catalog_dense_q"
+            },
+            "seqused_q": {
+              "method": "catalog_seqused_q"
+            },
+            "sinks": {
+              "method": "catalog_sinks"
             }
           },
           "vocabulary": {
@@ -104,7 +124,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -148,7 +173,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -192,7 +222,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -234,7 +269,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -278,7 +318,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -322,7 +367,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -364,7 +414,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -408,7 +463,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -452,7 +512,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -494,7 +559,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -538,7 +608,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -582,7 +657,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 1
+        "dv_split": 1,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0
     },
@@ -624,7 +704,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -678,7 +763,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -732,7 +822,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -784,7 +879,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -838,7 +938,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -892,7 +997,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 2
+        "dv_split": 2,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -944,7 +1054,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -992,7 +1107,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -1040,7 +1160,12 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -1086,7 +1211,12 @@
         "bias": "none",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -1134,7 +1264,12 @@
         "bias": "f32",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
       },
       "priority": 0,
       "arch": [
@@ -1182,7 +1317,5628 @@
         "bias": "q",
         "block_size": 128,
         "block_m": 16,
-        "dv_split": 4
+        "dv_split": 4,
+        "layout": "dense",
+        "page_block_size": 0,
+        "dense_q": 0,
+        "seqused_q": 0,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "1ff831b6-5afe-40dc-bd72-ef9de57a69b0",
+      "name": "wmma_decode_paged.fp16_d64_p16_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "2de93b71-22a1-4d78-baee-38226b896efb",
+      "name": "wmma_decode_paged.fp16_d64_p16_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "d33e00ff-0339-496b-979d-02dee6791206",
+      "name": "wmma_decode_paged.fp16_d64_p32_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "5c039b5b-e791-401e-9c3f-95d9b7c2f128",
+      "name": "wmma_decode_paged.fp16_d64_p32_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "5adfbb00-564f-46ee-8121-ac28a6d964e9",
+      "name": "wmma_decode_paged.fp16_d64_p64_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "fa881eb0-d704-49c7-839c-9d6beb154fa4",
+      "name": "wmma_decode_paged.fp16_d64_p64_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "5ac99581-15f0-46a7-8f5d-67eb901be258",
+      "name": "wmma_decode_paged.bf16_d64_p16_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "e02ebd4f-a2f7-4e3d-8a0e-8501a4fbda7b",
+      "name": "wmma_decode_paged.bf16_d64_p16_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "c859c0ed-6273-4daf-8543-db05ff3be93b",
+      "name": "wmma_decode_paged.bf16_d64_p32_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "b6ae4b2d-2e8e-4d84-a711-432e7b0282cf",
+      "name": "wmma_decode_paged.bf16_d64_p32_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "ffa7edbe-89e3-439e-b340-f0700e2520d9",
+      "name": "wmma_decode_paged.bf16_d64_p64_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "a0524279-9e78-44d0-9986-33f54da29be8",
+      "name": "wmma_decode_paged.bf16_d64_p64_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "e4d528a4-070a-4daa-893a-01b72c8b7ddc",
+      "name": "wmma_decode_paged.fp16_d128_p16_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "da4b6eea-f336-4997-bddb-2c95d3005c98",
+      "name": "wmma_decode_paged.fp16_d128_p16_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "031f7957-9884-4fce-a35b-084257089600",
+      "name": "wmma_decode_paged.fp16_d128_p32_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "42f03d6a-1263-423c-9b9d-620081561747",
+      "name": "wmma_decode_paged.fp16_d128_p32_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "017c69ea-80d8-4394-958e-8641aca487e9",
+      "name": "wmma_decode_paged.fp16_d128_p64_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "44c1d942-082f-4f6c-8e02-4f73a20f0de6",
+      "name": "wmma_decode_paged.fp16_d128_p64_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "8947740f-c411-49c0-ac31-553c9f865117",
+      "name": "wmma_decode_paged.bf16_d128_p16_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "17ef1458-c567-4cbe-9cdc-161b73768911",
+      "name": "wmma_decode_paged.bf16_d128_p16_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "9ad4f7dc-34d5-4a14-967f-d17436b15e53",
+      "name": "wmma_decode_paged.bf16_d128_p32_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "d30206e4-4f8e-4a8f-b4a7-39312f57171e",
+      "name": "wmma_decode_paged.bf16_d128_p32_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "6e5f30ff-a70d-4a52-bce8-73eea1bfb932",
+      "name": "wmma_decode_paged.bf16_d128_p64_dvs1_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "877f7adc-a230-4cf4-a281-2b3e12107ecb",
+      "name": "wmma_decode_paged.bf16_d128_p64_dvs1_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "3040079b-1b24-4a2a-be98-4ad526a94266",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "b9371099-782b-4121-9b2f-31901322c826",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "f693aa8a-4422-41b1-abb7-5874063d10d4",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "c9eb0cf3-6629-461c-960c-3fcf3f8df32d",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "f6bee7f0-6288-4f54-ad14-b52425c5d52d",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "6d20d9d6-dda7-436a-baf7-e234ca8fbf27",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "d5e895af-898b-46e6-87a7-b1d246c13129",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "8e87e355-ea8a-4aeb-b887-fa3ddff2393f",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "a999eefa-da33-4ce5-a000-15fd11073d9b",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "f0817b09-8978-46c9-b98b-03ac904d96d1",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "084be5b1-c8a5-466b-8960-b3b63bbb34fc",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs2_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "46d8501c-cd67-4856-bbd9-018d7e442455",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs2_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "0cb44b29-c912-4ea5-ac4f-c110cae4ef7e",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "7372ee5a-b7a1-4f7e-8ac8-996bf5248b79",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "2121df5e-3922-4f62-9801-6660fd0973ea",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "350d970c-be37-4a73-86ff-680cbfa33500",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "586d769e-e4f5-41d5-8227-f65f34d0eef7",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "d4be269d-ac7e-4a1c-b86d-1a2a814c99b1",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "303ea4d6-998d-4878-803a-fd6c71b93fec",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "66fc73d1-8608-4982-bce6-04b4415c1b11",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "2d8ce3bb-d6e0-4d50-b5b7-7a545065513b",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "9ea8e9a0-dba2-4f72-ac15-4f15b8207fae",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "75cd5baa-f753-4075-8cbb-8b79790d5f80",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs4_denseq_used",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "79647250-59a7-4a99-ba35-b4ae004591df",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs4_raggedq",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "33180ebe-ca6e-4e11-bbae-8a07c5f0bbf9",
+      "name": "wmma_decode_paged.fp16_d64_p16_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "d72d92df-fa74-4018-aba6-ff633f2492bb",
+      "name": "wmma_decode_paged.fp16_d64_p16_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "1571946c-b522-4747-bb65-74ba15e2bbd3",
+      "name": "wmma_decode_paged.fp16_d64_p32_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "f8c0035f-c750-4291-9d42-5a972f2b874e",
+      "name": "wmma_decode_paged.fp16_d64_p32_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "56b6742b-5450-4ff8-9520-1fbf3d82857a",
+      "name": "wmma_decode_paged.fp16_d64_p64_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "7df525a3-206e-4e4b-9451-b2e2a0968bc5",
+      "name": "wmma_decode_paged.fp16_d64_p64_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "4b467bc6-af63-484d-8986-1cd755248cfe",
+      "name": "wmma_decode_paged.bf16_d64_p16_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "cbdd2cc4-cf1e-44a9-a927-6395df9d7281",
+      "name": "wmma_decode_paged.bf16_d64_p16_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "56130706-b84c-447e-910a-e6d8b2b08eb2",
+      "name": "wmma_decode_paged.bf16_d64_p32_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "3f5a990a-7caa-411d-a45c-c47ba3368cef",
+      "name": "wmma_decode_paged.bf16_d64_p32_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "eb1a13ae-7497-415c-aee8-12b57735aaff",
+      "name": "wmma_decode_paged.bf16_d64_p64_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "7a741c27-7a77-4846-a9dd-b991f02ea832",
+      "name": "wmma_decode_paged.bf16_d64_p64_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 64,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "f5bd7643-ce0b-44b3-8474-557757b350c3",
+      "name": "wmma_decode_paged.fp16_d128_p16_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "1fb789f3-b86a-4f2a-9cb9-d5f389849d17",
+      "name": "wmma_decode_paged.fp16_d128_p16_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "b1ff85b7-0dda-4250-bba8-528f5568b3d0",
+      "name": "wmma_decode_paged.fp16_d128_p32_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "d61641ce-a2ef-4b69-942a-fffda7c66f1b",
+      "name": "wmma_decode_paged.fp16_d128_p32_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "70c1d760-650d-45c7-96d6-a7991a75688e",
+      "name": "wmma_decode_paged.fp16_d128_p64_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "18cd4a1a-a758-4792-af9e-3699b1892e5e",
+      "name": "wmma_decode_paged.fp16_d128_p64_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "a808b30f-93ec-4a55-8cfc-9a3dc6527bbe",
+      "name": "wmma_decode_paged.bf16_d128_p16_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "af81e11b-24b3-4cd9-a2d7-7de431c9ca3f",
+      "name": "wmma_decode_paged.bf16_d128_p16_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "7ef2e82f-5721-4a83-aeed-4871cb374ecc",
+      "name": "wmma_decode_paged.bf16_d128_p32_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "c0828d47-cd97-498c-a89d-af56fa64e1c9",
+      "name": "wmma_decode_paged.bf16_d128_p32_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "3f0f2781-4a32-4732-98d8-a63a79904c47",
+      "name": "wmma_decode_paged.bf16_d128_p64_dvs1_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "9b3e8a3d-ba2a-489c-8fa1-f574fd98fd18",
+      "name": "wmma_decode_paged.bf16_d128_p64_dvs1_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 128,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 1
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "1425fe5c-6393-44f4-8e9d-ec0d00c16239",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "ac332c5a-6717-4c2c-afa0-002ae780c0e8",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "64ed189a-f306-4573-845d-997e1ce766c4",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "b830d7c3-8e8a-4592-b1f2-0d7bcc33bdf3",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "b5e70d36-2231-4010-80b9-1d8782f90cde",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "269644f7-429f-47f0-a670-2104294d95f8",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "d49d0db0-0669-490f-b567-a8a5d088c49f",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "dab4bc31-bb6c-4677-8c51-ab0fc76d75f6",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "f4dd52d8-15af-4230-9ac7-1b44eb6cb421",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "e0875be5-2c04-4df6-bba9-e5af5251f659",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "9c688a37-c2da-45fc-a769-70d273f02e8b",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs2_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "5b57939f-133f-46e6-afe9-2cf6d75829f4",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs2_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 2
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 2,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "930ea2ee-7938-41a8-a7ba-0440c99cef58",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "83358182-e34e-49f6-b6e4-6b6c3aa8d1fb",
+      "name": "wmma_decode_paged.fp16_d256_p16_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "fe9ca576-6b0d-469b-bc25-99e319332714",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "7bb4dd6f-57c4-4aeb-a9ba-240a55a5d3f5",
+      "name": "wmma_decode_paged.fp16_d256_p32_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "2ed182fe-995b-41d0-a091-36043c1f5b35",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "d3129b9d-c4c7-4b56-a3dc-629640914425",
+      "name": "wmma_decode_paged.fp16_d256_p64_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "fp16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "5ac487b1-9984-4856-81eb-d95ac69f463b",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "cb58ccdf-7411-47c0-9fe5-0e02222a95a7",
+      "name": "wmma_decode_paged.bf16_d256_p16_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 16,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "db0c4294-afe8-493e-a789-6dbb37a0ffd5",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "e552e24c-73d3-467e-8cf7-73c448d907b7",
+      "name": "wmma_decode_paged.bf16_d256_p32_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 32,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "0a608ceb-9d16-4651-909f-59c5d548e1a2",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs4_denseq_used_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "dense_q": true,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 1
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.1",
+      "id": "44bcfedd-37b8-444d-ae35-0b3309b70027",
+      "name": "wmma_decode_paged.bf16_d256_p64_dvs4_raggedq_sinks",
+      "sources": {
+        "decode": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          }
+        },
+        "merge": {
+          "kind": "rocke",
+          "source": "kernels/gfx1151/wmma_fmha_decode.py",
+          "builder": "build_wmma_fmha_decode_module",
+          "target": "generic",
+          "spec": {
+            "head_size": 256,
+            "dtype": "bf16",
+            "sinks": true,
+            "layout": "paged",
+            "page_block_size": 64,
+            "seqused_q": true,
+            "dv_split": 4
+          },
+          "role": "merge"
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "decode",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "runtime",
+        "bias": "none",
+        "block_size": 128,
+        "block_m": 16,
+        "dv_split": 4,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 1
       },
       "priority": 0,
       "arch": [
