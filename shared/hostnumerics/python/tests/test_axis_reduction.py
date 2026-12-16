@@ -27,7 +27,7 @@ class AxisReductionTests(unittest.TestCase):
             a = np.arange(24, dtype=dtype).reshape(2, 3, 4)[:, ::-1, ::-1]
             x = hn.copy_from_numpy(a, layout="preserve")
             for fn, oracle in ((hn.mean, np.mean), (hn.sum, np.sum), (hn.max, np.max)):
-                for axis in range(3):
+                for axis in range(-3, 3):
                     for keep in (True, False):
                         y = fn(x, axis, keepdims=keep)
                         self.assertEqual(y.type, x.type)
@@ -75,7 +75,8 @@ class AxisReductionTests(unittest.TestCase):
     def test_invalid_input(self):
         x = hn.Tensor(hn.ScalarType.Float64, hn.Shape([0, 3]))
         for fn in (hn.mean, hn.sum, hn.max):
-            with self.assertRaisesRegex(RuntimeError, "exceeds input rank"):
-                fn(x, 2)
+            for axis in (-3, 2):
+                with self.assertRaisesRegex(RuntimeError, "outside the input rank"):
+                    fn(x, axis)
             with self.assertRaisesRegex(RuntimeError, "require Float32 or Float64"):
                 fn(hn.Tensor(hn.ScalarType.Int32, hn.Shape([2])), 0)

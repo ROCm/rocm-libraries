@@ -5,8 +5,26 @@
 
 #include <nanobind/nanobind.h>
 
+#include <cstddef>
+#include <stdexcept>
+
 #include <roc/hostnumerics/axis_reduction.hpp>
 #include <roc/hostnumerics/version.hpp>
+
+namespace {
+using roc::hostnumerics::Tensor;
+
+// As in NumPy, a negative axis counts back from the last one.
+auto withNegativeAxes(Tensor (*reduce)(const Tensor&, size_t, bool)) {
+    return [reduce](const Tensor& input, Py_ssize_t axis, bool keepDims) {
+        const auto rank = static_cast<Py_ssize_t>(input.shape().rank());
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            throw std::runtime_error("Reduction axis is outside the input rank.");
+        return reduce(input, static_cast<size_t>(axis), keepDims);
+    };
+}
+}  // namespace
 
 NB_MODULE(_hostnumerics, module) {
     module.attr("__version__") = roc::hostnumerics::version().data();
@@ -25,12 +43,15 @@ NB_MODULE(_hostnumerics, module) {
     roc::hostnumerics::python_bindings::registerArithmeticBindings(module, tensorClass);
     roc::hostnumerics::python_bindings::registerOperationBindings(module);
     using namespace nanobind::literals;
-    module.def("sum", &roc::hostnumerics::sum, "input"_a, "axis"_a, "keepdims"_a = false,
+    module.def("sum", withNegativeAxes(&roc::hostnumerics::sum), "input"_a, "axis"_a,
+               "keepdims"_a = false,
                "Sum a Float32 or Float64 tensor along an axis, propagating NaNs. Empty "
                "slices sum to zero.");
-    module.def("mean", &roc::hostnumerics::mean, "input"_a, "axis"_a, "keepdims"_a = false,
+    module.def("mean", withNegativeAxes(&roc::hostnumerics::mean), "input"_a, "axis"_a,
+               "keepdims"_a = false,
                "Average a Float32 or Float64 tensor along a nonempty axis, propagating NaNs.");
-    module.def("max", &roc::hostnumerics::maximum, "input"_a, "axis"_a, "keepdims"_a = false,
+    module.def("max", withNegativeAxes(&roc::hostnumerics::maximum), "input"_a, "axis"_a,
+               "keepdims"_a = false,
                "Signed maximum of a Float32 or Float64 tensor along a nonempty axis, "
                "propagating NaNs.");
 }
