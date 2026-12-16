@@ -1,0 +1,6 @@
+FAIL
+ X 4096_32_1280 row1: changes 0 things (added [], removed [], params None)
+ ! hack epilogue-trim: commit 58c68141dd touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/lds_ring.py'] (allowed only for gated hack interplay; review)
+ ! hack lds-ring: commit a3e0fc381c touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/k_loop_unroll.py'] (allowed only for gated hack interplay; review)
+ ! hack accumulator-zero-init: commit 4dba2fb5f1 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py', 'projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/lds_ring.py'] (allowed only for gated hack interplay; review)
+ hack LOC: [('lds-ring', 1199), ('specialized-prologue', 614), ('preshuffle-to-registers', 535), ('kernarg-preload-loads', 344), ('AIHPBLAS-5999-compact-scales', 278), ('entry-fill', 207), ('k-loop-unroll', 187), ('scale-preload', 187), ('AIHPBLAS-5998-preshuffle', 173), ('specialized-epilogue', 159), ('cross-tile-lds-prefetch', 123), ('activation-lookahead', 122), ('mfma-lds-interleave', 118), ('accumulator-zero-init', 115), ('prefetch-lookahead', 111), ('aligned-scale-reads', 64), ('epilogue-trim', 0)]
