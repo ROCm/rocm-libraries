@@ -13,7 +13,9 @@ namespace roc::hostnumerics {
 // Blocks of up to blockSize consecutive elements along blockAxis share one scale.
 // The scale shape matches the data shape except on blockAxis, where the extent is
 // ceil(dataExtent / blockSize). Optional zero points must have the same ScalarType
-// as data and a shape broadcastable to scales.shape().
+// as data and a shape broadcastable to scales.shape(). MxTensor::scales stores its
+// axes in (column, row) order, transposed relative to this function; pass
+// mx.scales.permute(Permutation{1, 0}) when decoding an MxTensor.
 //
 // Compute (code - zeroPoint) * scale in Float32 (default zero point 0). Scales are
 // floating-point values of at most 32 bits. The result is stored as Float16, BFloat16
