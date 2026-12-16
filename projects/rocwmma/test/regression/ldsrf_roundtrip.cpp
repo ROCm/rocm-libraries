@@ -111,6 +111,13 @@ namespace
         auto const    offsetA = GetDataLayout_t<FragA>::fromMatrixCoord(Global::readCoordA(), Lda);
         auto const    offsetB = GetDataLayout_t<FragB>::fromMatrixCoord(Global::readCoordB(), Ldb);
         int const     wave    = threadIdx.y * WaveX + threadIdx.x / 32;
+
+        // Fail to compile if a checked operand falls back to the legacy RF path.
+        static_assert(!CheckA || Local::PreservesRFGeometryA,
+                      "Operand A must use the geometry-preserving RF path");
+        static_assert(!CheckB || Local::PreservesRFGeometryB,
+                      "Operand B must use the geometry-preserving RF path");
+
         for(int slice = 0; slice < Slices; ++slice)
         {
             if constexpr(CheckA)
