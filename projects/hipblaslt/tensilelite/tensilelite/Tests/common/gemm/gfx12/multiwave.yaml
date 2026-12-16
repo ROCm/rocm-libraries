@@ -8,6 +8,9 @@
 #   edgeM  M=40  (not a multiple of 32)
 #   edgeN  N=80  (not a multiple of 64)
 #   tail   K=224 (not a multiple of DepthU 256; still a multiple of the MX block)
+# Two more sizes are smaller than the macro tile in one dimension:
+#   smallM M=16  (under MacroTile0 32): the MXSA descriptor's stride M*4 is below its tile width
+#   smallN N=16  (under MacroTile1 64): the same for MXSB
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
 GlobalParameters:
@@ -100,5 +103,7 @@ BenchmarkProblems:
       - Exact: [40, 64, 1, 512]
       - Exact: [32, 80, 1, 512]
       - Exact: [32, 64, 1, 224]
+      - Exact: [16, 64, 1, 512]
+      - Exact: [32, 16, 1, 512]
     - ActivationArgs:
       - - Enum: none

@@ -1130,11 +1130,12 @@ def test_solution_rejects_one_mx_scale_on_another_isa(_gp_gfx1250, gfx1250_iim, 
 # through the kernel's .set table, so a member that aliases its set owner's registers counts
 # as that set.
 # ---------------------------------------------------------------------------
-# 64x64 on one wave and on waves [2,1]; 64x128 on waves [2,2].
+# 64x64 on one wave and on waves [2,1]; 64x128 on waves [2,2]; 32x64 on waves [2,4].
 _ONE_SIDED_MI = {
     1: [16, 16, 128, 1, 1, 4, 4, 1, 1],
     2: [16, 16, 128, 1, 1, 2, 4, 2, 1],
     4: [16, 16, 128, 1, 1, 2, 4, 2, 2],
+    8: [16, 16, 128, 1, 1, 1, 1, 2, 4],
 }
 # One scale leaves a BLOCK row's set holding its data tensor and one scale. That is row 1's own
 # grouping when the survivor is the tensor's own scale, so the gate carries the solution over to
@@ -1618,6 +1619,25 @@ def test_four_wave_lone_scale_splits_by_k_group(tdmKernel, mxA, mxB):
     _, source = tdmKernel(0, 4, mxA, mxB)
     assert "woffset = wCompId * mt//numComp(" not in source, "a scale piece is split by rows"
     assert "numMxKGroups(2) // numComp(2)" in source
+
+
+@pytest.mark.parametrize("numWaves, mxA, mxB", [(4, 32, 0), (4, 0, 32), (8, 32, 32)],
+                         ids=["four_mx_a", "four_mx_b", "eight_both"])
+def test_scale_descriptor_stride_is_not_below_its_tile_when_tile1_is_one(tdmKernel, numWaves, mxA, mxB):
+    """A scale descriptor whose tile_dim1 is 1 never steps by stride0, but stride0 (M * mxUnit) drops
+    below tile_dim0 once M is smaller than the MacroTile, and the TDM spec has no tile_dim1 == 1
+    exception for that. Each such descriptor raises its stride to the tile width at run time."""
+    _, source = tdmKernel(0, numWaves, mxA, mxB)
+    scales = [tc for tc, mx in (("MXSA", mxA), ("MXSB", mxB)) if mx]
+    for tc in scales:
+        tiles = re.findall(r"s_or_b32 s\[sgprtdm%sGroup1\+3\], s\[sgprtdm%sGroup1\+3\], 0x[0-9a-f]+ "
+                           r"// set tile0 to (\d+)" % (tc, tc), source)
+        tile1 = re.findall(r"s_or_b32 s\[sgprtdm%sGroup1\+4\], s\[sgprtdm%sGroup1\+4\], 0x[0-9a-f]+ "
+                           r"// set tile1 to (\d+)" % (tc, tc), source)
+        assert tiles and tile1 == ["1"] * len(tile1) and tile1, (tc, tiles, tile1)
+        clamps = re.findall(r"s_max_u32 s\[sgprtdm%sGroup1\+5\], s\[sgprtdm%sGroup1\+5\], (\d+) "
+                            r"// stride0 >= tile0" % (tc, tc), source)
+        assert clamps == tiles, (tc, tiles, clamps)
 
 
 @pytest.fixture(scope="module")
