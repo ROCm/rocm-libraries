@@ -258,6 +258,8 @@ print(string.format("%y", 1))
 print(string.format("%123d", 1))
 -- @@ string_rep_huge
 local s = string.rep("x", 1 << 40)
+-- @@ string_rep_empty
+print(#string.rep("", 1 << 40), #string.rep("", 3), string.rep("", 1, ","), string.rep("", 3, ","))
 -- @@ string_sub_bad
 print(("x"):sub())
 -- @@ string_char_range

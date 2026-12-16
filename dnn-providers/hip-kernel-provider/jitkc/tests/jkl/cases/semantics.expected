@@ -169,6 +169,7 @@
 "cases/string_funcs": "[string_funcs.lua:2] 5\t5\tHELLO\thello\tello\tllo\tell\tHello\t\tHe\tHelloHello\t\tHello,Hello,Hello\tolleH\t72\t101\t111\tAB\nOK\n",
 "cases/string_idiv_zero": "ERROR kernel code: attempt to divide by zero\nstack traceback:\n\t[C]: in metamethod 'idiv'\n\tstring_idiv_zero.lua:1: in main chunk\n",
 "cases/string_method_on_number": "ERROR kernel code: string_method_on_number.lua:2: attempt to index a number value (local 'n')\nstack traceback:\n\tstring_method_on_number.lua:2: in main chunk\n",
+"cases/string_rep_empty": "[string_rep_empty.lua:1] 0\t0\t\t,,\nOK\n",
 "cases/string_rep_huge": "ERROR kernel code: string_rep_huge.lua:1: resulting string too large\nstack traceback:\n\t[C]: in function 'string.rep'\n\tstring_rep_huge.lua:1: in main chunk\n",
 "cases/string_sub_bad": "ERROR kernel code: string_sub_bad.lua:1: bad argument #1 to 'sub' (number expected, got no value)\nstack traceback:\n\t[C]: in function 'string.sub'\n\tstring_sub_bad.lua:1: in main chunk\n",
 "cases/strings_compare_concat": "[strings_compare_concat.lua:2] abc12.0\t7\ttrue\ttrue\ttrue\ttrue\nOK\n",
