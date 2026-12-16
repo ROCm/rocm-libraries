@@ -225,25 +225,12 @@ TEST(TestGfx1250ConvFwdAotMatchers, ServesAPackedChannelsLastConvAndBindsItsProb
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.x.uid"), X_UID);
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.w.uid"), W_UID);
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.y.uid"), Y_UID);
-    // uids, then N C K H W Y X, stride h/w, pad h/w, dilation h/w, groups, dtype (HALF).
-    const std::vector<int64_t> expected = {X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           2,
-                                           64,
-                                           64,
-                                           14,
-                                           14,
-                                           3,
-                                           5,
-                                           2,
-                                           1,
-                                           1,
-                                           2,
-                                           1,
-                                           1,
-                                           1,
-                                           static_cast<int64_t>(data_objects::DataType::HALF)};
+    // uids, then N C K H W Y X, stride h/w, pad h/w, dilation h/w, groups, dtype (HALF),
+    // then the layouts of X, W and Y (0 NHWC).
+    const std::vector<int64_t> expected = {
+        X_UID, W_UID, Y_UID, 2, 64, 64, 14, 14, 3,
+        5,     2,     1,     1, 2,  1,  1,  1,  static_cast<int64_t>(data_objects::DataType::HALF),
+        0,     0,     0};
     EXPECT_EQ(boundProblem(*bound), expected);
     // The problem is private (`_`): the graph features describe it, so nothing else is
     // bound for a ranker.
@@ -329,9 +316,10 @@ TEST(TestGfx1250ConvFwdAotMatchers, DeclinesGraphsOutsideItsContract)
     convolution.mode = data_objects::ConvMode::CONVOLUTION;
     EXPECT_FALSE(serves(convolution)) << "flipped-filter convolution";
 
-    ConvShape channelsFirst;
-    channelsFirst.channelsFirst = true;
-    EXPECT_FALSE(serves(channelsFirst)) << "NCHW strides";
+    ConvShape paddedRows;
+    paddedRows.channelsFirst = true;
+    paddedRows.xStrides = std::vector<int64_t>{int64_t{64} * 14 * 16, int64_t{14} * 16, 16, 1};
+    EXPECT_FALSE(serves(paddedRows)) << "a padded NCHW row is neither layout";
 
     ConvShape asymmetric;
     asymmetric.postPadding = {0, 1};
@@ -521,6 +509,70 @@ TEST(TestGfx1250ConvFwdAotMatchers, ServesAGraphWithTheKernelsTheDispatcherAdmit
         EXPECT_TRUE(matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), implicitGemm(), *bound));
         EXPECT_TRUE(matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), direct1x1(), *bound));
     }
+}
+
+// Packed NCHW operands (W as KCYX) are served through NHWC copies: the problem token carries
+// each operand's layout (1 NCHW) after the dtype.
+TEST(TestGfx1250ConvFwdAotMatchers, ServesPackedNchwAndBindsItsLayouts)
+{
+    ConvShape channelsFirst;
+    channelsFirst.channelsFirst = true;
+    const auto graph = graphOf(channelsFirst);
+    const auto bound = matchesGraph(GFX1250_CONV_FWD_AOT, graph.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto problem = boundProblem(*bound);
+    ASSERT_EQ(problem.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(problem.begin() + 18, problem.end())),
+              (std::vector<int64_t>{1, 1, 1}));
+}
+
+/// The tile-shaped NCHW transpose kernel of vector width @p width as
+/// gfx1250_conv_fwd_aot_nchw_transpose.kdp.json gives it, its code in @p archive.
+KernelDefinition nchwTransposeKernel(int64_t width, const std::string& archive)
+{
+    auto kernel = implicitGemm("6b7f3c52-0000-4000-8000-0000000000" + std::to_string(10 + width));
+    kernel.name = "gfx1250_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.source.library = archive;
+    kernel.metadata["pipeline"] = std::string("tile");
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["wave_size"] = int64_t{32};
+    kernel.metadata["vector_size_a"] = width;
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    return kernel;
+}
+
+// An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned to
+// 256 bytes; a kernel serves such a graph only where the engine ships the transposes in the
+// kernel's archive.
+TEST(TestGfx1250ConvFwdAotMatchers, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by archive: this test's own.
+    const std::string archive = "test_gfx1250_conv_fwd_nchw.kpack";
+    std::vector<KernelDefinition> kernels{implicitGemm()};
+    kernels[0].source.library = archive;
+    // 64 -> 64 channels, 14x14, 3x3, batch 2: X and Y 50176 bytes each, W 73728.
+    ConvShape channelsFirst;
+    channelsFirst.channelsFirst = true;
+    const auto graph = graphOf(channelsFirst);
+    const auto bound = matchesGraph(GFX1250_CONV_FWD_AOT, graph.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto& handler = dispatchHandler(GFX1250_CONV_FWD_AOT);
+    prepare(kernels);
+    EXPECT_FALSE(matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), kernels[0], *bound));
+    EXPECT_EQ(handler.workspaceBytes(graph.context(), *bound, kernels[0]), 0U);
+
+    std::vector<KernelDefinition> transposes;
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        transposes.push_back(nchwTransposeKernel(width, archive));
+    }
+    prepare(transposes);
+    // A transpose is never matched itself.
+    EXPECT_FALSE(matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), transposes[0], *bound));
+    EXPECT_TRUE(matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), kernels[0], *bound));
+    // X's copy at 0, W's at 50176, then Y's at 123904.
+    EXPECT_EQ(handler.workspaceBytes(graph.context(), *bound, kernels[0]), 123904U + 50176U);
 }
 
 TEST(TestGfx1250ConvFwdAotMatchers, AKernelOfAnotherDtypeDoesNotServe)

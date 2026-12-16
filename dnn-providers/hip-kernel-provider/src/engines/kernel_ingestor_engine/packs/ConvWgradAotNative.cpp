@@ -268,11 +268,11 @@ struct HelperKey
     }
 };
 
-/// Every helper kernel the engine has loaded, filed by HelperKey (conv_aot::HelperRegistry,
+/// Every helper kernel the engine has loaded, filed by HelperKey (HelperRegistry.hpp,
 /// the dgrad pack's own).
-conv_aot::HelperRegistry<HelperKey>& helperRegistry()
+HelperRegistry<HelperKey>& helperRegistry()
 {
-    static conv_aot::HelperRegistry<HelperKey> s_registry;
+    static HelperRegistry<HelperKey> s_registry;
     return s_registry;
 }
 

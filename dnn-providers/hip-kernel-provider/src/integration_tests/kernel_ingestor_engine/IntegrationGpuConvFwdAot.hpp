@@ -6,6 +6,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -118,7 +119,7 @@ struct Variant
 
 inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
                                              const ConvProblem& problem = {},
-                                             bool channelsLast = true,
+                                             const NchwOperands& nchw = {},
                                              const char* name = "conv_fwd_aot")
 {
     auto graph = std::make_shared<Graph>();
@@ -131,22 +132,15 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
     x->set_uid(1)
         .set_name("X")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride(channelsLast ? std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        1,
-                                                        problem.wi * problem.c,
-                                                        problem.c}
-                                 : std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        problem.hi * problem.wi,
-                                                        problem.wi,
-                                                        1})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[0]))
         .set_data_type(dtype);
-    // Filter [K, C/groups, Y, X] stored channels-last (KYXC over the group's channels).
+    // Filter [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.c / problem.groups;
     const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[1]))
         .set_data_type(dtype);
 
     ConvFpropAttributes attributes;
@@ -156,8 +150,20 @@ inline std::shared_ptr<Graph> buildConvGraph(DataType dtype,
         .set_dilation({problem.dilationH, problem.dilationW})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
     const auto y = graph->conv_fprop(x, w, attributes);
-    // The frontend infers output dims/strides from the channels-last input.
-    y->set_uid(3).set_name("Y").set_output(true).set_data_type(dtype);
+    // Y's storage is always stated: left to the frontend, it would follow X's, so an X-only
+    // NCHW graph would store Y NCHW too.
+    const auto ho = (problem.hi + 2 * problem.padH - problem.dilationH * (problem.y - 1) - 1)
+                        / problem.strideH
+                    + 1;
+    const auto wo = (problem.wi + 2 * problem.padW - problem.dilationW * (problem.x - 1) - 1)
+                        / problem.strideW
+                    + 1;
+    y->set_uid(3)
+        .set_name("Y")
+        .set_output(true)
+        .set_data_type(dtype)
+        .set_dim({problem.n, problem.k, ho, wo})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[2]));
     return graph;
 }
 
@@ -321,9 +327,10 @@ protected:
         return hipdnn_data_sdk::utilities::engineNameToId(engineName());
     }
 
-    std::shared_ptr<Graph> buildGraph(DataType dtype, const ConvProblem& problem) const
+    std::shared_ptr<Graph>
+        buildGraph(DataType dtype, const ConvProblem& problem, const NchwOperands& nchw = {}) const
     {
-        return buildConvGraph(dtype, problem, true, _target.graphName);
+        return buildConvGraph(dtype, problem, nchw, _target.graphName);
     }
 
     void buildAndCompile(Graph& graph, const std::vector<KnobSetting>& knobs)
@@ -351,7 +358,8 @@ protected:
         int64_t workspaceSize = -1;
         result = graph.get_workspace_size(workspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        // Only a split-C AOT instance (its fp32 partial sums) needs scratch.
+        // Only a split-C AOT instance (its fp32 partial sums) and NCHW operands (their NHWC
+        // copies) need scratch.
         ASSERT_GE(workspaceSize, 0);
         _workspaceSize = workspaceSize;
     }
@@ -398,6 +406,75 @@ protected:
         const auto validator
             = createAllCloseValidator(frontendToSdkDataType(dtype), 0.001F, relativeTolerance);
         EXPECT_TRUE(validator->allClose(cpu.getTensor(3), gpu.getTensor(3)));
+    }
+
+    /// OperandsMatchCpuReference: NCHW operands (W as KCYX) run through NHWC copies in the
+    /// workspace. On the parameter's graph, every operand NCHW and each alone
+    /// (nchwOperandCases), served by the unbenchmarked plan's instance and checked against
+    /// the reference.
+    void nchwOperandsMatchCpuReference()
+    {
+        const auto& variant = GetParam();
+        unsigned int seed = 79;
+        for(const auto& nchw : nchwOperandCases())
+        {
+            SCOPED_TRACE(nchwLabel(nchw));
+            const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+            // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or
+            // NHWC, so the plan copies nothing for it.
+            const auto& p = variant.problem;
+            const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
+            const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
+            if(nchwNeedsTranspose(
+                   {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
+                   nchw))
+            {
+                EXPECT_GT(_workspaceSize, 0);
+            }
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+        }
+    }
+
+    /// OperandsRefuseAMissingMisalignedOrOverlappingWorkspace: an NCHW operand's NHWC copy
+    /// lives in the caller's workspace, so a plan that copies one refuses to launch without
+    /// a workspace, with one off 16-byte alignment, or with one over a graph tensor (the
+    /// input transpose would overwrite X before reading it), before any kernel runs.
+    void nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace()
+    {
+        const auto& variant = GetParam();
+        const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+        ASSERT_GT(_workspaceSize, 0);
+        auto [serialized, serializationError] = graph->to_binary();
+        ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+        const auto wrapper
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+                serialized.data(), serialized.size());
+        GraphTensorBundle gpu(wrapper.getTensorMap());
+        auto buffers = gpu.toDeviceVariantPack();
+
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(
+            misaligned.err_msg.find("on NCHW operands requires a workspace aligned to 16 bytes"),
+            std::string::npos)
+            << misaligned.err_msg;
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(1));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over X";
+        EXPECT_NE(overlapping.err_msg.find(
+                      "requires a workspace that overlaps no input, filter, or output tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
     std::filesystem::path winnerShardPath() const

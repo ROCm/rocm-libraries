@@ -7,8 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <map>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,12 +28,14 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvAotNativeCommon.hpp
 /// Host helpers the conv AOT engines' native packs (ConvFwdAotNative.cpp,
 /// ConvDgradAotNative.cpp, ConvWgradAotNative.cpp) share verbatim: tensor lookup, the dtype
 /// spelling, a kernel's kpack archive path, the kernarg signature, HIP error checking, the
-/// metadata view parseAotInstance reads, the helper registry and a plan step's kernel load.
+/// metadata view parseAotInstance reads and a plan step's kernel load (the helper registry:
+/// HelperRegistry.hpp).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
 
@@ -90,10 +90,10 @@ const Attributes* matchBackwardConvNode(const hipdnn_plugin_sdk::ingestor::Match
     return &attributes;
 }
 
-/// The graph's tensors @p uids, when they are three distinct device tensors in packed NHWC
-/// of one dtype (the backward packs' operands); nullopt otherwise.
+/// The graph's tensors @p uids, when they are three distinct device tensors of one dtype
+/// (the backward packs' operands; each pack checks their layouts); nullopt otherwise.
 inline std::optional<std::array<const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*, 3>>
-    packedTensorTriple(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    deviceTensorTriple(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                        const std::array<int64_t, 3>& uids)
 {
     if(uids[0] == uids[1] || uids[0] == uids[2] || uids[1] == uids[2])
@@ -104,10 +104,28 @@ inline std::optional<std::array<const hipdnn_flatbuffers_sdk::data_objects::Tens
     for(size_t i = 0; i < tensors.size(); ++i)
     {
         tensors[i] = findTensor(context, uids[i]);
-        if(!isDeviceTensor(tensors[i]) || !hasPackedNhwcStrides(tensors[i])
-           || tensors[i]->data_type() != tensors[0]->data_type())
+        if(!isDeviceTensor(tensors[i]) || tensors[i]->data_type() != tensors[0]->data_type())
         {
             return std::nullopt;
+        }
+    }
+    return tensors;
+}
+
+/// deviceTensorTriple(context, uids) when all three are also packed NHWC.
+inline std::optional<std::array<const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*, 3>>
+    packedTensorTriple(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                       const std::array<int64_t, 3>& uids)
+{
+    auto tensors = deviceTensorTriple(context, uids);
+    if(tensors)
+    {
+        for(const auto* tensor : *tensors)
+        {
+            if(!hasPackedNhwcStrides(tensor))
+            {
+                return std::nullopt;
+            }
         }
     }
     return tensors;
@@ -120,17 +138,20 @@ inline const char* dtypeName(hipdnn_flatbuffers_sdk::data_objects::DataType dtyp
 }
 
 /// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
+/// it (for a multi-launch kernel, its first launch's); empty for a definition built
+/// outside a descriptor tree.
 inline std::string archiveOf(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
 {
-    if(kernel.source.library.empty())
+    const auto& library = kernel.source.library.empty() && !kernel.sources.empty()
+                              ? kernel.sources.begin()->second.library
+                              : kernel.source.library;
+    if(library.empty())
     {
         return {};
     }
     std::error_code ignored;
     const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
+    return std::filesystem::weakly_canonical(origin / library, ignored).generic_string();
 }
 
 /// One argument of a kernel signature: its kind, size and recorded name.
@@ -198,55 +219,6 @@ struct KernelMetadata
         const auto it = kernel.metadata.find(std::string(field));
         return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
     }
-};
-
-/// Every helper kernel an engine has loaded, filed by @p Key (the pack, archive, dtype and
-/// identity fields that pin it down). The kernel prepare hook files each one when the
-/// engine's shared state is built, which precedes any match and any dispatch; the matcher
-/// and the dispatch look their helpers up here, since no native hook sees the catalog. A
-/// key holding two different kernels is ambiguous and serves nothing.
-template <typename Key>
-class HelperRegistry
-{
-public:
-    void add(Key key, const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> find(const Key& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static hipdnn_plugin_sdk::ingestor::KernelDefinition
-        stripped(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition>> _helpers;
 };
 
 /// The loaded code of one plan step: @p kernel verified against @p signature, launched at

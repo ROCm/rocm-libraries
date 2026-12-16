@@ -280,6 +280,43 @@ inline bool bufferRangesDoNotOverlap(const std::array<uintptr_t, 3>& addresses,
     return true;
 }
 
+/// Whether the caller's workspace [@p workspace, @p workspace + @p workspaceBytes) shares
+/// no byte with any graph tensor [@p tensors[i], @p tensors[i] + @p bytes[i]). The engine
+/// checks the graph's own pointers, not the NHWC copies its kernels address: an NCHW input
+/// is transposed into the workspace before the convolution runs, so a workspace over that
+/// input would overwrite data not yet read. An empty or null workspace overlaps nothing
+/// (the engine refuses a null one it needs on its own); one that ends past the address
+/// space overlaps everything.
+inline bool workspaceOverlapsNoTensor(const std::array<uintptr_t, 3>& tensors,
+                                      const std::array<int64_t, 3>& bytes,
+                                      uintptr_t workspace,
+                                      int64_t workspaceBytes)
+{
+    if(workspaceBytes <= 0 || workspace == 0)
+    {
+        return true;
+    }
+    if(workspace > std::numeric_limits<uintptr_t>::max() - static_cast<uintptr_t>(workspaceBytes))
+    {
+        return false;
+    }
+    for(size_t i = 0; i < tensors.size(); ++i)
+    {
+        if(bytes[i] <= 0)
+        {
+            continue;
+        }
+        // Subtract ordered addresses so even untrusted pointers cannot overflow.
+        if(workspace >= tensors[i]
+               ? workspace - tensors[i] < static_cast<uintptr_t>(bytes[i])
+               : tensors[i] - workspace < static_cast<uintptr_t>(workspaceBytes))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// The forward direct ABI (A, D strides) the fused, 4c and MFMA compute passes take on the
 /// transposed problem: conv_direct_arg_names(direction="fwd") in conv_abi.py. Filter
 /// extents, stride and padding are compiled into the direct kernels, so they are not

@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 16> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 17> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv3_plain",
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv3_unroll",
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv4_plain",
@@ -88,8 +88,9 @@ constexpr std::array<const char*, 16> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_fwd_aot_fp16_direct_split",
     "hipkernel:gfx942_conv_fwd_aot_fp16_mem_plain",
     "hipkernel:gfx942_conv_fwd_aot_fp16_mem_unroll",
+    "hipkernel:gfx942_conv_fwd_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 538> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 550> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_fwd_aot_bf16_001be542aedea04217cf40d072909d23e5113b6f",
     "gfx942_conv_fwd_aot_bf16_00453ac667aa6c36481774457627bc29b0a70a96",
     "gfx942_conv_fwd_aot_bf16_023196237ed4c19699273ca2223c33f93df0051b",
@@ -502,6 +503,18 @@ constexpr std::array<const char*, 538> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_fwd_aot_merged_fp16_8323705320d832c1086265b58135cf52842a0d0a",
     "gfx942_conv_fwd_aot_merged_fp16_b28a2b04d3bc7cf2c0dc46b386d1438e5988d083",
     "gfx942_conv_fwd_aot_merged_fp16_e1e72fe72fc61cb6f27e92559e4a912b449c3550",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_cols_v1",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_cols_v2",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_cols_v4",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_cols_v8",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_rows_v1",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_rows_v2",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_rows_v4",
+    "gfx942_conv_fwd_aot_nchw_transpose_narrow_rows_v8",
+    "gfx942_conv_fwd_aot_nchw_transpose_v1",
+    "gfx942_conv_fwd_aot_nchw_transpose_v2",
+    "gfx942_conv_fwd_aot_nchw_transpose_v4",
+    "gfx942_conv_fwd_aot_nchw_transpose_v8",
     "gfx942_conv_fwd_aot_nongrouped_bf16_03f7a246e1244e1d3068ba50e5fb8b4a2c14575f",
     "gfx942_conv_fwd_aot_nongrouped_bf16_0faabcefcb18f622d6563f7ddd11dc70f4566afc",
     "gfx942_conv_fwd_aot_nongrouped_bf16_1231807124cf8e1ab262b823ca93350226f47960",
