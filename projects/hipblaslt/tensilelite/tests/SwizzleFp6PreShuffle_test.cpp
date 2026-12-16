@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The TensileLite client stages a pre-shuffled fp6 operand in the layout the gfx950
-// subtile kernels read: for each 16-row panel, its 128-K steps in turn, each 1536 B,
-// the step's first-16-byte plane then its last-8-byte plane in MFMA lane order.
+// subtile kernels read (see SwizzleStaging.hpp).
 
 #include <gtest/gtest.h>
 

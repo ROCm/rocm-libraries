@@ -83,8 +83,7 @@ def _dtlLoads(src, tc):
     (_MT64x64, _STB, "B", "A"),
 ])
 def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, mi, problem, tc, other):
-    # A pre-shuffled operand is laid out in 16-row panels of 12 * K bytes; a
-    # lane's global offset is its tile's panel plus its chunk.
+    # A lane's global offset is its tile's panel plus its chunk.
     src = emit(gfx950_iim, assembler, mi, problem=problem)
     stride = "StrideA0I" if tc == "A" else "StrideB1J"
     assert "s_mul_i32 s[sgprFp6PanelBytes%s], s[sgpr%s], 12" % (tc, stride) in src

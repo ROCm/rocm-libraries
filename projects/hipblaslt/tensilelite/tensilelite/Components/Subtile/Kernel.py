@@ -478,8 +478,7 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
-    # fp6 pre-shuffling is the panel-major layout of two-plane blocks:
-    # a 16-row panel's K steps are consecutive, panels a runtime stride apart.
+    # Layout: see isSubtilePreShuffledFp6Tensor.
     self.isPreShuffledFp6 = isAB and isSubtilePreShuffledFp6Tensor(kernel, _tc)
 
     # --- Extract kernel config ---

@@ -1,8 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with A pre-shuffled (per
-# 16-row panel, its 128-K steps in turn, each as two lane-order planes) and B
+# MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with A pre-shuffled and B
 # canonical, then B pre-shuffled alone, then both. Each tile is read on its own, so any macro
 # tile works, including 192 and 320 rows; a pre-shuffled side must be a
 # multiple of 16 and K of DepthU. No library phases, as in the other fp6

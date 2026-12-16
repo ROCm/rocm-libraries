@@ -6835,8 +6835,7 @@ class KernelWriterAssembly(KernelWriter):
     useFixedSrd2 = useSubtile
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
-    # Pre-shuffled fp6 is panel major: the SRD starts at the macro
-    # tile's first 16-row panel, and panels are a runtime stride (12 * K) apart.
+    # Pre-shuffled fp6: the SRD starts at the macro tile's first 16-row panel.
     isPreShuffledFp6 = tc in ("A", "B") and isSubtilePreShuffledFp6Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
@@ -6919,8 +6918,7 @@ class KernelWriterAssembly(KernelWriter):
           freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
           kSteps = kernel["DepthU"] // TILE16_K
           assert kernel["DepthU"] % TILE16_K == 0
-          # A 16-row panel holds every K step of its rows, strideF (K aligned to
-          # 128) elements a row: 12 * K bytes.
+          # strideF is K aligned to 128.
           panelBytes = TILE16_ROWS * 3 // 4
           module.add(SMulI32(dst=sgpr("Fp6PanelBytes%s"%tc), src0=strideF, src1=panelBytes,
                              comment="%s: bytes of a 16-row panel = K * %u" % (tc, panelBytes)))

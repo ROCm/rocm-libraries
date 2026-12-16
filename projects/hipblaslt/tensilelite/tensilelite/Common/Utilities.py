@@ -338,11 +338,7 @@ TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
 
 
 def isSubtilePreShuffledFp6Tensor(kernel, tc) -> bool:
-    """Whether operand tc is a pre-shuffled fp6 tensor read by the subtile path.
-
-    SwizzleTensor on a 6-bit operand means the panel-major layout of two-plane
-    blocks rather than the byte order the other types use.
-    """
+    """Whether operand tc is a pre-shuffled fp6 tensor (layout above) read by the subtile path."""
     try:
         pt = kernel["ProblemType"]
         return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))
