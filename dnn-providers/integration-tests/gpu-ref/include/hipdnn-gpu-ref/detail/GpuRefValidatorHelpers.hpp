@@ -5,11 +5,15 @@
 
 #include <hip/hip_runtime.h>
 
+#include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace hipdnn_gpu_ref
@@ -29,8 +33,39 @@ static_assert((VALIDATOR_BLOCK_SIZE & (VALIDATOR_BLOCK_SIZE - 1)) == 0,
 
 std::vector<std::string> buildValidatorDefines(const char* dataType, const char* computeType);
 
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args);
+bool launchFlagValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
+
+template <class Args, class Result>
+Result launchKernelWithZeroedResult(hipFunction_t function,
+                                    int64_t totalElements,
+                                    Args& args,
+                                    Result* Args::*result,
+                                    Result* buffer,
+                                    int64_t blockSize)
+{
+    static_assert(std::is_trivially_copyable_v<Result>);
+    args.*result = buffer;
+    throwOnHipError(hipMemsetAsync(buffer, 0, sizeof(Result), nullptr),
+                    "Initializing GPU reference result failed");
+    launchKernelForElements(function, totalElements, &args, sizeof(Args), blockSize);
+
+    Result hostResult{};
+    throwOnHipError(hipMemcpyDtoH(&hostResult, static_cast<hipDeviceptr_t>(buffer), sizeof(Result)),
+                    "Reading GPU reference result failed");
+    return hostResult;
+}
+
+template <class Args, class Result>
+Result launchKernelWithZeroedResult(hipFunction_t function,
+                                    int64_t totalElements,
+                                    Args& args,
+                                    Result* Args::*result,
+                                    int64_t blockSize)
+{
+    const hipdnn_data_sdk::utilities::Workspace<> buffer(sizeof(Result));
+    return launchKernelWithZeroedResult(
+        function, totalElements, args, result, static_cast<Result*>(buffer.get()), blockSize);
+}
 
 // The kernels index every logical position of the padded dims, which for a ragged
 // tensor aliases other batches' rows or runs past the end of its buffer.

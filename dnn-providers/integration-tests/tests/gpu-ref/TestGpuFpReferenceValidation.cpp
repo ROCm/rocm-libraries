@@ -6,11 +6,15 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
 #include <hipdnn-gpu-ref/GpuReferenceValidationFactory.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
+#include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -30,6 +34,35 @@ using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 
 namespace
 {
+
+namespace gpu_ref_detail = hipdnn_gpu_ref::detail;
+
+TEST(TestGpuValidatorResult, ClearsPoisonedFlagForMatchingInputs)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const Workspace<> input(sizeof(int32_t));
+    const Workspace<> flag(sizeof(int));
+    ASSERT_EQ(hipSuccess, hipMemsetAsync(input.get(), 0, sizeof(int32_t), nullptr));
+    ASSERT_EQ(hipSuccess, hipMemsetAsync(flag.get(), 0xFF, sizeof(int), nullptr));
+
+    const auto defines = gpu_ref_detail::buildValidatorDefines(
+        gpu_ref_detail::HipRtcTypeName<int32_t>::VALUE, "double");
+    const auto& kernel = gpu_ref_detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefValidator.cpp", defines, "validateExact");
+    gpu_ref_detail::ValidatorArgs args{};
+    args.reference = input.get();
+    args.implementation = input.get();
+    args.totalElements = 1;
+    const auto result
+        = gpu_ref_detail::launchKernelWithZeroedResult(kernel.function(),
+                                                       args.totalElements,
+                                                       args,
+                                                       &gpu_ref_detail::ValidatorArgs::failureFlag,
+                                                       static_cast<int*>(flag.get()),
+                                                       gpu_ref_detail::VALIDATOR_BLOCK_SIZE);
+    EXPECT_EQ(0, result);
+}
 
 // ============================================================================
 // Floating-point validation tests

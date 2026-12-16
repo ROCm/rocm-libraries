@@ -5,7 +5,7 @@
 #include <hipdnn-gpu-ref/detail/GpuRefHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
-#include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 
 #include <cstring>
 #include <limits>
@@ -199,17 +199,18 @@ void GpuFpReferenceBlockScale::launchQuantize(const void* x,
     args.blockSize = blockSize;
     args.outputLowest = outputLowest;
     args.outputMax = outputMax;
-    hipdnn_data_sdk::utilities::MigratableMemory<int> invalidInput(1);
-    invalidInput.hostData()[0] = 0;
-    args.invalidInput = static_cast<int*>(invalidInput.deviceData());
     std::memcpy(args.xDims, xDims.data(), xDims.size() * sizeof(int64_t));
     std::memcpy(args.xStrides, xStrides.data(), xStrides.size() * sizeof(int64_t));
     std::memcpy(args.yStrides, yStrides.data(), yStrides.size() * sizeof(int64_t));
     std::memcpy(args.scaleDims, scaleDims.data(), scaleDims.size() * sizeof(int64_t));
     std::memcpy(args.scaleStrides, scaleStrides.data(), scaleStrides.size() * sizeof(int64_t));
-    detail::launchKernelForElements(kernel.function(), args.scaleElements, &args, sizeof(args));
-    invalidInput.markDeviceModified();
-    if(invalidInput.hostData()[0] != 0)
+    const auto invalidInput
+        = detail::launchKernelWithZeroedResult(kernel.function(),
+                                               args.scaleElements,
+                                               args,
+                                               &BlockScaleQuantizeArgs::invalidInput,
+                                               detail::DEFAULT_BLOCK_SIZE);
+    if(invalidInput != 0)
     {
         throw std::runtime_error("BlockScaleQuantize: input tensor contains a NaN or Inf value.");
     }
