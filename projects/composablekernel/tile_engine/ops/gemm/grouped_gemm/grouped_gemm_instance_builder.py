@@ -8,26 +8,25 @@ import multiprocessing
 import concurrent.futures
 
 
-def _import_gemm_kernel_builder():
-    """Import validation utilities from commons directory."""
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    parent_dir = os.path.dirname(current_dir)
-
-    # Load the module dynamically
-    spec = importlib.util.spec_from_file_location(
-        "gemm_instance_builder",
-        os.path.join(parent_dir, "gemm_instance_builder.py"),
-    )
-    gemm_builder_module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gemm_builder_module)
-
-    return gemm_builder_module.GemmKernelBuilder
+def _import_gemm_module(name):
+    parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(parent_dir, f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load {name} from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-GemmKernelBuilder = _import_gemm_kernel_builder()
+GemmKernelBuilder = _import_gemm_module("gemm_instance_builder").GemmKernelBuilder
+split_trait = _import_gemm_module("trait_parse").split_trait
 
 
 class GroupedGemmKernelBuilder(GemmKernelBuilder):
+    # The shared warp-tile table has no gfx1250 WMMA rows.
+    USE_OP_WARP_TILE_ROWS = True
+
     def __init__(
         self,
         kernel_name_prefix,
@@ -61,48 +60,25 @@ class GroupedGemmKernelBuilder(GemmKernelBuilder):
                 multiprocessing.cpu_count(), 8
             )  # Limit to avoid memory issues
 
-        tile_configs = self._get_tile_configs()
-        trait_combos = self._generate_trait_combinations()
-
-        # Prepare work items for parallel processing
-        work_items = []
-        for tile_config in tile_configs:
-            for trait_combo in trait_combos:
-                work_items.append(
-                    (
-                        tile_config,
-                        trait_combo,
-                        self.kernel_name_prefix,
-                        self.working_path,
-                        self.gpu_target,
-                        self.datatype,
-                        self.layout,
-                        self.config_json,
-                    )
-                )
-
-        # Apply RFC-compliant sampling (Sobol + LHS + maximin)
-        if self.max_instances is not None and len(work_items) > self.max_instances:
-            kernel_dicts = [
-                {"tile_config": item[0], "trait_combo": item[1], "_work_item": item}
-                for item in work_items
-            ]
-            sampled = self._apply_sampling(kernel_dicts)
-            work_items = [k["_work_item"] for k in sampled]
+        # Sample the same feasible pairs as --list_kernels. A tile valid for
+        # one pipeline can exceed another ring's LDS budget or wave count.
+        work_items = [
+            (
+                kernel["tile_config"],
+                kernel["trait_combo"],
+                self.kernel_name_prefix,
+                self.working_path,
+                self.gpu_target,
+                self.datatype,
+                self.layout,
+                self.config_json,
+            )
+            for kernel in self._get_sampled_kernel_list()
+        ]
 
         print(
             f"Generating {len(work_items)} individual kernel files using {num_workers} workers..."
         )
-        print(f"  Tile configs: {len(tile_configs)}")
-        print(f"  Trait combinations: {len(trait_combos)}")
-        print(f"  Total kernels: {len(work_items)}")
-
-        # Show first few work items for debugging
-        if work_items:
-            print("  First work item example:")
-            tile_config, trait_combo = work_items[0][:2]
-            print(f"    Tile config: {tile_config}")
-            print(f"    Trait combo: {trait_combo[:3]}")  # Show first 3 traits
 
         # Process work items in parallel
         kernel_list = []
@@ -113,32 +89,26 @@ class GroupedGemmKernelBuilder(GemmKernelBuilder):
         ) as executor:
             # Submit all work items
             print(f"  Submitting {len(work_items)} tasks to executor...")
-            future_to_item = {
-                executor.submit(_generate_single_kernel_individual, item): item
+            futures = [
+                executor.submit(_generate_single_kernel_individual, item)
                 for item in work_items
-            }
+            ]
             print("  All tasks submitted, waiting for completion...")
 
             # Collect results with progress reporting
-            for future in concurrent.futures.as_completed(future_to_item):
+            for future in concurrent.futures.as_completed(futures):
+                kernel_list.append(future.result())
                 completed += 1
                 if completed % 100 == 0 or completed == len(work_items):
                     print(
                         f"  Progress: {completed}/{len(work_items)} kernels generated"
                     )
-                try:
-                    result = future.result()
-                    if result:
-                        kernel_list.append(result)
-                except Exception as exc:
-                    item = future_to_item[future]
-                    print(f"Kernel generation failed for {item}: {exc}")
 
         # Sort kernel list for consistent ordering
         kernel_list.sort(key=lambda x: x[0])  # Sort by kernel name
 
         # Generate CMake include file for individual targets
-        self._generate_cmake_individual_targets(kernel_list)
+        self._generate_cmake_individual_targets(kernel_list, self.config_json)
 
         print(
             f"Generated {len(kernel_list)} individual kernel files in {self.working_path}"
@@ -163,30 +133,12 @@ def _generate_single_kernel_individual(work_item):
         kernel_name_prefix, working_path, gpu_target, datatype, layout, config_json
     )
 
-    try:
-        kernel_name, instance_code = builder._generate_kernel_instance(
-            tile_config, trait_combo
-        )
-
-        # Create simplified filename without the "grouped_gemm_" prefix
-        simplified_name = kernel_name
-        if simplified_name.startswith("grouped_gemm_"):
-            simplified_name = simplified_name[
-                len(kernel_name_prefix) + 1 :
-            ]  # Remove "grouped_gemm" prefix
-
-        # Write individual header file
-        header_file = working_path / f"grouped_gemm_single_{simplified_name}.hpp"
-        with open(header_file, "w") as f:
-            f.write(instance_code)
-
-        return (kernel_name, trait_combo, tile_config)
-    except Exception as e:
-        print(f"Error generating individual kernel: {e}")
-        return None
+    kernel_name, _ = builder._generate_kernel_instance(tile_config, trait_combo)
+    return kernel_name, trait_combo, tile_config
 
 
 def main():
+    validation = _import_gemm_module("gemm_validation_utils")
     parser = argparse.ArgumentParser(
         description="Grouped GEMM kernel instance builder with parallel support"
     )
@@ -199,13 +151,13 @@ def main():
     parser.add_argument(
         "--datatype",
         required=True,
-        choices=["fp16", "fp8", "bf16", "bf8"],
+        choices=validation.GROUPED_GEMM_DTYPES,
         help="Data type",
     )
     parser.add_argument(
         "--layout",
         required=True,
-        choices=["rcr", "rrr", "ccr", "crr"],
+        choices=validation.GROUPED_GEMM_LAYOUTS,
         help="Matrix layout",
     )
     parser.add_argument("--config_json", help="Configuration JSON file")
@@ -257,30 +209,6 @@ def main():
 
     args = parser.parse_args()
 
-    if args.datatype not in ["fp16", "bf16", "fp8", "bf8"]:
-        parser.error(
-            f"Invalid datatype string: {args.datatype} (supported datatypes are [fp16, bf16, fp8, and bf8])"
-        )
-
-    layout_str = args.layout.lower()
-    if len(layout_str) != 3:
-        parser.error(
-            f"Invalid layout string: {args.layout} (must be 3 characters like 'rcr' where r stands for row major and c stands for column major)"
-        )
-
-    matrix_a_layout = layout_str[0]
-    matrix_b_layout = layout_str[1]
-    matrix_c_layout = layout_str[2]
-
-    if matrix_a_layout not in ["r", "c"] or matrix_b_layout not in ["r", "c"]:
-        parser.error(
-            f"Invalid matrix_a layout : {matrix_a_layout} or matrix_b layout: {matrix_b_layout} (matrix_a and matrix_b must be either 'r' for row major or 'c' for column major)"
-        )
-
-    if matrix_c_layout != "r":
-        parser.error(
-            f"Invalid matrix_c layout: {matrix_c_layout} (must be 'r' only as currently we are supporting only row major)"
-        )
     kernel_name_prefix = "grouped_gemm"
     builder = GroupedGemmKernelBuilder(
         kernel_name_prefix,
@@ -322,16 +250,15 @@ def main():
             "warp_tile_k": int(warp_tile_dims[2]),
         }
 
-        # Parse trait combo
-        trait_parts = args.trait_combo.split("_")
+        # The pipeline can contain underscores, including a PC/RA ring suffix.
+        trait_parts = split_trait(args.trait_combo)
+        if len(trait_parts) != 7 or any(
+            flag.lower() not in ("true", "false") for flag in trait_parts[3:]
+        ):
+            parser.error(f"Unexpected grouped GEMM trait combo: {args.trait_combo}")
         trait_combo = (
-            trait_parts[0],  # pipeline
-            trait_parts[1],  # epilogue
-            trait_parts[2],  # scheduler
-            trait_parts[3] == "True",  # pad_m
-            trait_parts[4] == "True",  # pad_n
-            trait_parts[5] == "True",  # pad_k
-            trait_parts[6] == "True",  # persistent
+            *trait_parts[:3],
+            *(flag.lower() == "true" for flag in trait_parts[3:]),
         )
 
         # Generate the kernel
