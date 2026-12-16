@@ -3983,71 +3983,89 @@ TEST(TensileMxGenerationTranslation, NonMxSwitchUsesCoordinatedBytesForBothOpera
     }
 }
 
-// 2D MX tiles: each operand's canonical scales are the generated per-row scales tiled along
-// the free dimension, with their exponents varied because data and scales are random.
+// Random 2D MX scales vary across tiles. The client writes those scales into the
+// logical region and zeros the remaining bytes in the padded destination.
 TEST(TensileMxGenerationTranslation, FreeTileScalesAreTiledAndVaried)
 {
     using namespace TensileLite::Client;
     using namespace roc::hostnumerics;
-    constexpr size_t mxBlock     = 32;
-    constexpr size_t mxBlockFree = 32;
+    constexpr int  mxBlock     = 32;
+    constexpr int  mxBlockFree = 32;
+    constexpr auto scaleType   = rocisa::DataType::E8;
 
     auto args = makeMinimalClientArgs(0);
     setOption(args, "problem-size", std::vector<std::vector<size_t>>{{80, 64, 1, 64}});
     setOption(args, "mx-data-generator", 1);
     setOption(args, "init-seed", 17u);
     for(const char* name : {"mx-a-block", "mx-b-block"})
-        setOption(args, name, static_cast<int>(mxBlock));
+        setOption(args, name, mxBlock);
     for(const char* name : {"mx-a-free-block", "mx-b-free-block"})
-        setOption(args, name, static_cast<int>(mxBlockFree));
+        setOption(args, name, mxBlockFree);
     for(const char* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
         setOption(args, name, InitMode::Random);
-    ClientProblemFactory factory(args);
-    const auto& problem = dynamic_cast<const ContractionProblemGemm&>(*factory.problems().front());
-    ASSERT_EQ(problem.mxBlockFreeA(), mxBlockFree);
-    DataInitialization dataInit(args, factory);
-    const auto         inputs = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
-        dataInit.prepareCPUInputs(problem));
-    ASSERT_NE(inputs, nullptr);
 
-    for(bool matrixA : {true, false})
+    for(bool padFreeDim : {false, true})
     {
-        const auto&  descriptor      = matrixA ? problem.a() : problem.b();
-        const auto&  scaleDescriptor = matrixA ? problem.mxsa() : problem.mxsb();
-        const size_t boundIndex
-            = matrixA ? problem.boundIndices()[0].a : problem.boundIndices()[0].b;
-        const size_t freeIndex
-            = matrixA ? problem.freeIndicesA()[0].i : problem.freeIndicesB()[0].i;
-        const bool   kFast    = boundIndex == 0;
-        const size_t freeAxis = kFast ? 0 : 1;
-        const auto   generated
-            = dt::generateMxData(rocisa::DataType::Float8,
-                                 rocisa::DataType::E8,
-                                 Shape{descriptor.sizes()[0], descriptor.sizes()[1]},
-                                 descriptor.strides()[1],
-                                 kFast ? 0 : 1,
-                                 mxBlock,
-                                 InitMode::Random,
-                                 InitMode::Random,
-                                 17 + stableDataInitializationStream(descriptor.getName()),
-                                 false);
-        const auto tiled
-            = dt::tileMxScalesAlongFreeDimension(generated.scales, freeAxis, mxBlockFree);
-        const auto expected = dt::varyMxScaleTiles(tiled, freeAxis);
-        ASSERT_NE(mxScaleBytes(expected), mxScaleBytes(tiled));
-        const Shape paddedShape{
-            kFast ? scaleDescriptor.sizes()[freeIndex] : scaleDescriptor.sizes()[boundIndex],
-            kFast ? scaleDescriptor.sizes()[boundIndex] : scaleDescriptor.sizes()[freeIndex]};
-        ASSERT_EQ(expected.shape()[freeAxis], paddedShape[freeAxis]);
-        const auto observed = Tensor::copyEncodedBackingStorage(
-            toHostNumericsScalarType(rocisa::DataType::E8),
-            Layout::contiguousLastDimensionFastest(paddedShape),
-            std::span<const std::byte>(
-                static_cast<const std::byte*>(matrixA ? inputs->mxsa : inputs->mxsb),
-                scaleDescriptor.totalAllocatedBytes()));
-        const auto unpadded = observed.shareStorageWithLayout(
-            Layout(expected.shape(), {static_cast<ptrdiff_t>(paddedShape[1]), 1}, 0));
-        EXPECT_EQ(mxScaleBytes(expected), mxScaleBytes(unpadded)) << (matrixA ? "A" : "B");
+        SCOPED_TRACE(padFreeDim);
+        ClientProblemFactory factory(args);
+        auto& problem = dynamic_cast<ContractionProblemGemm&>(*factory.problems().front());
+        ASSERT_EQ(problem.mxBlockFreeA(), mxBlockFree);
+        ASSERT_EQ(problem.mxBlockFreeB(), mxBlockFree);
+
+        // Exercise gfx950's padding on every test host.
+        problem.setMXScaleA(scaleType, mxBlock, {}, padFreeDim, mxBlockFree);
+        problem.setMXScaleB(scaleType, mxBlock, {}, padFreeDim, mxBlockFree);
+        DataInitialization dataInit(args, factory);
+        const auto         inputs = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+            dataInit.prepareCPUInputs(problem));
+        ASSERT_NE(inputs, nullptr);
+
+        for(bool matrixA : {true, false})
+        {
+            SCOPED_TRACE(matrixA ? "A" : "B");
+            const auto&  descriptor      = matrixA ? problem.a() : problem.b();
+            const auto&  scaleDescriptor = matrixA ? problem.mxsa() : problem.mxsb();
+            const size_t boundIndex
+                = matrixA ? problem.boundIndices()[0].a : problem.boundIndices()[0].b;
+            const size_t freeAxis = boundIndex == 0 ? 0 : 1;
+            const auto   generated
+                = dt::generateMxData(rocisa::DataType::Float8,
+                                     scaleType,
+                                     Shape{descriptor.sizes()[0], descriptor.sizes()[1]},
+                                     descriptor.strides()[1],
+                                     boundIndex,
+                                     mxBlock,
+                                     InitMode::Random,
+                                     InitMode::Random,
+                                     17 + stableDataInitializationStream(descriptor.getName()),
+                                     false);
+            const auto tiled
+                = dt::tileMxScalesAlongFreeDimension(generated.scales, freeAxis, mxBlockFree);
+            const auto varied       = dt::varyMxScaleTiles(tiled, freeAxis);
+            const auto logicalBytes = mxScaleBytes(varied);
+            ASSERT_NE(logicalBytes, mxScaleBytes(tiled));
+
+            const auto&  logicalShape = varied.shape();
+            const size_t freeTiles    = matrixA ? 3 : 2;
+            ASSERT_EQ(logicalShape[freeAxis], freeTiles);
+            ASSERT_EQ(logicalShape[1 - freeAxis], 2u);
+
+            const Shape paddedShape{scaleDescriptor.sizes()[1], scaleDescriptor.sizes()[0]};
+            ASSERT_EQ(paddedShape[freeAxis], padFreeDim ? 32u : freeTiles);
+            ASSERT_EQ(paddedShape[1 - freeAxis], padFreeDim ? 8u : 4u);
+            ASSERT_EQ(scaleDescriptor.totalAllocatedBytes(), paddedShape.elementCount());
+
+            std::vector<uint8_t> expected(paddedShape.elementCount(), 0);
+            for(size_t row = 0; row < logicalShape[0]; ++row)
+                std::copy_n(logicalBytes.data() + row * logicalShape[1],
+                            logicalShape[1],
+                            expected.data() + row * paddedShape[1]);
+
+            const auto* observed
+                = static_cast<const uint8_t*>(matrixA ? inputs->mxsa : inputs->mxsb);
+            ASSERT_NE(observed, nullptr);
+            EXPECT_EQ(std::vector<uint8_t>(observed, observed + expected.size()), expected);
+        }
     }
 }
 
