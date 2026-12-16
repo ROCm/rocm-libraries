@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file errors.hpp
+ * @brief Exception handling and status conversion for RPP API calls.
+ *
+ * Associates failures with RPP status codes, formats HIP errors and checks pointers before
+ * accessing the underlying objects.
+ */
+
 #ifndef GUARD_RPP_ERRORS_HPP
 #define GUARD_RPP_ERRORS_HPP
 

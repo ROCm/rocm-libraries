@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file allocator.hpp
+ * @brief Custom allocation and cleanup for GPU buffers.
+ *
+ * Pairs the caller's allocation and deallocation callbacks with their context. The returned
+ * smart pointer releases the buffer through the matching callback.
+ */
+
 #ifndef GUARD_RPP_ALLOCATOR_HPP
 #define GUARD_RPP_ALLOCATOR_HPP
 

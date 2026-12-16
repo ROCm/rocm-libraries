@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file logger.hpp
+ * @brief Logging levels and message formatting for RPP diagnostics.
+ *
+ * Provides macros for reporting function calls, argument values and driver commands with a
+ * common logging prefix.
+ */
+
 #ifndef GUARD_RPP_LOGGER_HPP
 #define GUARD_RPP_LOGGER_HPP
 

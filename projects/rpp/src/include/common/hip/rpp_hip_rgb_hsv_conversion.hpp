@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_rgb_hsv_conversion.hpp
+ * @brief RGB and HSV conversion for HIP colour operations.
+ *
+ * Provides device routines for converting colour channels and adjusting hue and saturation in
+ * groups of pixels.
+ */
+
 // Converts RGB color values to HSV colorspace
 __device__ void rgb_to_hsv_hip(float* pixelR, float* pixelG, float* pixelB, float& hue, float& sat,
                                float& val, float& add) {

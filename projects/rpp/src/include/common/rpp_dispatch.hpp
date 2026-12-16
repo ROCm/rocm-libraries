@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_dispatch.hpp
+ * @brief Backend and data type selection for tensor operations.
+ *
+ * Matches runtime descriptors to the type combinations in an operation's specification and
+ * calls the selected HOST or HIP executor with typed pointers.
+ */
+
 #ifndef RPP_DISPATCH_HPP
 #define RPP_DISPATCH_HPP
 

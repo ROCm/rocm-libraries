@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_copy_ops.hpp
+ * @brief Shared maps and value operations for image copies and fills.
+ *
+ * Describes each output window as rows of source spans and optional fill rectangles. Value
+ * operations specify how to transform each copied channel.
+ */
+
 #ifndef RPP_COPY_OPS_HPP
 #define RPP_COPY_OPS_HPP
 

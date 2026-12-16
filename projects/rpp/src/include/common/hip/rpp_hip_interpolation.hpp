@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_interpolation.hpp
+ * @brief Device sampling and interpolation helpers for HIP image transforms.
+ *
+ * Checks source coordinates against ROI bounds, computes filter coefficients and loads
+ * neighbouring values for bilinear interpolation.
+ */
+
 #ifndef RPP_HIP_INTERPOLATION_HPP
 #define RPP_HIP_INTERPOLATION_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_sampler_ops.hpp
+ * @brief Inverse coordinate maps and interpolation rules for HOST and HIP samplers.
+ *
+ * Maps output pixels to ROI-local source coordinates and defines how nearest-neighbour and
+ * bilinear interpolation select and weight samples.
+ */
+
 #ifndef RPP_SAMPLER_OPS_HPP
 #define RPP_SAMPLER_OPS_HPP
 

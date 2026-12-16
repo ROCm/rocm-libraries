@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file manage_ptr.hpp
+ * @brief Smart pointer utilities for resources with custom cleanup functions.
+ *
+ * Wraps a release function in a deleter and derives the managed element type from raw or
+ * smart pointers.
+ */
+
 #ifndef GUARD_RPP_MANAGE_PTR_HPP
 #define GUARD_RPP_MANAGE_PTR_HPP
 

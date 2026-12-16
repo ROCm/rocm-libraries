@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rank.hpp
+ * @brief Priority tags for C++ overload resolution.
+ *
+ * Each rank inherits from the next lower rank so a call can fall back to a lower-priority
+ * overload when the preferred one is unavailable.
+ */
+
 #ifndef GUARD_RPP_RANK_HPP
 #define GUARD_RPP_RANK_HPP
 

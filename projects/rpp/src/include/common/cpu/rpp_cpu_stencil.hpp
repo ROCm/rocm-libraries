@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_stencil.hpp
+ * @brief HOST driver for neighbourhood filters.
+ *
+ * Keeps padded rows in a rolling buffer for each band of output rows. Evaluates a full window
+ * or runs horizontal and vertical passes for separable filters.
+ */
+
 #ifndef RPP_CPU_STENCIL_HPP
 #define RPP_CPU_STENCIL_HPP
 

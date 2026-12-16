@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file returns.hpp
+ * @brief Macros for functions that return a single expression.
+ *
+ * RPP_RETURNS derives the trailing return type from the expression. RPP_BODY_RETURNS supplies
+ * only the function body.
+ */
+
 #ifndef GUARD_RPP_RETURNS_HPP
 #define GUARD_RPP_RETURNS_HPP
 

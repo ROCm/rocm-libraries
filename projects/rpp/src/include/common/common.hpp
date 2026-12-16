@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file common.hpp
+ * @brief Pointer types for GPU buffers.
+ *
+ * Defines mutable and read-only data pointers, conversions from raw pointers and an owning
+ * pointer that releases device memory with hipFree.
+ */
+
 #ifndef GUARD_RPP_COMMON_HPP_
 #define GUARD_RPP_COMMON_HPP_
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file device_name.hpp
+ * @brief GPU device name lookup for architecture selection.
+ *
+ * Maps known device names and aliases to gfx identifiers. Unrecognized names pass through
+ * unchanged.
+ */
+
 #ifndef GUARD_RPP_DEVICE_NAME_HPP
 #define GUARD_RPP_DEVICE_NAME_HPP
 

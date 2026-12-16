@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_roi_conversion.hpp
+ * @brief ROI format conversion for HIP image and volume kernels.
+ *
+ * Converts batches of 2D ROIs between LTRB and XYWH in place. The 3D helper returns an XYZWHD
+ * region without modifying the source.
+ */
+
 #ifndef RPP_HIP_ROI_CONVERSION_H
 #define RPP_HIP_ROI_CONVERSION_H
 

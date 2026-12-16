@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_sampler.hpp
+ * @brief HOST driver for inverse-mapped image transforms.
+ *
+ * Maps output pixels to source coordinates, resolves border indices and gathers source values
+ * for interpolation across the image channels.
+ */
+
 #ifndef RPP_CPU_SAMPLER_HPP
 #define RPP_CPU_SAMPLER_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_stencil_ops.hpp
+ * @brief Neighbourhood filter operations shared by HOST and HIP stencil drivers.
+ *
+ * Defines window calculations, separable passes and kernel size selection for smoothing,
+ * morphology, median and gradient filters.
+ */
+
 #ifndef RPP_STENCIL_OPS_HPP
 #define RPP_STENCIL_OPS_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_stage.hpp
+ * @brief Parameter tensor staging for HIP executors.
+ *
+ * Identifies where parameters reside and uses the handle's scratch buffer and stream to make
+ * host data available to device kernels.
+ */
+
 #ifndef RPP_HIP_STAGE_HPP
 #define RPP_HIP_STAGE_HPP
 

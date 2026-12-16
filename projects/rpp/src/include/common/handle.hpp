@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file handle.hpp
+ * @brief Internal execution context for HOST and HIP operations.
+ *
+ * Exposes the backend, batch size and thread count. HIP builds also provide access to the
+ * stream, device properties, allocator and scratch storage.
+ */
+
 #ifndef GUARD_RPP_CONTEXT_HPP_
 #define GUARD_RPP_CONTEXT_HPP_
 

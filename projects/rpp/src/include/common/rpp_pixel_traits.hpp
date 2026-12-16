@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_pixel_traits.hpp
+ * @brief Pixel value ranges and source pointers for HOST and HIP drivers.
+ *
+ * Defines storage offsets, intensity scaling and clamping conventions. Groups source tensors
+ * with matching strides so their pointers can advance together.
+ */
+
 #ifndef RPP_PIXEL_TRAITS_HPP
 #define RPP_PIXEL_TRAITS_HPP
 

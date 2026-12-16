@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_copy.hpp
+ * @brief HOST driver for copying image spans and filling rectangles.
+ *
+ * Processes output rows in bands, copies or mirrors source spans, applies value and layout
+ * conversions as needed, then writes any overlapping fills in order.
+ */
+
 #ifndef RPP_CPU_COPY_HPP
 #define RPP_CPU_COPY_HPP
 

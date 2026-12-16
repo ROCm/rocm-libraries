@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file object.hpp
+ * @brief Access to C++ objects behind opaque RPP handles.
+ *
+ * Defines conversions and destruction helpers for API objects. Generic code can use
+ * get_object to unwrap a handle or access a C++ object directly.
+ */
+
 #ifndef GUARD_RPP_HANDLE_HPP
 #define GUARD_RPP_HANDLE_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_fft.hpp
+ * @brief Forward Fourier transforms for the HOST spectrogram kernel.
+ *
+ * Builds reusable plans for arbitrary transform lengths. The SIMD path processes four real
+ * signals together when their length is a power of two.
+ */
+
 #ifndef RPP_CPU_FFT_HPP
 #define RPP_CPU_FFT_HPP
 

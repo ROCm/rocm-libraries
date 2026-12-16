@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_op_spec.hpp
+ * @brief Tensor configuration rules and validation for RPP operations.
+ *
+ * Describes supported data types, layouts, channels and dimensions for each tensor role.
+ * Checks relationships between roles and invokes optional operation-specific checks.
+ */
+
 #ifndef RPP_OP_SPEC_HPP
 #define RPP_OP_SPEC_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_float_rows.hpp
+ * @brief Conversion between image rows and planar floating-point buffers on HOST.
+ *
+ * Loads and stores packed or planar rows in the working range and prepares padded rows for
+ * filters that read beyond the ROI edges.
+ */
+
 #ifndef RPP_CPU_FLOAT_ROWS_HPP
 #define RPP_CPU_FLOAT_ROWS_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_reduce.hpp
+ * @brief HOST driver for per-image statistical reductions.
+ *
+ * Accumulates channel values across bands of ROI rows and merges partial results in a fixed
+ * order. Selected operations can accumulate byte data directly.
+ */
+
 #ifndef RPP_CPU_REDUCE_HPP
 #define RPP_CPU_REDUCE_HPP
 

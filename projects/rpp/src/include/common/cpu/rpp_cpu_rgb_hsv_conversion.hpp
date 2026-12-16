@@ -22,6 +22,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_rgb_hsv_conversion.hpp
+ * @brief RGB and HSV conversion for HOST colour operations.
+ *
+ * Converts colour channels and adjusts hue and saturation for scalar pixels and SIMD batches.
+ */
+
 #include "rpp_cpu_common.hpp"
 #include "rpp_cpu_vector_math.hpp"
 

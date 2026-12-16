@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_pixelwise.hpp
+ * @brief HIP driver for operations that use all three channels of a pixel.
+ *
+ * Each thread loads eight RGB pixels into channel vectors, applies the operation across
+ * channels and stores the result in the destination layout.
+ */
+
 #ifndef RPP_HIP_PIXELWISE_HPP
 #define RPP_HIP_PIXELWISE_HPP
 

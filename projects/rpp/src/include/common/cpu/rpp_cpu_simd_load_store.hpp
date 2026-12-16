@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_simd_load_store.hpp
+ * @brief Low-level SIMD loads, stores and pixel rearrangement for HOST kernels.
+ *
+ * Moves data between memory and vector registers, converts element types and rearranges
+ * packed and planar channels. Includes mirrored loads for reversed pixel order.
+ */
+
 #ifndef RPP_CPU_SIMD_LOAD_STORE_HPP
 #define RPP_CPU_SIMD_LOAD_STORE_HPP
 

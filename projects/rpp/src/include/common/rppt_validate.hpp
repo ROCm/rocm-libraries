@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rppt_validate.hpp
+ * @brief Layout parameters and descriptor checks for tensor operations.
+ *
+ * Derives channel traversal parameters, compares source and destination channel counts and
+ * checks XYWH or LTRB regions against source dimensions.
+ */
+
 #ifndef RPPT_VALIDATE_OPERATIONS_FUNCTIONS
 #define RPPT_VALIDATE_OPERATIONS_FUNCTIONS
 

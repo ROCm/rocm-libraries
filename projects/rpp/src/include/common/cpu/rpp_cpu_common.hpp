@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_common.hpp
+ * @brief Shared constants and utilities for HOST kernels.
+ *
+ * Provides pixel saturation, image and volume ROI validation, and thread count selection for
+ * parallel work within an image.
+ */
+
 #ifndef RPP_CPU_COMMON_HPP
 #define RPP_CPU_COMMON_HPP
 

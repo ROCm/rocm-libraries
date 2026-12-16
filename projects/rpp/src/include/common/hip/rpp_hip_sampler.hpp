@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_sampler.hpp
+ * @brief HIP driver for inverse-mapped image transforms.
+ *
+ * Each thread maps one output pixel to its source coordinates and reuses the interpolation
+ * samples' border indices across channels.
+ */
+
 #ifndef RPP_HIP_SAMPLER_HPP
 #define RPP_HIP_SAMPLER_HPP
 

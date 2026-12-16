@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file each_args.hpp
+ * @brief Utilities for visiting variadic arguments and unpacking tuples.
+ *
+ * Calls a function for each argument, optionally with its index, or expands a tuple into a
+ * single function call.
+ */
+
 #ifndef GUARD_RPP_EACH_ARGS_HPP
 #define GUARD_RPP_EACH_ARGS_HPP
 

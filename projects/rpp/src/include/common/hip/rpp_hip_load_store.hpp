@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_load_store.hpp
+ * @brief Low-level pixel loads, stores and data conversions for HIP kernels.
+ *
+ * Defines device vector types and routines for packing, unpacking and rearranging pixel
+ * blocks between packed and planar layouts.
+ */
+
 #ifndef RPP_HIP_LOAD_STORE_HPP
 #define RPP_HIP_LOAD_STORE_HPP
 

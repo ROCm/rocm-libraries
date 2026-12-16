@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_random.hpp
+ * @brief Random number generation for HIP kernels.
+ *
+ * Advances XORWOW state on the device and produces uniform and Gaussian samples for
+ * individual values or blocks of pixels.
+ */
+
 #ifndef RPP_HIP_RANDOM_HPP
 #define RPP_HIP_RANDOM_HPP
 

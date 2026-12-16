@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_interpolation.hpp
+ * @brief Source sampling and interpolation helpers for HOST image transforms.
+ *
+ * Computes source locations and combines neighbouring values for bilinear interpolation in
+ * packed and planar images.
+ */
+
 #ifndef RPP_CPU_INTERPOLATION_HPP
 #define RPP_CPU_INTERPOLATION_HPP
 

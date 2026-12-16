@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_reduce.hpp
+ * @brief HIP driver for per-image statistical reductions.
+ *
+ * Thread blocks accumulate partial results over ROI tiles. A second kernel merges the
+ * partials in double precision and writes each image's results.
+ */
+
 #ifndef RPP_HIP_REDUCE_HPP
 #define RPP_HIP_REDUCE_HPP
 

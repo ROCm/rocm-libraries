@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_copy.hpp
+ * @brief HIP driver for copying image spans and filling rectangles.
+ *
+ * Maps output pixels to source spans, applies mirroring and value conversions, and overlays
+ * fills before storing the result.
+ */
+
 #ifndef RPP_HIP_COPY_HPP
 #define RPP_HIP_COPY_HPP
 

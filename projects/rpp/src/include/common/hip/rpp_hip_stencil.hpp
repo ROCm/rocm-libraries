@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_stencil.hpp
+ * @brief HIP driver for neighbourhood filters.
+ *
+ * Loads output tiles and their surrounding source pixels into shared memory. Evaluates full
+ * windows or separate horizontal and vertical passes.
+ */
+
 #ifndef RPP_HIP_STENCIL_HPP
 #define RPP_HIP_STENCIL_HPP
 

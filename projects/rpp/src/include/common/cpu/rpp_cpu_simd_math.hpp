@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_simd_math.hpp
+ * @brief SSE and AVX arithmetic routines for HOST kernels.
+ *
+ * Provides vector normalization, reductions, matrix arithmetic and approximations of
+ * mathematical functions such as the inverse square root.
+ */
+
 #ifndef RPP_CPU_SIMD_MATH_HPP
 #define RPP_CPU_SIMD_MATH_HPP
 

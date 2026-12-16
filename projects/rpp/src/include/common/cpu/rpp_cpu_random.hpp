@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_random.hpp
+ * @brief Random number generation for HOST kernels.
+ *
+ * Initializes and advances XORWOW streams and produces uniform and Gaussian samples using
+ * scalar, SSE and AVX routines.
+ */
+
 #ifndef RPP_CPU_RANDOM_HPP
 #define RPP_CPU_RANDOM_HPP
 

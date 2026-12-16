@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_border.hpp
+ * @brief Border policies shared by HOST and HIP samplers.
+ *
+ * Resolves sample indices outside the ROI and folds periodic coordinates. An index of -1
+ * selects the constant black border.
+ */
+
 #ifndef RPP_BORDER_HPP
 #define RPP_BORDER_HPP
 

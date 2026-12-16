@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_pixelwise.hpp
+ * @brief HOST driver for operations that use all three channels of a pixel.
+ *
+ * Presents RGB channels together to the operation, handles packed and planar layouts, and
+ * processes remaining pixels after the SIMD loop.
+ */
+
 #ifndef RPP_CPU_PIXELWISE_HPP
 #define RPP_CPU_PIXELWISE_HPP
 

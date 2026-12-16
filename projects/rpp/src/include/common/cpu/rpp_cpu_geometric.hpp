@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_cpu_geometric.hpp
+ * @brief Coordinate and offset calculations for HOST geometric transforms.
+ *
+ * Computes destination size limits, source locations and interpolation weights for resize
+ * kernels, including SIMD batches of adjacent output pixels.
+ */
+
 #ifndef RPP_CPU_GEOMETRIC_HPP
 #define RPP_CPU_GEOMETRIC_HPP
 

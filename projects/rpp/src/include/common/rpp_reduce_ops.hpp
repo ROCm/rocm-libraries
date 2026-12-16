@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_reduce_ops.hpp
+ * @brief Shared formulas for per-image statistical reductions.
+ *
+ * Defines how to accumulate and combine channel values and produce sums, means, extrema and
+ * standard deviations from the accumulated terms.
+ */
+
 #ifndef RPP_REDUCE_OPS_HPP
 #define RPP_REDUCE_OPS_HPP
 

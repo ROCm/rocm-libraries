@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_kernel_math.hpp
+ * @brief Scalar math and lane helpers shared by HOST and HIP kernels.
+ *
+ * Provides scalar functions that vector types can overload, a common interface for lane
+ * coordinates and loads, and a wrapper for reusing one operation across a batch.
+ */
+
 #ifndef RPP_KERNEL_MATH_HPP
 #define RPP_KERNEL_MATH_HPP
 

@@ -22,6 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+/**
+ * @file rpp_hip_math.hpp
+ * @brief Arithmetic and bitwise helpers for HIP kernels.
+ *
+ * Provides operation functors and device routines for calculations on individual values and
+ * blocks of vector data.
+ */
+
 #ifndef RPP_HIP_MATH_HPP
 #define RPP_HIP_MATH_HPP
 #define RPP_HIP_MATH_DEPENDENCIES
