@@ -71,6 +71,51 @@ def _shape(
     )
 
 
+def model_zoo_problems() -> list:
+    """The 2-D NHWC wgrad shapes of rocKE's model-zoo case list
+    (``benchmarks/common/grouped_conv_shapes/bench_cases_conv_bwd.json``, the
+    list ``test_model_zoo_wgrad_shapes_are_served_by_a_catalog_instance``
+    reads), in fp16 and bf16; cases with asymmetric padding are left out, as
+    there. rocKE must already be bound."""
+    import benchmarks.common as bench_common
+
+    path = (
+        Path(bench_common.__file__).resolve().parent
+        / "grouped_conv_shapes/bench_cases_conv_bwd.json"
+    )
+    rows = []
+    for case in json.loads(path.read_text()):
+        if "dWeight" not in case["grads"] or case["op"] != "conv2d":
+            continue
+        if case["layout"] != "NHWC" or "groups" not in case:
+            continue
+        if "pad" in case:
+            pad = (case["pad"], case["pad"])
+        elif case["pads_before"] == case["pads_after"]:
+            pad = tuple(case["pads_before"])
+        else:
+            continue
+        for dtype in ("fp16", "bf16"):
+            rows.append(
+                _shape(
+                    case["N"],
+                    case["Cin"],
+                    case["Cout"],
+                    case["H"],
+                    case["W"],
+                    case["Kh"],
+                    case["Kw"],
+                    case["stride"],
+                    pad[0],
+                    d=case["dilation"],
+                    g=case["groups"],
+                    dtype=dtype,
+                    pw=pad[1],
+                )
+            )
+    return rows
+
+
 def synthetic_problems(specs) -> list:
     """A seeded problem set reaching every family and launch mode of the catalog,
     including two-stage, grouped-gather and asymmetric-filter direct_wgrad_tiled, and
@@ -178,6 +223,9 @@ def synthetic_problems(specs) -> list:
     # An implicit-GEMM GEMM-N past the grid's 65535 x tiles (wg_N = Y*X*C): both
     # engines must refuse it (the launch grid's x cap), not plan it.
     rows.append(_shape(1, 8388608, 4, 1, 1, 3, 3, 1, 1))
+    # The model-zoo wgrad shapes rocKE's packaging test checks reachability on,
+    # so the C++ plan digests cover the live problems too, not only seeded ones.
+    rows += model_zoo_problems()
     seen, out = set(), []
     for row in rows:
         if row not in seen:
