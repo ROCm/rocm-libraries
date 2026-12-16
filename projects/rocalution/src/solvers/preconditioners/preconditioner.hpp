@@ -285,8 +285,13 @@ namespace rocalution
         void SetTolerance(double tolerance);
 
         /** \brief Get the convergence history, or nullptr if recording is disabled.
-         * \details The preconditioner owns the history. Clearing, rebuilding or destroying
-         * the preconditioner invalidates the returned pointer.
+         * \pre The preconditioner must be built and \p niter must not be null.
+         * \param[out] niter Iteration count, or zero on the host or if the HIP
+         * history query fails.
+         * \details A non-null buffer can be empty. Read the history only if
+         * the returned pointer is non-null and \c *niter is positive.
+         * The preconditioner owns the buffer. Clear(), Build(), ReBuildNumeric()
+         * and destruction invalidate the returned pointer.
          */
         ROCALUTION_EXPORT
         const double* GetConvergenceHistory(int* niter);
