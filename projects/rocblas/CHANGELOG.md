@@ -29,6 +29,7 @@ rocBLAS documentation is available at
 * Fix `rocblas-bench` command lines written by bench logging (`ROCBLAS_LAYER` bit 1) for `gemmt`, for `rot` and `rot_ex` including batched and strided-batched forms, for `axpy_batched` and `axpy_strided_batched`, and for ILP64 `dot_ex` and `dotc_ex` including batched and strided-batched forms. `gemmt` wrote the unexpanded text `ROCBLAS_API_BENCH` and dropped `--api 1` on the ILP64 API. `rot` had no space before `-f`. `axpy_batched` logged `--batch`, which `rocblas-bench` rejects. ILP64 `dot_ex` logged `-f dot_ex_64`, and `rocblas-bench` has no function by that name. Replaying the logged line now runs the same call.
 * Fix incorrect results and GPU memory faults from `rocblas_syrk_ex` with `f32_r` compute when `n` is greater than 46340. The kernel that copies the triangle of `C` the operation must preserve computed its packed index in a 32-bit `int`, which overflows at that order. The index is now 64-bit. `syrk`, `herk`, and `herk_ex` do not reach this kernel for those sizes.
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
+* Fix a leak of hipBLASLt matrix layouts, matmul descriptor, and preference on each `gemm_ex` solution query (`rocblas_gemm_flags_check_solution_index`) routed to hipBLASLt.
 
 ## (Unreleased) rocBLAS 5.9.0
 
