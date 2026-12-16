@@ -9,10 +9,15 @@ import pytest
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.SolutionStructs.Naming import (
     getKernelCompileKey,
+    getKernelFileBase,
     getKernelNameMin,
+    getKeyNoInternalArgs,
+    getSolutionNameFull,
+    getSolutionNameMin,
 )
 from tensilelite.create_library.run import (
     groupKernelRecords,
+    passPostKernelInfoToLibrary,
     passPostKernelInfoToSolution,
 )
 
@@ -259,3 +264,85 @@ def test_collection_preserves_all_placement_aliases():
     groups = groupKernelRecords(collected, False)
     assert len(groups) == 1
     assert groups[0].aliases == tuple(kernels)
+
+
+# A generated CustomKernel stamp saved in a logic file goes stale when its
+# parameters are edited; names must follow the parameters, not the stamp.
+
+
+def _afcKernel(afc):
+    kernel = _kernel()
+    kernel["ActivationFuncCall"] = afc
+    return kernel
+
+
+def _staleStamped(splitGSU=False):
+    """An AFC0 kernel carrying the generated stamp of its AFC1 version."""
+    stamped = _afcKernel(False)
+    stamped["CustomKernel"] = {
+        "name": getKernelNameMin(_afcKernel(True), splitGSU),
+        "generated": True,
+    }
+    return stamped
+
+
+@pytest.mark.parametrize("splitGSU", [False, True])
+def test_stale_generated_stamp_is_ignored_by_every_name(splitGSU):
+    plain = _afcKernel(False)
+    stamped = _staleStamped(splitGSU)
+    assert "_AFC0_" in getKernelNameMin(plain, splitGSU)
+    assert "_AFC1_" in stamped["CustomKernel"]["name"]
+
+    assert getKernelNameMin(stamped, splitGSU) == getKernelNameMin(plain, splitGSU)
+    assert getKernelCompileKey(stamped, splitGSU) == getKernelCompileKey(plain, splitGSU)
+    assert getKernelFileBase(splitGSU, stamped) == getKernelFileBase(splitGSU, plain)
+    assert getKeyNoInternalArgs(stamped, splitGSU) == getKeyNoInternalArgs(plain, splitGSU)
+    assert getSolutionNameMin(stamped, splitGSU) == getSolutionNameMin(plain, splitGSU)
+    assert getSolutionNameFull(stamped, splitGSU) == getSolutionNameFull(plain, splitGSU)
+
+
+def test_parameters_drive_the_name_of_a_stamped_kernel():
+    afc0 = _afcKernel(False)
+    afc1 = _afcKernel(True)
+    for kernel in (afc0, afc1):
+        kernel["CustomKernel"] = {"name": "stamped_kernel", "generated": True}
+
+    assert "_AFC0_" in getKernelNameMin(afc0, False)
+    assert "_AFC1_" in getKernelNameMin(afc1, False)
+    assert getKernelCompileKey(afc0, False) != getKernelCompileKey(afc1, False)
+
+
+@pytest.mark.parametrize("splitGSU", [False, True])
+def test_stale_stamp_and_unstamped_twin_build_one_kernel(splitGSU):
+    plain = _afcKernel(False)
+    stamped = _staleStamped(splitGSU)
+
+    [group] = groupKernelRecords([plain, stamped], splitGSU)
+    assert group.aliases == (plain, stamped)
+    assert group.baseName == getKernelFileBase(splitGSU, plain)
+
+
+def test_stale_stamp_twin_finds_the_codegen_result():
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    # Collection keeps one kernel for both; the stamped solution must find its result.
+    plain = _afcKernel(False)
+    stamped = _staleStamped()
+    kernels = generateKernelObjectsFromSolutions([_Solution(plain), _Solution(stamped)])
+    assert kernels == [plain]
+
+    library = SimpleNamespace(
+        solutions={
+            index: SimpleNamespace(
+                originalSolution=_Solution(kernel), sizeMapping=SimpleNamespace()
+            )
+            for index, kernel in enumerate((plain, stamped))
+        },
+        lazyLibraries={},
+    )
+    result = SimpleNamespace(cuoccupancy=1, mathclk=2, customKernelDef=None)
+    passPostKernelInfoToLibrary([result], kernels, {"gfx950": library}, False)
+
+    for sol in library.solutions.values():
+        assert sol.sizeMapping.CUOccupancy == 1
+        assert sol.sizeMapping.MathClocksUnrolledLoop == 2

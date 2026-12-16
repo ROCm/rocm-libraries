@@ -143,14 +143,13 @@ def test_name_custom_kernel_early_return(make_state, snapshot):
 
 
 def test_generated_solution_name_keeps_runtime_tokens(make_state):
-    # A generated CustomKernel stamp is the assembly identity. Kernel names
-    # stay that stamp. Solution names fall through and pick up the same
-    # runtime dispatch tokens as an unstamped solution.
+    # A generated CustomKernel stamp is ignored: kernel and solution names are
+    # rebuilt from the parameters, as for an unstamped solution.
     plain = make_state()
     generated = make_state(CustomKernel={"name": "stamped_kernel", "generated": True})
     handwritten = make_state(CustomKernel={"name": "hand_ck"})
 
-    assert N.getKernelNameMin(generated, splitGSU=False) == "stamped_kernel"
+    assert N.getKernelNameMin(generated, splitGSU=False) == N.getKernelNameMin(plain, splitGSU=False)
     assert N.getSolutionNameMin(generated, splitGSU=False) == N.getSolutionNameMin(plain, splitGSU=False)
     assert N.getSolutionNameFull(generated, splitGSU=False) == N.getSolutionNameFull(plain, splitGSU=False)
 

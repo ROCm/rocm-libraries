@@ -5,8 +5,10 @@
 import copy
 import pickle
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from tensilelite import LibraryIO
 from tensilelite.Common.Capabilities import makeIsaInfoMap
@@ -232,3 +234,57 @@ def test_compact_library_solutions_replaces_every_original(parsed):
     assert [(s.name, s.kernelName) for s in _solutions(library)] == [
         (s.name, s.kernelName) for s in _solutions(ref)
     ]
+
+
+def _parseCompacted(parsed, path, afc, stamp=None):
+    _, assembler, isaInfoMap = parsed
+    logic = yaml.safe_load(_LOGIC_YAML.read_text())
+    [solution] = logic[5]
+    solution["ActivationFuncCall"] = afc
+    solution.pop("CustomKernel", None)
+    if stamp is not None:
+        solution["CustomKernel"] = stamp
+    path.write_text(yaml.safe_dump(logic, sort_keys=False))
+    library = LibraryIO.parseLibraryLogicFile(
+        str(path), assembler, False, True, False, isaInfoMap, True
+    ).library
+    compactLibrarySolutions(library, False, kernelObjectNameCallables())
+    return library
+
+
+def test_stale_generated_stamp_matches_its_unstamped_twin(parsed, tmp_path):
+    # The stamp an AFC1 build of this solution would have saved, on an AFC0 solution.
+    [afc1] = _solutions(_parseCompacted(parsed, tmp_path / "afc1.yaml", True))
+    staleName = afc1.originalSolution.kernelNameMin
+    assert "_AFC1_" in staleName
+    stamp = {
+        "name": staleName,
+        "args": [],
+        "macrotile": [1, 1, 1],
+        "threads": [1, 1, 1],
+        "grid": "Persistent",
+        "generated": True,
+    }
+    plainLib = _parseCompacted(parsed, tmp_path / "plain.yaml", False)
+    stampedLib = _parseCompacted(parsed, tmp_path / "stamped.yaml", False, stamp)
+    [plainSol] = _solutions(plainLib)
+    [stampedSol] = _solutions(stampedLib)
+    plain = plainSol.originalSolution
+    stamped = stampedSol.originalSolution
+
+    assert stamped["ActivationFuncCall"] is False
+    assert "_AFC0_" in plain.kernelNameMin
+    assert stamped.kernelNameMin == plain.kernelNameMin
+    assert stamped.baseName == plain.baseName
+    assert stamped.dedupeKey() == plain.dedupeKey()
+
+    [group] = run.groupKernelRecords([plain, stamped], False)
+    assert group.aliases == (plain, stamped)
+    kernels = run.generateKernelObjectsFromSolutions([plain, stamped])
+    assert kernels == [plain]
+
+    result = SimpleNamespace(cuoccupancy=1, mathclk=2, customKernelDef=None)
+    run.passPostKernelInfoToLibrary(
+        [result], kernels, {"plain": plainLib, "stamped": stampedLib}, False
+    )
+    assert stampedSol.sizeMapping.CUOccupancy == 1

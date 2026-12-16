@@ -15,7 +15,13 @@ from tensilelite.BenchmarkProblems import _hashableProblemTypeKV
 from tensilelite.Common.DataType import DataType
 from tensilelite.Contractions import CustomKernel
 from tensilelite.Common.Utilities import deriveWaveParams
-from tensilelite.SolutionStructs.Naming import _getName, getKernelFileBase
+from tensilelite.SolutionStructs.Naming import (
+    _getName,
+    getKernelCompileKey,
+    getKernelFileBase,
+    getKernelNameMin,
+    getSolutionNameMin,
+)
 from tensilelite.SolutionStructs.Solution import (
     Solution,
     _supportStreamKArrivalFixup,
@@ -458,6 +464,14 @@ def test_get_name_custom_mapping_name():
 
 def test_get_name_legacy_name():
     assert _getName({"CustomKernelName": "ck_legacy"}, frozenset(), False, False) == "ck_legacy"
+
+
+def test_handwritten_custom_kernel_names_every_kernel_name():
+    kernel = {"CustomKernel": {"name": "hand_ck"}}
+    assert getKernelNameMin(kernel, False) == "hand_ck"
+    assert getKernelCompileKey(kernel, False) == "hand_ck"
+    assert getKernelFileBase(False, kernel) == "hand_ck"
+    assert getSolutionNameMin(kernel, False) == "hand_ck"
 
 
 # --------------------------------------------------------------------------- #

@@ -23812,6 +23812,7 @@ class KernelWriterAssembly(KernelWriter):
 
     kernel["GlobalSplitU"] = gsuBackup
     kernel["_GlobalAccumulation"] = gsuAccumBackup
+    kernel["ActivationFuncCall"] = afcBackup
     self.states.bpeCexternal = bpeCexternalBackup
     return module, deferredGSU0
 

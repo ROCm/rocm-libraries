@@ -196,13 +196,11 @@ def _nameSafe(value) -> str:
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
-  # CustomKernel.name on a generated kernel is the assembly identity.
-  # Solution names (ignoreInternalArgs=False) still append the runtime
-  # dispatch tokens below: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
-  # Handwritten kernels have no parameter encoding, so the stamped name
-  # is the whole name for both callers.
+  # Handwritten kernels have no parameter encoding, so their stamped name is the
+  # whole name. A generated stamp can go stale when parameters are edited, so
+  # generated names are always rebuilt from the parameters.
   generated = isinstance(ck, dict) and bool(ck.get("generated", False))
-  if isinstance(ck, dict) and ck.get("name") and (not generated or ignoreInternalArgs):
+  if isinstance(ck, dict) and ck.get("name") and not generated:
     return ck["name"]
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
