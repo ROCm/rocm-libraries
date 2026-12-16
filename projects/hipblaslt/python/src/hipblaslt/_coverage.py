@@ -31,7 +31,13 @@ _UNSUPPORTED_COMPUTE = (
     "hipBLASLt's compute-type handling (library/src/amd_detail) doesn't accept it"
 )
 ALLOWED_MISSING: dict[str, dict[str, str]] = {
-    "hipblasLtMatmulDescAttributes_t": {"HIPBLASLT_MATMUL_DESC_MAX": _SENTINEL},
+    "hipblasLtMatmulDescAttributes_t": {
+        "HIPBLASLT_MATMUL_DESC_MAX": _SENTINEL,
+        "HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED": (
+            "not an attribute: it marks where the experimental attributes in "
+            "hipblaslt-experimental.h start, and hipBLASLt refuses it"
+        ),
+    },
     "hipblasLtMatmulPreferenceAttributes_t": {"HIPBLASLT_MATMUL_PREF_MAX": _SENTINEL},
     "hipblasLtInt4Encoding_t": {"HIPBLASLT_INT4_ENCODING_END_EXT": _SENTINEL},
     "hipblasLtMatmulMatrixScale_t": {
