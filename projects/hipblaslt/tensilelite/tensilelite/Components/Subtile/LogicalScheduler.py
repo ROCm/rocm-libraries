@@ -6846,6 +6846,11 @@ class LogicalScheduler:
         # The four-deep tail is another schedule, with registers of its own primed by a
         # separate read pass (_build_tail_merged); the reads it places are not the ones
         # handed over here, so its bodies cannot be held to the next-epoch rule.
+        # TODO: support the four-deep tail for MXFP8 and for odd wave tiles. Today it is
+        # built only for MXFP4 MT256x256 (plsinBlockSchedTile), which never prefetches
+        # entry scales this way, so the two cannot meet. Extending the tail to MXFP8 or
+        # to an odd MIWaveTile needs this check to walk the tail's bodies (its primed
+        # registers and the reads its own scheduler places) before this refusal goes.
         if self._tail_merged_scheduler is not None:
             raise OddScaleSchemeError(
                 "%s: the kernel prefetches entry scales and has a four-deep tail, whose bodies this check does not walk" % where)
