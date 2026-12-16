@@ -2186,6 +2186,18 @@ def main():
         cls, st, where, msg, err = worker.run(
             case, max(a.timeout, case.get("timeout", 0))
         )
+        # Compiles run in jitkc-worker: a crash there, or an LLVM fatal error the codegen stage catches,
+        # comes back as a diagnostic. For a regression input that is the crash it was recorded for (a
+        # missing check before LLVM), as in --intrinsic-matrix.
+        if (
+            case.get("expect")
+            and cls == "diagnosed"
+            and (
+                msg.startswith(("compile worker: crash", "compile worker: abort"))
+                or "LLVM rejected the kernel with a fatal error" in msg
+            )
+        ):
+            cls = "crash"
         n += 1
         counts[cls] += 1
         by_where[where] += 1
