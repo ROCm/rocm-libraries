@@ -58,10 +58,15 @@ L += [
     "  local tid = jitkc.thread_id(0)",
     '  local U = jitkc.import("stest.util").new(got, want, WS, tid, tol)',
     '  local xin = (tid - 32):cast("f32") * 0.1875 + 0.03125',
+    # vals[tid + 1] as a select tree on the bits of tid: one lane mask per bit, shared by every table. A chain of
+    # tid == l selects makes a lane mask per lane, and LLVM keeps them all live across the tables (SGPR spills).
     "  local function tab(vals)",
-    '    local r = jitkc.const("f32", vals[1])',
-    '    for l = 2, WS do r = jitkc.select(tid:eq(l - 1), jitkc.const("f32", vals[l]), r) end',
-    "    return r",
+    "    local function pick(lo, n)",
+    '      if n == 1 then return jitkc.const("f32", vals[lo + 1]) end',
+    "      local h = n // 2",
+    "      return jitkc.select((tid & h):ne(0), pick(lo + h, h), pick(lo, h))",
+    "    end",
+    "    return pick(0, WS)",
     "  end",
 ]
 

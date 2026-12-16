@@ -65,6 +65,9 @@ if(Python3_FOUND)
 
   add_test(NAME jitkc_resource_budgets COMMAND ${_py} ${_B}/tools/golden.py check ${CMAKE_BINARY_DIR} ${_K})
   set_tests_properties(jitkc_resource_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
+  # The std self-test kernels keep the same budgets and ISA rules (no change report: they record no statistics).
+  add_test(NAME jitkc_std_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_B}/tests/std)
+  set_tests_properties(jitkc_std_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
 
   add_test(NAME jitkc_run_unit COMMAND ${_py} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
