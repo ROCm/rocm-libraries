@@ -237,9 +237,11 @@ The ``test`` directory contains the test codes for testing the following functio
 
 The ``scripts/performance`` directory contains the benchmarking scripts:
 
-- ``BenchmarkContraction.sh``: Benchmarking script for contraction.
-- ``BenchmarkPermutation.sh``: Benchmarking script for permutation.
-- ``BenchmarkReduction.sh``: Benchmarking script for reduction.
+- ``hiptensor_bench.py``: Runs the benchmarks of the ``bench`` test category and the GEMM baseline of their contractions.
+- ``hiptensor_plot.py``: Plots the results: rooflines, fraction of the ceiling, comparison with the GEMM baseline, bandwidth by problem class, and speedups between two result sets.
+- ``perf_model.py``: The performance model the two scripts share.
+
+``scripts/performance/README.md`` describes their options.
 
 ``emulation test`` script
 ^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,140 @@
+# hipTensor benchmark scripts
+
+`hiptensor_bench.py` runs the benchmarks and the GEMM baseline of their contractions,
+and `hiptensor_plot.py` plots the results. Both use `perf_model.py`. They are installed to
+`<prefix>/bin/hiptensor/bench/scripts`, next to the bench CTest entries they run.
+
+Requirements: Python 3.8 or later. The plots need matplotlib, and a machine file needs PyYAML.
+
+## Running the benchmarks
+
+```bash
+cd <prefix>/bin/hiptensor/bench/scripts
+./hiptensor_bench.py run --output-dir results/my_gpu --freq --flush-mb 1024
+```
+
+`run` reads the entries of `<prefix>/bin/hiptensor/bench/CTestTestfile.cmake` (the `bench`
+category) and runs each one with validation off. The output directory gets:
+
+- one CSV per entry, `<binary>__<config>.csv`, with the columns the test clients print;
+- `<binary>__<config>.log`, the client output;
+- `manifest.json`: every entry run into the directory, with the GPU, date, options and
+  `HIPTENSOR_*` environment of its run and its status (`running`, `passed`, `failed`,
+  `skipped` on a GPU the entry does not support, or `not run`), written as the run goes.
+  Runs into the same directory add their entries to it (an entry run again replaces its
+  earlier record), and the GEMM baseline and the plots use the CSVs of these entries only;
+- `gemm_baseline.csv`: the GEMM baseline (see below).
+
+Options:
+
+| Option | Effect |
+|---|---|
+| `--filter REGEX` | run the entries whose name or config matches |
+| `--binary NAME --config FILE` | run one test client with a config instead of the bench entries (entry `NAME custom <config name>`) |
+| `--hot-runs`, `--cold-runs`, `--min-bench-ms` | timed calls, untimed calls before them, and the minimum time of the timed calls (default 5, 1 and 100 ms) |
+| `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands. Set `--flush-mb` to about twice the L2 plus memory-side cache |
+| `--freq` / `--freq-all` | report the clocks of each result (`HIPTENSOR_BENCH_FREQ`, `_FREQ_ALL`); needs a build with AMD SMI |
+| `--backend auto\|ck\|rocke` | `HIPTENSOR_BACKEND` of the runs |
+| `--gemm-baseline auto\|hipblaslt\|rocblas\|hipblas\|none` | tool of the GEMM baseline (default `auto`) |
+| `--dry-run` | print the commands only |
+
+## GEMM baseline
+
+A contraction is compared with the GEMM of the same M, N and K: the products of the free
+extents of A, of B, and of the contracted extents. It does the same arithmetic, and a
+well-implemented contraction gets close to it (TCCG, Springer and Bientinesi, "Design of a
+High-Performance GEMM-like Tensor-Tensor Multiplication"); some shapes can exceed it, where
+the GEMM library is less tuned. `run` ends with,
+and `gemm --output-dir DIR` runs on its own, one GEMM for every distinct shape and data
+type of the measured contractions:
+
+- Tools: with `auto`, the first of `rocblas-bench`, `hipblaslt-bench` and `hipblas-bench`
+  that is installed (`--blas-bench-dir`, `$ROCM_PATH/bin`, `/opt/rocm/bin`, `PATH`) and runs
+  the shape. rocBLAS comes first: it runs a GEMM with hipBLASLt where hipBLASLt supports it,
+  and with its own kernels elsewhere. hipblaslt-bench takes only real types. The first failure of each tool is
+  printed, with the number of shapes a tool cannot run, and `gemm` (and `run`) exits
+  with an error when no shape gets a baseline.
+- Types: every tensor of the contraction must have the same data type. 16-bit data
+  accumulates in f32 (with a 16-bit or f32 compute type), f32 in f32, f64 in f64, and
+  complex in its own type. Contractions without such a GEMM (for example f64 data with an
+  f32 compute type) get no baseline.
+- Timing: NN transposes, `beta` 0 for a scale contraction (or a zero beta) and 1 otherwise,
+  and the cold runs of the benchmarks. A first run times a call; when `--hot-runs` calls
+  are shorter than `--min-bench-ms`, a second run uses enough calls to reach it (at most
+  10000).
+- Flushing: rocblas-bench and hipblas-bench take the same flush options as the hipTensor
+  clients. hipblaslt-bench rotates through `--rotating` MB of operand copies: `--flush-mb`,
+  or the size of `--flush-batch-count` copies of the GEMM's operands.
+- Clocks: `--freq` sets `HIPBLASLT_BENCH_FREQ`, `ROCBLAS_BENCH_FREQ` and `HIPBLAS_BENCH_FREQ`.
+
+## Plots
+
+```bash
+./hiptensor_plot.py report results/my_gpu --machine-file my_gpu.yaml
+./hiptensor_plot.py compare results/new results/old
+```
+
+`report` writes to `results/my_gpu/plots`, every chart with a CSV of the values it shows:
+
+| Chart | Shows |
+|---|---|
+| `roofline_<compute>.png` | contractions: GFLOP/s against arithmetic intensity, under the compute peak and the bandwidth ceiling, published and at the clocks of the run |
+| `efficiency_<op>.png` | every result's percentage of its ceiling, sorted |
+| `gemm_ratio.png` | every contraction's GFLOP/s over its GEMM baseline's |
+| `bandwidth_<op>.png` | elementwise and reduction bandwidth by problem class |
+| `sweep_<op>.png` | bandwidth (or efficiency) against the operand bytes of a call |
+
+Results are colored by problem class, with the same color and marker in every chart:
+
+- contractions: `canonical` (A = [M, K], B = [N, K], D = [M, N]), `gemm-transposed`
+  (flattens to one GEMM with transposes), `interleaved` (needs a loop over GEMMs), and
+  `stride1-conflict` (no loop over GEMMs keeps unit stride in all three tensors);
+- elementwise: `identity`, `stride1-kept`, `reversed` and `general` permutations;
+- reductions: `full`, `fastest-kept` and `fastest-reduced`.
+
+Hollow points and bars are cache-resident: their operands, copies included, are smaller
+than twice the caches (`l2_mb` plus `mall_mb`), so they measure cache bandwidth.
+
+`compare A B` writes `A/compare_<B>/speedup_<op>.png` and `.csv`: B's time over A's for every
+problem both ran. `--per-clock` multiplies each time by the engine clock it ran at, to
+compare GPUs or runs at different clocks.
+
+## Machine description
+
+The ceilings come from `--machine-file` (YAML), overridden by `--gbps`, `--peak-gflops`,
+`--l2-mb`, `--mall-mb`, `--sclk-peak-mhz`, `--mclk-max-mhz` and `--partitions`:
+
+```yaml
+name: my_gpu
+gbps: <memory bandwidth, GB/s>
+peak_gflops: {f16: <GFLOP/s>, bf16: <GFLOP/s>, f32: <GFLOP/s>, f64: <GFLOP/s>}
+sclk_peak_mhz: <engine clock the peaks are quoted at>
+mclk_max_mhz: <memory clock the bandwidth is quoted at>
+l2_mb: <L2, MiB>
+mall_mb: <memory-side last-level cache (Infinity Cache), MiB; 0 when there is none>
+partitions: <compute partitions the GPU is split into; default 1>
+```
+
+- The peak of a contraction is the one of its compute type (`HIPTENSOR_COMPUTE_DESC_*`).
+  Complex contractions count 8 real FLOPs per multiply-add and use the real peak of their
+  width.
+- Without a machine file, the bandwidth of gfx90a, gfx942 and gfx950 is built in (from the
+  `arch` of `manifest.json`), and the charts show no compute peak.
+- With clock columns in the results and the reference clocks in the machine description,
+  each result's ceiling is scaled by the clocks it ran at: the slowest XCD's average engine
+  clock over `sclk_peak_mhz`, and the average memory clock over `mclk_max_mhz`.
+  `--clock-scale` and `--mclk-scale` set the scales instead, and `--no-clock-scale` keeps
+  the published ceilings.
+
+## tensor-benchmark
+
+The cuTENSOR benchmarks of tensor-benchmark write the same columns, so `hiptensor_plot.py`
+plots their results and `compare` matches them with hipTensor's.
+
+## Tests
+
+```bash
+python3 -m pytest tests
+```
+
+The tests are host-only and use synthetic results.
