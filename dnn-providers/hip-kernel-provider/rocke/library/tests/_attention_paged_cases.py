@@ -192,13 +192,14 @@ def run_case(
     path: str,
     *,
     problem: au.UnifiedAttentionProblem | None = None,
+    arch: str = _ARCH,
 ) -> np.ndarray:
     """Launch ``case`` on the current GPU and return O as float32.
 
     ``path`` ``"2d"`` builds the production tiled 2D spec for the problem and
-    launches it directly, as the parity harness's 2D lane does (so a patched
-    ``_tiled_spec_from_problem`` takes effect on every call); any other value is
-    the ``backend`` of ``run_unified_attention_torch``. ``problem`` replaces
+    launches it directly for ``arch``, as the parity harness's 2D lane does (so a
+    patched ``_tiled_spec_from_problem`` takes effect on every call); any other value
+    is the ``backend`` of ``run_unified_attention_torch``. ``problem`` replaces
     :func:`case_problem`'s. Either way the launch compiles through the route of
     ``_COMPILE_BACKEND`` (COMGR unless a test sets it): the problem's
     ``compile_backend`` is set to it. The output starts as NaN, so an element no
@@ -238,7 +239,7 @@ def run_case(
     }
     qq_stride = 0 if inputs.qq_bias is None else inputs.qq_bias.shape[1]
     if path == "2d":
-        _launch_production_2d(problem, arrays, qq_stride, case.softcap)
+        _launch_production_2d(problem, arrays, qq_stride, case.softcap, arch)
     else:
         au.run_unified_attention_torch(
             problem=problem,
@@ -251,7 +252,9 @@ def run_case(
     return decode_half(out.values(), case.dtype)
 
 
-def _launch_production_2d(problem, arrays, qq_stride: int, softcap: float) -> None:
+def _launch_production_2d(
+    problem, arrays, qq_stride: int, softcap: float, arch: str
+) -> None:
     """Build, compile and launch the production tiled 2D spec of ``problem``,
     outside the runner's launcher caches. The compile route is the problem's
     ``compile_backend``, as the runner's ``_get_2d_launcher`` takes it: through
@@ -260,16 +263,16 @@ def _launch_production_2d(problem, arrays, qq_stride: int, softcap: float) -> No
     from rocke.helpers.compile import compile_kernel, compile_kernel_via_hip
     from rocke.runtime import KernelLauncher, LaunchConfig
 
-    spec = au._tiled_spec_from_problem(problem, _ARCH)
-    kernel = build_unified_attention_2d_tiled(spec, arch=_ARCH)
+    spec = au._tiled_spec_from_problem(problem, arch)
+    kernel = build_unified_attention_2d_tiled(spec, arch=arch)
     if problem.compile_backend == "hipcc":
-        artifact = compile_kernel_via_hip(kernel, arch=_ARCH)
+        artifact = compile_kernel_via_hip(kernel, arch=arch)
     else:
-        artifact = compile_kernel(kernel, arch=_ARCH, capture_ir_text=False)
+        artifact = compile_kernel(kernel, arch=arch, capture_ir_text=False)
     launcher = KernelLauncher(
         hsaco=artifact.hsaco,
         kernel_name=artifact.kernel_name,
-        signature=au.tiled_2d_signature(_ARCH, problem.dtype),
+        signature=au.tiled_2d_signature(arch, problem.dtype),
     )
     values = au._attn_values(
         problem=problem,
