@@ -1288,9 +1288,9 @@ namespace TensileLite
                     // Re-copy with the bounds-check layout the CPU reference pointers expect. Only
                     // when the inputs were rewritten: the reference is then recomputed (input
                     // epoch), whereas copyInputs would also overwrite the reference result in D.
-                    ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync_after_regen");
                     if(regenerated && !m_cpuPtrs.empty())
                     {
+                        ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync_after_regen");
                         std::vector<void**> bPtr;
                         copyInputs(m_cpuPtrs,
                                    bPtr,
