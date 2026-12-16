@@ -26,6 +26,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` return `RPP_ERROR_INSUFFICIENT_DST_BUFFER_LENGTH` when the output array is too short, like `rppt_tensor_min` and `rppt_tensor_max`. Previously they returned `RPP_ERROR_NOT_ENOUGH_MEMORY`. They also no longer limit the ROI to 3840x2160 or return `RPP_ERROR_HIGH_SRC_DIMENSION`.
 - `rppt_tensor_stddev` with F16 or F32 data now returns the standard deviation in the data's own [0, 1] units, like `rppt_tensor_mean`. Previously both backends multiplied it by 255.
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
+- `rppt_crop_mirror_normalize` with F16 or F32 data now applies `offsetTensor` in [0, 255] units, like U8 and I8, so the same offset gives the same result for every data type. Previously F16 and F32 added it unscaled to values in [0, 1].
+- `rppt_ricap` returns `RPP_ERROR_INVALID_ARGUMENTS` when a `permutationTensor` entry is not smaller than the batch size. HIP `rppt_ricap` copies the permutation on the handle's stream instead of calling the synchronous `hipMemcpy`.
+- `rppt_crop`, `rppt_flip` and `rppt_crop_mirror_normalize` treat a null ROI tensor as the full image on both backends.
+- HIP `rppt_crop`, `rppt_crop_and_patch`, `rppt_crop_mirror_normalize`, `rppt_flip` and `rppt_ricap` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 
 ### Resolved issues
 
@@ -47,6 +51,12 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_tensor_min` and `rppt_tensor_max` no longer read before their scratch buffer on small images, which faulted or returned wrong values, for example on a 48x36 image.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` now process exactly `n` images. Previously they read ROIs and wrote results for the handle's full batch size.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` no longer convert the caller's LTRB ROI buffer to XYWH in place, and no longer call `__syncthreads()` from threads that had already returned, which is undefined behaviour.
+- HIP `rppt_flip` no longer faults on a vertical flip over a partial ROI. HOST `rppt_flip` no longer crashes on ROIs narrower than 16 pixels, and with I8 data no longer writes wrong pixels at the end of each row.
+- HIP `rppt_crop_mirror_normalize` no longer returns wrong values on narrow rows, and no longer faults on a narrow partial ROI with U8 input and F16 output. HOST `rppt_crop_mirror_normalize` with I8 data now applies `multiplierTensor` to the pixels at the end of each row. 1-channel NHWC tensors are now processed correctly on both backends.
+- HIP `rppt_crop_and_patch` now copies only `dstRoi` of the second image instead of the whole image, and writes patches narrower than 8 pixels correctly. HOST `rppt_crop_and_patch` no longer crashes when the patch overhangs the destination. Both backends now read all three ROIs as LTRB when `roiType` is LTRB.
+- HIP `rppt_ricap` now splits the four regions at the exact pixel when a crop width is not a multiple of 8. HOST `rppt_ricap` no longer writes past the destination when the crops are larger than it.
+- HIP `rppt_crop`, `rppt_crop_mirror_normalize` and `rppt_flip` no longer convert the caller's ROI buffer to LTRB in place, and no longer write past the ROI width at the end of each row.
+- HOST ops that read 3-channel NHWC rows into vector registers no longer read up to 5 elements past the end of the source on the last row.
 
 ### Removed
 
