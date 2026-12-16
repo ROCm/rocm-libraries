@@ -36,6 +36,7 @@
 #include "rocauxiliary_orgqr_ungqr.hpp"
 #include "rocblas.hpp"
 #include "rocsolver/rocsolver.h"
+#include "rocsolver_workspace_helper.hpp"
 
 ROCSOLVER_BEGIN_NAMESPACE
 
@@ -44,33 +45,23 @@ void rocsolver_orghr_unghr_getMemorySize(const I n,
                                          const I ilo,
                                          const I ihi,
                                          const I batch_count,
-                                         size_t* size_scalars,
-                                         size_t* size_work,
-                                         size_t* size_Abyx_tmptr,
-                                         size_t* size_trfact,
-                                         size_t* size_workArr)
+                                         rocsolver_workspace_helper* work_helper)
 {
-    // if quick return no workspace needed
     I nh = ihi - ilo;
     if(n == 0 || nh == 0 || batch_count == 0)
-    {
-        *size_scalars = 0;
-        *size_work = 0;
-        *size_Abyx_tmptr = 0;
-        *size_trfact = 0;
-        *size_workArr = 0;
         return;
-    }
 
     // extra workspace for the copyshift_right staging buffer (nh*(nh+1)/2 elements per batch)
     size_t w1 = sizeof(T) * batch_count * nh * (nh + 1) / 2;
 
     // requirements for calling orgqr/ungqr on the nh x nh subblock
-    size_t w2;
-    rocsolver_orgqr_ungqr_getMemorySize<BATCHED, T>(nh, nh, nh, batch_count, size_scalars, &w2,
-                                                    size_Abyx_tmptr, size_trfact, size_workArr);
+    size_t s_scalars, w2, s_abyx, s_trfact, s_workArr;
+    rocsolver_orgqr_ungqr_getMemorySize<BATCHED, T>(nh, nh, nh, batch_count, &s_scalars, &w2,
+                                                    &s_abyx, &s_trfact, &s_workArr);
 
-    *size_work = std::max(w1, w2);
+    work_helper->add_scalars<T>();
+    work_helper->assign_sizes(
+        {{"work", std::max(w1, w2)}, {"abyx", s_abyx}, {"trfact", s_trfact}, {"workArr", s_workArr}});
 }
 
 template <typename T, typename I, typename U>
@@ -115,11 +106,7 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
                                               T* tau,
                                               const rocblas_stride strideP,
                                               const I batch_count,
-                                              T* scalars,
-                                              T* work,
-                                              T* Abyx_tmptr,
-                                              T* trfact,
-                                              T** workArr)
+                                              rocsolver_workspace_helper* work_helper)
 {
     ROCSOLVER_ENTER("orghr_unghr", "n:", n, "ilo:", ilo, "ihi:", ihi, "shiftA:", shiftA,
                     "lda:", lda, "bc:", batch_count);
@@ -127,9 +114,6 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     // quick return
     if(!n || !batch_count)
         return rocblas_status_success;
-
-    hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
 
     I nh = ihi - ilo;
     I sub_dim = n - ihi;
@@ -141,6 +125,15 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
                                     strideA, batch_count);
         return rocblas_status_success;
     }
+
+    hipStream_t stream;
+    rocblas_get_stream(handle, &stream);
+
+    T* scalars = work_helper->get_scalars<T>();
+    T* work = work_helper->at<T>("work");
+    T* Abyx_tmptr = work_helper->at<T>("abyx");
+    T* trfact = work_helper->at<T>("trfact");
+    T** workArr = work_helper->at<T*>("workArr");
 
     // initialize border columns to identity
     // left border: columns 0..ilo-2 (0-indexed)
