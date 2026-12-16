@@ -186,6 +186,38 @@ def test_custom_kernel_runtime_cluster_rejected(rejections, customKernel, accept
     assert _rejectedForRuntimeCluster(rejections, "custom kernel") is not accepted
 
 
+def test_non_persistent_masks_drop_padded_peers(tmp_path):
+    """The multicast masks follow the launched cluster shape and keep only the
+    WGs of a boundary cluster that map to real tiles, as the compile-time masks
+    did (maskA: column 0 of each valid row; maskB: the valid WGs of the row)."""
+    from config_harness import emit_kernels_from_config
+    from multicast_mask_sim import kernel_multicast_masks
+
+    cx, cy = 2, 4
+    cfg = _write_variant(tmp_path, _NON_PERSISTENT, "fixed.yaml", {"ClusterDim": [[cx, cy]]})
+    state = _derive_states(cfg)[0]
+    _base, src, err = emit_kernels_from_config(cfg, limit=1, arch=_ARCH)[0]
+    assert err == 0
+    mt0, mt1 = state["MacroTile0"], state["MacroTile1"]
+    # 3 x 5 tiles: the last cluster column has 1 of 2 WGs, the last row 1 of 4.
+    tilesX, tilesY = 3, 5
+    sizes = {"SizeI": tilesX * mt0 - 1, "SizeJ": tilesY * mt1 - 1, "GSU": 1}
+    for clusterX in range(-(-tilesX // cx)):
+        for clusterY in range(-(-tilesY // cy)):
+            validX = min(tilesX - clusterX * cx, cx)
+            validY = min(tilesY - clusterY * cy, cy)
+            for wgX in range(cx):
+                for wgY in range(cy):
+                    for wave in (0, 1):
+                        masks = kernel_multicast_masks(src, (cx, cy), wg=(wgX, wgY), wave=wave,
+                                                       sgprs=sizes, cluster=(clusterX, clusterY, 0))
+                        if wave == 0:
+                            want = sum(1 << (row * cx) for row in range(validY)) << wgX
+                        else:
+                            want = ((1 << validX) - 1) << (wgY * cx)
+                        assert masks["MulticastMask"] == want, (clusterX, clusterY, wgX, wgY, wave)
+
+
 def _librarySolution(index, clusterDim):
     from types import SimpleNamespace
     return SimpleNamespace(index=index, sizeMapping=SimpleNamespace(clusterDim=clusterDim))

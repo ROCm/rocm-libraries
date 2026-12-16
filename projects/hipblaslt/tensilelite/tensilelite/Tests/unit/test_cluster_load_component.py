@@ -21,6 +21,7 @@ import pytest
 from contextlib import contextmanager
 from types import SimpleNamespace
 from rocisa_test_state import preserve_rocisa_kernel_state
+from multicast_mask_sim import run_scalar
 
 pytestmark = pytest.mark.unit
 
@@ -71,8 +72,8 @@ class _StubWriter:
         self.undefined.append(name)
         return ValueSet(name="sgpr" + name, value="UNDEF", format=-1)
 
-    def computeMulticastMaskReduction(self, kernel, mod, sgprWgX, sgprWgY,
-                                      maskColSgpr, maskRowSgpr):
+    def computeMulticastMaskReduction(self, kernel, mod, sgprWgX, sgprWgY, sgprNWgX,
+                                      sgprNWgY, maskColSgpr, maskRowSgpr):
         # Unit harness has no rounded launch grid / real WG registers, so there is
         # no boundary cluster to reduce: report "not reduced" and let computeMasks
         # fall back to the full dense mask path (what these mask tests pin).
@@ -80,9 +81,9 @@ class _StubWriter:
 
     @contextmanager
     def allocTmpSgpr(self, num, tag=None):
-        # Fake scratch allocator: yield a fixed index so the emitted-asm
-        # assertions can name the scratch register they expect.
-        yield SimpleNamespace(idx=64)
+        # Fake scratch allocator: yield a fixed index, outside the caller's
+        # sTmp block (s60..s65), so the emitted-asm assertions can name it.
+        yield SimpleNamespace(idx=70)
 
 
 def _kernel(*, multicast=True, clusterDim=(2, 2), tdmA=True, tdmB=True,
@@ -262,58 +263,96 @@ class TestDeclareUndeclare:
 
 # --- computeMasks emitted asm ----------------------------------------------
 
+# computeMasks operands: wg_x=s61, wg_y=s62, nwg_x=s63, nwg_y=s65; the unshifted
+# maskA0/maskB0 land in the sTmp+0/sTmp+4 scratch slots (s60/s64).
+_MASK_OPERANDS = dict(sgprWgX=61, sgprWgY=62, sgprNWgX=63, sgprNWgY=65, sTmp=60)
+
+
+def _computeMasks(kernel):
+    return str(_c().computeMasks(_StubWriter(), kernel, **_MASK_OPERANDS))
+
+
+def _expectedMasks(cx, cy, wgX, wgY):
+    """The masks the compile-time ClusterDim formula gives a WG at (wgX, wgY)."""
+    maskA = 1
+    for idx in range(cy):
+        maskA |= 1 << (idx * cx)
+    maskB = (1 << cx) - 1
+    return (maskA << wgX) & 0xFFFF, (maskB << (wgY * cx)) & 0xFFFF
+
+
+# Every non-persistent ClusterDim Solution accepts, power of two or not.
+_VALID_SHAPES = [(cx, cy) for cx in range(1, 17) for cy in range(1, 17)
+                 if 2 <= cx * cy <= 16 and (cx, cy) not in ((16, 1), (1, 16))]
+
+
 class TestComputeMasks:
     def test_combined_parity_branch(self):
-        # ClusterDim=[2,2] -> maskA = 1 | (1<<2) = 5 (0x5); maskB = (1<<2)-1 = 3 (0x3).
-        mod = _c().computeMasks(_StubWriter(), _kernel(clusterDim=(2, 2)),
-                                sgprWgX=61, sgprWgY=62, sgprNWgX=63, sTmp=60)
-        src = str(mod)
+        src = _computeMasks(_kernel(clusterDim=(2, 2)))
         assert "Calculate multicast mask" in src
         # Parity election on WaveIdx + even/odd label blocks.
         assert "s_bitcmp1_b32 s[sgprWaveIdx], 0" in src
         assert "setMulticastMask_OddWave" in src
         assert "setMulticastMask_EvenWave" in src
         # Combined mask target, both maskA (even) and maskB (odd) into MulticastMask.
-        assert "s_lshl_b32 s[sgprMulticastMask], 0x5, s61" in src
-        assert "s_lshl_b32 s[sgprMulticastMask], 0x3, s62" in src
+        assert "s_lshl_b32 s[sgprMulticastMask], s60, s61" in src
+        assert "s_lshl_b32 s[sgprMulticastMask], s64, s62" in src
         # No split names on the combined path.
         assert "MulticastMaskA" not in src
         assert "MulticastMaskB" not in src
 
     def test_split_ab_branch(self):
-        mod = _c().computeMasks(_StubWriter(), _kernel(clusterDim=(2, 2), useSubtile=True),
-                                sgprWgX=61, sgprWgY=62, sgprNWgX=63, sTmp=60)
-        src = str(mod)
-        assert "s_lshl_b32 s[sgprMulticastMaskA], 0x5, s61" in src
-        assert "s_lshl_b32 s[sgprMulticastMaskB], 0x3, s62" in src
+        src = _computeMasks(_kernel(clusterDim=(2, 2), useSubtile=True))
+        assert "s_lshl_b32 s[sgprMulticastMaskA], s60, s61" in src
+        assert "s_lshl_b32 s[sgprMulticastMaskB], s64, s62" in src
         # Split path has no wave-parity election.
         assert "setMulticastMask_OddWave" not in src
 
     def test_noop_when_multicast_off(self):
-        mod = _c().computeMasks(_StubWriter(), _kernel(multicast=False),
-                                sgprWgX=61, sgprWgY=62, sgprNWgX=63, sTmp=60)
-        assert str(mod).strip() == ""
+        assert _computeMasks(_kernel(multicast=False)).strip() == ""
 
     def test_metadata_mask_sparse_a(self):
-        # Sparse==1: the metadata mask follows sparse A -- shift maskA (0x5 for
-        # ClusterDim=[2,2]) by wg_x into MulticastMaskMetadata.
-        mod = _c().computeMasks(
-            _StubWriter(), _kernel(clusterDim=(2, 2), sparse=1, tdmMeta=True),
-            sgprWgX=61, sgprWgY=62, sgprNWgX=63, sTmp=60)
-        src = str(mod)
+        # Sparse==1: the metadata mask follows sparse A -- shift maskA0 by wg_x.
+        src = _computeMasks(_kernel(clusterDim=(2, 2), sparse=1, tdmMeta=True))
         assert "Setting metadata mask (follows sparse A)" in src
-        assert "s_lshl_b32 s[sgprMulticastMaskMetadata], 0x5, s61" in src
+        assert "s_lshl_b32 s[sgprMulticastMaskMetadata], s60, s61" in src
 
     def test_metadata_mask_sparse_b(self):
-        # Sparse==2: the metadata mask follows sparse B -- shift maskB (0x3) by
-        # (wg_y * nwg_x) computed into the sTmp+4 scratch slot.
-        mod = _c().computeMasks(
-            _StubWriter(), _kernel(clusterDim=(2, 2), sparse=2, tdmMeta=True),
-            sgprWgX=61, sgprWgY=62, sgprNWgX=63, sTmp=60)
-        src = str(mod)
+        # Sparse==2: the metadata mask follows sparse B -- shift maskB0 by
+        # (wg_y * nwg_x) computed into an allocated scratch SGPR.
+        src = _computeMasks(_kernel(clusterDim=(2, 2), sparse=2, tdmMeta=True))
         assert "Shift factor: wg_y * nwg_x (metadata)" in src
         assert "Setting metadata mask (follows sparse B)" in src
-        assert "s_lshl_b32 s[sgprMulticastMaskMetadata], 0x3, s64" in src
+        assert "s_lshl_b32 s[sgprMulticastMaskMetadata], s64, s70" in src
+
+    def test_masks_do_not_depend_on_compile_time_cluster_dim(self):
+        # The emitted code reads the cluster shape from nwg_x/nwg_y, so a fixed
+        # shape and a runtime [-1, -1] emit the same instructions.
+        assert _computeMasks(_kernel(clusterDim=(2, 4))) \
+            == _computeMasks(_kernel(clusterDim=(-1, -1)))
+
+    @pytest.mark.parametrize("cx, cy", _VALID_SHAPES)
+    @pytest.mark.parametrize("kkwargs, maskNames", [
+        ({}, ("MulticastMask", "MulticastMask")),
+        ({"useSubtile": True}, ("MulticastMaskA", "MulticastMaskB")),
+        ({"sparse": 1, "tdmMeta": True, "useSubtile": True}, ("MulticastMaskMetadata", None)),
+        ({"sparse": 2, "tdmMeta": True, "useSubtile": True}, (None, "MulticastMaskMetadata")),
+    ])
+    def test_runtime_shape_matches_compile_time_masks(self, cx, cy, kkwargs, maskNames):
+        """Every WG and wave parity gets the masks the old immediates gave."""
+        src = _computeMasks(_kernel(clusterDim=(cx, cy), **kkwargs))
+        nameA, nameB = maskNames
+        for wgX in range(cx):
+            for wgY in range(cy):
+                expectedA, expectedB = _expectedMasks(cx, cy, wgX, wgY)
+                for waveIdx in (0, 1):
+                    regs = run_scalar(src.splitlines(), {"s61": wgX, "s62": wgY, "s63": cx, "s65": cy,
+                                            "s[sgprWaveIdx]": waveIdx})
+                    combined = nameA == nameB
+                    if nameA and (not combined or waveIdx == 0):
+                        assert regs["s[sgpr%s]" % nameA] == expectedA, (wgX, wgY, waveIdx)
+                    if nameB and (not combined or waveIdx == 1):
+                        assert regs["s[sgpr%s]" % nameB] == expectedB, (wgX, wgY, waveIdx)
 
 
 # --- applyToDescriptor emitted asm -----------------------------------------
@@ -396,12 +435,10 @@ class TestMaskAxisPerGrouping:
 
     @pytest.mark.parametrize("tdmFuse", [1, 2, 3])
     def test_split_masks_computed_and_attached(self, tdmFuse):
-        # ClusterDim=[2,4] -> maskA = 1|4|16|64 = 0x55, maskB = 0x3.
         k = _kernel(clusterDim=(2, 4), tdmFuse=tdmFuse, mx=True)
-        src = str(_c().computeMasks(_StubWriter(), k, sgprWgX=61, sgprWgY=62,
-                                    sgprNWgX=63, sTmp=60))
-        assert "s_lshl_b32 s[sgprMulticastMaskA], 0x55, s61" in src
-        assert "s_lshl_b32 s[sgprMulticastMaskB], 0x3, s62" in src
+        src = _computeMasks(k)
+        assert "s_lshl_b32 s[sgprMulticastMaskA], s60, s61" in src
+        assert "s_lshl_b32 s[sgprMulticastMaskB], s64, s62" in src
         assert "setMulticastMask_OddWave" not in src
         for tc in ("MXSA", "MXSB"):
             group1 = "tdm%sGroup1" % tc

@@ -17,7 +17,7 @@ from typing import Mapping
 from rocisa.code import Module, Label
 from rocisa.container import sgpr
 from rocisa.instruction import SLShiftLeftB32, SMulI32, SBitcmp1B32, SCBranchSCC1, SBranch, \
-    SMovB32, SAndB32
+    SMovB32, SAndB32, SBfmB32, SOrB32, SMinU32
 
 
 class ClusterLoadTDM(ClusterLoad):
@@ -134,51 +134,64 @@ class ClusterLoadTDM(ClusterLoad):
     # -- mask value computation ---------------------------------------------
 
     def computeMasks(self, writer: "KernelWriterAssembly", kernel: Mapping, *,
-                     sgprWgX: int, sgprWgY: int, sgprNWgX: int, sTmp: int) -> Module:
+                     sgprWgX: int, sgprWgY: int, sgprNWgX: int, sgprNWgY: int,
+                     sTmp: int) -> Module:
         """Compute the multicast mask value(s) into the ``MulticastMask*`` SGPRs.
 
-        The caller passes the operands it already holds (``sgprWgX``/``sgprWgY``/
-        ``sgprNWgX`` and ``sTmp`` whose ``+4`` slot is scratch).
+        The caller passes the operands it already holds: ``sgprWgX``/``sgprWgY``
+        (this WG's position in the cluster), ``sgprNWgX``/``sgprNWgY`` (the
+        launched cluster shape from TTMP6) and ``sTmp`` whose ``+0``/``+4`` slots
+        are scratch. The masks follow the launched shape, so they do not depend
+        on ``ClusterDim`` being known at compile time.
         """
         mod = Module()
         if not kernel["Multicast"]:
             return mod
         mod.addComment0("Calculate multicast mask")
 
-        # sTmp+0 / sTmp+4 double as scratch for the reduced-bit masks of a padded
-        # boundary cluster: maskCol = (1<<(validY*cx))-1 (AND with maskA), maskRow =
-        # (1<<validX)-1 (AND with maskB). computeMulticastMaskReduction writes them.
-        maskColSgpr = sTmp + 0
-        maskRowSgpr = sTmp + 4
-
-        maskA = 1
-        for idx in range(kernel["ClusterDim"][1]):
-            maskA |= (1 << (idx * kernel["ClusterDim"][0]))
-
-        maskB = (1 << kernel["ClusterDim"][0]) - 1
-
-        # Reduce the broadcast mask to the WGs actually present in a padded boundary
-        # cluster (grid rounded up to ClusterDim): writes maskColSgpr/maskRowSgpr and
-        # returns True, else returns False and we fall back to the full mask.
+        # Unshifted masks for this WG's cluster, restricted to the WGs that exist:
+        #   maskB0 = (1<<validX)-1                      (one cluster row)
+        #   maskA0 = pattern(nwg_x) & ((1<<(validY*nwg_x))-1)  (column 0 of each row)
+        # validX/validY drop the padded WGs of a boundary cluster (grid rounded up to
+        # the cluster shape); without that reduction they are nwg_x/nwg_y.
+        maskA0 = sTmp + 0
+        maskB0 = sTmp + 4
         reduced = writer.computeMulticastMaskReduction(
-            kernel, mod, sgprWgX, sgprWgY, maskColSgpr, maskRowSgpr)
+            kernel, mod, sgprWgX, sgprWgY, sgprNWgX, sgprNWgY, maskA0, maskB0)
         if not reduced:
-            maskColSgpr = None
-            maskRowSgpr = None
+            mod.add(SMulI32(dst=sgpr(maskA0), src0=sgpr(sgprNWgX), src1=sgpr(sgprNWgY),
+                            comment="nwg_x * nwg_y"))
+            mod.add(SBfmB32(dst=sgpr(maskA0), src0=sgpr(maskA0), src1=0,
+                            comment="maskCol bits = (1<<(nwg_x*nwg_y))-1"))
+            mod.add(SBfmB32(dst=sgpr(maskB0), src0=sgpr(sgprNWgX), src1=0,
+                            comment="maskRow bits = (1<<nwg_x)-1"))
+        # pattern = one bit every nwg_x bits (column 0 of every cluster row), built
+        # by doubling the covered rows: pattern |= pattern << (nwg_x << i). Four
+        # steps cover 16 rows, enough for nwg_x * nwg_y <= 16 with any nwg_x.
+        # SALU shifts use only the low 5 bits of the amount, so clamp it to 31:
+        # any amount >= 16 leaves the low 16 bits (the mask) unchanged anyway.
+        with writer.allocTmpSgpr(3, tag="multicastMaskAPattern") as patternTmp:
+            pattern = sgpr(patternTmp.idx)
+            step = sgpr(patternTmp.idx + 1)
+            shifted = sgpr(patternTmp.idx + 2)
+            mod.add(SMovB32(dst=pattern, src=1, comment="maskA pattern: row 0"))
+            mod.add(SMovB32(dst=step, src=sgpr(sgprNWgX), comment="row stride = nwg_x"))
+            for i in range(4):
+                mod.add(SLShiftLeftB32(dst=shifted, shiftHex=step, src=pattern,
+                                       comment=f"rows {1 << i}..{(2 << i) - 1}"))
+                mod.add(SOrB32(dst=pattern, src0=pattern, src1=shifted,
+                               comment=f"maskA pattern: {2 << i} rows"))
+                if i < 3:
+                    mod.add(SLShiftLeftB32(dst=step, shiftHex=1, src=step,
+                                           comment="double the covered rows"))
+                    mod.add(SMinU32(dst=step, src0=step, src1=31,
+                                    comment="clamp shift (low 16 bits are final)"))
+            mod.add(SAndB32(dst=sgpr(maskA0), src0=sgpr(maskA0), src1=pattern,
+                            comment="maskA0 = pattern & maskCol"))
 
-        def setMask(dst, maskConst, shiftReg, reducedBits, comment):
-            # dst = (maskConst [& reducedBits]) << shiftReg. When reducedBits is present
-            # the constant is first ANDed to the WGs that really exist in this cluster;
-            # otherwise it degenerates to the original single shift of the immediate.
-            if reducedBits is not None:
-                mod.add(SMovB32(dst=sgpr(dst), src=hex(maskConst), comment=comment))
-                mod.add(SAndB32(dst=sgpr(dst), src0=sgpr(dst), src1=sgpr(reducedBits),
-                                comment="reduce to real WGs"))
-                mod.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=sgpr(shiftReg), src=sgpr(dst),
-                                       comment=comment))
-            else:
-                mod.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=sgpr(shiftReg), src=hex(maskConst),
-                                       comment=comment))
+        def setMask(dst, mask0, shiftReg, comment):
+            mod.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=sgpr(shiftReg), src=sgpr(mask0),
+                                   comment=comment))
             # The mask is ORed into D# Group1 dword0, whose bits 15:0 are workgroup_mask
             # and bits 16+ are data_size/pad fields. Keep a bad shift from corrupting them.
             mod.add(SAndB32(dst=sgpr(dst), src0=sgpr(dst), src1=hex(0xFFFF),
@@ -186,13 +199,13 @@ class ClusterLoadTDM(ClusterLoad):
 
         if kernel["enableTDMMetadata"]:
             if kernel["ProblemType"]["Sparse"] == 1:
-                setMask("MulticastMaskMetadata", maskA, sgprWgX, maskColSgpr,
+                setMask("MulticastMaskMetadata", maskA0, sgprWgX,
                         "Setting metadata mask (follows sparse A)")
             elif kernel["ProblemType"]["Sparse"] == 2:
                 with writer.allocTmpSgpr(1, tag="multicastMetadataShift") as shiftTmp:
                     mod.add(SMulI32(dst=sgpr(shiftTmp.idx), src0=sgpr(sgprWgY), src1=sgpr(sgprNWgX),\
                                     comment="Shift factor: wg_y * nwg_x (metadata)"))
-                    setMask("MulticastMaskMetadata", maskB, shiftTmp.idx, maskRowSgpr,
+                    setMask("MulticastMaskMetadata", maskB0, shiftTmp.idx,
                             "Setting metadata mask (follows sparse B)")
 
         if self.usesCombinedMask(kernel):
@@ -204,20 +217,20 @@ class ClusterLoadTDM(ClusterLoad):
             mod.add(SCBranchSCC1(setMulticastMaskLblOdd.getLabelName(), "Jump if wId is odd"))
 
             mod.add(setMulticastMaskLblEven)
-            setMask("MulticastMask", maskA, sgprWgX, maskColSgpr, "Setting maskA for even wave")
+            setMask("MulticastMask", maskA0, sgprWgX, "Setting maskA for even wave")
             mod.add(SBranch(setMulticastMaskLblEnd.getLabelName()))
             mod.add(setMulticastMaskLblOdd)
             mod.add(SMulI32(dst=sgpr(sgprWgY), src0=sgpr(sgprWgY), src1=sgpr(sgprNWgX),\
                             comment="Shift factor: wg_y * nwg_x"))
-            setMask("MulticastMask", maskB, sgprWgY, maskRowSgpr, "Setting maskB for odd wave")
+            setMask("MulticastMask", maskB0, sgprWgY, "Setting maskB for odd wave")
             mod.add(setMulticastMaskLblEnd)
 
         else:
-            setMask("MulticastMaskA", maskA, sgprWgX, maskColSgpr, "Setting maskA")
+            setMask("MulticastMaskA", maskA0, sgprWgX, "Setting maskA")
 
             mod.add(SMulI32(dst=sgpr(sgprWgY), src0=sgpr(sgprWgY), src1=sgpr(sgprNWgX),\
                             comment="Shift factor: wg_y * nwg_x"))
-            setMask("MulticastMaskB", maskB, sgprWgY, maskRowSgpr, "Setting maskB")
+            setMask("MulticastMaskB", maskB0, sgprWgY, "Setting maskB")
         return mod
 
     # -- descriptor attach ---------------------------------------------------

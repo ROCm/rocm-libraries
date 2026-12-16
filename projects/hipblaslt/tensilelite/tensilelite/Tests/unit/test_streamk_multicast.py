@@ -423,12 +423,15 @@ class TestEmit:
             assert skip_load < first_load
 
     def test_broadcast_mask_value(self):
-        """maskB = (1<<Cs)-1 = 0xf for Cs=4; maskA = self bit (shift of 0x1)."""
+        """maskB = (1<<Cs)-1 = 0xf for Cs=4; maskA = self bit (0x1 << wg_x)."""
+        from multicast_mask_sim import kernel_multicast_masks
         _b, src, _e = self._emit()[0]
-        assert "s[sgprMulticastMaskB], 0xf" in src, \
-            "B broadcast mask must be (1<<Cs)-1 = 0xf for Cs=4"
-        assert "s[sgprMulticastMaskA], 0x1" in src, \
-            "A self mask must be 0x1 (self bit only)"
+        for wgX in range(_CK1_CLUSTER[0]):
+            masks = kernel_multicast_masks(src, _CK1_CLUSTER, wg=(wgX, 0))
+            assert masks["MulticastMaskB"] == 0xf, \
+                "B broadcast mask must be (1<<Cs)-1 = 0xf for Cs=4"
+            assert masks["MulticastMaskA"] == 1 << wgX, \
+                "A self mask must be the self bit only"
 
     def test_no_combined_mask_leak(self):
         """Negative guard: the combined single-parity MulticastMask SGPR must
