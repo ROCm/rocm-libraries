@@ -1088,6 +1088,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_gfx942_4wgqa_bounds_numeric.py"
     "test_attention_gfx942_kv_pages.py"
     "test_attention_kv_tail_numeric.py"
+    "test_attention_dense_alibi_numeric.py"
+    "test_attention_unified_alibi_numeric.py"
     "test_attention_tiled_runtime_shape_numeric.py"
     "test_gfx942_k_hbm_direct_numeric.py"
     "test_attention_tiled_3d_kv_lds_swizzle.py"

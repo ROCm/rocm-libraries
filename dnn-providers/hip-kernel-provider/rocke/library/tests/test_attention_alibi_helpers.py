@@ -1,8 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Host checks of the ALiBi helpers (``kernels/common/_attention_alibi.py``) and
-of the ALiBi flag of the unified tiled specs and runner.
+"""Host checks of the ALiBi helpers (``kernels/common/_attention_alibi.py``), of
+the ALiBi flag of the unified tiled specs and runner, and of the unified graph
+replay's treatment of ALiBi problems (a fake torch module stands in for capture).
 
 The SSA helpers' integer and layout arithmetic is evaluated with a numpy stand-in
 for ``IRBuilder`` that implements only the methods it calls, in fp32/i32 like the
@@ -12,8 +13,14 @@ GPU. The slope-source branch and the slope load are checked in the IR
 
 from __future__ import annotations
 
+import sys
+from contextlib import nullcontext
+from dataclasses import replace
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+from kernels.common import attention_unified as au
 from kernels.common import _attention_alibi as alibi
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
@@ -408,3 +415,253 @@ def test_unified_runner_refuses_alibi_on_gfx1250(monkeypatch):
             block_table=None,
             softcap=0.0,
         )
+
+
+# ---------------------------------------------------------------------------
+# Unified graph replay with ALiBi: eligibility, routing and the graph keys.
+# ---------------------------------------------------------------------------
+
+
+class _Tensor:
+    """A torch-typed operand with the attributes ``torch_array_info`` reads; the
+    graph keys use its identity, data pointer and layout."""
+
+    __module__ = "torch"
+    device = SimpleNamespace(type="cuda", index=0)
+    dtype = "torch.float32"
+
+    def __init__(self, ptr=0x1000, shape=(4,)):
+        self._ptr = ptr
+        self.shape = shape
+
+    def data_ptr(self):
+        return self._ptr
+
+    def element_size(self):
+        return 4
+
+    def storage_offset(self):
+        return 0
+
+    def untyped_storage(self):
+        return SimpleNamespace(nbytes=lambda: 16)
+
+    def stride(self, dim=None):
+        return (1,) if dim is None else 1
+
+
+def _decode(**kw):
+    return UnifiedAttentionProblem(
+        total_q=4,
+        num_seqs=4,
+        num_query_heads=12,
+        num_kv_heads=4,
+        head_size=128,
+        block_size=16,
+        max_seqlen_q=1,
+        max_seqlen_k=4096,
+        dtype="bf16",
+        **kw,
+    )
+
+
+@pytest.fixture
+def fake_torch(monkeypatch):
+    """A fake torch in ``sys.modules`` that counts captures and replays. The
+    operands are fake pointers: real torch would enter a device and an external
+    stream from them, after which a later test's HIP copy segfaults."""
+    state = SimpleNamespace(captures=0, replays=0)
+
+    class CUDAGraph:
+        def __init__(self):
+            state.captures += 1
+
+        def replay(self):
+            state.replays += 1
+
+    fake = SimpleNamespace(
+        cuda=SimpleNamespace(
+            CUDAGraph=CUDAGraph,
+            graph=lambda graph: nullcontext(),
+            device=lambda device: nullcontext(),
+            current_stream=lambda: SimpleNamespace(cuda_stream=7),
+            ExternalStream=lambda stream, device=None: SimpleNamespace(
+                cuda_stream=stream
+            ),
+            stream=lambda stream: nullcontext(),
+        )
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    return state
+
+
+@pytest.fixture
+def graphs(fake_torch, monkeypatch):
+    """Graph replay on a fake torch, with the launches stubbed."""
+    state = fake_torch
+    monkeypatch.setattr(au, "_2D_GRAPHS", {})
+    monkeypatch.setattr(au, "_2D_GRAPH_REFS", {})
+    monkeypatch.setattr(au, "_3D_GRAPHS", type(au._3D_GRAPHS)())
+    # The launches are not under test: only what the keys and the caches do
+    # with the operands.
+    monkeypatch.setattr(au, "_run_3d_tiled_on_stream", lambda **kw: None)
+    for name in ("wait_stream_and_release", "retain_for_stream"):
+        monkeypatch.setattr(au, name, lambda *a, **k: None)
+    monkeypatch.setattr(au, "_resolved_fence", lambda *a, **k: True)
+    monkeypatch.setattr(
+        au, "supports_native_unified_attention_tiled", lambda p, a: (True, "")
+    )
+    monkeypatch.setattr(au, "_resolve_attention_arch", lambda: "gfx942")
+    monkeypatch.setattr(au, "_tiled_cache_key", lambda p, a: ("key",))
+    monkeypatch.setattr(au, "_get_2d_launcher", lambda *a, **k: lambda *x, **y: None)
+    monkeypatch.setattr(
+        au,
+        "_get_2d_launch_meta",
+        lambda *a, **k: SimpleNamespace(
+            grid=(1, 1, 1), block=(64, 1, 1), kv_addr_limit=None
+        ),
+    )
+    monkeypatch.setattr(au, "_attn_values", lambda **kw: {})
+    return state
+
+
+def _operands(slopes=None):
+    names = ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
+    ops = {n: _Tensor(0x1000 * (i + 1)) for i, n in enumerate(names)}
+    ops["alibi_slopes"] = slopes
+    return ops
+
+
+_COMMON = dict(
+    softmax_scale=0.125,
+    softcap=0.0,
+    sinks=None,
+    bt_stride=5,
+    qq_bias=None,
+    qq_bias_stride_0=0,
+    additive_bias=None,
+    additive_bias_batch_stride=0,
+    additive_bias_head_stride=0,
+    additive_bias_sq_stride=0,
+    k_scale=1.0,
+    v_scale=1.0,
+    stream=0,
+)
+
+
+def _call_2d(problem, ops):
+    return au._run_2d_graphed(problem, out_scale=None, **_COMMON, **ops)
+
+
+def _call_3d(problem, ops):
+    return au._run_3d_graph(
+        problem=problem,
+        warmup=0,
+        attempts=1,
+        tuning_spec=None,
+        kv_cache_layout=None,
+        execution=None,
+        cache_key=("key",),
+        **_COMMON,
+        **ops,
+    )
+
+
+_CALLS = {"2d": (_call_2d, _problem), "3d": (_call_3d, _decode)}
+_ROUTES = [
+    ("gfx942", "HIPDNN_GFX942_2D_GRAPH", _problem, "_run_2d_graphed"),
+    ("gfx942", "HIPDNN_GFX942_3D_GRAPH", _decode, "_run_3d_graph"),
+    ("gfx950", "HIPDNN_GFX950_3D_GRAPH", _decode, "_run_3d_graph"),
+]
+_ROUTE_IDS = ["gfx942-2d", "gfx942-3d", "gfx950-3d"]
+
+
+@pytest.mark.parametrize("arch,env,make,entry", _ROUTES, ids=_ROUTE_IDS)
+def test_alibi_problem_is_eligible_for_graph_replay(
+    monkeypatch, arch, env, make, entry
+):
+    monkeypatch.setenv(env, "1")
+    enable = (
+        au._enable_2d_graph_replay
+        if entry == "_run_2d_graphed"
+        else au._enable_3d_graph_replay
+    )
+    assert enable(make(use_alibi=True), arch)
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["builtin", "external"])
+@pytest.mark.parametrize("arch,env,make,entry", _ROUTES, ids=_ROUTE_IDS)
+def test_alibi_runner_reaches_the_graph_entry(
+    fake_torch, monkeypatch, arch, env, make, entry, external
+):
+    monkeypatch.setenv(env, "1")
+    monkeypatch.setattr(au, "_resolve_attention_arch", lambda: arch)
+    monkeypatch.setattr(au, "_torch_stream_capturing", lambda: False)
+    seen = []
+    monkeypatch.setattr(au, entry, lambda *a, **kw: seen.append(kw) or "graphed")
+    problem = make(use_alibi=True)
+    slopes = _Tensor(shape=(problem.num_query_heads,)) if external else None
+    ops = _operands(slopes)
+    ops["q"].shape = (problem.total_q, problem.num_query_heads, problem.head_size)
+    run_unified_attention_torch(
+        problem=problem,
+        backend="tiled" if entry == "_run_2d_graphed" else "3d",
+        softmax_scale=0.125,
+        softcap=0.0,
+        **ops,
+    )
+    assert len(seen) == 1
+    assert seen[0]["alibi_slopes"] is slopes
+
+
+@pytest.mark.parametrize("backend", ["2d", "3d"])
+def test_graph_replay_serves_the_same_operands_without_a_new_capture(graphs, backend):
+    # Q and the caller's slopes rewritten in place keep their identity, so the
+    # one captured graph replays them (that the replay reads the new values
+    # needs a device).
+    call, make = _CALLS[backend]
+    problem, ops = make(use_alibi=True), _operands(_Tensor())
+    for _ in range(3):
+        call(problem, ops)
+    assert (graphs.captures, graphs.replays) == (1, 3)
+
+
+@pytest.mark.parametrize("backend", ["2d", "3d"])
+def test_graph_keys_keep_alibi_on_and_off_apart(graphs, backend):
+    call, make = _CALLS[backend]
+    on = make(use_alibi=True)
+    off = replace(on, use_alibi=False)
+    ops = _operands()
+    for problem in (on, off, on, off):
+        call(problem, ops)
+    assert (graphs.captures, graphs.replays) == (2, 4)
+
+
+@pytest.mark.parametrize("backend", ["2d", "3d"])
+def test_graph_keys_keep_builtin_and_caller_slopes_apart(graphs, backend):
+    call, make = _CALLS[backend]
+    problem, caller, ops = make(use_alibi=True), _Tensor(), _operands()
+    for slopes in (None, caller, None, caller):
+        call(problem, dict(ops, alibi_slopes=slopes))
+    assert (graphs.captures, graphs.replays) == (2, 4)
+
+
+@pytest.mark.parametrize("backend", ["2d", "3d"])
+def test_graph_keys_follow_the_slopes_tensor(graphs, backend):
+    # Another tensor of the same layout is not served by the first one's graph.
+    call, make = _CALLS[backend]
+    problem = make(use_alibi=True)
+    ops = _operands()
+    call(problem, dict(ops, alibi_slopes=_Tensor()))
+    call(problem, dict(ops, alibi_slopes=_Tensor()))
+    assert graphs.captures == 2
+
+
+def test_2d_graph_key_follows_the_slopes_storage(graphs):
+    # The caller can swap the slopes' storage in place, keeping the tensor.
+    problem, slopes = _problem(use_alibi=True), _Tensor()
+    ops = _operands(slopes)
+    _call_2d(problem, ops)
+    slopes._ptr = 0x9000
+    _call_2d(problem, ops)
+    assert graphs.captures == 2
