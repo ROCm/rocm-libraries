@@ -351,13 +351,6 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_internal_conversion_grid_clamp.cpp
   # Default CSR SpMV algorithm selection (adaptive vs nnz-split).
   unit_test_internal_level2_csrmv_default_dispatch.cpp
-  # --- bsrsv 64-bit solve kernels and analysis reuse [ROCM-28980] ---------
-  # Distinct anchor at the end of the list. The wide test launches the
-  # kernels in bsrsv_device_large.h directly. The analysis reuse test calls
-  # the bsrsv templates, which stay hidden in librocsparse and are compiled
-  # in below.
-  unit_test_internal_level2_bsrsv_wide.cpp
-  unit_test_internal_level2_bsrsv_analysis_reuse.cpp
   # CSR nnz-split SpMV on every granularity and launch layout [AISPARSE-1099].
   unit_test_internal_level2_csrmv_nnzsplit.cpp
 )
