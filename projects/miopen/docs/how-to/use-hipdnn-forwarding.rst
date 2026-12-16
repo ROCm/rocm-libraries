@@ -214,8 +214,8 @@ What changes when a call is forwarded
     forwarding off, or add the function to ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for
-  * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC``,
-    ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
+  * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or
+    ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
   * ``alpha`` other than 1 or ``beta`` other than 0
 
   ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
@@ -230,6 +230,11 @@ What changes when a call is forwarded
 
   For the batch normalization calls that are declined, see :ref:`hipdnn-forwarding-batchnorm`.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
+* **Deterministic convolution.** A non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC`` asks
+  hipDNN to exclude nondeterministic engines. If no deterministic engine can serve the problem,
+  the call fails with ``miopenStatusUnsupportedOp``.
+* **TF32 math type.** Setting ``MIOPEN_CONVOLUTION_ATTRIB_MATH_TYPE`` to ``miopenMathDefault``
+  is accepted, but forwarded calls still run in full precision without TF32.
 * **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
   with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
   workspace you pass is too small. The batch normalization functions have no workspace argument,

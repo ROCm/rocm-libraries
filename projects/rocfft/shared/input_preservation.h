@@ -175,7 +175,7 @@ private:
         if(params.placement != fft_placement_notinplace)
             return false;
 
-        if(!params.ifields.empty() || !params.ofields.empty())
+        if(params.uses_fields())
             return false;
 
         return params.transform_type == fft_transform_type_complex_forward

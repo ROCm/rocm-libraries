@@ -521,11 +521,11 @@ void checkLaunchShapesFitThreadLimit(
                                      tensorMap.at(lnAttr.scale_tensor_uid()),
                                      meanAttr,
                                      Direction::FORWARD);
-    for(const auto& shape :
-        layernormFwdLaunchShapes(problem.outerSize(),
-                                 problem.innerSize(),
-                                 problem.stride(),
-                                 defaultFwdLocalSize(problem.innerSize(), problem.stride())))
+    for(const auto& shape : layernormFwdLaunchShapes(
+            problem.outerSize(),
+            problem.innerSize(),
+            problem.stride(),
+            defaultFwdLocalSize(problem.innerSize(), problem.stride(), problem.elementBytes())))
     {
         checkLaunchFitsThreadLimit(shape);
     }

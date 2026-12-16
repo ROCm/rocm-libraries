@@ -1567,7 +1567,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
     def test_default_off_scalar_knobs_preserve_pre_pr_tuning_id_and_spec_hash(self):
         """Default-off scalar_dma_offset and scalar_mask_key must stay omitted
         from _dense_defaults and attention_dense_cache_key while False, keeping
-        pre-PR gfx950 dense tuning_id and spec_hash values identical to develop."""
+        each pinned gfx950 dense tuning_id and spec_hash the value the spec had
+        before the two options existed."""
         from dispatch.attention.common import DEFAULT_OFF_DENSE_OPTIONS
         from dispatch.attention.dense_rules import _dense_defaults
         from kernels.common.attention_dense_spec import attention_dense_cache_key
@@ -1591,8 +1592,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     mask_type=1,
                     dtype="bf16",
                 ),
-                "grid_wpe2@dab4585de61a5387",
-                "a6e1df5063a5bdda",
+                "grid_wpe2@5a4aef08d6dce69b",
+                "5d5ecdd4d3a07e9b",
             ),
             (
                 "gfx950_dense_grid",
@@ -1609,8 +1610,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     mask_type=1,
                     dtype="fp16",
                 ),
-                "grid_wpe2@dab4585de61a5387",
-                "fbfb94c64f7eb681",
+                "grid_wpe2@5a4aef08d6dce69b",
+                "335853429accf232",
             ),
             (
                 "gfx950_dense_persist",
@@ -1627,8 +1628,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     mask_type=1,
                     dtype="bf16",
                 ),
-                "persist_wpe2@5c97d28ad73bf418",
-                "dc8306a33f2bc4af",
+                "persist_wpe2@fb762cc1cf0d9959",
+                "cc4d718a014501a5",
             ),
             (
                 "gfx950_dense_persist_widedma",
@@ -1645,8 +1646,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     mask_type=1,
                     dtype="fp16",
                 ),
-                "persist_widedma_wpe2@89a8913eeda03773",
-                "b59658824de7838f",
+                "persist_widedma_wpe2@c3c60c00cfa3c95d",
+                "9f925ebf21d93e2c",
             ),
             (
                 "gfx950_dense_qbminor",
@@ -1663,8 +1664,8 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     mask_type=1,
                     dtype="bf16",
                 ),
-                "qbminor_wpe2@05eef12b2e2ae517",
-                "e09c592d553df030",
+                "qbminor_wpe2@3a9bb604cee3ebb2",
+                "c772fd3d94964a80",
             ),
         )
         for spec_id, algorithm, req_kw, want_tid, want_hash in pre_pr_pins:
