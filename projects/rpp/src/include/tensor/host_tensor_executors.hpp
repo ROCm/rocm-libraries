@@ -765,7 +765,7 @@ template <typename T>
 RppStatus random_erase_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                    RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
                                    T* noiseBuffer, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle);
+                                   rpp::Handle& handle);
 
 /**************************************** FILTER AUGMENTATIONS
  * ****************************************/

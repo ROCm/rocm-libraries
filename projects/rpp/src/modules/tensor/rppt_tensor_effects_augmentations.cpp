@@ -971,9 +971,9 @@ RppStatus rppt_random_erase(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return random_erase_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, anchorBoxInfoTensor, noise, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return random_erase_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                anchorBoxInfoTensor, noise, roiTensorPtrSrc,
+                                                roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_random_erase_tensor(

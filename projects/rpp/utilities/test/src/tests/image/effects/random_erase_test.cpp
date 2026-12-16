@@ -115,5 +115,8 @@ INSTANTIATE_TEST_SUITE_P(
                      {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
         make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
                      {Roi::Full, Roi::Partial}, {presets::kDefaultSize, presets::kSubVectorSize}),
+        // Boxes that cross the tile's wrap at 255 in both directions.
+        make_configs({DType::U8, DType::F32}, presets::kLayoutsFull, {Roi::Full, Roi::Partial},
+                     {Size{2, 700, 700}}),
     })),
     config_param_name);
