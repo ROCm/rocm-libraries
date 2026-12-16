@@ -42,6 +42,7 @@
 #include <data_types.hpp>
 
 #include "common.hpp"
+#include "frequency_monitor.hpp"
 
 // minBenchMs() and setMinBenchMs(), stored with the command line options
 #include "llvm/command_line_parser.hpp"
@@ -50,6 +51,21 @@ namespace hiptensor
 {
     namespace test
     {
+        // GPU clocks sampled during the timed calls (HIPTENSOR_BENCH_FREQ), in MHz, 0 where
+        // nothing was sampled. See frequency_monitor.hpp.
+        struct ClockReport
+        {
+            std::vector<double> averageEngine; // per XCD
+            std::vector<double> medianEngine; // per XCD
+            double              lowestAverageEngine = 0.0; // of the XCDs that reported one
+            double              lowestMedianEngine  = 0.0;
+            double              averageMemory       = 0.0;
+            double              medianMemory        = 0.0;
+        };
+
+        // The clocks the monitor sampled during its last run
+        ClockReport readClocks();
+
         // Summary of the per-call times of a timed loop, in milliseconds.
         struct TimingStats
         {
@@ -59,6 +75,7 @@ namespace hiptensor
             double  maxMs      = 0.0;
             double  stdevMs    = 0.0; // sample standard deviation, 0 for one call
             int32_t iterations = 0;
+            ClockReport clocks; // sampled during the timed calls, when enabled
         };
 
         TimingStats summarizeTimings(std::vector<float> const& timesMs);
@@ -225,6 +242,10 @@ namespace hiptensor
                 events.push_back(event);
             };
 
+            // Clocks are sampled from when the stream reaches the timed calls.
+            auto& monitor = getFrequencyMonitor();
+            monitor.start(stream);
+
             int32_t target  = std::max<int32_t>(1, hotRuns);
             int32_t done    = 0;
             float   totalMs = 0.0f;
@@ -251,6 +272,8 @@ namespace hiptensor
                     kMaxTimedIterations, done + std::max(1.0, std::ceil(remaining))));
             }
 
+            monitor.stop();
+
             std::vector<float> timesMs(done);
             for(int32_t i = 0; i < done; ++i)
             {
@@ -261,7 +284,9 @@ namespace hiptensor
                 CHECK_HIP_ERROR(hipEventDestroy(event));
             }
 
-            return summarizeTimings(timesMs);
+            auto stats   = summarizeTimings(timesMs);
+            stats.clocks = readClocks();
+            return stats;
         }
 
     } // namespace test

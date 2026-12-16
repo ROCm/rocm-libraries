@@ -185,7 +185,20 @@ if(WIN32 AND CREATE_TEST_APP_LOCAL_DEPLOY)
     endif()
 endif()
 
+# amd-smi samples the GPU clocks during the timing loops (HIPTENSOR_BENCH_FREQ). It is optional:
+# without it the clock columns are not reported.
+if(NOT WIN32)
+    find_package(amd_smi CONFIG QUIET)
+endif()
+if(amd_smi_FOUND)
+    set(HIPTENSOR_TEST_AMD_SMI amd_smi)
+    rocm_package_add_dependencies("amd-smi-lib" COMPONENT tests)
+else()
+    message(STATUS "amd_smi not found: the hipTensor test clients will not report GPU clocks")
+endif()
+
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/frequency_monitor.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hip_resource.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_bench_utils.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_gtest_main.cpp)
@@ -254,6 +267,10 @@ function(add_hiptensor_test BINARY_NAME YAML_CONFIG_FILE TEST_SOURCES)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${TEST_SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -356,6 +373,10 @@ function(add_hiptensor_unit_test)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -454,6 +475,10 @@ endfunction()
 
 # Every test executable links these: pass the objects, not the sources, to the test functions.
 add_hiptensor_test_objects(hiptensor_test_common_objects ${HIPTENSOR_COMMON_TEST_SOURCES})
+if(HIPTENSOR_TEST_AMD_SMI)
+    target_link_libraries(hiptensor_test_common_objects PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    target_compile_definitions(hiptensor_test_common_objects PRIVATE HIPTENSOR_HAVE_AMD_SMI)
+endif()
 set(HIPTENSOR_COMMON_TEST_SOURCES $<TARGET_OBJECTS:hiptensor_test_common_objects>)
 
 # The rocKE suites on tensors of 2 GiB and more (tens of GiB of device and host memory): they run
