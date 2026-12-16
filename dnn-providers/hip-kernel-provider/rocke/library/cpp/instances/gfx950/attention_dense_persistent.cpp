@@ -628,13 +628,18 @@ struct Persistent
             return;
         V key0 = OP(mul, tile_idx, c(bn));
         V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        rocke_dense_band_t band;
+        if(rocke_dense_band_init(&band, b, p.causal, right, sw) != ROCKE_OK)
+            return;
+        V win_lo = nullptr;
+        V up_tok = nullptr;
         if(s.scalar_mask_key)
         {
+            // Each key is a constant offset from the lane's first key; the lane's
+            // row offset moves into the limits.
             V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
-            V win_lo = lower ? OP(sub, OP(sub, query, c(sw)), lane_row_off) : nullptr;
-            V up_tok = (upper && p.causal)
-                           ? OP(sub, right ? OP(add, query, c(right)) : query, lane_row_off)
-                           : nullptr;
+            rocke_dense_band_lane_score_limits(
+                &band, query, lane_row_off, lower, upper, &win_lo, &up_tok);
             for(int ns = 0; ns < n_sub; ++ns)
             {
                 for(int i = 0; i < 16; ++i)
@@ -642,16 +647,12 @@ struct Persistent
                     const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
-                    if(upper && p.causal)
-                        x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
-                    if(lower)
-                        x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);
+                    x = rocke_dense_band_mask_score(&band, x, ktok, up_tok, win_lo, neg_inf, upper);
                 }
             }
             return;
         }
-        V win_lo = lower ? OP(sub, query, c(sw)) : nullptr;
-        V up_tok = right ? OP(add, query, c(right)) : query;
+        rocke_dense_band_score_limits(&band, query, lower, &win_lo, &up_tok);
         for(int ns = 0; ns < n_sub; ++ns)
         {
             V base = OP(add, key0, c(ns * 32));
@@ -659,10 +660,7 @@ struct Persistent
             {
                 V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
-                if(upper && p.causal)
-                    x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
-                if(lower)
-                    x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);
+                x = rocke_dense_band_mask_score(&band, x, ktok, up_tok, win_lo, neg_inf, upper);
             }
         }
     }

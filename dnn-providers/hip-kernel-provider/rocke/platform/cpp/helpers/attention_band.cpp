@@ -871,6 +871,35 @@ void rocke_dense_band_score_limits(const rocke_dense_band_t* self,
     }
 }
 
+void rocke_dense_band_lane_score_limits(const rocke_dense_band_t* self,
+                                        rocke_value_t* qpos,
+                                        rocke_value_t* row_offset,
+                                        bool lower,
+                                        bool upper,
+                                        rocke_value_t** floor,
+                                        rocke_value_t** up)
+{
+    rocke_ir_builder_t* b = self->b;
+    *floor = NULL;
+    *up = NULL;
+    if(lower)
+    {
+        rocke_value_t* w = rocke_b_const_i32(b, self->window);
+        rocke_value_t* lo = rocke_b_sub(b, qpos, w);
+        *floor = rocke_b_sub(b, lo, row_offset);
+    }
+    if(upper && self->causal)
+    {
+        rocke_value_t* hi = qpos;
+        if(self->right_bound)
+        {
+            rocke_value_t* rb = rocke_b_const_i32(b, self->right_bound);
+            hi = rocke_b_add(b, qpos, rb);
+        }
+        *up = rocke_b_sub(b, hi, row_offset);
+    }
+}
+
 rocke_value_t* rocke_dense_band_mask_score(const rocke_dense_band_t* self,
                                            rocke_value_t* score,
                                            rocke_value_t* key,

@@ -327,6 +327,18 @@ void rocke_dense_band_score_limits(const rocke_dense_band_t* self,
                                    rocke_value_t** floor,
                                    rocke_value_t** upper);
 
+/* lane_score_limits(qpos, row_offset, *, lower, upper) -> (floor, up): the
+ * score_limits less row_offset, for keys addressed as a constant offset from
+ * the lane's first key. *floor is NULL unless lower, *up NULL unless upper and
+ * causal. */
+void rocke_dense_band_lane_score_limits(const rocke_dense_band_t* self,
+                                        rocke_value_t* qpos,
+                                        rocke_value_t* row_offset,
+                                        bool lower,
+                                        bool upper,
+                                        rocke_value_t** floor,
+                                        rocke_value_t** up);
+
 /* mask_score(score, key, upper, floor, fill, *, apply_upper): score where key
  * is kept, else fill; the upper bound (causal and apply_upper), then the
  * window floor (when non-NULL). */

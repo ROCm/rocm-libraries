@@ -33,7 +33,13 @@ _PY_GLOBS = {
     "rocke.helpers": ("*attention*.py",),
 }
 
-# C++ sources, relative to the platform root (absent from an install tree).
+# C++ sources, relative to the platform root and to the library root (prefixed
+# "library/"); both are absent from an install tree.
+_LIBRARY_CPP_GLOBS = (
+    "cpp/instances/*/*attention*.cpp",
+    "cpp/instances/*/*attention*.hpp",
+    "cpp/include/rocke/*attention*.h",
+)
 _CPP_GLOBS = (
     "cpp/instances/*/*attention*.cpp",
     "cpp/instances/*/fmha*.cpp",
@@ -71,14 +77,19 @@ _REQUIRED_CPP = (
     "cpp/instances/gfx950/attention_tiled_2d_kv_body_qk_softmax.cpp",
     "cpp/instances/common/fmha_mfma.cpp",
     "cpp/instances/common/attention_unified_2d.cpp",
+    "library/cpp/instances/gfx950/attention_dense_grid_math.cpp",
 )
 
-_KEY = r"(?:col|key|k_pos|kpos|k_idx|k_col|kv_pos|kcol)\w*"
+_KEY = r"(?:col|key|k_pos|kpos|k_idx|k_col|kv_pos|kcol|ktok)\w*"
 _LIMIT = r"(?:causal_lim|context_len|qpos|q_pos|query_pos|diag|DIAG|row_q_pos|q_tok)\w*"
 
 PATTERNS = {
-    # k <= limit (right bound) or k > floor (window): a key against a row limit.
-    "key-vs-limit": re.compile(r"cmp_(?:le|gt)\(\s*(?:b,\s*)?" + _KEY + r"\s*,"),
+    # k <= limit (right bound) or k > floor (window): a key against a row limit,
+    # as a builder call or as the C++ (DENSE_)OP(cmp_le, k, limit) macro form.
+    "key-vs-limit": re.compile(
+        r"(?:cmp_(?:le|gt)\(\s*(?:b,\s*)?|\b(?:DENSE_)?OP\(\s*cmp_(?:le|gt)\s*,\s*)"
+        r"(?:" + _KEY + r"|k\b)\s*,"
+    ),
     # (diagonal + q) - k: the window distance.
     "diag-minus-key": re.compile(
         r"(?:\b|_)sub\(\s*(?:b,\s*)?" + _LIMIT + r"\s*,\s*" + _KEY + r"\s*\)"
@@ -191,12 +202,17 @@ def _py_sources() -> dict[str, Path]:
 
 def _cpp_sources() -> dict[str, Path]:
     root = platform_root()
+    library = root.parent / "library"
     out = {}
-    for g in _CPP_GLOBS:
-        for p in root.glob(g):
-            rel = p.relative_to(root).as_posix()
-            if _keep(rel):
-                out[rel] = p
+    for base, prefix, globs in (
+        (root, "", _CPP_GLOBS),
+        (library, "library/", _LIBRARY_CPP_GLOBS),
+    ):
+        for g in globs:
+            for p in base.glob(g):
+                rel = prefix + p.relative_to(base).as_posix()
+                if _keep(rel):
+                    out[rel] = p
     return out
 
 
@@ -250,6 +266,8 @@ def test_cpp_twins_use_the_band():
     [
         ("ok = b.cmp_le(kpos, upper)", "key-vs-limit"),
         ("keep = rocke_b_cmp_gt(b, key0, floor);", "key-vs-limit"),
+        ("s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);", "key-vs-limit"),
+        ("x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);", "key-vs-limit"),
         ("dist = b.sub(causal_lim, col_abs)", "diag-minus-key"),
         ("d = rocke_b_sub(b, context_len, k_idx);", "diag-minus-key"),
         ("s = apply_attention_mask(b, s, mask_mode=m)", "legacy-predicate"),
