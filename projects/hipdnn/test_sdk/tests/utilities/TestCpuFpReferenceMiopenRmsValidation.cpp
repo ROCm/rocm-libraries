@@ -614,17 +614,17 @@ TEST(TestCpuFpReferenceMiopenRmsValidationEightBit, FactoryPreservesUnroundedFlo
 {
     using DT = hipdnn_flatbuffers_sdk::data_objects::DataType;
 
-    // 13 elements of 1.0 except one element at 1.125 (both exact in all 4 FP8 formats).
-    // Relative RMS = 0.125 / (sqrt(13) * 1.125) ~= 0.030817.
+    // 42 elements of 1.0 except one element at 1.25 (both exact in all 4 FP8 formats).
+    // Relative RMS = 0.25 / (sqrt(42) * 1.25) ~= 0.030861.
     // A 0.0305f threshold quantizes up to 0.03125 in FP8, which would falsely pass;
     // preserving the unrounded float threshold rejects 0.0305f and accepts 0.0310f.
     const auto check = [](DT dataType, auto tag) {
         using Fp8 = decltype(tag);
-        Tensor<Fp8> ref({13});
-        Tensor<Fp8> impl({13});
+        Tensor<Fp8> ref({42});
+        Tensor<Fp8> impl({42});
         ref.fillWithValue(Fp8(1.0f));
         impl.fillWithValue(Fp8(1.0f));
-        impl.setHostValue(Fp8(1.125f), 0);
+        impl.setHostValue(Fp8(1.25f), 0);
 
         EXPECT_FALSE(createRmsValidator(dataType, 0.0305f)->allClose(ref, impl));
         EXPECT_TRUE(createRmsValidator(dataType, 0.0310f)->allClose(ref, impl));

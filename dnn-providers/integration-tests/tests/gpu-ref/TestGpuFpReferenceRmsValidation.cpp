@@ -150,16 +150,16 @@ TYPED_TEST(TestGpuFpReferenceRmsEightBitValidation, AgreesWithCpuUsingUnroundedT
     const auto dataType = hipdnn_test_sdk::utilities::nativeTypeToDataType<TypeParam>();
     const auto feType = hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType);
 
-    // 13 elements of 1.0, one element 1.125 -> relative RMS ~= 0.030817.
-    Tensor<TypeParam> ref({13});
-    Tensor<TypeParam> impl({13});
+    // 42 elements of 1.0, one element 1.25 (exact in all 4 FP8 formats) -> relative RMS ~= 0.030861.
+    Tensor<TypeParam> ref({42});
+    Tensor<TypeParam> impl({42});
     fill(ref, 1.0f);
     fill(impl, 1.0f);
-    impl.memory().hostData()[0] = static_cast<TypeParam>(1.125f);
+    impl.memory().hostData()[0] = static_cast<TypeParam>(1.25f);
 
     for(const float threshold : {0.0305f, 0.0310f})
     {
-        const bool expected = threshold > 0.03082f;
+        const bool expected = threshold > 0.030861f;
         const auto gpu = createGpuRmsValidator(feType, threshold);
         const auto cpu = createRmsValidator(dataType, threshold);
         EXPECT_EQ(gpu->allClose(ref, impl), expected) << "threshold " << threshold;
@@ -167,7 +167,7 @@ TYPED_TEST(TestGpuFpReferenceRmsEightBitValidation, AgreesWithCpuUsingUnroundedT
     }
 
     // NaN fails on both sites
-    impl.memory().hostData()[12] = std::numeric_limits<TypeParam>::quiet_NaN();
+    impl.memory().hostData()[41] = std::numeric_limits<TypeParam>::quiet_NaN();
     EXPECT_FALSE(createGpuRmsValidator(feType, 10.0f)->allClose(ref, impl));
     EXPECT_FALSE(createRmsValidator(dataType, 10.0f)->allClose(ref, impl));
 }
