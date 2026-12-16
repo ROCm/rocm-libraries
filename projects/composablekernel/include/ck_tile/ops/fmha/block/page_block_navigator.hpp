@@ -220,7 +220,7 @@ struct PageBlockNavigator
 
         if(new_block_index < num_blocks)
         {
-            return get_physical_block_index(new_block_index);
+            return physical_block_indices[new_block_index];
         }
         else
         {
