@@ -1942,6 +1942,10 @@ class KernelWriterAssembly(KernelWriter):
       if GL2PrefetchLoad.useSAddr(kernel):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
+      if kernel["PrefetchGL2PadGuard"]:
+        # runtime ClusterDim: slots each tensor's prefetch needs under this launch's shape (A: Ck, B: Cs)
+        for tc in ("A", "B"):
+          module.add(self.defineSgpr(f"GL2PrefetchSlots{tc}", 1))
       if os.environ.get("TL_GL2_PAD_MODE") == "exec_kflag":  # EXPERIMENT
         # one mask per tensor: A's padded slots depend on Ck, B's on Cs, so the two masks are independent conditions
         for tc in ("A", "B"):

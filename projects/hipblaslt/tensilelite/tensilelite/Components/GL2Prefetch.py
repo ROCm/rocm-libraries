@@ -1,12 +1,13 @@
 from ..Component import GL2Prefetch
-from ..Common import INDEX_CHARS
+from ..Common import INDEX_CHARS, clusterRuntime, clusterRuntimeShapes
 from typing import Mapping, Optional
 from rocisa.code import Module, Label
 from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SCmpGtU32, SCSelectB32
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SCmpGtU32, SCSelectB32, SBfeU32, SFf1B32, \
+    SOrB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, EXEC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
@@ -34,7 +35,13 @@ class GL2PrefetchLoad(GL2Prefetch):
     def __call__(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping):
         pass
 
-    def init(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping):
+    def geometry(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, cd) -> dict:
+        """The cooperative prefetch block of tensor tp for cluster shape cd = (Cs, Ck).
+
+        ncp x ncc cache-line chunks (nc) are shared by the cluster's Cs*Ck workgroups, nl instructions
+        each. ``ncPerInst`` is the chunk window one instruction covers and ``shiftBits`` the shift that
+        folds the surplus threads of a single instruction onto the chunks (calculateStartAddr).
+        """
         globalPrefetchSize: int = writer.states.regCaps["GlobalPrefetchSize"]
         tc: str = tp["tensorChar"]
         isMX: bool = tc.startswith("MX")
@@ -51,12 +58,12 @@ class GL2PrefetchLoad(GL2Prefetch):
         # the cooperative tile span and thread population. The effect is perf-only
         # (padded WGs early-exit and just skip their prefetch slice; real compute
         # data is loaded by each WG's own TDM load), so it is left unfixed for now.
-        numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
+        numCooperativeWGs: int = cd[0] * cd[1]
         numCooperativeThreads: int = numCooperativeWGs * kernel["NumThreads"]
 
         subTc: str = tc if isM else tc[-1]
         mt: int = kernel["MacroTile%s" % subTc]
-        numTileWGs: int = kernel["ClusterDim"][tp["idx"]] if isM else (kernel["ClusterDim"][0] if subTc == "A" else kernel["ClusterDim"][1])
+        numTileWGs: int = cd[tp["idx"]] if isM else (cd[0] if subTc == "A" else cd[1])
         bpe: float = tp["bpeGR"]
 
         if isMX:
@@ -85,13 +92,38 @@ class GL2PrefetchLoad(GL2Prefetch):
             du: int = kernel["_DepthU%s" % subTc]
             coalescedDim, perpendicularDim = (mt * numTileWGs, du) if tp["tlu"] else (du, mt * numTileWGs)
 
-        tp["gl2ncp"] = perpendicularDim
-
         coalescedBytes = round(coalescedDim * bpe)
         # Number of chunks for the complete coalesced byte range.
-        tp["gl2ncc"] = max(1, (coalescedBytes + globalPrefetchSize - 1) // globalPrefetchSize)
-        tp["gl2nc"] = tp["gl2ncp"] * tp["gl2ncc"]
-        tp["gl2nl"] = max(1, ceil(tp["gl2nc"] / numCooperativeThreads))
+        ncc = max(1, (coalescedBytes + globalPrefetchSize - 1) // globalPrefetchSize)
+        nc = perpendicularDim * ncc
+        nl = max(1, ceil(nc / numCooperativeThreads))
+        ncPerInst = ceil(nc / nl)
+        # Surplus threads of a single-instruction prefetch share chunks; with more instructions they all have one.
+        shiftBits = int(log2(numCooperativeThreads // ncPerInst)) if nl == 1 else 0
+        return dict(cd=tuple(cd), ncp=perpendicularDim, ncc=ncc, nc=nc, nl=nl, ncPerInst=ncPerInst,
+                    shiftBits=shiftBits, numCooperativeWGs=numCooperativeWGs)
+
+    def init(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping):
+        tc: str = tp["tensorChar"]
+
+        if clusterRuntime(kernel):
+            # One kernel for every shape of the supported set: the prefetch instructions it emits are the
+            # most any shape needs (the budget); each launch uses the first nl of its shape and the rest
+            # re-prefetch the last chunk or are masked off (PrefetchGL2PadGuard). Slot counts depend on one cluster
+            # axis (A: Ck, B: Cs), so the budget is the count at the smallest value of that axis in the set.
+            assert tc in ("A", "B") and not tp.get("isSwizzledTDM") and not tp["tlu"], \
+                "runtime ClusterDim prefetch supports non-transposed-load A/B only (validated in Solution)"
+            shapes = [self.geometry(writer, kernel, tp, cd) for cd in clusterRuntimeShapes(kernel)]
+            worst = max(shapes, key=lambda g: (g["nl"], g["nc"]))
+            tp["gl2Shapes"] = shapes
+            tp["gl2ncp"], tp["gl2ncc"], tp["gl2nc"] = worst["ncp"], worst["ncc"], worst["nc"]
+            tp["gl2nl"] = worst["nl"]
+            tp["gl2nlReal"] = worst["nl"]
+            tp["gl2nlMin"] = min(g["nl"] for g in shapes)
+            return
+
+        g = self.geometry(writer, kernel, tp, kernel["ClusterDim"])
+        tp["gl2ncp"], tp["gl2ncc"], tp["gl2nc"], tp["gl2nl"] = g["ncp"], g["ncc"], g["nc"], g["nl"]
         # EXPERIMENT: emit more prefetch slots than this ClusterDim needs (emulates a runtime-CD
         # kernel whose static slot budget is the max over the supported CDs).
         tp["gl2nlReal"] = tp["gl2nl"]
@@ -119,15 +151,21 @@ class GL2PrefetchLoad(GL2Prefetch):
                                 # kernels stayed slightly slower than with the constant lead
 
     @staticmethod
-    def chunksPerInst(kernel: Mapping, tp: Mapping) -> list:
+    def chunksPerInst(kernel: Mapping, tp: Mapping, shape: Optional[dict] = None) -> list:
         """Prefetch chunks one workgroup issues, per instruction of tp.
 
         Instruction i covers chunks [i * ncPerInst, (i + 1) * ncPerInst) of the cluster's
-        block (calculateStartAddr), shared evenly by the cluster's workgroups.
+        block (calculateStartAddr), shared evenly by the cluster's workgroups. ``shape`` is one
+        entry of tp["gl2Shapes"] for a runtime-ClusterDim kernel, whose shapes differ.
         """
-        numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
-        nc: int = tp["gl2nc"]
-        nl: int = tp.get("gl2nlReal", tp["gl2nl"])
+        if shape is not None:
+            numCooperativeWGs: int = shape["numCooperativeWGs"]
+            nc: int = shape["nc"]
+            nl: int = shape["nl"]
+        else:
+            numCooperativeWGs = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
+            nc = tp["gl2nc"]
+            nl = tp.get("gl2nlReal", tp["gl2nl"])
         ncPerInst: int = ceil(nc / nl)
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)]
 
@@ -138,8 +176,17 @@ class GL2PrefetchLoad(GL2Prefetch):
         The scheduler staggers the n prefetches over the lead in issue order (the j-th at
         lead * (n - j) / n), so every suffix j of the group must drain in its share of it.
         With the largest prefetches first the whole group (j = 0) binds.
+
+        A runtime-ClusterDim kernel has one lead for all its shapes: the longest any shape needs.
         """
-        chunks = [c for tp in tpList for c in cls.chunksPerInst(kernel, tp)]
+        if any("gl2Shapes" in tp for tp in tpList):
+            shapeSets = zip(*[[(tp, g) for g in tp["gl2Shapes"]] for tp in tpList])
+            return max(cls._leadCycles([c for tp, g in combo for c in cls.chunksPerInst(kernel, tp, g)])
+                       for combo in shapeSets)
+        return cls._leadCycles([c for tp in tpList for c in cls.chunksPerInst(kernel, tp)])
+
+    @classmethod
+    def _leadCycles(cls, chunks: list) -> int:
         n = len(chunks)
         drain = 0.0
         for j in range(n):
@@ -309,6 +356,73 @@ class GL2PrefetchLoad(GL2Prefetch):
             mod.add(SMulI32(sgpr(incName), src0, src1, comment="addr increment"))
         return mod
 
+    def runtimeSlotAddrs(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, mod: Module,
+                         tmpSgprRes: ContinuousRegister, vgprAddrBaseName: str,
+                         sgprTileWgName: str, sgprShareWgName: str) -> None:
+        """The first cooperative chunk index of every slot, for the launch's cluster shape.
+
+        Same arithmetic as the compile-time path of calculateStartAddr, with the shape read from ttmp6:
+        the cluster-local tile and share indices are WorkGroup & (extent - 1) (extents are powers of two),
+        and what depends on both the extent and the slot count of the shape (the chunk window of one
+        instruction, the shift folding surplus threads, the last chunk, the slot count) is selected from
+        the supported set by a compare chain of s_cselect -- the shape set is small and fixed.
+
+        On return tmpSgprRes + 3 holds the cluster-local tile index, as on the compile-time path.
+        """
+        tc: str = tp["tensorChar"]
+        t0, t1, t2, t3 = (tmpSgprRes.idx + i for i in range(4))
+        # ttmp6: nwg_x - 1 in [15:12] (= Cs - 1, tile axis of A), nwg_y - 1 in [19:16] (= Ck - 1, tile axis of B)
+        tileOff, shareOff = (12, 16) if tp["idx"] == 0 else (16, 12)
+        nl: int = tp["gl2nl"]
+        shapes = tp["gl2Shapes"]
+        guard: bool = bool(kernel["PrefetchGL2PadGuard"]) and nl > tp["gl2nlMin"]
+        addr0 = f"{vgprAddrBaseName}_0"
+
+        mod.addComment0("runtime ClusterDim: cluster-local tile/share idx from the launch's shape (ttmp6)")
+        mod.add(SBfeU32(dst=sgpr(t0), src0="ttmp6", src1=((4 << 16) | tileOff), comment="tile-axis extent - 1"))
+        mod.add(SAndB32(dst=sgpr(t3), src0=sgpr(sgprTileWgName), src1=sgpr(t0), comment="cluster-local tile idx"))
+        mod.add(SBfeU32(dst=sgpr(t1), src0="ttmp6", src1=((4 << 16) | shareOff), comment="share-axis extent - 1"))
+        mod.add(SAndB32(dst=sgpr(t2), src0=sgpr(sgprShareWgName), src1=sgpr(t1), comment="cluster-local share idx"))
+        mod.add(SAddU32(dst=sgpr(t1), src0=sgpr(t1), src1=1, comment="share-axis extent"))
+        mod.add(SFf1B32(dst=sgpr(t1), src=sgpr(t1), comment="log2(share-axis extent)"))
+        mod.add(SLShiftLeftB32(dst=sgpr(t0), shiftHex=sgpr(t1), src=sgpr(t3), comment="tile idx * shareWGs"))
+        mod.add(SAddU32(dst=sgpr(t0), src0=sgpr(t0), src1=sgpr(t2), comment="flattened cluster WG idx"))
+        mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=kernel["NumThreads"], comment="cluster WG idx * numThreads"))
+        mod.add(VAddU32(vgpr(addr0), vgpr("Serial"), sgpr(t0), comment="cooperative thread idx"))
+
+        # Per-shape values: chunk window per instruction, surplus-thread shift, last chunk, slots needed.
+        with writer.allocTmpSgpr(1, tag="gl2RuntimeLastChunk") as lastRes:
+            key = t1
+            dest = {"ncPerInst": sgpr(t0), "shiftBits": sgpr(t2), "last": sgpr(lastRes.idx)}
+            if guard:
+                dest["slots"] = sgpr(f"GL2PrefetchSlots{tc}")
+            value = lambda g, c: {"ncPerInst": g["ncPerInst"], "shiftBits": g["shiftBits"],
+                                  "last": g["nc"] - 1, "slots": g["nl"]}[c]
+            mod.add(SBfeU32(dst=sgpr(key), src0="ttmp6", src1=((8 << 16) | 12), comment="shape key = (Cs-1) | (Ck-1) << 4"))
+            first = shapes[0]
+            for c, d in dest.items():
+                mod.add(SMovB32(dst=d, src=value(first, c),
+                                comment=f"{c} of shape {first['cd'][0]}x{first['cd'][1]} (default)"))
+            for g in shapes[1:]:
+                varying = [c for c in dest if value(g, c) != value(first, c)]
+                if not varying:
+                    continue
+                cs, ck = g["cd"]
+                mod.add(SCmpEQU32(src0=sgpr(key), src1=((cs - 1) | ((ck - 1) << 4)), comment=f"shape {cs}x{ck} ?"))
+                for c in varying:
+                    mod.add(SCSelectB32(dst=dest[c], src0=value(g, c), src1=dest[c], comment=f"{c} of shape {cs}x{ck}"))
+
+            if any(g["shiftBits"] for g in shapes):
+                mod.add(VLShiftRightB32(vgpr(addr0), sgpr(t2), vgpr(addr0), comment="shift inactive index"))
+            for i in range(1, nl):
+                mod.add(VAddU32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i-1}"), sgpr(t0),
+                                comment="inst index"))
+            # A shape that needs fewer slots than the budget runs past its last chunk in the rest: clamp
+            for i in range(nl):
+                addr = f"{vgprAddrBaseName}_{i}"
+                mod.add(VCmpGtU32(VCC(), vgpr(addr), sgpr(lastRes.idx), comment="overflow number of needed cachelines?"))
+                mod.add(VCndMaskB32(vgpr(addr), vgpr(addr), sgpr(lastRes.idx), VCC()))
+
     def calculateStartAddr(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, \
                            gsuIterSgpr: Optional[int] = None, \
                            kStartSgprName: Optional[str] = None) -> Module:
@@ -341,6 +455,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         numThreads: int = kernel["NumThreads"]
         vgprAddrBaseName: str = f"GL2PrefetchAddr{tc}"
         vgprAddrName0: str = f"{vgprAddrBaseName}_0"
+        runtime: bool = clusterRuntime(kernel)
         numTileWGs: int = kernel["ClusterDim"][tIdx]
         numShareWGs: int = kernel["ClusterDim"][1 - tIdx]
         numCooperativeWGs: int = numTileWGs * numShareWGs
@@ -350,7 +465,8 @@ class GL2PrefetchLoad(GL2Prefetch):
         nl: int = tp["gl2nl"]                      # slots emitted (EXPERIMENT: may exceed nlReal)
         nlReal: int = tp.get("gl2nlReal", nl)      # slots this ClusterDim needs
         ncPerInst: int = ceil(nc / nlReal)
-        inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
+        # (a runtime-ClusterDim kernel gets all of these per shape from tp["gl2Shapes"], see below)
+        inactiveShiftBits: int = 0 if runtime else int(log2(numCooperativeThreads // ncPerInst))
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
         # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3
@@ -371,44 +487,48 @@ class GL2PrefetchLoad(GL2Prefetch):
             tmpSgprIdx3 = tmpSgprRes.idx + 3
             # K-index clamp limit and scratch (MX: idx3 / idx0, see foldKClampMX above)
             kLimIdx, kTmpIdx = (tmpSgprIdx3, tmpSgprIdx0) if foldKClampMX else (tmpSgprIdx2, tmpSgprIdx3)
-            # Cooperative thread index over the whole cluster. Flatten this
-            # workgroup's cluster-local (tile, share) position into a single index
-            # and offset the wave's Serial by it, so the cluster's threads jointly
-            # enumerate all cooperative chunks. tmpSgprIdx3 keeps the cluster-local
-            # tile index; the cluster's base macro-tile (WorkGroup{tIdx} minus it)
-            # is recovered from it for the MT offset below.
-            mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \
-                tmpSgprRes, comment="cluster-local tile idx"))
-            mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx0, sgprShareWgName, numShareWGs, \
-                tmpSgprRes, comment="cluster-local share idx"))
-            mod.add(SMulI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx3), numShareWGs, \
-                comment="tile idx * shareWGs"))
-            mod.add(SAddU32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx0), \
-                comment="flattened cluster WG idx"))
-            mod.add(SMulI32(sgpr(tmpSgprIdx0), sgpr(tmpSgprIdx1), numThreads, \
-                comment="cluster WG idx * numThreads"))
-            mod.add(VAddU32(vgpr(vgprAddrName0), vgpr("Serial"), sgpr(tmpSgprIdx0), \
-                comment="cooperative thread idx"))
-            if inactiveShiftBits > 0:
-                assert nlReal == 1, "Should only have one inst if inactiveShiftBits > 0"
-                mod.add(VLShiftRightB32(vgpr(vgprAddrName0), inactiveShiftBits, vgpr(vgprAddrName0), \
-                    comment="shift inactive index"))
-            for i in range(1, nl):
-                if inactiveShiftBits > 0 and i < nlReal:
-                    continue
-                src = f"{vgprAddrBaseName}_{i-1}"
-                dst = f"{vgprAddrBaseName}_{i}"
-                mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
-            # the last real inst (and any padded slot) may contain overflow address, we need to mask it
-            for i in range(min(nl, nlReal) - 1, nl):
-                vgprAddrNameLast = f"{vgprAddrBaseName}_{i}"
-                mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
-                mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
-            # EXPERIMENT(TL_GL2_PAD_FILL=spread): padded slot i repeats real slot i % nlReal
-            if os.environ.get("TL_GL2_PAD_FILL", "clamp") == "spread":
-                for i in range(nlReal, nl):
-                    mod.add(VMovB32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i % nlReal}"), \
-                        comment="EXPERIMENT: padded slot repeats real slot"))
+            if runtime:
+                self.runtimeSlotAddrs(writer, kernel, tp, mod, tmpSgprRes, \
+                    vgprAddrBaseName, sgprTileWgName, sgprShareWgName)
+            else:
+                # Cooperative thread index over the whole cluster. Flatten this
+                # workgroup's cluster-local (tile, share) position into a single index
+                # and offset the wave's Serial by it, so the cluster's threads jointly
+                # enumerate all cooperative chunks. tmpSgprIdx3 keeps the cluster-local
+                # tile index; the cluster's base macro-tile (WorkGroup{tIdx} minus it)
+                # is recovered from it for the MT offset below.
+                mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \
+                    tmpSgprRes, comment="cluster-local tile idx"))
+                mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx0, sgprShareWgName, numShareWGs, \
+                    tmpSgprRes, comment="cluster-local share idx"))
+                mod.add(SMulI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx3), numShareWGs, \
+                    comment="tile idx * shareWGs"))
+                mod.add(SAddU32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx0), \
+                    comment="flattened cluster WG idx"))
+                mod.add(SMulI32(sgpr(tmpSgprIdx0), sgpr(tmpSgprIdx1), numThreads, \
+                    comment="cluster WG idx * numThreads"))
+                mod.add(VAddU32(vgpr(vgprAddrName0), vgpr("Serial"), sgpr(tmpSgprIdx0), \
+                    comment="cooperative thread idx"))
+                if inactiveShiftBits > 0:
+                    assert nlReal == 1, "Should only have one inst if inactiveShiftBits > 0"
+                    mod.add(VLShiftRightB32(vgpr(vgprAddrName0), inactiveShiftBits, vgpr(vgprAddrName0), \
+                        comment="shift inactive index"))
+                for i in range(1, nl):
+                    if inactiveShiftBits > 0 and i < nlReal:
+                        continue
+                    src = f"{vgprAddrBaseName}_{i-1}"
+                    dst = f"{vgprAddrBaseName}_{i}"
+                    mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
+                # the last real inst (and any padded slot) may contain overflow address, we need to mask it
+                for i in range(min(nl, nlReal) - 1, nl):
+                    vgprAddrNameLast = f"{vgprAddrBaseName}_{i}"
+                    mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
+                    mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
+                # EXPERIMENT(TL_GL2_PAD_FILL=spread): padded slot i repeats real slot i % nlReal
+                if os.environ.get("TL_GL2_PAD_FILL", "clamp") == "spread":
+                    for i in range(nlReal, nl):
+                        mod.add(VMovB32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i % nlReal}"), \
+                            comment="EXPERIMENT: padded slot repeats real slot"))
 
             # MT offset & edge limit (in units of elements). The offset is the
             # cluster's base macro-tile (WorkGroup{tIdx} floored to the cluster,
@@ -721,6 +841,20 @@ class GL2PrefetchLoad(GL2Prefetch):
         else:
             vaddrs = [vgpr(f"GL2PrefetchAddr{tc}_{i}", 2) for i in range(tp["gl2nl"])]
             saddr = sgpr("off", isOff=True)
+        if clusterRuntime(kernel):
+            # Slots beyond what the smallest-need shape uses are padding for the others. PrefetchGL2PadGuard
+            # turns the ones this launch's shape does not need off through EXEC (GL2PrefetchSlots{tc} = slots
+            # it needs); without it they prefetch the last chunk again.
+            guard = bool(kernel["PrefetchGL2PadGuard"])
+            for i, vaddr in enumerate(vaddrs):
+                if guard and i >= tp["gl2nlMin"]:
+                    mod.add(SCmpGtU32(src0=sgpr(f"GL2PrefetchSlots{tc}"), src1=i, comment=f"slot {i} needed by this shape?"))
+                    mod.add(SCSelectB32(dst=EXEC(), src0=-1, src1=0, comment="EXEC from SCC"))
+                    mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                    mod.add(SMovB32(EXEC(), -1, comment="restore EXEC = full"))
+                else:
+                    mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+            return mod
         nlReal = tp.get("gl2nlReal", tp["gl2nl"])
         padMode = os.environ.get("TL_GL2_PAD_MODE", "redundant")  # EXPERIMENT
         # EXPERIMENT(TL_GL2_PAD_MODE=exec_rt): slot count in an SGPR, EXEC per padded slot from
