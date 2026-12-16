@@ -140,6 +140,16 @@ _CONFIGS = {
     ),
 }
 
+# Longest-first query blocks on the lean D256 body (GQA 16/2, block 16): cfg0 + the
+# reversed q-block grid.
+_CONFIGS[9] = {**_CONFIGS[0], "use_qblock_reverse": True}
+# Longest-first query blocks on the D128 double-buffer fold body (GQA 32/8, sliding
+# window, block 32, two sequences): cfg3 + the reversed q-block grid.
+_CONFIGS[10] = {**_CONFIGS[3], "use_qblock_reverse": True}
+# Longest-first query blocks on the D128 fp16 non-fold body: cfg4 + the reversed
+# q-block grid.
+_CONFIGS[11] = {**_CONFIGS[4], "use_qblock_reverse": True}
+
 
 def _kernel(idx: int):
     if idx not in _CONFIGS:

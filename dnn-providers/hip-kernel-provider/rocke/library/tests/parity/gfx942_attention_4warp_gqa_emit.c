@@ -84,6 +84,19 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_waves_per_eu = false;
         s->waves_per_eu = 0;
         break;
+    case 9: /* D256 lean with the longest-first q-block grid (cfg 0 + qrev). */
+        set_shape(s, 256, 16, 16, 2, "bf16", 0, 1, 32);
+        s->use_register_pv = true;
+        s->use_qblock_reverse = true;
+        break;
+    case 10: /* D128 fold with the longest-first q-block grid (cfg 3 + qrev). */
+        set_shape(s, 128, 32, 32, 8, "bf16", 1024, 4, 32);
+        s->use_qblock_reverse = true;
+        break;
+    case 11: /* D128 fp16 non-fold with the longest-first q-block grid (cfg 4 + qrev). */
+        set_shape(s, 128, 32, 32, 8, "fp16", 4096, 1, 32);
+        s->use_qblock_reverse = true;
+        break;
     default:
         return -1;
     }

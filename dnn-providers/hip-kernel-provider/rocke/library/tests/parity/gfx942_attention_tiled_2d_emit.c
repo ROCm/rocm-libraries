@@ -1138,6 +1138,31 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(57, s);
         s->use_v_hbm_direct = true;
         break;
+    /* Longest-first query blocks (default narrow 2D spec, two sequences): the
+     * reversed grid-y decode reads total_q from cu_q[num_seqs]. */
+    case 61:
+        s->head_size = 128;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_seqs = 2;
+        s->use_qblock_reverse = true;
+        break;
+    /* cfg21 with two sequences and the longest-first query blocks. */
+    case 62:
+        make_spec(21, s);
+        s->num_seqs = 2;
+        s->use_qblock_reverse = true;
+        break;
+    /* cfg62 on the q-major grid. */
+    case 63:
+        make_spec(62, s);
+        s->use_q_major_grid = true;
+        break;
     default:
         return -1;
     }

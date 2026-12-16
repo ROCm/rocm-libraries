@@ -1165,6 +1165,30 @@ _CONFIGS[50] = dict(
 )
 
 
+# Longest-first query blocks (default narrow 16x16 2D spec, two sequences): the
+# reversed grid-y decode reads total_q from cu_q[num_seqs].
+_CONFIGS[61] = dict(
+    head_size=128,
+    block_size=32,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=2,
+    use_qblock_reverse=True,
+)
+
+# cfg21 (the D128 bf16 wide flash geometry) with two sequences and the
+# longest-first query blocks.
+_CONFIGS[62] = {**_CONFIGS[21], "num_seqs": 2, "use_qblock_reverse": True}
+
+# cfg62 on the q-major grid: the reversed q-block axis composes with the grid
+# that carries the q-block on block_id_x.
+_CONFIGS[63] = {**_CONFIGS[62], "use_q_major_grid": True}
+
+
 def _kernel(idx: int):
     if idx not in _CONFIGS:
         raise SystemExit(f"unknown config index {idx}")
