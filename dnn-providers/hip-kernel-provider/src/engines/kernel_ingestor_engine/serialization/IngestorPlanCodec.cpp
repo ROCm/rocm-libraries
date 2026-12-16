@@ -160,9 +160,15 @@ flatbuffers::Offset<fb::LaunchValue> writeLaunchValue(flatbuffers::FlatBufferBui
         data = fb::CreateInt64Value(builder, std::get<int64_t>(value)).Union();
         break;
     case MetadataType::FLOAT:
+    {
         type = fb::LaunchValueData::DoubleValue;
-        data = fb::CreateDoubleValue(builder, std::get<double>(value)).Union();
+        fb::DoubleValueBuilder scalar(builder);
+        // The default-eliding overload treats -0.0 as +0.0. Write the field
+        // unconditionally without changing the builder's defaults for other tables.
+        builder.AddElement<double>(fb::DoubleValue::VT_VALUE, std::get<double>(value));
+        data = scalar.Finish().Union();
         break;
+    }
     case MetadataType::STRING:
     {
         const auto text = builder.CreateString(std::get<std::string>(value));

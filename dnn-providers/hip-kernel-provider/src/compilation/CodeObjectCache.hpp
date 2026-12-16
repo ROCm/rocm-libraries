@@ -121,6 +121,10 @@ std::shared_ptr<ProgramT> loadThroughCodeObjectCache(const std::string& programN
         {
             return load(std::move(*cached));
         }
+        catch(const DeviceBindException&)
+        {
+            throw;
+        }
         catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
         {
             // The in-process module cache in front of this keeps a loaded program, so this
@@ -148,8 +152,14 @@ std::shared_ptr<ProgramT> loadThroughCodeObjectCache(const std::string& programN
     return program;
 }
 
-/// Compiles and loads @p programName with @p options through the backend cache.
-/// Throws HipdnnPluginException if the program is unknown or fails to compile or load.
+/// Compiles and loads @p programName with @p options on @p deviceOrdinal through the backend
+/// cache. Throws HipdnnPluginException if the program is unknown or fails to compile or load.
+std::shared_ptr<Program> loadProgram(const std::string& programName,
+                                     const std::vector<std::string>& options,
+                                     int deviceOrdinal);
+
+/// Compiles and loads @p programName with @p options on the current HIP device through the
+/// backend cache.
 std::shared_ptr<Program> loadProgram(const std::string& programName,
                                      const std::vector<std::string>& options);
 

@@ -391,6 +391,11 @@ protected:
                     throw hipdnn_plugin_sdk::HipdnnPluginException(
                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "module load failed");
                 }
+                if(deviceBindFails)
+                {
+                    throw DeviceBindException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                              "cannot make device current");
+                }
                 return std::make_shared<FakeProgram>(FakeProgram{std::move(code)});
             });
     }
@@ -409,6 +414,7 @@ public:
     int keyCalls = 0;
     int compileCalls = 0;
     bool compileFails = false;
+    bool deviceBindFails = false;
     std::vector<char> rejectedCode;
     std::vector<std::vector<char>> loaded;
 
@@ -541,6 +547,22 @@ TEST_F(TestCodeObjectCache, CachedCodeObjectThatFailsToLoadFallsBackToCompiling)
     EXPECT_EQ(compileCalls, 1);
     EXPECT_EQ(delta().hits, 2U);
     EXPECT_EQ(delta().loadFailures, 1U);
+}
+
+TEST_F(TestCodeObjectCache, DeviceBindFailurePropagatesWithoutRecompilingOrBlamingCache)
+{
+    backend.install();
+    backend.store(K_KEY, asBytes(K_CACHED));
+    deviceBindFails = true;
+
+    EXPECT_THROW(run(), hipdnn_plugin_sdk::HipdnnPluginException);
+
+    EXPECT_EQ(compileCalls, 0);
+    EXPECT_TRUE(backend.puts.empty());
+    const auto d = delta();
+    EXPECT_EQ(d.hits, 1U);
+    EXPECT_EQ(d.loadFailures, 0U);
+    EXPECT_EQ(d.compiles, 0U);
 }
 
 TEST_F(TestCodeObjectCache, CompileFailureIsNotPut)

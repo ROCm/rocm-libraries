@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "CodeObjectCache.hpp"
+#include "device/ScopedDevice.hpp"
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
@@ -122,7 +123,8 @@ std::vector<uint8_t> codeObjectKey(std::string_view targetId,
 }
 
 std::shared_ptr<Program> loadProgram(const std::string& programName,
-                                     const std::vector<std::string>& options)
+                                     const std::vector<std::string>& options,
+                                     int deviceOrdinal)
 {
     const auto sources = loadProgramSources(programName);
     bool compileRan = false;
@@ -149,7 +151,13 @@ std::shared_ptr<Program> loadProgram(const std::string& programName,
             try
             {
                 return std::make_shared<Program>(
-                    Program::LoadCodeObject{}, programName, std::move(codeObject));
+                    programName,
+                    std::make_shared<const std::vector<char>>(std::move(codeObject)),
+                    deviceOrdinal);
+            }
+            catch(const DeviceBindException&)
+            {
+                throw;
             }
             catch(...)
             {
@@ -163,6 +171,12 @@ std::shared_ptr<Program> loadProgram(const std::string& programName,
                 throw;
             }
         });
+}
+
+std::shared_ptr<Program> loadProgram(const std::string& programName,
+                                     const std::vector<std::string>& options)
+{
+    return loadProgram(programName, options, device::currentDeviceOrdinal());
 }
 
 } // namespace hip_kernel_provider::compilation

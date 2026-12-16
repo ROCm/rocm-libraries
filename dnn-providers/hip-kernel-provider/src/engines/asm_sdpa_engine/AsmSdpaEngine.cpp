@@ -179,8 +179,8 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
     bool evaluate) const
 {
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-    const DeviceQuery device = [&handle]() -> const hipDeviceProp_t& {
-        return hipdnn_plugin_sdk::heuristics::predictionDevice(handle.getStream());
+    const DeviceQuery device = [&handle]() -> const hipdnn_plugin_sdk::PredictionDevice& {
+        return hipdnn_plugin_sdk::heuristics::predictionDeviceProperties(handle.getStream());
     };
 #else
     // Without the ingestor getPredictionOn answers UNAVAILABLE before it asks for a device.
@@ -229,7 +229,7 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
                                  engineName(),
                                  SELECTOR_REVISION,
                                  result.metric,
-                                 device.gcnArchName,
+                                 device.properties.gcnArchName,
                                  features,
                                  evaluate);
     }

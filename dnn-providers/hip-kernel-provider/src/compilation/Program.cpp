@@ -3,6 +3,7 @@
 
 #include "Program.hpp"
 #include "Utils.hpp"
+#include "device/ScopedDevice.hpp"
 
 #include "kernel_includes.hpp"
 #include "kernel_sources.hpp"
@@ -10,6 +11,8 @@
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+
+#include <utility>
 
 namespace hip_kernel_provider::compilation
 {
@@ -32,26 +35,62 @@ ProgramSources loadProgramSources(const std::string& programName)
 }
 
 Program::Program(const std::string& kernelFileName, const std::vector<std::string>& options)
-    : Program(LoadCodeObject{},
-              kernelFileName,
-              compile(kernelFileName, loadProgramSources(kernelFileName), options))
+    : Program(
+          kernelFileName, compileBinary(kernelFileName, options), device::currentDeviceOrdinal())
 {
 }
 
-Program::Program(LoadCodeObject /*tag*/, std::string programName, std::vector<char> codeObject)
+Program::Program(std::string programName, Binary binary, int deviceOrdinal)
     : _programName(std::move(programName))
-    , _binary(std::move(codeObject))
+    , _binary(std::move(binary))
+    , _deviceOrdinal(deviceOrdinal)
 {
-    // hipModuleLoadData takes no length, so reject empty or sub-ELF-header buffers up front.
+    if(_binary == nullptr || _binary->empty())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       "no compiled code object to load for "
+                                                           + _programName);
+    }
+
+    // hipModuleLoadData takes no length, so reject sub-ELF-header buffers before touching HIP.
     constexpr size_t K_MIN_CODE_OBJECT_BYTES = 64U;
-    if(_binary.size() < K_MIN_CODE_OBJECT_BYTES)
+    if(_binary->size() < K_MIN_CODE_OBJECT_BYTES)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "Code object for " + _programName + " is too small (" + std::to_string(_binary.size())
+            "Code object for " + _programName + " is too small (" + std::to_string(_binary->size())
                 + " bytes)");
     }
-    HIP_CHECK(hipModuleLoadData(&_module, _binary.data()));
+
+    // Bound before the load, not after: the device current at hipModuleLoadData is the
+    // one the module belongs to for the rest of its life. A refused bind fails the load,
+    // because a module cached under one ordinal and resident on another is a wrong answer
+    // every later dispatch reuses.
+    const device::ScopedDevice binding(_deviceOrdinal);
+    if(!binding.bound())
+    {
+        throw DeviceBindException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                  "cannot make device " + std::to_string(_deviceOrdinal)
+                                      + " current to load " + _programName);
+    }
+
+    const hipError_t status = hipModuleLoadData(&_module, _binary->data());
+    if(status != hipSuccess)
+    {
+        // A device of the compiled architecture can still refuse the object when its
+        // feature settings (xnack, sramecc) differ from the device it was compiled for.
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "hipModuleLoadData rejected " + _programName + " on device "
+                + std::to_string(_deviceOrdinal) + ": " + hipGetErrorString(status));
+    }
+}
+
+Program::Binary Program::compileBinary(const std::string& kernelFileName,
+                                       const std::vector<std::string>& options)
+{
+    return std::make_shared<const std::vector<char>>(
+        compile(kernelFileName, loadProgramSources(kernelFileName), options));
 }
 
 std::vector<char> Program::compile(const std::string& programName,
@@ -135,6 +174,16 @@ std::vector<char> Program::compile(const std::string& programName,
 
 hipFunction_t Program::getKernel(const std::string& kernelName) const
 {
+    // Resolved on the module's own device, the one its launches will run on.
+    const device::ScopedDevice binding(_deviceOrdinal);
+    if(!binding.bound())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "cannot make device " + std::to_string(_deviceOrdinal) + " current to resolve '"
+                + kernelName + "' from " + _programName);
+    }
+
     hipFunction_t kernel = nullptr;
     HIP_CHECK(hipModuleGetFunction(&kernel, _module, kernelName.c_str()));
     return kernel;
@@ -144,6 +193,11 @@ Program::~Program()
 {
     if(_module != nullptr)
     {
+        // HIP binds the unload to the device current at the call, as it does the load.
+        // ScopedDevice reports nothing when the bind is refused (it logs only a failed
+        // restore). The unload is still attempted, on the current device, and a failed
+        // unload is logged below: a destructor has nowhere to report a refusal.
+        const device::ScopedDevice binding(_deviceOrdinal);
         const auto result = hipModuleUnload(_module);
         if(result != hipSuccess)
         {

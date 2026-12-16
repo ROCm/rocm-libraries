@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace hip_kernel_provider::compilation
 {
@@ -51,6 +52,18 @@ public:
         }
         _entries.emplace(key, loaded);
         return loaded;
+    }
+
+    /// Record an already-loaded truthy entry under @p args.
+    void store(Value value, Args... args)
+    {
+        if(!value)
+        {
+            return;
+        }
+        const std::string key = Derived::makeKey(args...);
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _entries[key] = std::move(value);
     }
 
     /// Check whether a key is present in the cache.

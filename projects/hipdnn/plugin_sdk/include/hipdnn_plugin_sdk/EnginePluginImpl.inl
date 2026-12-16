@@ -407,12 +407,14 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreate(hipdnnEnginePluginHandle_t* handle
 
     return hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
         hipdnn_plugin_sdk::throwIfNull(handle);
+        *handle = nullptr;
 
-        auto* newHandle = new HIPDNN_PLUGIN_HANDLE_TYPE();
-        newHandle->container = containerManager.getOrCreate();
-        *handle = static_cast<hipdnnEnginePluginHandle_t>(newHandle);
+        auto container = containerManager.getOrCreate();
+        auto newHandle = std::make_unique<HIPDNN_PLUGIN_HANDLE_TYPE>();
+        newHandle->container = std::move(container);
 
-        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(*handle));
+        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(newHandle.get()));
+        *handle = static_cast<hipdnnEnginePluginHandle_t>(newHandle.release());
     });
 }
 
