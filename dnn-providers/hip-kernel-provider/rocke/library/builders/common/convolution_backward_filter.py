@@ -91,6 +91,7 @@ from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
 from kernels.common.conv_wgrad_abi import wgrad_abi_errors
 from kernels.conv.direct_variants import (
+    DIRECT_WGRAD_FOLDED as _DIRECT_WGRAD_FOLDED,
     DIRECT_WGRAD_REDUCE,
     DIRECT_WGRAD_TILED,
     direct_wgrad_fold_knobs,
@@ -178,15 +179,11 @@ _DIRECT_VARIANTS = (
     DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
 )
 _HELPER_VARIANTS = (HELPER_VARIANT_FOLD, HELPER_VARIANT_WGRAD_REDUCE)
-#: The five families that store partial slots and need the fold helper
-#: (``kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED``).
-_FOLDED_VARIANTS = (
-    DIRECT_VARIANT_WGRAD_DW,
-    DIRECT_VARIANT_WGRAD_DW_COLS,
-    DIRECT_VARIANT_WGRAD_DW_MFMA,
-    DIRECT_VARIANT_WGRAD_GATHER,
-    DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
-)
+#: The families that store partial slots and need the fold helper: rocKE's
+#: ``kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED``, less the ones this
+#: gfx950 adapter does not package (``direct_wgrad_grouped_wmma`` is a WMMA
+#: family).
+_FOLDED_VARIANTS = tuple(v for v in _DIRECT_WGRAD_FOLDED if v in _DIRECT_VARIANTS)
 
 #: Each wgrad direct-sweep algorithm and the ``(kernel_family, direct_variant)``
 #: an instance of it carries. A wgrad identity's ``algorithm`` already spells
@@ -1709,6 +1706,45 @@ def _two_stage_launch_values(
     )
 
 
+def _reduce_step(
+    spec: Gfx950ConvWgradAotSpec,
+    p: ConvProblem,
+    ws_replicas: int,
+    ws_bytes: int,
+    dw_bytes: int,
+    stage: str,
+) -> tuple[Gfx950ConvWgradStep | None, str]:
+    """The ``implicit_gemm_wgrad_reduce`` step folding ``ws_replicas`` fp32
+    copies of dW (``groups`` slabs of ``wg_M x wg_N``) into ``dW``: Stage 2 of
+    a two-stage instance and the cast of an fp32-dW tiled one alike (the C++
+    ``reduceStep``). ``stage`` names it in a refusal."""
+    reduce_spec = WgradReduceSpec(
+        problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=ws_replicas
+    )
+    reduce_grid = wgrad_reduce_grid(reduce_spec)
+    why = _grid_reason(reduce_grid, reduce_spec.block_size, _INT32_MAX)
+    if why:
+        return None, f"wgrad reduce grid: {why}"
+    values = (
+        ("wg_M", reduce_spec.wg_M),
+        ("wg_N", reduce_spec.wg_N),
+        ("ws_bytes", ws_bytes),
+        ("dw_bytes", dw_bytes),
+        ("groups", p.groups),
+    )
+    if not _fits_i32(v for _, v in values):
+        return None, f"a {stage} launch value leaves the signed 32-bit kernel ABI"
+    step = Gfx950ConvWgradStep(
+        HELPER_VARIANT_WGRAD_REDUCE,
+        ABI_WGRAD_REDUCE,
+        reduce_grid,
+        reduce_spec.block_size,
+        (BUFFER_WS, None, BUFFER_DW, None),
+        values,
+    )
+    return step, "ok"
+
+
 def _implicit_two_stage_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
@@ -1740,32 +1776,10 @@ def _implicit_two_stage_plan(
         (BUFFER_DY, BUFFER_X, BUFFER_DW, BUFFER_WS),
         s1_values,
     )
-    reduce_spec = WgradReduceSpec(
-        problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=ws_replicas
-    )
-    reduce_grid = wgrad_reduce_grid(reduce_spec)
-    reduce_block = reduce_spec.block_size
-    why = _grid_reason(reduce_grid, reduce_block, _INT32_MAX)
-    if why:
-        return None, f"wgrad reduce grid: {why}"
     dw_bytes = problem.tensor_bytes(dw_bytes=2)[2]
-    s2_values = (
-        ("wg_M", reduce_spec.wg_M),
-        ("wg_N", reduce_spec.wg_N),
-        ("ws_bytes", ws_bytes),
-        ("dw_bytes", dw_bytes),
-        ("groups", p.groups),
-    )
-    if not _fits_i32(v for _, v in s2_values):
-        return None, "a Stage 2 launch value leaves the signed 32-bit kernel ABI"
-    s2_step = Gfx950ConvWgradStep(
-        HELPER_VARIANT_WGRAD_REDUCE,
-        ABI_WGRAD_REDUCE,
-        reduce_grid,
-        reduce_block,
-        (BUFFER_WS, None, BUFFER_DW, None),
-        s2_values,
-    )
+    s2_step, why = _reduce_step(spec, p, ws_replicas, ws_bytes, dw_bytes, "Stage 2")
+    if s2_step is None:
+        return None, why
     return (
         Gfx950ConvWgradPlan(
             launched=problem,
@@ -1937,33 +1951,11 @@ def _tiled_cast_plan(
         (BUFFER_DY, BUFFER_X, BUFFER_WS, None),
         _launch_values(args, (tensors[0], tensors[1], ws_bytes)),
     )
-    reduce_spec = WgradReduceSpec(
-        problem=p,
-        dtype_d=spec.dtype,
-        groups=p.groups,
-        ws_replicas=TILED_CAST_WS_REPLICAS,
+    cast_step, why = _reduce_step(
+        spec, p, TILED_CAST_WS_REPLICAS, ws_bytes, tensors[2], "cast"
     )
-    reduce_grid = wgrad_reduce_grid(reduce_spec)
-    why = _grid_reason(reduce_grid, reduce_spec.block_size, _INT32_MAX)
-    if why:
-        return None, f"wgrad reduce grid: {why}"
-    cast_values = (
-        ("wg_M", reduce_spec.wg_M),
-        ("wg_N", reduce_spec.wg_N),
-        ("ws_bytes", ws_bytes),
-        ("dw_bytes", tensors[2]),
-        ("groups", p.groups),
-    )
-    if not _fits_i32(v for _, v in cast_values):
-        return None, "a cast launch value leaves the signed 32-bit kernel ABI"
-    cast_step = Gfx950ConvWgradStep(
-        HELPER_VARIANT_WGRAD_REDUCE,
-        ABI_WGRAD_REDUCE,
-        reduce_grid,
-        reduce_spec.block_size,
-        (BUFFER_WS, None, BUFFER_DW, None),
-        cast_values,
-    )
+    if cast_step is None:
+        return None, why
     return (
         Gfx950ConvWgradPlan(
             launched=problem,
