@@ -14,7 +14,8 @@ namespace ck_tile {
 
 /**
  * @brief The GEMM traits of an MX TDM GEMM pipeline instance (comp_tdm_scheduled, comp_tdm_ring):
- * RCR TileGemmUniversalTraits plus the code paths that depend on the problem's M, N and K.
+ * TdmGemmTraits over RCR TileGemmUniversalTraits, with the code paths that depend on the
+ * problem's M, N and K.
  *
  * EdgeM / EdgeN (kPadM / kPadN): the last M (N) tile is partial, its TDM rows clipped and its D
  * vectors masked. WideA / WideB: A's or B's offsets pass 2^31, and the pipeline rebases their
@@ -35,28 +36,28 @@ template <bool EdgeM_        = false,
           bool WideA_        = false,
           bool WideB_        = false,
           index_t TailSteps_ = 0>
-struct MxTdmGemmTraits : TileGemmUniversalTraits<EdgeM_,
-                                                 EdgeN_,
-                                                 false,
-                                                 true,
-                                                 tensor_layout::gemm::RowMajor,
-                                                 tensor_layout::gemm::ColumnMajor,
-                                                 tensor_layout::gemm::RowMajor,
-                                                 false,
-                                                 false,
-                                                 false,
-                                                 1,
-                                                 false,
-                                                 16,
-                                                 DataCachePrefetchKind::None,
-                                                 DataCachePrefetchKind::None,
-                                                 false,
-                                                 false>
+struct MxTdmGemmTraits : TdmGemmTraits<TileGemmUniversalTraits<EdgeM_,
+                                                               EdgeN_,
+                                                               false,
+                                                               true,
+                                                               tensor_layout::gemm::RowMajor,
+                                                               tensor_layout::gemm::ColumnMajor,
+                                                               tensor_layout::gemm::RowMajor,
+                                                               false,
+                                                               false,
+                                                               false,
+                                                               1,
+                                                               false,
+                                                               16,
+                                                               DataCachePrefetchKind::None,
+                                                               DataCachePrefetchKind::None,
+                                                               false,
+                                                               false>,
+                                       WideA_,
+                                       WideB_>
 {
     static constexpr bool kEdgeM        = EdgeM_;
     static constexpr bool kEdgeN        = EdgeN_;
-    static constexpr bool kWideA        = WideA_;
-    static constexpr bool kWideB        = WideB_;
     static constexpr index_t kTailSteps = TailSteps_;
     static constexpr bool kHasTail      = TailSteps_ != 0;
 };
