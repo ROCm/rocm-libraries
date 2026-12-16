@@ -19,10 +19,10 @@ forwards); ``q_pos_base`` lives on the manifest.
 
 from __future__ import annotations
 
-from .launch_common import I32_MAX, resolve_shape, with_size_bytes
+from .launch_common import _int_field_errors, resolve_shape, with_size_bytes
 from kernels.common.dsa_topk import validate_causal_base, validate_runtime_dims
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from rocke.helpers.manifest import make_simple_op_manifest
 from rocke.runtime.host_buffers import as_u8_buffer, nbytes, require_numpy
@@ -82,6 +82,18 @@ def _validate_offsets(seqlen_q: int, seqlen_k: int, k: int) -> None:
     ok, why = validate_runtime_dims(seqlen_q, seqlen_k, k)
     if not ok:
         raise ValueError(why)
+    # A measurement guard, not a correctness one: the kernel handles
+    # seqlen_k <= k correctly, but every candidate is then selected and the run
+    # times an identity rather than a selection. A harness that reported that
+    # number as top-k performance would be measuring the wrong path, and the
+    # reader of the row could not tell. The validator deliberately does not
+    # carry this, because it is a statement about the benchmark rather than
+    # about the kernel.
+    if int(seqlen_k) <= int(k):
+        raise ValueError(
+            f"{KIND}: seqlen_k ({seqlen_k}) <= k ({k}) selects every candidate, "
+            f"so this run would time an identity rather than a selection"
+        )
 
 
 def make_scores(
@@ -167,6 +179,34 @@ def make_dsa_topk_manifest(
     # larger seqlen_q than the spec passed the base check and then overflowed on
     # device. The launch path at _run_and_check validates the same two against
     # the resolved shape again, because --shape can replace it there.
+    # Type-checked, not coerced, at the writer as well as the runner. The
+    # writer used to run int() over default_shape and bool() over every flag,
+    # so 1024.9 became a dimension and the string "false" became True, which
+    # could switch off the causal lower bound in a manifest that read as if it
+    # left it on.
+    if len(tuple(default_shape)) != 3:
+        raise ValueError(
+            f"{KIND} default_shape must be [Q, Sk, k], got {default_shape!r}"
+        )
+    bad = _int_field_errors(
+        seqlen_q=default_shape[0],
+        seqlen_k=default_shape[1],
+        k=default_shape[2],
+        q_pos_base=q_pos_base,
+        grid_pad=grid_pad,
+    )
+    if bad:
+        raise ValueError(f"{KIND} manifest: {bad}")
+    for _name, _value in (
+        ("ties", ties),
+        ("signed_zeros", signed_zeros),
+        ("inject_nan", inject_nan),
+        ("allow_negative_q_pos_base", allow_negative_q_pos_base),
+    ):
+        if type(_value) is not bool:
+            raise ValueError(
+                f"{KIND} manifest field {_name!r} must be a bool, got {_value!r}"
+            )
     Q, Sk, K = (int(x) for x in default_shape)
     _validate_q_pos_base(q_pos_base, Q, allow_negative=allow_negative_q_pos_base)
     _validate_offsets(Q, Sk, K)
@@ -192,12 +232,12 @@ def make_dsa_topk_manifest(
             # seqlen_q, seqlen_k and k are runtime args and may differ.
             "block_size": int(spec.tile.block_size),
             "bits_per_pass": int(spec.tile.bits_per_pass),
-            "q_pos_base": int(q_pos_base),
-            "ties": bool(ties),
-            "signed_zeros": bool(signed_zeros),
-            "inject_nan": bool(inject_nan),
-            "allow_negative_q_pos_base": bool(allow_negative_q_pos_base),
-            "grid_pad": int(grid_pad),
+            "q_pos_base": q_pos_base,
+            "ties": ties,
+            "signed_zeros": signed_zeros,
+            "inject_nan": inject_nan,
+            "allow_negative_q_pos_base": allow_negative_q_pos_base,
+            "grid_pad": grid_pad,
         },
     )
 
@@ -258,7 +298,9 @@ def run_dsa_topk_manifest_problem(
     from kernels.common.dsa_topk import TopkSpec, TopkTileSpec, dsa_topk_grid
 
     np = require_numpy()
-    Q, Sk, K = resolve_shape(manifest, shape, kind=KIND, dims="Q, Sk, k")
+    Q, Sk, K = resolve_shape(
+        manifest, shape, kind=KIND, dims="Q, Sk, k", default=_DEFAULT_SHAPE
+    )
     q_pos_base = int(manifest.get("q_pos_base", 0))
     _validate_q_pos_base(
         q_pos_base,

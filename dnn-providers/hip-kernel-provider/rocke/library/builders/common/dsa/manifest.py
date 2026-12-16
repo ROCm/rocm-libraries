@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from .launch_common import I32_MAX, resolve_shape, with_size_bytes
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from rocke.helpers.manifest import make_simple_op_manifest
 from rocke.runtime.host_buffers import as_u8_buffer, nbytes, require_numpy
@@ -156,7 +156,9 @@ def run_lightning_indexer_manifest_problem(
     )
 
     np = require_numpy()
-    Q, Sk, HI = resolve_shape(manifest, shape, kind=KIND, dims="Q, Sk, HI")
+    Q, Sk, HI = resolve_shape(
+        manifest, shape, kind=KIND, dims="Q, Sk, HI", default=_DEFAULT_SHAPE
+    )
     D_I = int(manifest["index_head_dim"])
     # n_index_heads and index_head_dim are compiled into the kernel (head loop
     # bound, buffer strides, grid name), so --shape must not change them: a

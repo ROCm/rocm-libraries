@@ -57,6 +57,7 @@ for _p in (os.path.join(_RK, "platform", "python"), os.path.join(_RK, "library")
 from rocke.helpers.compile import compile_kernel  # noqa: E402
 
 from benchmarks.common.dsa.bench_common import (  # noqa: E402
+    ARCH_CHOICES,
     add_arch_argument,
     ints,
     resolve_arch,
@@ -97,7 +98,7 @@ def _measure(spec, arch, q_pos_base, verify, reps, ties):
         hsaco_path.write_bytes(artifact.hsaco)
         stats = []
         bad = None
-        for i in range(max(int(reps), 1)):
+        for i in range(int(reps)):
             s = run_manifest(
                 man_path, hsaco_path, shape=None, verify=(verify and i == 0)
             )
@@ -168,6 +169,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     ns = ap.parse_args(argv)
     resolve_arch(ap, ns)
+    # Rejected, not coerced. _measure ran max(reps, 1), so --reps 0 timed one
+    # iteration while the header printed reps=0.
+    if ns.reps < 1:
+        ap.error(f"--reps must be at least 1, got {ns.reps}")
+    if ns.arch not in ARCH_CHOICES:
+        # argparse checks an explicit --arch against choices, but the device
+        # probe fills it in unchecked, so a part rocKE does not serve would
+        # otherwise reach compile_kernel as a build target.
+        ap.error(
+            f"this benchmark serves {ARCH_CHOICES}, but the device reports "
+            f"{ns.arch!r}; pass --arch explicitly to cross-compile"
+        )
 
     qpb = "seqlen_k-seqlen_q" if ns.q_pos_base is None else str(ns.q_pos_base)
     print(
@@ -218,9 +231,19 @@ def main(argv: list[str] | None = None) -> int:
                 med_ms, spread, gbps, vstr = _measure(
                     spec, ns.arch, qpb, ns.verify, ns.reps, ns.ties
                 )
+                # q_pos_base and the valid fraction are per row, not per run:
+                # the default is seqlen_k - seqlen_q, so it changes down the
+                # seqlen_k column, and at seqlen_q == seqlen_k it is 0, where
+                # about half the rows are short-row select-all work rather than
+                # the selection the docstring says to time. Printing it is what
+                # lets a reader see which rows are comparable.
+                valid = sum(
+                    min(sk, max(0, qpb + q + 1)) for q in range(ns.seqlen_q)
+                ) / float(ns.seqlen_q * sk)
                 print(
                     f"  {bits:<5} {sk:<9} {k:<6} {32 // bits:<7} "
-                    f"{med_ms:<10.4g} {spread:<10.4g} {gbps:<9.4g} {vstr}"
+                    f"{med_ms:<10.4g} {spread:<10.4g} {gbps:<9.4g} "
+                    f"{qpb:<10} {valid:<7.3f} {vstr}"
                 )
     return 0
 

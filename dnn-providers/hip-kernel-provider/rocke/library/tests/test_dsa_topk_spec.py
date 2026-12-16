@@ -19,6 +19,8 @@ on:
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -67,15 +69,19 @@ def test_unsupported_arch_is_refused() -> None:
     assert "gfx942/gfx950" in why
 
 
-def test_dense_fallback_boundary_is_refused() -> None:
-    """seqlen_k <= k is the dense-fallback shape and must not reach this kernel."""
+def test_the_validator_admits_the_dense_fallback_shape() -> None:
+    """seqlen_k <= k is a valid shape for this kernel, just a pointless one.
+
+    ``k_eff = smin(k, n_valid)`` makes it compute correctly: every candidate is
+    selected. Refusing it here used to put a routing opinion in the functional
+    validator. Two other layers still refuse it, for their own reasons: the
+    dispatch candidate's DimRelation, because a request like this belongs on
+    the dense path, and the manifest, because timing it would measure an
+    identity. Both are tested where they live.
+    """
     for seqlen_k, k in ((256, 256), (128, 256)):
         ok, why = is_valid_spec(_spec(seqlen_k=seqlen_k, k=k))
-        assert not ok, f"seqlen_k={seqlen_k} k={k} should refuse"
-        assert "dense fallback" in why
-    # One above the boundary is a real selection problem.
-    ok, why = is_valid_spec(_spec(seqlen_k=257, k=256))
-    assert ok, why
+        assert ok, f"seqlen_k={seqlen_k} k={k} should be admitted: {why}"
 
 
 @pytest.mark.parametrize(
@@ -128,25 +134,39 @@ def test_runtime_shape_is_not_in_the_kernel_name() -> None:
     assert _spec(bits_per_pass=4).kernel_name() != a
 
 
-def test_lds_fits_and_tracks_the_tile() -> None:
-    """The budget must charge every buffer the kernel allocates, not most.
+def test_lds_bytes_matches_the_pool_the_lowerer_emits() -> None:
+    """Compare against the emitted pool, not against the same expression.
 
-    This used to re-derive ``4 * (num_bins + block_size)``, the same expression
-    lds_bytes() computed, which is why it did not notice that the 2-slot
-    broadcast scratch was allocated but never charged. Counting the three
-    buffers by name is the point: a fourth one added without a matching term in
-    lds_bytes() fails here.
+    This used to assert ``lds_bytes() == 4 * (num_bins + block_size)``, which
+    is what ``lds_bytes()`` itself computed, so it could only ever pass. It
+    missed two things in turn: the 2-slot broadcast scratch, and then the
+    16-byte alignment of the single ``addrspace(3)`` pool the lowerer emits.
+    Both made the budget optimistic, the second by 8 bytes on every admitted
+    tile. Reading the pool out of the IR is what gives the test somewhere
+    independent to stand.
     """
-    from kernels.common.dsa_topk import _LDS_MISC_SLOTS
+    from rocke.helpers.compile import _lower_llvm_via_backend
 
-    spec = _spec()
-    hist = spec.tile.num_bins
-    scan = spec.tile.block_size
-    misc = _LDS_MISC_SLOTS
-    assert spec.lds_bytes() == 4 * (hist + scan + misc)
-    # The whole point of the counting algorithm: a few KB, not the ~16 KB per
-    # query a streaming best-of-k set would hold against the 64 KB cap.
-    assert spec.lds_bytes() < 8 * 1024
+    from kernels.common.dsa_topk import build_dsa_topk, topk_tile_space
+
+    pool_re = re.compile(r"addrspace\(3\) global \[(\d+) x i8\]")
+    for block, bits in topk_tile_space():
+        spec = _spec(block_size=block, bits_per_pass=bits)
+        ir = _lower_llvm_via_backend(
+            build_dsa_topk(spec, arch="gfx942"),
+            arch="gfx942",
+            backend="python",
+            spec=None,
+        )
+        pools = pool_re.findall(ir)
+        assert len(pools) == 1, f"{block}/{bits}: expected one LDS pool, got {pools}"
+        assert spec.lds_bytes() == int(pools[0]), (
+            f"block_size={block} bits_per_pass={bits}: lds_bytes() reports "
+            f"{spec.lds_bytes()} but the kernel reserves {pools[0]}"
+        )
+        # The whole point of the counting algorithm: a few KB, not the ~16 KB
+        # per query a streaming best-of-k set would hold against the 64 KB cap.
+        assert spec.lds_bytes() < 8 * 1024
 
 
 def test_grid_is_one_workgroup_per_query_row() -> None:
@@ -224,7 +244,6 @@ def test_a_negative_causal_base_is_refused_unless_a_test_asks_for_it() -> None:
     [
         # The score read index is q*seqlen_k + s, computed in i32 on device.
         ((2**20, 2**11, 64), "score-matrix offset"),
-        ((256, 256, 256), "dense fallback"),
         ((0, 1024, 64), "must be positive"),
         ((8, 1024, 0), "k must be positive"),
     ],
@@ -238,26 +257,38 @@ def test_runtime_dim_gates_refuse_a_launch_shape(dims, needle) -> None:
     assert needle in why, why
 
 
-def test_the_topk_idx_offset_gate_is_unreachable_while_sk_exceeds_k() -> None:
-    """Dead today, kept on purpose, and pinned so the reason is not lost.
+def test_the_topk_idx_offset_gate_is_live() -> None:
+    """``seqlen_q * k`` can now overflow on its own, and must be refused.
 
-    ``seqlen_q*k`` cannot overflow before ``seqlen_q*seqlen_k`` does, because
-    ``seqlen_k > k`` is refused earlier, so the score-matrix gate always fires
-    first. The branch is retained because that dominance is a consequence of
-    the dense-fallback refusal, not of the ABI: review has already proposed
-    moving that refusal out to dispatch, and the day it moves this gate becomes
-    the only thing standing between a wide-k launch and a wrapped write offset.
-
-    If this test starts failing, the ordering changed and the gate is live
-    again. Do not delete it then.
+    This gate used to be unreachable: while ``seqlen_k > k`` was refused in the
+    same function, ``seqlen_q*k`` was always below ``seqlen_q*seqlen_k`` and
+    the score-matrix gate fired first. Review proposed deleting it as dead
+    code. Moving the dense-fallback refusal out to dispatch and the manifest,
+    where the routing opinion belongs, is what brought it to life instead, so
+    it is kept and now has a shape that reaches it.
     """
     from kernels.common.dsa_topk import validate_runtime_dims
 
-    # Every shape that overflows the output offset overflows the score offset
-    # too, so the message names the score matrix.
-    ok, why = validate_runtime_dims(2**20, 2**11 + 1, 2**11)
+    # seqlen_k <= k, which the validator now admits, with a k wide enough that
+    # the output offset overflows while the score offset does not.
+    ok, why = validate_runtime_dims(2**20, 1024, 2**11)
     assert not ok
-    assert "score-matrix offset" in why, why
+    assert "topk_idx offset" in why, why
+
+
+def test_the_manifest_refuses_to_time_the_identity_shape() -> None:
+    """The measurement guard the validator handed over.
+
+    ``seqlen_k <= k`` computes correctly, so the kernel validator admits it,
+    but every candidate is selected and a run would time an identity. The
+    harness is where that matters, so the refusal lives here and names the
+    measurement rather than the routing.
+    """
+    from builders.common.dsa.topk_manifest import _validate_offsets
+
+    with pytest.raises(ValueError, match="would time an identity"):
+        _validate_offsets(8, 256, 256)
+    _validate_offsets(8, 257, 256)
 
 
 def test_the_manifest_raises_rather_than_returning_a_reason() -> None:
@@ -269,12 +300,87 @@ def test_the_manifest_raises_rather_than_returning_a_reason() -> None:
         _validate_q_pos_base,
     )
 
-    with pytest.raises(ValueError, match="dense fallback"):
-        _validate_offsets(8, 256, 256)
+    with pytest.raises(ValueError, match="k must be positive"):
+        _validate_offsets(8, 256, 0)
     with pytest.raises(ValueError, match="q_pos_base"):
         _validate_q_pos_base(-1, 8)
     with pytest.raises(ValueError, match="q_pos_base"):
         _validate_q_pos_base((2**31 - 1) - 7, 8)
+
+
+def test_the_cap_precedes_the_add_in_the_emitted_ir() -> None:
+    """The ordering the clamp's whole correctness argument rests on.
+
+    ``q_pos_base + q + 1`` is ``add nsw``, so capping the *sum* leaves poison
+    and only capping the *base* is sound. Nothing could fail on that: the host
+    and manifest validators refuse every base above the ceiling, even with the
+    negative escape, so no launch reaches the overflow regime and moving the
+    cap after the add passes every numeric case with only the golden hash
+    moving. The golden would catch it, but as an unexplained hash change
+    rather than as this.
+
+    So the ordering is asserted directly: the ``smin`` that caps the base must
+    consume ``%q_pos_base`` itself, and both ``add nsw`` must consume the
+    ``smin``'s result rather than the raw argument.
+    """
+    from rocke.helpers.compile import _lower_llvm_via_backend
+
+    from kernels.common.dsa_topk import build_dsa_topk
+
+    ir = _lower_llvm_via_backend(
+        build_dsa_topk(_spec(), arch="gfx942"),
+        arch="gfx942",
+        backend="python",
+        spec=None,
+    )
+    cap = re.search(r"(%\S+) = call i32 @llvm\.smin\.i32\(i32 %q_pos_base,", ir)
+    assert cap, "no smin caps q_pos_base; the cap moved or was removed"
+    capped = cap.group(1)
+    add = re.search(rf"%\S+ = add nsw i32 {re.escape(capped)}, ", ir)
+    assert add, (
+        f"the first add does not consume {capped}; the cap no longer precedes "
+        f"the add, so an out-of-range base makes the sum poison"
+    )
+    # And the raw argument must not reach an add at all.
+    assert not re.search(
+        r"add nsw i32 %q_pos_base,", ir
+    ), "an add consumes q_pos_base directly, bypassing the cap"
+
+
+def test_manifest_flags_and_dims_are_refused_not_coerced() -> None:
+    """The writer and runner guards, neither of which had a test.
+
+    Each was added in response to review and each could be deleted with every
+    DSA test still green, which is the same hole the guards exist to close.
+    """
+    from builders.common.dsa.topk_manifest import _flag
+
+    with pytest.raises(ValueError, match="must be a JSON boolean"):
+        _flag({"ties": "false"}, "ties")
+    with pytest.raises(ValueError, match="must be a JSON boolean"):
+        _flag({"inject_nan": 1}, "inject_nan")
+    assert _flag({"ties": True}, "ties") is True
+    assert _flag({}, "ties") is False
+
+
+@pytest.mark.parametrize(
+    "over,needle",
+    [
+        (dict(seqlen_k=1024.9), "seqlen_k must be an int"),
+        (dict(k=True), "k must be an int"),
+        (dict(block_size=256.0), "block_size must be an int"),
+        (dict(bits_per_pass=8.0), "bits_per_pass must be an int"),
+    ],
+)
+def test_a_directly_built_spec_is_type_checked(over, needle) -> None:
+    """Dispatch refuses these, but a caller building a spec by hand bypasses it.
+
+    ``block_size=256.0`` used to return ``(True, "ok")`` and then raise
+    TypeError inside the builder, and ``bits_per_pass=8.0`` died in ``1 << 8.0``.
+    """
+    ok, why = is_valid_spec(_spec(**over))
+    assert not ok, f"{over} should be refused"
+    assert needle in why, why
 
 
 # --------------------------------------------------------------------------
@@ -353,6 +459,47 @@ def test_oracle_floors_a_bound_before_the_sequence_start() -> None:
     idx, cnt = ref_topk_select(scores, 4, q_pos_base=-8)
     assert np.all(cnt == 0)
     assert np.all(idx == TOPK_SENTINEL)
+
+
+def test_the_emitted_key_normalises_negative_zero() -> None:
+    """Tie the host mirror to the device, which the key tests above do not.
+
+    Every other test of the key mapping runs ``hostpack.f32_to_sortable_u32``,
+    a numpy mirror of ``emit_sortable_key``. Deleting the negative-zero
+    normalisation from the *kernel* therefore left all host tests green and
+    moved only a golden hash, which reports an unexplained drift rather than
+    this. The GPU signed-zero case covers it, but only where a GPU exists.
+
+    So the emitted IR is checked for the normalisation itself: the raw bits
+    compared against ``0x80000000`` and selected to zero, before the sign test
+    that picks the flip mask. The mirror is checked against the same constants,
+    so the two cannot drift apart silently.
+    """
+    from rocke.helpers.compile import _lower_llvm_via_backend
+
+    from kernels.common.dsa_topk import build_dsa_topk
+
+    ir = _lower_llvm_via_backend(
+        build_dsa_topk(_spec(), arch="gfx942"),
+        arch="gfx942",
+        backend="python",
+        spec=None,
+    )
+    sign_bit = -(2**31)  # 0x80000000 printed as a signed i32 constant
+    eq = re.search(rf"(%\S+) = icmp eq i32 (%\S+), {sign_bit}\b", ir)
+    assert eq, (
+        "no comparison against the sign bit in the emitted key; the "
+        "negative-zero normalisation is gone and -0.0 would outrank +0.0"
+    )
+    cond, raw = eq.group(1), eq.group(2)
+    sel = re.search(
+        rf"%\S+ = select i1 {re.escape(cond)}, i32 0, i32 {re.escape(raw)}", ir
+    )
+    assert sel, "the sign-bit comparison does not select the raw bits to zero"
+
+    # The mirror must agree, on the same two values the kernel distinguishes.
+    keys = f32_to_sortable_u32(np.array([-0.0, 0.0], dtype=np.float32))
+    assert keys[0] == keys[1]
 
 
 def test_key_mapping_matches_a_sort_on_random_data() -> None:

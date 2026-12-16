@@ -14,15 +14,17 @@ The family design doc is
 [`library/builders/dsa/DESIGN.md`](../../../library/builders/dsa/DESIGN.md), and
 it owns the pipeline role (§2.3), the primitive (§4.1), the output contract
 (§4.2) and the reduction budget (§7.2). This page is the shipped instance, and
-it departs from that spec in four ways. The design doc's own §4.1 and §7.2
+it departs from that spec in six ways. The design doc's own §4.1 and §7.2
 point back here.
 
 | Spec says (§4.1 / §7.2) | Shipped | Why |
 |---|---|---|
 | Fused tail on the indexer is the specified form; standalone is a gfx942-budget fallback | Standalone, a separate kernel reading the score matrix | Correctness first, and the standalone form is the one the exact-match gate can grade in isolation. The fusion seam exists (`_emit_score`) and is a later phase, so this is a sequencing decision, not a rejection of §4.1. |
 | Streaming argmax-k is the working default algorithm | Counting-only radix select | The DSL has `atomic_add` and no `atomic_max`, `atomic_min` or `atomic_cas`, so the running best-set has no primitive to stand on. §4.1 lists a threshold pass as a fallback worth measuring, and that is what this is. |
-| §7.2 prices the standalone form's on-chip state as algorithm-dependent, and the fused form at tens of KB per query | A few KB, independent of k | The counting form holds a histogram and one scan buffer, never k entries. This removes the LDS pressure §7.4 was asked to check. |
+| §7.2 prices the standalone form's on-chip state as algorithm-dependent, and the fused form at "tens of KB" per query, where k = 2048 entries of a 4-byte score and a 4-byte index is 16 KiB | A few KB, independent of k | The counting form holds a histogram and one scan buffer, never k entries. This removes the LDS pressure §7.4 was asked to check. |
 | Sorted-ascending output "when the sort is cheap enough to be worth it", a point to measure | Always sorted, at no cost | The compaction walks positions in ascending order, so sortedness falls out of the algorithm rather than being paid for. That also fixes the tie-break to lowest-position-wins, which is what lets the gate be an exact index match instead of a tolerance. |
+| §4.2 fills unused slots with "a sentinel value that the gather skips" | The sentinel is `-1` and the gather must bound by `topk_count` or mask `idx >= 0` | Nothing makes a skip automatic: a negative index neither faults nor reliably zero-fills, so the duty is the consumer's and is stated in the Output contract above |
+| §10.1 leaves the tie rule at the k-th threshold open | Lowest position wins, exactly | The compaction walks positions ascending, so the rule falls out of the algorithm at no cost, and it is what lets the gate be an exact index match rather than a tolerance |
 | §4.2 declares `topk_idx` as `[total_q, k]` for prefill and `[B, k]` for decode | `[seqlen_q, k]`, one sequence's query rows, no batch or varlen axis | There is no batch dimension and no cu_seqlens, so packed varlen prefill and batched decode are not supported yet. A uniform decode step maps on as `seqlen_q = 1` per sequence with `q_pos_base = seqlen_k - 1`, one launch per sequence. Lifting this is a dispatch and ABI change, not a kernel one. |
 
 ## Role in the DSA pipeline
@@ -57,8 +59,12 @@ token position, so a consumer that range-checks its indices has something to
 range-check against.
 
 The sentinel does not fault. On CDNA3 and CDNA4 a buffer gather at -1 is out of
-range and silently returns zero (ISA §9.1.5.1), and a raw global gather at
-`base - stride` silently reads whatever precedes the allocation (§3.11). The
+range and silently returns zero when the voffset is a plain `index * stride`
+checked against `NumRecords` (ISA §9.1.5.1), which stops holding once a
+per-head base is folded into the descriptor, and a raw global gather at
+`base - stride` is simply unspecified: it reads whatever precedes the
+allocation, and the kernel's `inbounds` GEPs make a negative index poison
+before the hardware is even reached. The
 contract therefore runs the other way, and it binds the subset gather that has
 yet to be written: **a consumer of `topk_idx` must bound its gather by
 `topk_count`, or mask on `idx >= 0` per element.** The sentinel is a convention
@@ -95,6 +101,8 @@ workgroup owns one query row.
    One exclusive scan per chunk carries two packed counters, how many
    strictly-greater and how many equal keys precede each lane, and the output
    slot falls straight out as `greater_rank + min(equal_rank, tie_budget)`.
+
+Each score is read once per radix pass and once more by the compaction, so the row is streamed `32 / bits_per_pass + 1` times: 5 passes' worth at `bits_per_pass=8` and 9 at 4. That multiplier is the whole of the traffic difference between the two digit widths, and it is what the benchmark's `model_GB/s` column is computed from.
 
 Walking in ascending position order is what makes the output sorted with no sort
 step, and what makes the tie at the threshold resolve to the lower position,
@@ -208,6 +216,8 @@ from "this cannot work".
 | `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. The write-offset gate is unreachable today because `seqlen_k > k` is refused first, so the score gate always fires before it |
 | `bits_per_pass` in (4, 8) | `32 % w == 0` also admits 1, 2, 16 and 32, and the kernel would lower them, but nothing records or runs those | Golden and GPU numeric cases for the new width, then widening `TOPK_BITS_PER_PASS` |
 | Block size must be one of `TOPK_BLOCK_SIZES = (64, 256, 1024)` | Any multiple of wave_size clears the wave check, so 128, 512 and 192 all reach the validator, but only the three listed widths have a recorded lowering and a GPU case | A golden and a GPU numeric shape for the new width, then widening `TOPK_BLOCK_SIZES`. `test_every_admitted_tile_has_a_gpu_case` fails until the shape exists |
+| `(64, 8)` is refused even though both halves are admitted | 8 bits is 256 bins and the bin scan is single-block, so `block_exclusive_scan_i32` refuses a length above `block_size` | A multi-pass scan. The five remaining tiles are the cross product minus this one |
+| f32 scores only | `TOPK_SCORE_DTYPES = ("f32",)`. The selection itself is dtype-neutral beyond reading the scores | A key mapping for the new type, since the order-preserving trick is format-specific |
 | Standalone only | Fusing selection onto the indexer's score loop is a later phase | The `_emit_score` seam exists for it |
 
 ## Coverage

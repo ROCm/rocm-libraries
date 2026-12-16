@@ -74,9 +74,13 @@ from ._dsa_topk_body import (
 # seqlen_k) would be indistinguishable from a real selected key.
 #
 # It does NOT fault. On CDNA3 and CDNA4 a buffer gather at -1 is out of range
-# and silently returns zero (ISA §9.1.5.1), and a raw global gather at
-# ``base - stride`` silently reads whatever lives before the allocation
-# (§3.11): the previous head or batch, or another block of a pooled allocator.
+# and silently returns zero when the voffset is a plain ``index * stride``
+# checked against ``NumRecords`` (ISA §9.1.5.1), and that stops holding once a
+# per-head base is folded into the descriptor. A raw global gather at
+# ``base - stride`` is unspecified rather than zero-filled: it reads whatever
+# lives before the allocation, the previous head or batch, or another block of
+# a pooled allocator, and an ``inbounds`` GEP makes a negative index poison
+# before the hardware sees it at all.
 # Both give a wrong answer with no signal.
 #
 # So the sentinel is a convention, not a guard, and the contract runs the other
@@ -93,6 +97,10 @@ TOPK_SCORE_DTYPES: Tuple[str, ...] = ("f32",)
 # prefix and the remaining tie budget there for every lane to read back.
 # Named so lds_bytes() and the allocation cannot drift apart.
 _LDS_MISC_SLOTS = 2
+#: Alignment of the single ``addrspace(3)`` pool the lowerer emits. The
+#: reserved size is the buffer sum rounded up to this, so lds_bytes() must
+#: round too or it under-reports what the launch holds.
+_LDS_POOL_ALIGN = 16
 # Digit widths that are actually built, recorded in the golden and run on GPU.
 # 32 % w == 0 admits 1, 2, 16 and 32 as well, and the kernel would lower them,
 # but nothing compiles or runs those, so admitting them let dispatch hand back a
@@ -184,14 +192,25 @@ class TopkSpec:
         }
 
     def lds_bytes(self) -> int:
-        # Three i32 buffers, and all three are charged. The radix histogram,
-        # which the bin scan also walks in place; the per-chunk scan buffer the
-        # compaction turns per-lane predicates into output offsets with; and the
-        # 2-slot broadcast scratch (``topk_misc``) that carries the running
-        # totals between chunks. The scratch used to be left out of the total,
-        # which made every budget check 8 bytes optimistic. All three are i32
-        # because the histogram and scan helpers are i32-only.
-        return 4 * (self.tile.num_bins + self.tile.block_size + _LDS_MISC_SLOTS)
+        """Bytes of LDS the launch actually reserves, pool padding included.
+
+        Three i32 buffers: the radix histogram, which the bin scan also walks
+        in place; the per-chunk scan buffer the compaction turns per-lane
+        predicates into output offsets with; and the 2-slot broadcast scratch
+        (``topk_misc``) carrying running totals between chunks. All i32,
+        because the histogram and scan helpers are i32-only.
+
+        The sum of the three is not what gets reserved. The lowerer emits one
+        ``addrspace(3)`` pool aligned to :data:`_LDS_POOL_ALIGN`, so the real
+        figure is that sum rounded up, 8 bytes more on every tile this instance
+        admits (each sum lands at 8 mod 16). Charging only the buffers made
+        every budget check optimistic by that much, and the test that was
+        supposed to catch it re-derived this same expression instead of reading
+        the emitted pool.
+        """
+        raw = 4 * (self.tile.num_bins + self.tile.block_size + _LDS_MISC_SLOTS)
+        align = _LDS_POOL_ALIGN
+        return -(-raw // align) * align
 
 
 def validate_causal_base(
@@ -226,6 +245,11 @@ def validate_causal_base(
     device clamp it is asserting. The upper bound still applies either way: no
     clamp recovers a base that wrapped before the kernel saw it.
     """
+    # Same gate as validate_runtime_dims. Without it "5", 1.9 and True all
+    # passed as bases, and a seqlen_q of 8.9 or "8" survived max(int(...), 1).
+    bad = _int_field_errors(q_pos_base=q_pos_base, seqlen_q=seqlen_q)
+    if bad:
+        return False, bad
     lo = -(2**31) if allow_negative else 0
     hi = (2**31 - 1) - max(int(seqlen_q), 1)
     if not lo <= int(q_pos_base) <= hi:
@@ -234,6 +258,22 @@ def validate_causal_base(
             f"{seqlen_q}: the causal count q_pos_base + q + 1 must fit i32"
         )
     return True, ""
+
+
+def _int_field_errors(**fields) -> str:
+    """Name the first field that is not a plain integer, or "" if all are.
+
+    Integral rather than int so a numpy integer passes, and bool excluded
+    because it is an Integral subclass but a flag, never a count or a
+    dimension. Shared by every validator in this module: they used to hold
+    this rule one at a time, so ``validate_runtime_dims`` rejected
+    ``k=True`` while ``validate_causal_base`` and ``is_valid_spec``'s tile
+    fields took the same value and coerced it.
+    """
+    for name, value in fields.items():
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            return f"{name} must be an int, got {value!r}"
+    return ""
 
 
 def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, str]:
@@ -258,9 +298,9 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
     # an Integral subclass but a flag, never a count. Same rule as
     # dispatch/dsa/topk.py, which can no longer be the only place that holds
     # it.
-    for name, value in (("seqlen_q", seqlen_q), ("seqlen_k", seqlen_k), ("k", k)):
-        if isinstance(value, bool) or not isinstance(value, Integral):
-            return False, f"{name} must be an int, got {value!r}"
+    bad = _int_field_errors(seqlen_q=seqlen_q, seqlen_k=seqlen_k, k=k)
+    if bad:
+        return False, bad
     seqlen_q, seqlen_k, k = int(seqlen_q), int(seqlen_k), int(k)
     if k <= 0:
         return False, f"k must be positive (got {k})"
@@ -269,17 +309,13 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
             False,
             f"seqlen_q/seqlen_k must be positive (got {seqlen_q}, {seqlen_k})",
         )
-    # Sk <= k is the dense-fallback boundary, not a top-k shape: selecting the
-    # top k of k or fewer candidates returns everything. Routing it here would
-    # emit a kernel that is a slow identity and would let a benchmark or a test
-    # silently measure the wrong path, so it is refused rather than tolerated
-    # (DESIGN.md 4.1).
-    if seqlen_k <= k:
-        return (
-            False,
-            f"seqlen_k ({seqlen_k}) <= k ({k}) takes the dense fallback, "
-            f"not top-k selection",
-        )
+    # seqlen_k <= k is NOT refused here. The kernel computes it correctly via
+    # k_eff = smin(k, n_valid), so it is a valid shape, and "this request
+    # should have gone to the dense path" is a routing opinion rather than a
+    # statement about whether the kernel works. It lives where routing lives,
+    # as the DimRelation on the dispatch candidate, plus a manifest-level
+    # guard so a benchmark cannot silently time the identity case. This
+    # validator answers only "will the kernel run this correctly".
     # Element offsets are i32. Reject shapes whose largest offset would overflow
     # 2**31 (a silent wrap into an OOB load/store): the score read index is
     # q*seqlen_k + s, and the output write index is q*k + slot.
@@ -290,6 +326,9 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
             f"overflows the i32 score-matrix offset; 64-bit offsets are a later "
             f"change, not a hardware limit",
         )
+    # Reachable, and only since the dense-fallback refusal moved out: while
+    # seqlen_k > k was assumed here, seqlen_q*k was always below
+    # seqlen_q*seqlen_k and the gate above fired first.
     if seqlen_q * k >= 2**31:
         return False, (
             "NOT_YET_IMPLEMENTED: seqlen_q*k overflows the i32 topk_idx offset; "
@@ -316,6 +355,15 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
         return False, str(e)
     if arch not in ("gfx942", "gfx950"):
         return False, f"dsa top-k supports gfx942/gfx950 (got {arch!r})"
+    # The tile fields were never type-checked here, so block_size=256.0
+    # returned (True, "ok") and build_dsa_topk then raised TypeError, and
+    # bits_per_pass=8.0 died inside `1 << 8.0`. Dispatch refuses both, but a
+    # caller that builds a spec directly bypasses dispatch entirely.
+    bad = _int_field_errors(
+        block_size=spec.tile.block_size, bits_per_pass=spec.tile.bits_per_pass
+    )
+    if bad:
+        return False, bad
     if spec.dtype not in TOPK_SCORE_DTYPES:
         return False, f"unsupported score dtype {spec.dtype!r} (only f32)"
     ok, why = validate_runtime_dims(spec.seqlen_q, spec.seqlen_k, spec.k)

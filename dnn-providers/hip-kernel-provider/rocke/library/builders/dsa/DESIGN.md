@@ -229,7 +229,7 @@ Top-k selection turns the indexer scores into the per-query list of selected key
 
 ### 4.1 The primitive
 
-> **Shipped status.** The first top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the four departures and why. This section stays as the target design.
+> **Shipped status.** The first top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the six departures and why. This section stays as the target design.
 
 There are two forms of the primitive, and the choice between them is the same choice raised by the indexer output in Section 3.1.
 
@@ -246,6 +246,8 @@ A full sort is unnecessary and wasteful, because only the top k positions are ne
 Selection is per query and causal. Each query row selects independently over only the key positions at or before its own position. When Sk is less than or equal to k there is nothing to select and the request takes the dense fallback of Section 2.1, so the selection primitive is only reached when Sk is greater than k.
 
 ### 4.2 Output contract
+
+> **Shipped status.** The top-k kernel in tree departs from this section. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) and its "Delta from DESIGN.md §4" table. This section stays as the target design.
 
 The output is the per-query list of selected key positions. Its layout is the interface between selection and the gather in Section 5.1, and it is also the tensor that IndexShare caches and reuses across layers in Section 6, so the contract is specified once here and referred to from both.
 

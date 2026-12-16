@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from rocke.tests.lanes import arch_skip_reason
 
 pytestmark = pytest.mark.gpu
 
@@ -113,7 +114,7 @@ def test_topk_selection_matches_oracle(
     arch, Q, Sk, k, block, bits, q_pos_base, ties, label
 ):
     if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
+        pytest.skip(arch_skip_reason((arch,), f"needs a {arch} GPU"))
     summary = _launch(arch, Q, Sk, k, block, bits, q_pos_base, ties=ties)
     assert summary.bad_count == 0, (
         f"{arch}/{label}: {summary.bad_count}/{summary.total} selected entries "
@@ -138,7 +139,7 @@ def test_a_causal_base_before_the_sequence_start_selects_nothing(arch):
     inherit a plausible-looking zero.
     """
     if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
+        pytest.skip(arch_skip_reason((arch,), f"needs a {arch} GPU"))
     summary = _launch(arch, 4, 256, 32, 256, 8, -4096, allow_negative_q_pos_base=True)
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries differ; a row whose "
@@ -175,7 +176,7 @@ def test_device_ranks_a_positive_nan_above_every_score(arch):
     and is deliberately not closed here.
     """
     if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
+        pytest.skip(arch_skip_reason((arch,), f"needs a {arch} GPU"))
     summary = _launch(arch, 4, 256, 32, 256, 8, 1024, inject_nan=True)
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries differ from the "
@@ -202,7 +203,7 @@ def test_surplus_workgroups_write_nothing(arch):
     that passed by the kernel writing nothing at all would still fail.
     """
     if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
+        pytest.skip(arch_skip_reason((arch,), f"needs a {arch} GPU"))
     summary = _launch(arch, 4, 256, 32, 256, 8, 1024, grid_pad=3)
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries wrong; either the "
@@ -228,7 +229,7 @@ def test_signed_zeros_astride_the_threshold_rank_together(arch):
     Removing the normalisation changes the selected set in every row.
     """
     if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
+        pytest.skip(arch_skip_reason((arch,), f"needs a {arch} GPU"))
     summary = _launch(arch, 4, 256, 128, 256, 8, 4096, signed_zeros=True)
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries differ; -0.0 and "
