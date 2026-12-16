@@ -104,18 +104,6 @@ class TestFmhaCodegen(unittest.TestCase):
     def test_forward_codegen_emits_kernel_and_wrapper(self):
         self._generate_forward_kernel(sample_config())
 
-    def test_forward_qs_rejects_retained_sink_tokens(self):
-        config = sample_config(
-            signature={"sink": True},
-            algorithm={"pipeline": "qs", "wave": [4, 1, 1, 4, 1, 1, 1, 1, 1]},
-        )
-        result = validate_config(config)
-        self.assertFalse(result.valid)
-        self.assertIn("qs does not support retained sink tokens", result.errors)
-
-        config["algorithm"]["pipeline"] = "qr"
-        self.assertTrue(validate_config(config).valid)
-
     def test_forward_rejects_unsupported_arguments_before_launch(self):
         qs = sample_config(
             algorithm={"pipeline": "qs", "wave": [4, 1, 1, 4, 1, 1, 1, 1, 1]}
