@@ -229,7 +229,6 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
         return false;
     }
     long long total_k = rocke_direct_conv_problem_total_k(p);
-    long long total_c = rocke_direct_conv_problem_total_c(p);
     long long cc = d.cc, kk = d.kk;
     long long k_rem = kk % s->tile_m, c_rem = cc % s->tile_c;
     bool ct = s->c_tail || s->c_mask;
@@ -537,7 +536,7 @@ extern "C" bool rocke_direct_nchw_wgrad_is_valid_spec(const rocke_direct_nchw_wg
     }
     if(d.threads > rocke_arch_max_threads_per_block(target))
     {
-        rocke_spec_set_reasonf(reason, reason_cap, "%d threads exceed the arch limit", d.threads);
+        rocke_spec_set_reasonf(reason, reason_cap, "%lld threads exceed the arch limit", d.threads);
         return false;
     }
     if(!rocke_dnchw::lds_fits(target, d.lds_bytes))
