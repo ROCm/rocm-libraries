@@ -662,7 +662,7 @@ public:
         // the handle's stream, so the kernel launched next sees them. It reads no host memory,
         // so a captured replay needs nothing the plan owns, and the plan is immutable, so
         // concurrent launches of one plan share it safely.
-        launchMetadataFillOnStream(launchDeviceOrdinal(stream),
+        launchMetadataFillOnStream(device::launchDeviceOrdinal(stream),
                                    preparedUnified.fillArch(),
                                    preparedUnified.fillPlan(),
                                    workspace,

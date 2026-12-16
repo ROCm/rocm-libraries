@@ -1274,7 +1274,7 @@ public:
         const auto& segmentKernel = dispatch.segmentForStream(stream);
         const auto& reduceKernel = dispatch.reduceForStream(stream);
         launchMetadataFillOnStream(
-            launchDeviceOrdinal(stream), state.fillArch, state.fillPlan, workspace, stream);
+            device::launchDeviceOrdinal(stream), state.fillArch, state.fillPlan, workspace, stream);
 
         Gfx942Unified3dBufferAddresses addresses;
         addresses.segmOutput = segmOutput;

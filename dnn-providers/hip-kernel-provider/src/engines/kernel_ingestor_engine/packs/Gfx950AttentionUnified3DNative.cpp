@@ -862,7 +862,7 @@ public:
         // kernels launched after it see it. It reads no host memory, so a captured replay needs
         // nothing the plan owns. The scratch after it is written by the segment kernel before
         // the reduce reads it, all in stream order.
-        launchMetadataFillOnStream(launchDeviceOrdinal(stream),
+        launchMetadataFillOnStream(device::launchDeviceOrdinal(stream),
                                    preparedUnified.fillArch(),
                                    preparedUnified.fillPlan(),
                                    workspace,
