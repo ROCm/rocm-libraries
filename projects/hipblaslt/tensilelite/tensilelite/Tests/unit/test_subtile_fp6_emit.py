@@ -319,9 +319,18 @@ def test_ring_beside_cacheline_images(gp_gfx950, gfx950_iim, assembler):
 def test_scale_tile_over_several_loads(gp_gfx950, gfx950_iim, assembler, mi):
     # A scale tile larger than one 16 B load per thread takes several: load j
     # copies chunk serial + j * NumThreads, with its own global offset and m0.
+    # 256 threads load 4 KB at a time, 8 groups of 32 rows x 16 B, so A's 8 KB
+    # (MT512x64) or 5 KB (MT320x64, a partial second load) of scales at
+    # DepthU 512 is two loads: the second 8 groups on globally, 4 KB on in LDS.
     src = emit(gfx950_iim, assembler, mi, depth_u=512, problem=_STA, PrefetchGlobalRead=1)
-    assert "MXSA: load 1 offset" in src
-    assert "scaleMXSA: M0 for load 1" in src
+    loads = [l for l in src.splitlines() if re.search(r"buffer_load_dwordx4 .*SrdMXSA.* lds", l)]
+    addrs = {re.search(r"buffer_load_dwordx4 (v\d+),", l).group(1) for l in loads}
+    assert len(addrs) == 2
+    stride = re.search(r"s_mul_i32 (s\d+), s\d+, 8 +// MXSA: bytes of the 8 groups one load covers", src)
+    assert stride
+    second = re.search(r"v_add_u32 (v\d+), %s, (v\d+) +// MXSA: load 1 offset" % stride.group(1), src)
+    assert second and {second.group(1), second.group(2)} == addrs
+    assert "s_add_u32 m0, s[sgprLocalWriteBaseAddrMXSA], 4096 " in src
 
 
 def test_gfx1250_scale_tile_keeps_one_load(gp_gfx1250, gfx1250_iim, assembler, capsys):
