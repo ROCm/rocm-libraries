@@ -1560,6 +1560,10 @@ rocke_kernel_def_t*
         return out;
     };
     std::vector<V> loop_results = e.for_iter(c0, n_chunks, c1, names, inits, "c_iter", body_fn);
+    if(loop_results.size() < static_cast<size_t>(n_acc))
+    {
+        return NULL;
+    }
     std::vector<V> accs_out(loop_results.begin(), loop_results.begin() + n_acc);
     if(!epilogue(accs_out, T0))
     {
