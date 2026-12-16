@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -179,9 +179,13 @@ namespace
                            std::complex<double>,
                            std::conditional_t<std::is_same_v<T, int8_t>, int32_t, T>>>;
 
-    /***********************************************************************
-     * Variable template to set scale type to F32 if the data type of BF16 *
-     **********************************************************************/
+    /********************************************************************
+     * hipBLASLt scale type for alpha and beta. gemm_ex stores those    *
+     * scalars in the compute type, and hipBLASLt loads that declared   *
+     * type. The ext API follows the compute type when the scale type   *
+     * is unset; complex A follows the complex type. BF16 and int8 keep *
+     * the wider scalar (F32 / I32).                                     *
+     ********************************************************************/
     template <typename T>
     constexpr auto hipblaslt_scaletype = hipblaslt_datatype<T>;
 
@@ -190,6 +194,15 @@ namespace
 
     template <>
     constexpr auto hipblaslt_scaletype<int8_t> = HIP_R_32I;
+
+    static_assert(hipblaslt_scaletype<rocblas_half> == HIP_R_16F);
+    static_assert(hipblaslt_scaletype<float> == HIP_R_32F);
+    static_assert(hipblaslt_scaletype<double> == HIP_R_64F);
+    static_assert(hipblaslt_scaletype<int32_t> == HIP_R_32I);
+    static_assert(hipblaslt_scaletype<rocblas_bfloat16> == HIP_R_32F);
+    static_assert(hipblaslt_scaletype<int8_t> == HIP_R_32I);
+    static_assert(hipblaslt_scaletype<rocblas_float_complex> == HIP_C_32F);
+    static_assert(hipblaslt_scaletype<rocblas_double_complex> == HIP_C_64F);
 
     rocblas_status convertHipblasStatusToRocblasStatus(hipblasStatus_t status)
     {
@@ -722,7 +735,7 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
             }
         }
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(
-            &matmulDesc, hipblaslt_compute_type_for<Ti, Tc>(prob.handle), hipblaslt_scaletype<Ti>));
+            &matmulDesc, hipblaslt_compute_type_for<Ti, Tc>(prob.handle), hipblaslt_scaletype<Tc>));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
             matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(

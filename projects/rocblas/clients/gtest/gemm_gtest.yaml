@@ -3750,6 +3750,27 @@ Tests:
   use_hipblaslt: 0
   os_flags: LINUX
   gpu_arch: ['90?'] # non default gfx test for forced hipblaslt
+
+# FP16 inputs with FP32 compute pass host float alpha and beta. Covers FP16 and
+# FP32 outputs, including strided batch, so a HIP_R_16F scale type cannot pass.
+- name: gemm_ex_hpa_f16_host_scalar
+  category: pre_checkin
+  function:
+    - gemm_ex
+    - gemm_strided_batched_ex
+  precision:
+    - *hpa_half_precision
+    - *hpa_half_in_single_out_precision
+  matrix_size:
+    - { M: 32, N: 32, K: 32, lda: 32, ldb: 32, ldc: 32, ldd: 32, stride_a: 1024, stride_b: 1024, stride_c: 1024, stride_d: 1024 }
+  batch_count: 2
+  transA: N
+  transB: N
+  alpha: 0.5
+  beta: 2
+  pointer_mode_device: false
+  use_hipblaslt: 1
+  os_flags: LINUX
  
 - name: gemm_ex_h2f #SWDEV-560127
   category: pre_checkin
