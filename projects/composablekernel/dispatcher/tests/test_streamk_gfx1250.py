@@ -222,8 +222,9 @@ class TestGfx1250StreamKExpansion(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = _write_reduction_config(tmp, ["bogus"])
             for path, override in ((GFX1250_CONFIG, ["Linear"]), (config_path, None)):
-                with self.subTest(override=override), self.assertRaisesRegex(
-                    ValueError, "reduction strategy"
+                with (
+                    self.subTest(override=override),
+                    self.assertRaisesRegex(ValueError, "reduction strategy"),
                 ):
                     expand_sweep(
                         str(path), "gfx1250", reduction_strategies=override, **kwargs
@@ -235,14 +236,14 @@ class TestGfx1250StreamKExpansion(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp)
-            with patch.object(
-                gemm_utils._cu, "get_build_dir", return_value=build
-            ), patch.object(
-                gemm_utils._cu,
-                "get_generated_kernels_dir",
-                return_value=build / "generated",
-            ), patch.object(
-                gemm_utils, "_resolve_hipcc", return_value="hipcc"
+            with (
+                patch.object(gemm_utils._cu, "get_build_dir", return_value=build),
+                patch.object(
+                    gemm_utils._cu,
+                    "get_generated_kernels_dir",
+                    return_value=build / "generated",
+                ),
+                patch.object(gemm_utils, "_resolve_hipcc", return_value="hipcc"),
             ):
                 job, _ = gemm_utils._build_compile_jobs(config, build / "kernel.hpp")
         command = job["compile_cmd"]
@@ -290,18 +291,20 @@ class TestGfx1250StreamKDriver(unittest.TestCase):
         its stdout."""
         argv = ["streamk_gemm_full_benchmark.py", "--max-kernels", "1", *args]
         out = io.StringIO()
-        with patch.object(sys, "argv", argv), patch.object(
-            self.driver, "resolve_devices", return_value=["0"]
-        ), patch.object(
-            self.driver,
-            "load_problems",
-            return_value=[{"M": 128, "N": 128, "K": 33}],
-        ), patch.object(
-            self.driver,
-            "setup_multiple_gemm_dispatchers",
-            side_effect=lambda configs, **kwargs: [None] * len(configs),
-        ) as build, contextlib.redirect_stdout(
-            out
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(self.driver, "resolve_devices", return_value=["0"]),
+            patch.object(
+                self.driver,
+                "load_problems",
+                return_value=[{"M": 128, "N": 128, "K": 33}],
+            ),
+            patch.object(
+                self.driver,
+                "setup_multiple_gemm_dispatchers",
+                side_effect=lambda configs, **kwargs: [None] * len(configs),
+            ) as build,
+            contextlib.redirect_stdout(out),
         ):
             self.assertEqual(self.driver.main(), 1)
         return build.call_args.args[0], out.getvalue()
@@ -370,8 +373,9 @@ class TestGfx1250StreamKDriver(unittest.TestCase):
             expansions.append({c.reduction_strategy for c in configs})
             return configs
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-            self.driver, "expand_sweep", side_effect=expand
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(self.driver, "expand_sweep", side_effect=expand),
         ):
             paths = [_write_reduction_config(tmp, r, f"{r[0]}.json") for r in sweeps]
             for n, override in ((1, None), (1, "tree"), (2, None), (2, "tree")):
@@ -420,14 +424,13 @@ class TestGfx1250StreamKDriver(unittest.TestCase):
                     output = io.StringIO()
                     # The worker draws A/B through _sweep_inputs; no cached
                     # operands or reference may enter or leave the subtest.
-                    with patch.object(
-                        self.worker, "GpuGemmRunner", return_value=runner
-                    ), patch.object(
-                        self.worker, "_sweep_inputs", return_value=(a, b)
-                    ) as inputs, patch.dict(
-                        gemm_utils._SWEEP_CACHE, clear=True
-                    ), contextlib.redirect_stdout(
-                        output
+                    with (
+                        patch.object(self.worker, "GpuGemmRunner", return_value=runner),
+                        patch.object(
+                            self.worker, "_sweep_inputs", return_value=(a, b)
+                        ) as inputs,
+                        patch.dict(gemm_utils._SWEEP_CACHE, clear=True),
+                        contextlib.redirect_stdout(output),
                     ):
                         self.worker._run_one(
                             0,

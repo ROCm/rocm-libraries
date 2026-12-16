@@ -2301,7 +2301,9 @@ class UnifiedGemmCodegen:
             scheduler = "intrawave"  # Default
         if epilogue is None:
             epilogue = (
-                tdm_pipeline_epilogue(pipeline) if pipeline in TDM_PIPELINES else "cshuffle"
+                tdm_pipeline_epilogue(pipeline)
+                if pipeline in TDM_PIPELINES
+                else "cshuffle"
             )
 
         if OperatorType is not None and variant is not None:

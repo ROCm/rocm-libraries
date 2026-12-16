@@ -421,6 +421,7 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
 
     # Check wave configuration for this arch (plus the pipeline's own extra maps)
     from codegen_common import pipeline_warp_combos
+
     warp_combos = pipeline_warp_combos(
         pipeline, arch, arch_data["warp_combos"].get(arch, [[2, 2, 1]])
     )

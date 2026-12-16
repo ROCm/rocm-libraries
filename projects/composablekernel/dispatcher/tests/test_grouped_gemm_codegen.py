@@ -49,13 +49,24 @@ GROUPED_CTYPES_LIB = (
 def _grouped_config() -> KernelConfig:
     """A minimal valid grouped-GEMM kernel config (fp16/rcr, cshuffle)."""
     tile = TileConfig(
-        tile_m=128, tile_n=128, tile_k=32,
-        warp_m=2, warp_n=2, warp_k=1,
-        warp_tile_m=32, warp_tile_n=32, warp_tile_k=16,
+        tile_m=128,
+        tile_n=128,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_k=1,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=16,
     )
     trait = TraitConfig(
-        pipeline="compv3", epilogue="cshuffle", scheduler="intrawave",
-        pad_m=False, pad_n=False, pad_k=False, persistent=False,
+        pipeline="compv3",
+        epilogue="cshuffle",
+        scheduler="intrawave",
+        pad_m=False,
+        pad_n=False,
+        pad_k=False,
+        persistent=False,
     )
     return KernelConfig(tile=tile, trait=trait, variant=GemmVariant.GROUPED)
 

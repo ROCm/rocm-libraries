@@ -95,7 +95,9 @@ class TestArchFilter(unittest.TestCase):
 
     def test_tdm_valid_on_gfx1250(self):
         for pipe in TDM_PIPELINES:
-            self.assertTrue(self._valid("gfx1250", pipeline=pipe, epilogue=epi_of(pipe)))
+            self.assertTrue(
+                self._valid("gfx1250", pipeline=pipe, epilogue=epi_of(pipe))
+            )
 
     def test_tdm_rejected_off_gfx1250(self):
         for arch in ("gfx942", "gfx950", "gfx90a"):
@@ -1816,17 +1818,34 @@ class TestCompTdmV3(unittest.TestCase):
     }
 
     @staticmethod
-    def _gate(epi="cshuffle", waves=(2, 2, 1), dtype="bf16", layout="rcr",
-              variant="standard", persist=False, pads=(False, False, False),
-              arch="gfx1250"):
+    def _gate(
+        epi="cshuffle",
+        waves=(2, 2, 1),
+        dtype="bf16",
+        layout="rcr",
+        variant="standard",
+        persist=False,
+        pads=(False, False, False),
+        arch="gfx1250",
+    ):
         return gfx1250_pipeline_reject_reason(
-            arch, "comp_tdm_v3", epi, "intrawave",
-            num_waves=waves[0] * waves[1] * waves[2], warp_tile_k=32,
-            dtype_a=dtype, dtype_b=dtype, layout=layout,
+            arch,
+            "comp_tdm_v3",
+            epi,
+            "intrawave",
+            num_waves=waves[0] * waves[1] * waves[2],
+            warp_tile_k=32,
+            dtype_a=dtype,
+            dtype_b=dtype,
+            layout=layout,
             variant_supported=variant in ("standard", "batched", "stream_k"),
-            variant_name=variant, persistent=persist, pads=pads,
-            batched=variant == "batched", warp_k=waves[2],
-            streamk=variant == "stream_k", waves=waves,
+            variant_name=variant,
+            persistent=persist,
+            pads=pads,
+            batched=variant == "batched",
+            warp_k=waves[2],
+            streamk=variant == "stream_k",
+            waves=waves,
         )
 
     def test_gate(self):
@@ -1843,8 +1862,16 @@ class TestCompTdmV3(unittest.TestCase):
         for waves in ((4, 2, 1), (2, 4, 1), (4, 1, 1), (1, 2, 2)):
             self.assertIn("wave maps", self._gate(waves=waves))
         # K sub-tiles are whole warp-tile K steps: tile_k / warp_tile_k is a power of two.
-        for tile_k, ok in ((64, True), (128, True), (256, True), (192, False), (96, False)):
-            reason = cc.comp_tdm_v3_reject_reason("bf16", "bf16", tile_k=tile_k, warp_tile_k=32)
+        for tile_k, ok in (
+            (64, True),
+            (128, True),
+            (256, True),
+            (192, False),
+            (96, False),
+        ):
+            reason = cc.comp_tdm_v3_reject_reason(
+                "bf16", "bf16", tile_k=tile_k, warp_tile_k=32
+            )
             self.assertEqual(reason == "", ok, (tile_k, reason))
         self.assertIn(
             "power of two",
@@ -1867,13 +1894,19 @@ class TestCompTdmV3(unittest.TestCase):
     def test_wave_maps(self):
         shared = [[2, 2, 1], [4, 2, 1]]
         for arch in ("gfx1250", "gfx1250:xnack-"):
-            self.assertIn([4, 4, 1], cc.pipeline_warp_combos("comp_tdm_v3", arch, shared))
+            self.assertIn(
+                [4, 4, 1], cc.pipeline_warp_combos("comp_tdm_v3", arch, shared)
+            )
         for pipe, arch in (("comp_tdm", "gfx1250"), ("comp_tdm_v3", "gfx950")):
             self.assertEqual(cc.pipeline_warp_combos(pipe, arch, shared), shared)
         tile = dict(TDM_TILE, tile_m=256, tile_n=256, warp_m=4, warp_n=4)
         filt = ArchFilter("gfx1250")
-        self.assertTrue(filt.is_kernel_valid(pipeline="comp_tdm_v3", epilogue="cshuffle", **tile))
-        self.assertFalse(filt.is_kernel_valid(pipeline="comp_tdm", epilogue="tdm", **tile))
+        self.assertTrue(
+            filt.is_kernel_valid(pipeline="comp_tdm_v3", epilogue="cshuffle", **tile)
+        )
+        self.assertFalse(
+            filt.is_kernel_valid(pipeline="comp_tdm", epilogue="tdm", **tile)
+        )
         if te is not None:
             self.assertEqual(
                 te.PIPELINE_EXTRA_WARP_COMBINATIONS, cc.PIPELINE_EXTRA_WARP_COMBINATIONS
@@ -1937,7 +1970,9 @@ class TestCompTdmV3(unittest.TestCase):
     def test_maps_lds_and_flags(self):
         m = CommonTypeMappings
         self.assertEqual(m.PIPELINE_TO_CK["comp_tdm_v3"], "GemmPipelineAgBgCrCompTDMV3")
-        self.assertEqual(m.PIPELINE_TO_BASE["comp_tdm_v3"], "BaseGemmPipelineAgBgCrCompTDM")
+        self.assertEqual(
+            m.PIPELINE_TO_BASE["comp_tdm_v3"], "BaseGemmPipelineAgBgCrCompTDM"
+        )
         self.assertEqual(m.PIPELINE_TO_DISPATCHER["comp_tdm_v3"], "Pipeline::CompTDMV3")
         self.assertEqual(get_lds_limit("gfx1250", "comp_tdm_v3"), 163840)
         self.assertEqual(
@@ -1961,7 +1996,7 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertIn("GemmTile1DPartitioner<TileShape>", text)
             self.assertIn("CShuffleEpilogue<", text)
             self.assertIn("static constexpr bool DoubleSmemBuffer = true;", text)
-            wrapper = (out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}")
+            wrapper = out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}"
             self.assertIn("Pipeline::CompTDMV3", wrapper.read_text())
             out = Path(td) / "sk"
             names = _run_codegen(out, "gfx1250", "stream_k", cfg)
@@ -1969,14 +2004,22 @@ class TestCompTdmV3(unittest.TestCase):
             # linear/tree).
             self.assertEqual(len(names), 20, names)
             for persistent in ("True", "False"):
-                self.assertTrue(any(f"_False_{persistent}_256x256x64_4x4x1_" in n for n in names))
+                self.assertTrue(
+                    any(f"_False_{persistent}_256x256x64_4x4x1_" in n for n in names)
+                )
             text = (out / names[0]).read_text()
-            self.assertIn("ck_tile::StreamKKernel<SkStreamKTilePartitioner, SkGemmPipeline", text)
+            self.assertIn(
+                "ck_tile::StreamKKernel<SkStreamKTilePartitioner, SkGemmPipeline", text
+            )
             self.assertIn("GemmPipelineAgBgCrCompTDMV3<SkUniversalGemmProblem>", text)
             self.assertIn("MakeKargs(args, budget_pct)", text)
             self.assertIn("budget_pct < 1 || budget_pct > 100", text)
-            self.assertIn("SkKernelArgs(args, budget_wgs, kargs.num_xccs, num_cu)", text)
-            self.assertIn("else if (StreamKGemmKernel::GetWorkSpaceSize(kargs) > 0)", text)
+            self.assertIn(
+                "SkKernelArgs(args, budget_wgs, kargs.num_xccs, num_cu)", text
+            )
+            self.assertIn(
+                "else if (StreamKGemmKernel::GetWorkSpaceSize(kargs) > 0)", text
+            )
             self.assertIn("else if (flags_bytes > 0)", text)
 
 
@@ -2284,7 +2327,8 @@ class TestTdmStagedEpilogue(unittest.TestCase):
         for pipe in self.TDM_EPILOGUE_PIPELINES:
             self.assertTrue(self._valid(pipeline=pipe, epilogue="tdmstaged"), pipe)
         self.assertEqual(
-            self._reason("comp_tdm_v3"), "pipeline=comp_tdm_v3 requires epilogue=cshuffle"
+            self._reason("comp_tdm_v3"),
+            "pipeline=comp_tdm_v3 requires epilogue=cshuffle",
         )
 
     def test_column_major_c_rejected(self):

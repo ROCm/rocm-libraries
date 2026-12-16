@@ -2600,7 +2600,9 @@ def setup_multiple_gemm_dispatchers(
     for c in input_configs:
         base = getattr(c, "kernel_config", c)
         if base.gfx_arch:
-            resolved_configs.append(replace(base, gfx_arch=_resolve_arch(base.gfx_arch)))
+            resolved_configs.append(
+                replace(base, gfx_arch=_resolve_arch(base.gfx_arch))
+            )
         else:
             if _shared_arch is None:
                 _shared_arch = _get_arch()
@@ -3045,7 +3047,9 @@ def streamk_work_units(problems, pairs, built_kernels, batch_size, budget_pcts, 
                 i for i in idx if (built_kernels[i][0].variant == "stream_k") == streamk
             ]
             for start in range(0, len(kernels), batch_size):
-                batch = [(i, *built_kernels[i]) for i in kernels[start : start + batch_size]]
+                batch = [
+                    (i, *built_kernels[i]) for i in kernels[start : start + batch_size]
+                ]
                 units.extend((prob_idx, prob_dict, batch, b) for b in budgets)
     return units
 
