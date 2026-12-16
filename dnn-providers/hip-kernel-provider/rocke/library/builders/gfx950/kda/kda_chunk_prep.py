@@ -34,6 +34,7 @@ from rocke.runtime.device_array import DeviceArray  # noqa: E402
 from builders.common.kda_host import (  # noqa: E402
     ChunkTiles,
     check_device_numel,
+    check_tiles,
     check_i32_index_span,
     check_prep,
     tile_inputs,
@@ -137,6 +138,7 @@ def run_prep(
             g=(g, tile * spec.head_k, "fp32"),
             beta=(beta, tile, "fp32"),
         )
+    check_tiles(ws, num_tiles, spec.tile.chunk, spec.head_k)
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_prep_grid(spec, num_tiles),

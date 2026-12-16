@@ -28,6 +28,7 @@ __all__ = [
     "check_host_inputs",
     "check_i32_index_span",
     "check_prep",
+    "check_tiles",
     "dense_inputs",
     "initial_state",
     "score",
@@ -189,6 +190,34 @@ def check_device_numel(**want: tuple) -> None:
                     f"addresses {need_bytes} bytes; the kernel would read or "
                     "write past its end"
                 )
+
+
+def check_tiles(ws, num_tiles: int, chunk: int, head_k: int) -> None:
+    """Raise if a ``ChunkTiles`` workspace ``ws`` is missing, lacks any of the
+    six required tile buffers, has a wrong dtype, or holds fewer than
+    ``num_tiles`` tiles for ``(chunk, head_k)``."""
+    if ws is None:
+        raise ValueError("ws (ChunkTiles workspace) must not be None")
+    cc = num_tiles * chunk * chunk
+    cd = num_tiles * chunk * head_k
+    need = {
+        "a": (cc, "bf16"),
+        "gk": (cd, "bf16"),
+        "gq": (cd, "bf16"),
+        "aqk": (cc, "bf16"),
+        "kt": (cd, "bf16"),
+        "dec": (num_tiles * head_k, "fp32"),
+    }
+    entries = {}
+    for name, (numel, dtype) in need.items():
+        try:
+            arr = ws[name]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"ws is missing required tile {name!r}") from exc
+        if arr is None:
+            raise ValueError(f"ws[{name!r}] must not be None")
+        entries[name] = (arr, numel, dtype)
+    check_device_numel(**entries)
 
 
 def check_dense_inputs(

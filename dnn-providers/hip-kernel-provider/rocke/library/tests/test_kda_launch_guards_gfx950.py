@@ -353,3 +353,34 @@ def test_gdn_prefill_and_span_refuse_non_divisible_kv_group():
             _stub((Hv,), np.float32),
             _stub((Hv,), np.float32),
         )
+
+
+def _ws_stub(num_tiles, chunk, head_k):
+    return {
+        "a": _dev_stub((num_tiles, chunk, chunk), "bf16", 2),
+        "gk": _dev_stub((num_tiles, chunk, head_k), "bf16", 2),
+        "gq": _dev_stub((num_tiles, chunk, head_k), "bf16", 2),
+        "aqk": _dev_stub((num_tiles, chunk, chunk), "bf16", 2),
+        "kt": _dev_stub((num_tiles, head_k, chunk), "bf16", 2),
+        "dec": _dev_stub((num_tiles, head_k), "fp32", 4),
+    }
+
+
+def test_direct_prep_and_scan_refuse_undersized_or_missing_workspace():
+    prep = KdaChunkPrepSpec()
+    c, dk = prep.tile.chunk, prep.head_k
+    q = _dev_stub((2, c * dk), "bf16", 2)
+    k = _dev_stub((2, c * dk), "bf16", 2)
+    g = _dev_stub((2, c * dk), "fp32", 4)
+    beta = _dev_stub((2, c), "fp32", 4)
+    with pytest.raises(ValueError, match="ws"):
+        kda_chunk_prep.run_prep(prep, q, k, g, beta, None, 1.0)
+    with pytest.raises(ValueError, match="a holds"):
+        kda_chunk_prep.run_prep(prep, q, k, g, beta, _ws_stub(1, c, dk), 1.0)
+    scan = _split_spec()
+    dv = scan.head_v
+    v = _dev_stub((2, c * dv), "bf16", 2)
+    o = _dev_stub((2, c * dv), "bf16", 2)
+    ht = _dev_stub((1, dv * dk), "fp32", 4)
+    with pytest.raises(ValueError, match="a holds"):
+        kda_chunk_split.run_scan(scan, _ws_stub(1, c, dk), v, o, ht, bh=1, nc=2)

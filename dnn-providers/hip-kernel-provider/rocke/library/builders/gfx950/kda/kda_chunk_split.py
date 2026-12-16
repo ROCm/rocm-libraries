@@ -51,6 +51,7 @@ from rocke.runtime.device_array import DeviceArray  # noqa: E402
 from builders.common.kda_host import (  # noqa: E402
     check_dense_inputs,
     check_device_numel,
+    check_tiles,
     check_host_inputs,
     check_i32_index_span,
     dense_inputs,
@@ -195,6 +196,7 @@ def run_scan(
         ht=(ht, bh * DV * DK, "fp32"),
         h0=(h0, bh * DV * DK, "fp32"),
     )
+    check_tiles(ws, nt, C, DK)
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_scan_grid(spec, bh),

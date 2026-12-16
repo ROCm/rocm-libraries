@@ -40,6 +40,7 @@ from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E
 
 from builders.common.kda_host import (  # noqa: E402
     check_device_numel,
+    check_tiles,
     check_i32_index_span,
     dense_inputs,
     initial_state,
@@ -111,6 +112,7 @@ def run_scan(spec, ws, v, o, ht, bh, nc, h0=None, stream=0):
         ht=(ht, bh * DV * DK, "fp32"),
         h0=(h0, bh * DV * DK, "fp32"),
     )
+    check_tiles(ws, nt, C, DK)
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_scan_grid(spec, bh),
