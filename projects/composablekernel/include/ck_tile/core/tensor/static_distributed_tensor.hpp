@@ -69,10 +69,10 @@ struct static_distributed_tensor
     }
 
     template <index_t... YSliceOrigins, index_t... YSliceLengths>
-    CK_TILE_HOST_DEVICE static constexpr auto
-    _make_y_slice_offset_table(sequence<YSliceOrigins...>, sequence<YSliceLengths...>)
+    CK_TILE_HOST_DEVICE static constexpr auto _make_y_slice_offset_table(sequence<YSliceOrigins...>,
+                                                                         sequence<YSliceLengths...>)
     {
-        constexpr index_t ndim        = StaticTileDistribution::NDimY;
+        constexpr index_t ndim          = StaticTileDistribution::NDimY;
         constexpr index_t origins[ndim] = {YSliceOrigins...};
         constexpr index_t lengths[ndim] = {YSliceLengths...};
         constexpr auto sliced_desc =
@@ -111,12 +111,12 @@ struct static_distributed_tensor
                           sizeof...(YSliceLengths) == StaticTileDistribution::NDimY,
                       "wrong!");
 
-        constexpr auto table = _make_y_slice_offset_table(origins, lengths);
+        constexpr auto table       = _make_y_slice_offset_table(origins, lengths);
         constexpr index_t buf_size = table.size();
 
         thread_buffer<DataType, buf_size> sliced_thread_data;
 
-        #pragma unroll
+#pragma unroll
         for(index_t i = 0; i < buf_size; ++i)
         {
             sliced_thread_data[i] = thread_buf_[table[i]];
@@ -134,10 +134,10 @@ struct static_distributed_tensor
                           sizeof...(YSliceLengths) == StaticTileDistribution::NDimY,
                       "wrong!");
 
-        constexpr auto table = _make_y_slice_offset_table(origins, lengths);
+        constexpr auto table       = _make_y_slice_offset_table(origins, lengths);
         constexpr index_t buf_size = table.size();
 
-        #pragma unroll
+#pragma unroll
         for(index_t i = 0; i < buf_size; ++i)
         {
             thread_buf_[table[i]] = sliced_thread_data[i];

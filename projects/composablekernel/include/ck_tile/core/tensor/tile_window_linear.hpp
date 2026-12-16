@@ -312,10 +312,10 @@ struct tile_window_linear
 
     CK_TILE_HOST_DEVICE static constexpr auto _get_access_d_offsets(index_t i_access_val)
     {
-        using SFC_Ys              = typename Base::Traits::SFC_Ys;
-        constexpr auto tile_dstr  = typename Base::TileDstr{};
-        constexpr index_t n_vec   = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
-        const auto idx_base       = SFC_Ys::_get_index_val(i_access_val);
+        using SFC_Ys             = typename Base::Traits::SFC_Ys;
+        constexpr auto tile_dstr = typename Base::TileDstr{};
+        constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+        const auto idx_base      = SFC_Ys::_get_index_val(i_access_val);
         array<index_t, n_vec> out{};
         for(index_t k = 0; k < n_vec; ++k)
         {
@@ -367,7 +367,7 @@ struct tile_window_linear
             constexpr auto lin_offsets   = _make_linear_offsets();
             constexpr auto all_d_offsets = _make_all_d_offsets();
             constexpr auto nl_map        = AccessMap_NonLinear{};
-            #pragma unroll
+#pragma unroll
             for(index_t ia = 0; ia < n_acc; ++ia)
             {
                 const vector_t vec_value =
@@ -376,7 +376,7 @@ struct tile_window_linear
                         lin_offsets[ia],
                         cached_flags_[ia],
                         bool_constant<oob_conditional_check>{});
-                #pragma unroll
+#pragma unroll
                 for(index_t k = 0; k < n_vec; ++k)
                 {
                     dst_tensor.get_thread_buffer()[all_d_offsets[ia][k]] =
@@ -396,7 +396,7 @@ struct tile_window_linear
                     cached_flags_[IAccess],
                     bool_constant<oob_conditional_check>{});
             constexpr auto d_offsets = _get_access_d_offsets(i_access);
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 dst_tensor.get_thread_buffer()[d_offsets[k]] =
@@ -421,7 +421,7 @@ struct tile_window_linear
             constexpr auto lin_offsets   = _make_linear_offsets();
             constexpr auto all_d_offsets = _make_all_d_offsets();
             constexpr auto nl_map        = AccessMap_NonLinear{};
-            #pragma unroll
+#pragma unroll
             for(index_t ia = 0; ia < n_acc; ++ia)
             {
                 const vector_t vec_value =
@@ -430,7 +430,7 @@ struct tile_window_linear
                         lin_offsets[ia],
                         cached_flags_[ia],
                         bool_constant<oob_conditional_check>{});
-                #pragma unroll
+#pragma unroll
                 for(index_t k = 0; k < n_vec; ++k)
                 {
                     dst_tensor.get_thread_buffer()[all_d_offsets[ia][k]] =
@@ -450,7 +450,7 @@ struct tile_window_linear
                     cached_flags_[IAccess],
                     bool_constant<oob_conditional_check>{});
             constexpr auto d_offsets = _get_access_d_offsets(i_access);
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 dst_tensor.get_thread_buffer()[d_offsets[k]] =
@@ -715,7 +715,7 @@ struct tile_window_linear
             vector_t vec_value;
             constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
             constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 vec_value.template get_as<typename Base::DataType>()(k) =
@@ -757,7 +757,7 @@ struct tile_window_linear
             vector_t vec_value;
             constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
             constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 vec_value.template get_as<typename Base::DataType>()(k) =
@@ -797,7 +797,7 @@ struct tile_window_linear
             vector_t vec_value;
             constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
             constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 vec_value.template get_as<typename Base::DataType>()(k) =
@@ -841,7 +841,7 @@ struct tile_window_linear
             vector_t vec_value;
             constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
             constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
-            #pragma unroll
+#pragma unroll
             for(index_t k = 0; k < n_vec; ++k)
             {
                 vec_value.template get_as<typename Base::DataType>()(k) =

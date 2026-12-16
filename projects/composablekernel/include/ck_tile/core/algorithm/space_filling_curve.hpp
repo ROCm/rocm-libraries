@@ -78,9 +78,9 @@ struct space_filling_curve
 
     static CK_TILE_HOST_DEVICE constexpr Index _get_index_val(index_t idx_1d)
     {
-        index_t ord_len[nDim]    = {};
-        index_t order[nDim]      = {};
-        index_t spv[nDim]        = {};
+        index_t ord_len[nDim] = {};
+        index_t order[nDim]   = {};
+        index_t spv[nDim]     = {};
         for(index_t d = 0; d < nDim; ++d)
         {
             ord_len[d] = ordered_access_lengths[d];
@@ -137,8 +137,7 @@ struct space_filling_curve
     }
 
     template <index_t AccessIdx1d, std::size_t... Is>
-    static CK_TILE_HOST_DEVICE constexpr auto
-    _get_index_tuple_impl(std::index_sequence<Is...>)
+    static CK_TILE_HOST_DEVICE constexpr auto _get_index_tuple_impl(std::index_sequence<Is...>)
     {
         constexpr auto idx = _get_index_val(AccessIdx1d);
         return make_tuple(number<idx[Is]>{}...);
