@@ -87,4 +87,6 @@ code:
     y[i] = b
   elseif c == "ifres_noelse" then
     local a = jitkc.if_(i:lt(n), function() return x[i] end)   -- line 89: results need an else body
+  elseif c == "ptr_i1" then
+    y[n:gt(0)] = 7                               -- line 91: an i1 index would sign-extend to -1
   end

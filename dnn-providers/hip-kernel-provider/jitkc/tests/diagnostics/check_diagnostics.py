@@ -290,6 +290,17 @@ def main():
         "4 indices for '[4 x [4 x f32]]' (1 to 3",
     )
 
+    # 7e'. An i1 index (a comparison result) is refused: the GEP would sign-extend true to -1.
+    j, _ = compile_case("ptr_i1")
+    expect(
+        "ptr_add: i1 index refused",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:91:",
+        "ptr_add: the index is i1",
+    )
+
     # 7f. Kernels contain no LLVM IR text: jitkc.ir_function does not exist, and jitkc.call takes only a
     # jitkc.func handle. Both are clean diagnostics at the kernel line.
     j, _ = compile_case("no_ir_text")
