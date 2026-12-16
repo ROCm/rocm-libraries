@@ -508,6 +508,16 @@ if(TARGET rocke_gfx950_dense_parity_emit)
     ENVIRONMENT "ROCKE_GFX950_DENSE_EMITTER=${_dense_emit_path}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
+if(TARGET rocke_gfx942_dense_parity_emit)
+  rocke_cxx_test_installed_name(_dense_942_emit_name rocke_gfx942_dense_parity_emit)
+  set(_dense_942_emit_path "${ROCKE_CXX_TEST_CTEST_REL}${_dense_942_emit_name}${CMAKE_EXECUTABLE_SUFFIX}")
+  rocke_library_pytest_entry(rocke_library_gfx942_dense_builder_pytest WORKERS
+    TESTS test_attention_dense_gfx942_builder.py
+    ARGUMENTS -v -rs --timeout=30
+    LABELS ckc python attention host standard
+    ENVIRONMENT "ROCKE_GFX942_DENSE_EMITTER=${_dense_942_emit_path}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
 
 # Attention backward hipDNN lowering tests (no GPU): the graph lowering and verdicts
 # that hipkernel:AttentionGeneralBwd mirrors in C++, and its shipped catalog.
@@ -882,16 +892,16 @@ endif()
 # C++ paths:
 #
 #   test_attention_ir_cpp_parity.py and test_gdn_decode_ir_cpp_parity.py lower
-#   the attention, lightning-indexer, MLA prefill and GDN/KDA decode kernels
-#   with both engines and compare the LLVM IR byte for byte. Their C++ side is
-#   the shared engine (librocke, through rocke.core.native_engine), which a
-#   Linux provider build installs beside the rocke package, so they run in CI.
+#   attention, lightning-indexer, MLA prefill and GDN/KDA kernels through the
+#   shared engine (librocke) and compare LLVM bytes. The additional gfx942 dense
+#   builder check needs the optional rocke_library_engine pybind module too;
+#   it is not a librocke-only CI check.
 #
 #   test_selector_cpp_parity.py checks the gfx950 tiled-2D selector through
-#   rocke_engine. test_attention_dense_gfx950_binding.py checks the dense
-#   builder and its input refusals through rocke_library_engine. So do the
-#   unified-attention selector, routing, spec and 4-warp GQA twins, the
-#   binding's spec fields, and the backward kernels' IR
+#   rocke_engine. Both gfx950 and gfx942 dense binding tests exercise native
+#   builders and refusals through rocke_library_engine. The unified selector,
+#   routing, spec and 4-warp GQA twins, binding spec fields and backward IR
+#   checks similarly need their optional engine modules
 #   (test_attention_*_cpp_parity.py, test_attention_binding_spec_fields.py)
 #   through rocke_engine. Only a build with ROCKE_BUILD_PYBIND=ON provides these
 #   modules; otherwise the cases skip.
@@ -908,6 +918,7 @@ endif()
 set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_selector_cpp_parity.py"
     "test_attention_dense_gfx950_binding.py"
+    "test_attention_dense_gfx942_binding.py"
     "test_attention_selector_cpp_parity.py"
     "test_attention_routing_cpp_parity.py"
     "test_attention_spec_cpp_parity.py"

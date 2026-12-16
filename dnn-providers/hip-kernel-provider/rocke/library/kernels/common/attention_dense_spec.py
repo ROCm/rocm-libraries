@@ -229,7 +229,7 @@ class AttentionDenseSpec:
                 raise ValueError("ragged is not supported with varlen")
             if self.sliding_window > 0:
                 raise ValueError(
-                    "sliding_window needs whole tiles: "
+                    "NOT_YET_IMPLEMENTED: sliding_window needs whole tiles: "
                     f"{partial_tile_reason(self)} (the partial-tile path has no "
                     "window mask)"
                 )
