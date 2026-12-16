@@ -201,7 +201,7 @@
   ],
   "features_hash": "sha256:46cedf171a2e2997",
   "trained_against": {
-    "selector_revision": "hip-kernel-provider/asm-sdpa/bf0f00a2773d4fc5",
+    "selector_revision": "hip-kernel-provider/asm-sdpa/05c88886747feebf",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -224,7 +224,25 @@
       {
         "member": "selector_revision",
         "from": "hip-kernel-provider/asm-sdpa/975784c5bdca1dec",
-        "to": "hip-kernel-provider/asm-sdpa/bf0f00a2773d4fc5",
+        "to": "hip-kernel-provider/asm-sdpa/cad58c8490834a2e",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "host source changed",
+            "rule": "measured-parity",
+            "count": 7
+          }
+        ],
+        "reason": "PR #15662 (ALMIOPEN-2550) binds each SDPA plan to its build device: the builders load the kernel modules on the build handle's device through a module cache keyed by device ordinal, and the plans record that device, make it current in execute() and refuse a stream from another device. The 7 changed host sources (SdpaKernelUtils.hpp, SdpaFwdPlan.cpp and .hpp, SdpaBwdPlan.cpp and .hpp, SdpaFwdPlanBuilder.cpp, SdpaBwdPlanBuilder.cpp) change module loading, ownership and the device bind only: the CSV lookup, applicability, the MI300/MI308 binary rule (getFwdKernelTocKey, now read from the same handle device), launch geometry and kernel arguments are unchanged, and no code object, CSV or codegen.py changed. Measured parity was not collected: no gfx950 hardware was available.",
+        "unproven": [
+          "7 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "hip-kernel-provider/asm-sdpa/cad58c8490834a2e",
+        "to": "hip-kernel-provider/asm-sdpa/05c88886747feebf",
         "proof": "forced",
         "changes": [
           {
@@ -234,7 +252,7 @@
             "count": 2
           }
         ],
-        "reason": "Selector revision moved 975784c5bdca1dec -> bf0f00a2773d4fc5 by comment-only edits to plans/SdpaFwdArgsBuilder.hpp and plans/SdpaFwdLaunchParams.hpp (PR #17825); every changed line in both files is a // comment line, with no code, kernel, CSV or codegen.py change, so no kernel choice or launch parameter changes. Parity corpora not collected.",
+        "reason": "Selector revision moved cad58c8490834a2e -> 05c88886747feebf by comment-only edits to plans/SdpaFwdArgsBuilder.hpp and plans/SdpaFwdLaunchParams.hpp (PR #17825); every changed line in both files is a // comment line, with no code, kernel, CSV or codegen.py change, so no kernel choice or launch parameter changes. Parity corpora not collected.",
         "unproven": [
           "2 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
         ]

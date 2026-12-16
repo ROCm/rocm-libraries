@@ -18,6 +18,12 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestRestoredSlotProgramPlan.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestEnginePredictorCensus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestModelBindingSupport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillContract.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillGpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillHiprtc.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillPlan.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillProgramCache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillSections.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddDispatchHandler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwise.cpp
@@ -113,6 +119,13 @@ if(HKP_HIP_MLOPS_SHIPPED)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsBatchnormTrainingPack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsDeterminism.cpp
     )
+endif()
+
+# The PReLU pack is independently selectable as a production descriptor root.
+hkp_product_offers_engine(_hkp_prelu_shipped "hipkernel:PRelu")
+if(_hkp_prelu_shipped)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsPreluPack.cpp)
 endif()
 
 # Some host tests check the engine's C++ restatements of rocKE rules (admission, split

@@ -240,9 +240,10 @@ struct SdpaBwdProblem
     int64_t seedUid = NO_UID;
     int64_t offsetUid = NO_UID;
     /// The sink input and its gradient, NO_UID when absent; dsinkUid is set only on an engine
-    /// that opted into acceptDsink.
+    /// that opted into acceptDsink. sinkDtype is UNSET when sinkUid is NO_UID.
     int64_t sinkUid = NO_UID;
     int64_t dsinkUid = NO_UID;
+    data_objects::DataType sinkDtype = data_objects::DataType::UNSET;
 };
 
 /// Why the graph is not served: a category and the field and value that put it there.
@@ -1814,24 +1815,17 @@ private:
         return std::nullopt;
     }
 
-    /// The Dv range with no sink twin row: the twin rows' head-dim tiles are 192 and 256.
-    static constexpr int64_t NO_TWIN_DV_FLOOR = 192;
-    static constexpr int64_t NO_TWIN_DV_CEILING = 224;
-
     /// RN-1: rng_dump_tensor_uid set declines [rng_dump] on every engine; the kernels
     /// regenerate the Philox mask and write no dump.
     /// SK-0: dSink on an engine that does not opt in (MatchOptions::acceptDsink) declines [sink];
     /// a sink without dSink is accepted by every engine, because the kernels read the caller's
     /// LSE, which already holds the sink (the merged kernel's Delta is recomputed from O and dO,
     /// and its LSE is the input's), and dQ, dK and dV depend on the sink only through that LSE.
-    /// SK-1: a sink without dSink is FLOAT or Q's dtype (any other declines [sink]), on an fp32
-    /// graph too. With a dSink the sink dtype is Q's 16-bit dtype: a FLOAT sink beside a 16-bit
-    /// Q, and any sink on an fp32 graph, decline [sink]. SK-2: a sink and a dSink are device tensors of
-    /// the shape, stride and alignment checkSinkTensor names. SK-3: dSink has the sink's dims
-    /// and dtype. SK-4: dSink without sink declines [sink]. SK-5: dSink with a V head dim in
-    /// (192, 224] declines [sink]; the prep sink twin has no row there. A sink without dSink
-    /// needs no kernel: it is already in the caller's stats; the sink tensor still passes SK-1
-    /// (the sink-only form) and SK-2.
+    /// SK-1: a sink (with or without dSink) is FLOAT or Q's dtype (any other declines [sink]),
+    /// on an fp32 graph too. SK-2: a sink and a dSink are device tensors of the shape, stride and
+    /// alignment checkSinkTensor names. SK-3: dSink has the sink's dims and dtype. SK-4: dSink
+    /// without sink declines [sink]. A sink without dSink needs no kernel: it is already in the
+    /// caller's stats; the sink tensor still passes SK-1 and SK-2.
     /// DE-1: is_deterministic_algorithm is accepted and ignored; every output has one writer.
     /// MT-1: max_total_seq_len_q and max_total_seq_len_kv are accepted and ignored; they give
     /// the packed buffers' token span, which this engine does not need.
@@ -1864,33 +1858,14 @@ private:
             return verdict;
         }
         const auto sinkType = sink.tensor->data_type();
-        if(!dsinkUid.has_value())
+        if(sinkType != data_objects::DataType::FLOAT && sinkType != _problem.dtype)
         {
-            // No kernel reads the sink: FLOAT, or Q's 16-bit dtype, as the frontend allows.
-            if(sinkType != data_objects::DataType::FLOAT && sinkType != _problem.dtype)
-            {
-                return Decline{"sink",
-                               describe(sink) + " dtype " + typeName(sinkType)
-                                   + " is neither FLOAT nor the I/O dtype "
-                                   + typeName(_problem.dtype)};
-            }
+            return Decline{"sink",
+                           describe(sink) + " dtype " + typeName(sinkType)
+                               + " is neither FLOAT nor the I/O dtype " + typeName(_problem.dtype)};
         }
-        else
+        if(dsinkUid.has_value())
         {
-            if(_problem.dtype == data_objects::DataType::FLOAT)
-            {
-                return Decline{"sink",
-                               describe(sink)
-                                   + " with a dSink on an fp32 graph: the fp32 split family has "
-                                     "no sink twin"};
-            }
-            if(sinkType != _problem.dtype)
-            {
-                return Decline{"sink",
-                               describe(sink) + " dtype " + typeName(sinkType)
-                                   + ": the kernels read the I/O dtype "
-                                   + typeName(_problem.dtype)};
-            }
             Operand dsink{"dSink", *dsinkUid};
             if(auto verdict = checkSinkTensor(dsink))
             {
@@ -1911,15 +1886,10 @@ private:
                                describe(dsink) + " dims " + listOf(dimsOf(dsink))
                                    + " differ from the sink's " + listOf(dimsOf(sink))};
             }
-            if(_problem.headDimV > NO_TWIN_DV_FLOOR && _problem.headDimV <= NO_TWIN_DV_CEILING)
-            {
-                return Decline{"sink",
-                               "dSink with head_dim_v " + std::to_string(_problem.headDimV)
-                                   + ": the sink twin has no row in (192, 224]"};
-            }
             _problem.dsinkUid = *dsinkUid;
         }
         _problem.sinkUid = *sinkUid;
+        _problem.sinkDtype = sinkType;
         return std::nullopt;
     }
 

@@ -303,22 +303,20 @@ std::optional<BoundTokens> flydslSdpaBwdMergedGraphMatches(const MatchContext& c
         return std::nullopt;
     }
     // The merged table (`_instances.py`, `sdpa_bwd_merged`) builds exact objects at tiles 32 to
-    // 256 and, at tile 32 only, padded objects: a head size is served when both dims are at
-    // most 32 (an exact or padded tile-32 object) or both equal one of the exact tiles 64 to
-    // 256. f16 has no tile-160 object. kernel_match keeps its per-row check.
+    // 256 and padded objects up to tile 128 (`gfx942` 1..128; `gfx950` <=32 and tile 96).
+    // f16 has no tile-160 object. kernel_match keeps its per-row check.
     const int64_t largest = std::max(problem.headDimQk, problem.headDimV);
     const bool noF16Object = *dtype == F16_DTYPE && largest == 160;
-    const bool exactTile = problem.headDimQk == problem.headDimV && largest >= 64 && largest <= 256
+    const bool exactTile = problem.headDimQk == problem.headDimV && largest > 128 && largest <= 256
                            && largest % 32 == 0 && !noF16Object;
-    if(largest > 32 && !exactTile)
+    if(largest > 128 && !exactTile)
     {
-        native::logDecline(
-            ENGINE_NAME,
-            "head_size",
-            "head dims Qk " + std::to_string(problem.headDimQk) + ", V "
-                + std::to_string(problem.headDimV)
-                + " are covered by no merged object (<= 32, or equal at 64, 96, 128, "
-                + (*dtype == F16_DTYPE ? "" : "160, ") + "192, 224 or 256)");
+        native::logDecline(ENGINE_NAME,
+                           "head_size",
+                           "head dims Qk " + std::to_string(problem.headDimQk) + ", V "
+                               + std::to_string(problem.headDimV)
+                               + " are covered by no merged object (<= 128, or equal at "
+                               + (*dtype == F16_DTYPE ? "" : "160, ") + "192, 224 or 256)");
         return std::nullopt;
     }
     // BI-8: every merged bias object stages the bias through LDS.
@@ -483,13 +481,58 @@ bool flydslSdpaBwdMergedKernelMatches(const MatchContext& /*context*/,
         .has_value();
 }
 
-/// The score is the row's priority. Rows of equal priority tie, and a tie breaks on kernelId:
-/// stable, but not the table's order.
-double flydslSdpaBwdMergedScore(const MatchContext& /*context*/,
-                                const BoundTokens& /*bound*/,
+/// The score is the row's priority plus a tie-breaker in [-0.25, 0.5] for wave count / tile
+/// geometry by sequence length (`gfx942` nw={1,2,4}, `gfx950` nw=2 mfma_rows=16). Rows of
+/// equal score tie, and a tie breaks on kernelId.
+double flydslSdpaBwdMergedScore(const MatchContext& context,
+                                const BoundTokens& bound,
                                 const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    const auto base = static_cast<double>(kernel.priority);
+    const auto row = readRow(kernel);
+    const auto seqQ = tryGetBoundInt(bound, SEQ_Q_TOKEN);
+    const auto seqKv = tryGetBoundInt(bound, SEQ_KV_TOKEN);
+    if(!row || !seqQ || !seqKv)
+    {
+        return base;
+    }
+    const int64_t minSeq = std::min(*seqQ, *seqKv);
+    const int64_t maxSeq = std::max(*seqQ, *seqKv);
+    const int64_t mfmaRows = flydsl_sdpa::integerMetadata(kernel, "mfma_rows").value_or(-1);
+
+    // gfx950 nw=2, mr=16: beats nw=4, mr=32 for tiny-S (<=128, or min<=16) and D=72/80 (tile=96, pad=1).
+    if(mfmaRows == 16 && row->blockThreads == 128)
+    {
+        const auto headDimQk = tryGetBoundInt(bound, HEAD_DIM_QK_TOKEN);
+        const auto headDimV = tryGetBoundInt(bound, HEAD_DIM_V_TOKEN);
+        const bool needsPad96 = headDimQk && headDimV && (*headDimQk < 96 || *headDimV < 96);
+        if(maxSeq <= 128 || minSeq <= 16 || (row->tile == 96 && row->padded == 1 && needsPad96))
+        {
+            return base + 0.5;
+        }
+        return base - 0.25;
+    }
+    // gfx942 / gfx90a merged_mfma16: nw=1 (64 threads), nw=2 (128 threads), nw=4 (256 threads).
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    const bool isGfx942OrGfx90a = arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx90a", 0) == 0;
+    if(isGfx942OrGfx90a && mfmaRows == -1 && row->blockKv == row->blockM
+       && row->blockThreads == row->blockKv * 4)
+    {
+        int64_t wantedThreads = 256;
+        if(minSeq <= 16)
+        {
+            wantedThreads = 64;
+        }
+        else if(maxSeq <= 77)
+        {
+            wantedThreads = 128;
+        }
+        if(row->blockThreads == wantedThreads)
+        {
+            return base + 0.5;
+        }
+    }
+    return base;
 }
 
 // ---------------------------------------------------------------------------
@@ -1215,7 +1258,7 @@ public:
                                                       std::vector<SavedKernelCode> codes,
                                                       int deviceOrdinal) const override
     {
-        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH, {}};
+        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH, {}, {}};
         native::requireSavedSignatures(
             inputs, codes, names, mergedSignature(), native::tailzeroSignature());
 
