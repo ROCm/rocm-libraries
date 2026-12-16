@@ -11,10 +11,11 @@ one score row into the list of key positions the subset attention reads::
 
 Selection is per query row and causal: row ``t`` chooses only among key positions
 at or before its own position, so a row early in the sequence has fewer than k
-candidates and reports a shorter count. When ``seqlen_k <= k`` there is nothing to
-select -- the top k of everything is everything -- and the request takes the dense
-fallback instead, so the validator refuses that shape rather than emitting a
-kernel that would be a slow identity.
+candidates and reports a shorter count. ``seqlen_k <= k`` computes correctly here
+(``k_eff = smin(k, n_valid)`` selects every candidate), so this validator admits
+it. That such a request belongs on the dense path is a routing statement, and it
+lives in dispatch as the candidate's ``DimRelation``. The manifest refuses it
+separately, because timing the identity would measure the wrong path.
 
 Algorithm (see ``build_dsa_topk``): a counting-only radix select. Scores are
 mapped to an order-preserving uint32 key, a fixed number of histogram passes
@@ -97,10 +98,11 @@ TOPK_SCORE_DTYPES: Tuple[str, ...] = ("f32",)
 # prefix and the remaining tie budget there for every lane to read back.
 # Named so lds_bytes() and the allocation cannot drift apart.
 _LDS_MISC_SLOTS = 2
-#: Alignment of the single ``addrspace(3)`` pool the lowerer emits. The
-#: reserved size is the buffer sum rounded up to this, so lds_bytes() must
-#: round too or it under-reports what the launch holds.
-_LDS_POOL_ALIGN = 16
+#: Alignment of the single ``addrspace(3)`` pool, imported rather than re-typed:
+#: lds_bytes() must round to whatever the lowerer actually uses, and a local 16
+#: would silently stop agreeing if that changed.
+from rocke.core.lower_llvm import SMEM_POOL_ALIGN as _LDS_POOL_ALIGN
+
 # Digit widths that are actually built, recorded in the golden and run on GPU.
 # 32 % w == 0 admits 1, 2, 16 and 32 as well, and the kernel would lower them,
 # but nothing compiles or runs those, so admitting them let dispatch hand back a
@@ -247,7 +249,7 @@ def validate_causal_base(
     """
     # Same gate as validate_runtime_dims. Without it "5", 1.9 and True all
     # passed as bases, and a seqlen_q of 8.9 or "8" survived max(int(...), 1).
-    bad = _int_field_errors(q_pos_base=q_pos_base, seqlen_q=seqlen_q)
+    bad = int_field_errors(q_pos_base=q_pos_base, seqlen_q=seqlen_q)
     if bad:
         return False, bad
     lo = -(2**31) if allow_negative else 0
@@ -260,15 +262,19 @@ def validate_causal_base(
     return True, ""
 
 
-def _int_field_errors(**fields) -> str:
+def int_field_errors(**fields) -> str:
     """Name the first field that is not a plain integer, or "" if all are.
 
     Integral rather than int so a numpy integer passes, and bool excluded
     because it is an Integral subclass but a flag, never a count or a
-    dimension. Shared by every validator in this module: they used to hold
-    this rule one at a time, so ``validate_runtime_dims`` rejected
-    ``k=True`` while ``validate_causal_base`` and ``is_valid_spec``'s tile
-    fields took the same value and coerced it.
+    dimension.
+
+    Public, and the single home for this rule. Every validator here, the
+    dispatch request check and both DSA manifests call it. It was held one
+    place at a time, then copied into a "local twin" in ``launch_common`` on
+    the stated grounds that importing across the layer boundary would be
+    worse. That was simply wrong: ``builders`` imports ``kernels`` already,
+    and ``topk_manifest`` imports this very module.
     """
     for name, value in fields.items():
         if isinstance(value, bool) or not isinstance(value, Integral):
@@ -298,7 +304,7 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
     # an Integral subclass but a flag, never a count. Same rule as
     # dispatch/dsa/topk.py, which can no longer be the only place that holds
     # it.
-    bad = _int_field_errors(seqlen_q=seqlen_q, seqlen_k=seqlen_k, k=k)
+    bad = int_field_errors(seqlen_q=seqlen_q, seqlen_k=seqlen_k, k=k)
     if bad:
         return False, bad
     seqlen_q, seqlen_k, k = int(seqlen_q), int(seqlen_k), int(k)
@@ -359,13 +365,17 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     # returned (True, "ok") and build_dsa_topk then raised TypeError, and
     # bits_per_pass=8.0 died inside `1 << 8.0`. Dispatch refuses both, but a
     # caller that builds a spec directly bypasses dispatch entirely.
-    bad = _int_field_errors(
+    bad = int_field_errors(
         block_size=spec.tile.block_size, bits_per_pass=spec.tile.bits_per_pass
     )
     if bad:
         return False, bad
     if spec.dtype not in TOPK_SCORE_DTYPES:
-        return False, f"unsupported score dtype {spec.dtype!r} (only f32)"
+        return False, (
+            f"NOT_YET_IMPLEMENTED: unsupported score dtype {spec.dtype!r}; only "
+            f"f32 has a key mapping, and the order-preserving trick is "
+            f"format-specific"
+        )
     ok, why = validate_runtime_dims(spec.seqlen_q, spec.seqlen_k, spec.k)
     if not ok:
         return False, why
@@ -396,6 +406,17 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
         )
     # The bin scan is single-block: block_exclusive_scan_i32 refuses a length
     # greater than block_size, and no multi-pass scan exists to fall back on.
+    # The chunk loops step by block_size with `add nsw i32`, so the induction
+    # variable can overshoot past seqlen_k by up to one block even when both
+    # offset products fit. Recording this in known_gaps left an admitted shape
+    # with undefined behaviour, which is worse than a refusal.
+    if spec.seqlen_k > (2**31 - 1) - bs:
+        return (
+            False,
+            f"NOT_YET_IMPLEMENTED: seqlen_k {spec.seqlen_k} leaves less than "
+            f"block_size {bs} of headroom below i32; the chunk loop's final "
+            f"add nsw would overshoot. i64 loop counters would lift this",
+        )
     if spec.tile.num_bins > bs:
         return (
             False,

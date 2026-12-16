@@ -7,7 +7,7 @@ Level 1 (host unit and contract) per TESTING.md 5.0.3, so these run on CPU with
 no GPU, no comgr and no lowering. They pin three things the later stages build
 on:
 
-* the validator's refusals, especially the ``seqlen_k <= k`` dense-fallback
+* the validator's refusals and the launch gates, including the dense-fallback
   boundary, which a benchmark or a numeric test that forgot it would silently
   turn into a measurement of the wrong path;
 * the order-preserving f32-to-uint32 key the radix passes consume, including
@@ -381,6 +381,379 @@ def test_a_directly_built_spec_is_type_checked(over, needle) -> None:
     ok, why = is_valid_spec(_spec(**over))
     assert not ok, f"{over} should be refused"
     assert needle in why, why
+
+
+# --------------------------------------------------------------------------
+# Guards that a mutation sweep found nothing failing without.
+#
+# A guard no test fails without can be deleted silently, which is the defect
+# class this instance kept re-introducing: each review round added a guard and
+# not the test that pins it. These came out of mutating every guard in the diff
+# rather than the ones a reviewer happened to name.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "args,needle",
+    [
+        ((" 5", 8), "q_pos_base must be an int"),
+        ((1.9, 8), "q_pos_base must be an int"),
+        ((True, 8), "q_pos_base must be an int"),
+        ((0, 8.9), "seqlen_q must be an int"),
+        ((0, "8"), "seqlen_q must be an int"),
+    ],
+)
+def test_validate_causal_base_type_checks_both_arguments(args, needle) -> None:
+    from kernels.common.dsa_topk import validate_causal_base
+
+    ok, why = validate_causal_base(*args)
+    assert not ok, f"{args} should be refused"
+    assert needle in why, why
+
+
+def test_the_lds_budget_gate_is_unreachable_with_the_admitted_tiles() -> None:
+    """Dead today, kept, and pinned so it is not deleted as unused.
+
+    The widest admitted tile reserves a few KB against a 64 KB cap, so no spec
+    ``is_valid_spec`` admits can breach the budget. The gate becomes live again
+    the moment ``TOPK_BLOCK_SIZES`` or ``TOPK_BITS_PER_PASS`` widens, which is
+    exactly when nobody would be thinking about it.
+    """
+    from rocke.core.arch import ArchTarget
+
+    from kernels.common.dsa_topk import topk_tile_space
+
+    cap = ArchTarget.from_gfx("gfx942").lds_capacity_bytes
+    worst = max(
+        _spec(block_size=b, bits_per_pass=p).lds_bytes() for b, p in topk_tile_space()
+    )
+    assert worst < cap, (
+        f"an admitted tile now reserves {worst} against a {cap} cap, so the "
+        f"budget gate is live and needs a test that reaches it"
+    )
+
+
+def _manifest(**over) -> dict:
+    base = dict(
+        default_shape=[8, 1024, 256],
+        threads_per_block=256,
+        block_size=256,
+        bits_per_pass=8,
+        q_pos_base=4096,
+        args_signature=[],
+    )
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "over,needle",
+    [
+        (dict(q_pos_base="5"), "q_pos_base must be an int"),
+        (dict(q_pos_base=1.9), "q_pos_base must be an int"),
+        (dict(bits_per_pass=True), "bits_per_pass must be an int"),
+        (dict(grid_pad=2.5), "grid_pad must be an int"),
+    ],
+)
+def test_the_manifest_runner_type_checks_its_fields(over, needle) -> None:
+    """``--shape`` and a hand-written manifest both reach the runner directly.
+
+    ``int()`` alone let ``q_pos_base="5"`` launch as 5 while the oracle used
+    the coerced value, so the exact-match gate graded a different problem than
+    the manifest described.
+    """
+    from builders.common.dsa.topk_manifest import run_dsa_topk_manifest_problem
+
+    with pytest.raises(ValueError, match=needle):
+        run_dsa_topk_manifest_problem(_manifest(**over), None, verify=False)
+
+
+def test_the_manifest_runner_refuses_an_unbuilt_tile() -> None:
+    from builders.common.dsa.topk_manifest import run_dsa_topk_manifest_problem
+
+    with pytest.raises(ValueError, match="not an admitted tile"):
+        run_dsa_topk_manifest_problem(
+            _manifest(threads_per_block=512, block_size=512), None, verify=False
+        )
+
+
+def test_the_manifest_runner_requires_bits_per_pass() -> None:
+    """It is compiled into the binary and the traffic model counts passes with
+    it, so a default would silently describe a different kernel."""
+    from builders.common.dsa.topk_manifest import run_dsa_topk_manifest_problem
+
+    m = _manifest()
+    del m["bits_per_pass"]
+    with pytest.raises(ValueError, match="missing bits_per_pass"):
+        run_dsa_topk_manifest_problem(m, None, verify=False)
+
+
+@pytest.mark.parametrize("pad", [-1, 65])
+def test_grid_pad_is_bounded_on_both_sides(pad) -> None:
+    """It sizes a host guard allocation of ``grid_pad * k`` int32, so an
+    unbounded value is an out-of-memory rather than a refusal."""
+    from builders.common.dsa.topk_manifest import run_dsa_topk_manifest_problem
+
+    with pytest.raises(ValueError, match="grid_pad"):
+        run_dsa_topk_manifest_problem(_manifest(grid_pad=pad), None, verify=False)
+
+
+@pytest.mark.parametrize(
+    "over,needle",
+    [
+        (dict(default_shape=[8, 1024.9, 256]), "seqlen_k must be an int"),
+        (dict(default_shape=[8, 1024, True]), "k must be an int"),
+        (dict(ties="false"), "must be a bool"),
+        (dict(inject_nan=1), "must be a bool"),
+    ],
+)
+def test_the_manifest_writer_type_checks_its_inputs(over, needle) -> None:
+    from builders.common.dsa.topk_manifest import make_dsa_topk_manifest
+    from kernels.common.dsa_topk import TopkSpec, dsa_topk_signature
+
+    spec = TopkSpec(seqlen_q=8, seqlen_k=1024, k=256)
+    kwargs = dict(
+        artifact=None,
+        spec=spec,
+        args_signature=dsa_topk_signature(spec),
+        q_pos_base=4096,
+    )
+    kwargs.update(over)
+    with pytest.raises(ValueError, match=needle):
+        make_dsa_topk_manifest(**kwargs)
+
+
+def test_a_numpy_int_manifest_still_serializes(monkeypatch) -> None:
+    """The type gate admits numpy integers on purpose, and the extras are
+    ``json.dumps``'d, where an ``np.int64`` raises. Dropping the ``int()``
+    coercion along with coercion-as-validation was a narrowing the gate never
+    intended.
+
+    Asserted on the extras the writer builds, so the test does not need a
+    compiled artifact to reach the claim.
+    """
+    import json
+
+    from builders.common.dsa import topk_manifest as tm
+    from kernels.common.dsa_topk import TopkSpec, dsa_topk_signature
+
+    captured = {}
+
+    def _fake(**kwargs):
+        captured.update(kwargs)
+        return {"extra": kwargs.get("extra", {})}
+
+    monkeypatch.setattr(tm, "make_simple_op_manifest", _fake)
+    spec = TopkSpec(seqlen_q=8, seqlen_k=1024, k=256)
+    tm.make_dsa_topk_manifest(
+        artifact=None,
+        spec=spec,
+        args_signature=dsa_topk_signature(spec),
+        q_pos_base=np.int64(4096),
+        grid_pad=np.int32(2),
+    )
+    json.dumps(captured["extra"])
+
+
+@pytest.mark.parametrize(
+    "shape,needle",
+    [
+        ((8.5, 64, 4), "Q must be an int"),
+        ((8, 64, True), "HI must be an int"),
+    ],
+)
+def test_resolve_shape_type_checks_the_launched_dims(shape, needle) -> None:
+    from builders.common.dsa.launch_common import resolve_shape
+
+    with pytest.raises(ValueError, match=needle):
+        resolve_shape({}, shape, kind="x", dims="Q, Sk, HI", default=(8, 64, 4))
+
+
+def test_resolve_shape_falls_back_when_the_manifest_carries_no_shape() -> None:
+    """The indexer's copy had this fallback and folding the two together
+    dropped it, so a manifest without the key started raising."""
+    from builders.common.dsa.launch_common import resolve_shape
+
+    got = resolve_shape({}, None, kind="x", dims="Q, Sk, HI", default=(8, 64, 4))
+    assert got == (8, 64, 4)
+
+
+def test_the_delta_table_count_matches_its_rows() -> None:
+    """The stated count has disagreed with the table in three review rounds.
+
+    It was written beside the table and updated by hand each time a row was
+    added. Deriving the assertion from the file is the only thing that stops
+    that recurring.
+    """
+    from rocke.assets import dsl_docs_dir
+    from rocke.tests.source_tree import require_dsl_docs
+
+    # The installed tree ships no dsl_docs, and this entry is standard-tier, so
+    # reading the doc unconditionally failed wherever installed rocKE tests run.
+    require_dsl_docs()
+    doc = (dsl_docs_dir() / "instances" / "dsa_topk.md").read_text()
+    start = doc.index("## Delta from DESIGN.md")
+    end = doc.index("\n## ", start + 5)
+    section = doc[start:end]
+    rows = [
+        line
+        for line in section.splitlines()
+        if line.startswith("| ")
+        and not line.startswith("|---")
+        and "Spec says" not in line
+    ]
+    words = {
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+    }
+    stated = next(
+        (
+            n
+            for w, n in words.items()
+            if f"departs from that spec in {w} ways" in section
+        ),
+        None,
+    )
+    assert stated is not None, "the Delta section no longer states a count"
+    assert stated == len(rows), (
+        f"the Delta section says {stated} departures but the table has "
+        f"{len(rows)} rows"
+    )
+
+
+@pytest.mark.parametrize(
+    "over,arch",
+    [
+        (dict(block_size=128), "gfx942"),
+        (dict(block_size=512), "gfx942"),
+        (dict(bits_per_pass=2), "gfx942"),
+        (dict(block_size=64, bits_per_pass=8), "gfx942"),
+        (dict(dtype="bf16"), "gfx942"),
+        (dict(), "gfx90a"),
+        (dict(block_size=256.0), "gfx942"),
+        (dict(bits_per_pass=True), "gfx942"),
+    ],
+)
+def test_the_builder_refuses_what_the_validator_refuses(over, arch) -> None:
+    """The preflight and the validator must agree, asserted on the builder.
+
+    ``test_a_directly_built_spec_is_type_checked`` reads ``is_valid_spec``'s
+    return value, which says nothing about whether ``build_dsa_topk`` consults
+    it. A float tile field used to pass the validator and then die inside the
+    builder with a ``TypeError``, so "the validator refused it" and "the
+    builder refused it" are separate claims and this pins the second.
+    """
+    from kernels.common.dsa_topk import build_dsa_topk
+
+    spec = _spec(**over)
+    ok, why = is_valid_spec(spec, arch=arch)
+    assert not ok, f"{over} on {arch} should be refused by the validator"
+    with pytest.raises(ValueError, match="invalid dsa_topk spec"):
+        build_dsa_topk(spec, arch=arch)
+
+
+def test_the_host_sentinel_is_the_kernel_constant() -> None:
+    """One declaration, not two that happen to agree."""
+    from builders.common.dsa import hostpack
+    from kernels.common.dsa_topk import TOPK_SENTINEL
+
+    assert hostpack.TOPK_SENTINEL is TOPK_SENTINEL
+
+
+def test_a_malformed_default_shape_is_refused_by_both_layers() -> None:
+    """Length, not just element types. Both the writer and resolve_shape check
+    it, and neither check had a test."""
+    from builders.common.dsa.launch_common import resolve_shape
+
+    with pytest.raises(ValueError, match="default_shape must be"):
+        resolve_shape({"default_shape": [8, 64]}, None, kind="x", dims="Q, Sk, HI")
+    with pytest.raises(ValueError, match="default_shape must be"):
+        resolve_shape({}, None, kind="x", dims="Q, Sk, HI")
+
+
+def test_the_manifest_writer_refuses_a_default_shape_of_the_wrong_length() -> None:
+    from builders.common.dsa.topk_manifest import make_dsa_topk_manifest
+    from kernels.common.dsa_topk import TopkSpec, dsa_topk_signature
+
+    spec = TopkSpec(seqlen_q=8, seqlen_k=1024, k=256)
+    with pytest.raises(ValueError, match="default_shape must be"):
+        make_dsa_topk_manifest(
+            artifact=None,
+            spec=spec,
+            args_signature=dsa_topk_signature(spec),
+            q_pos_base=4096,
+            default_shape=(8, 1024),
+        )
+
+
+# --------------------------------------------------------------------------
+# Benchmark argument handling. It is a measurement tool rather than a shipped
+# path, which is why it had no tests, but its guards exist to stop a run
+# quietly measuring something other than what the header says.
+# --------------------------------------------------------------------------
+
+
+def _bench_parser():
+    import argparse
+
+    from benchmarks.common.dsa.bench_common import add_arch_argument
+
+    ap = argparse.ArgumentParser()
+    add_arch_argument(ap)
+    ap.add_argument("--reps", type=int, default=3)
+    return ap
+
+
+def test_the_benchmark_rejects_reps_below_one() -> None:
+    """It used to coerce to 1 while the header printed the value given."""
+    from benchmarks.common.dsa import benchmark_topk
+
+    with pytest.raises(SystemExit):
+        benchmark_topk.main(["--reps", "0", "--arch", "gfx942"])
+
+
+def test_resolve_arch_keeps_an_explicit_flag_and_errors_without_a_device() -> None:
+    """Both branches: an explicit --arch must not be overwritten by the probe,
+    and a probe that finds nothing must fail loudly rather than pass None on to
+    compile_kernel."""
+    from benchmarks.common.dsa import bench_common
+
+    ap = _bench_parser()
+    ns = ap.parse_args(["--arch", "gfx950"])
+    bench_common.resolve_arch(ap, ns)
+    assert ns.arch == "gfx950", "an explicit --arch must survive the probe"
+
+    ns = ap.parse_args([])
+    assert ns.arch is None
+    import rocke.runtime.hip_module as hip
+
+    saved = hip.get_device_arch
+    try:
+        hip.get_device_arch = lambda _i: None
+        with pytest.raises(SystemExit):
+            bench_common.resolve_arch(ap, ns)
+    finally:
+        hip.get_device_arch = saved
+
+
+def test_the_benchmark_refuses_a_device_it_does_not_serve() -> None:
+    """argparse checks an explicit --arch against choices, but the device probe
+    fills it in unchecked, so an unserved part would reach compile_kernel."""
+    from benchmarks.common.dsa import benchmark_topk
+
+    import rocke.runtime.hip_module as hip
+
+    saved = hip.get_device_arch
+    try:
+        hip.get_device_arch = lambda _i: "gfx1151"
+        with pytest.raises(SystemExit):
+            benchmark_topk.main([])
+    finally:
+        hip.get_device_arch = saved
 
 
 # --------------------------------------------------------------------------

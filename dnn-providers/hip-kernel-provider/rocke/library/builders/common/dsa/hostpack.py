@@ -145,7 +145,10 @@ def pack(inputs: Dict[str, np.ndarray], q_pos_base: int = 0) -> PackedIndexer:
 
 # Must match kernels.common.dsa_topk.TOPK_SENTINEL. Kept as a local literal so
 # the oracle has no dependency back up into the kernels layer.
-TOPK_SENTINEL = -1
+# Imported, not re-declared. It is the kernel's ABI constant, and two
+# independent -1s with no equality test is how a host mirror drifts from
+# the device it mirrors.
+from kernels.common.dsa_topk import TOPK_SENTINEL  # noqa: E402,F401
 
 
 def f32_to_sortable_u32(x: np.ndarray) -> np.ndarray:

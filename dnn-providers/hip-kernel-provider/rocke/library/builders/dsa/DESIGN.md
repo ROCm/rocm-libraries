@@ -229,7 +229,7 @@ Top-k selection turns the indexer scores into the per-query list of selected key
 
 ### 4.1 The primitive
 
-> **Shipped status.** The first top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the six departures and why. This section stays as the target design.
+> **Shipped status.** The first DSA top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the eight departures and why. This section stays as the target design.
 
 There are two forms of the primitive, and the choice between them is the same choice raised by the indexer output in Section 3.1.
 

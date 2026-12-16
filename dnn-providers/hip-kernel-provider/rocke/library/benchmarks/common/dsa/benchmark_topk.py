@@ -197,7 +197,10 @@ def main(argv: list[str] | None = None) -> int:
     # q_pos_base is in the header because it changes the timed work: it sets how
     # much of each row is causally valid, and the default puts the queries at the
     # cache tail rather than at the start.
-    print("# bits  seqlen_k  k      passes  med_ms     spread_ms  model_GB/s  verify")
+    print(
+        "# bits  seqlen_k  k      passes  med_ms     spread_ms  model_GB/s "
+        "q_pos_base valid   verify"
+    )
     for bits in ints(ns.bits_per_pass):
         for k in ints(ns.k):
             for sk in ints(ns.seqlen_k):

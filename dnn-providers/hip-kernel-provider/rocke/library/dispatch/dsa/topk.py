@@ -9,13 +9,14 @@ Which top-k kernel serves a selection request. Top-k consumes the score matrix
 the lightning indexer produced and emits the selected-index list the subset
 attention gathers against.
 
-Unlike the indexer, the dense-fallback boundary IS a gate here. The indexer
-scores every key regardless of how Sk compares with k, so Sk is not part of its
-eligibility; selecting the top k of k or fewer candidates, on the other hand, is
-the identity, and the kernel refuses that shape outright. The condition is
-declared as a capability relation rather than buried in the support predicate,
-so a request can be filtered on it without building a spec, and so the reason a
-dense-fallback shape was refused reads as a declared limit.
+Unlike the indexer, the dense-fallback boundary IS a gate here, and this is the
+only layer that gates on it. The indexer scores every key regardless of how Sk
+compares with k, so Sk is not part of its eligibility. Selecting the top k of k
+or fewer candidates is the identity, which the kernel computes correctly but
+which belongs on the dense path. That is a routing judgement, not a statement
+about whether the kernel works, so it is declared here as a capability relation
+rather than carried by the spec validator: a request can be filtered on it
+without building a spec, and the refusal reads as a declared limit.
 
 One candidate serves both gfx942 and gfx950. The body is arch-neutral: no matrix
 cores, only the histogram, scan and atomic-add primitives both targets carry, so
@@ -27,9 +28,9 @@ registering two identical candidates under different names.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from numbers import Integral
 
 from kernels.common.dsa_topk import (
+    int_field_errors,
     TOPK_SCORE_DTYPES,
     TopkSpec,
     TopkTileSpec,
@@ -127,11 +128,14 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     # dispatch trust boundary. Integral rather than int so a numpy integer,
     # which is a real integer, still passes. bool is an Integral subclass but a
     # flag, never a count or a dim. Matches dispatch/gdn/common.py.
-    for field in ("seqlen_q", "seqlen_k", "k", "block_size", "bits_per_pass"):
-        value = getattr(req, field)
-        if isinstance(value, bool) or not isinstance(value, Integral):
-            errors.append(f"{field} must be an int, got {value!r}")
-    if errors:
+    bad = int_field_errors(
+        **{
+            f: getattr(req, f)
+            for f in ("seqlen_q", "seqlen_k", "k", "block_size", "bits_per_pass")
+        }
+    )
+    if bad:
+        errors.append(bad)
         return errors
     for field in ("seqlen_q", "seqlen_k", "k", "block_size", "bits_per_pass"):
         if int(getattr(req, field)) <= 0:
@@ -185,6 +189,10 @@ def make_topk_candidate() -> KernelCandidate:
         return is_valid_spec(_spec(req), arch=req.arch)
 
     def select(req: OperatorRequest):
+        # Defensive, and no test fails without it: every caller reaches select
+        # through admits, so this re-asks a question already answered. It is
+        # kept because select is public and a direct caller would otherwise
+        # build a spec for a request the candidate refuses.
         ok, why = candidate.admits(req)
         if not ok:
             raise ValueError(f"dsa_topk_radix does not support request: {why}")

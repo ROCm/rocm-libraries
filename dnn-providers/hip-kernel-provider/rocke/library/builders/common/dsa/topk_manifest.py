@@ -19,8 +19,13 @@ forwards); ``q_pos_base`` lives on the manifest.
 
 from __future__ import annotations
 
-from .launch_common import _int_field_errors, resolve_shape, with_size_bytes
-from kernels.common.dsa_topk import validate_causal_base, validate_runtime_dims
+from .launch_common import resolve_shape, with_size_bytes
+from kernels.common.dsa_topk import (
+    int_field_errors,
+    topk_tile_space,
+    validate_causal_base,
+    validate_runtime_dims,
+)
 
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
@@ -51,6 +56,10 @@ _POISON_SCORE = 1.0e30
 # Byte-filled 0x7F7F7F7F, which the kernel never writes: not a valid index
 # (it exceeds any tested seqlen_k), not a valid count, and not the sentinel.
 _GUARD_FILL = 0x7F7F7F7F
+
+#: Upper bound on the test-only grid padding. A handful of surplus
+#: workgroups is all the in_grid guard needs, and each one costs a guard row.
+_MAX_GRID_PAD = 64
 
 
 def _validate_q_pos_base(
@@ -179,7 +188,8 @@ def make_dsa_topk_manifest(
     # larger seqlen_q than the spec passed the base check and then overflowed on
     # device. The launch path at _run_and_check validates the same two against
     # the resolved shape again, because --shape can replace it there.
-    # Type-checked, not coerced, at the writer as well as the runner. The
+    # Type-checked, not coerced, at the writer. The runner has its own gate on
+    # the same fields, because --shape can replace them after this runs. The
     # writer used to run int() over default_shape and bool() over every flag,
     # so 1024.9 became a dimension and the string "false" became True, which
     # could switch off the causal lower bound in a manifest that read as if it
@@ -188,7 +198,7 @@ def make_dsa_topk_manifest(
         raise ValueError(
             f"{KIND} default_shape must be [Q, Sk, k], got {default_shape!r}"
         )
-    bad = _int_field_errors(
+    bad = int_field_errors(
         seqlen_q=default_shape[0],
         seqlen_k=default_shape[1],
         k=default_shape[2],
@@ -197,6 +207,10 @@ def make_dsa_topk_manifest(
     )
     if bad:
         raise ValueError(f"{KIND} manifest: {bad}")
+    # int() AFTER the gate, not instead of it. The gate admits numpy integers
+    # on purpose, and the extras are json.dumps'd, where an np.int64 raises
+    # "not JSON serializable". Dropping the coercion with the gate took that
+    # out, which is a narrowing the gate never intended.
     for _name, _value in (
         ("ties", ties),
         ("signed_zeros", signed_zeros),
@@ -232,12 +246,12 @@ def make_dsa_topk_manifest(
             # seqlen_q, seqlen_k and k are runtime args and may differ.
             "block_size": int(spec.tile.block_size),
             "bits_per_pass": int(spec.tile.bits_per_pass),
-            "q_pos_base": q_pos_base,
+            "q_pos_base": int(q_pos_base),
             "ties": ties,
             "signed_zeros": signed_zeros,
             "inject_nan": inject_nan,
             "allow_negative_q_pos_base": allow_negative_q_pos_base,
-            "grid_pad": grid_pad,
+            "grid_pad": int(grid_pad),
         },
     )
 
@@ -301,7 +315,28 @@ def run_dsa_topk_manifest_problem(
     Q, Sk, K = resolve_shape(
         manifest, shape, kind=KIND, dims="Q, Sk, k", default=_DEFAULT_SHAPE
     )
-    q_pos_base = int(manifest.get("q_pos_base", 0))
+    # The runner gates too, because --shape and a hand-written manifest both
+    # reach here without passing the writer. int() alone let q_pos_base "5",
+    # 1.9 or True launch as 5, 1 or 1 while the oracle used the coerced value,
+    # so the exact-match gate graded a different problem than the manifest
+    # described.
+    _raw_qpb = manifest.get("q_pos_base", 0)
+    _raw_grid_pad = manifest.get("grid_pad", 0)
+    if "bits_per_pass" not in manifest:
+        raise ValueError(
+            f"{KIND} manifest is missing bits_per_pass; it is compiled into "
+            f"the binary and the traffic model counts passes with it, so a "
+            f"default would silently describe a different kernel"
+        )
+    bad = int_field_errors(
+        q_pos_base=_raw_qpb,
+        threads_per_block=manifest["threads_per_block"],
+        bits_per_pass=manifest["bits_per_pass"],
+        grid_pad=_raw_grid_pad,
+    )
+    if bad:
+        raise ValueError(f"{KIND} manifest: {bad}")
+    q_pos_base = int(_raw_qpb)
     _validate_q_pos_base(
         q_pos_base,
         Q,
@@ -309,17 +344,20 @@ def run_dsa_topk_manifest_problem(
     )
     _validate_offsets(Q, Sk, K)
     threads = int(manifest["threads_per_block"])
-    if "bits_per_pass" not in manifest:
-        raise ValueError(
-            f"{KIND} manifest is missing bits_per_pass; it is compiled into "
-            f"the binary and the traffic model counts passes with it, so a "
-            f"default would silently describe a different kernel"
-        )
     bits = int(manifest["bits_per_pass"])
     # block_size and bits_per_pass are compiled into the binary, so a shape
     # that would need a different one is a wrong launch, not a reshape. The
     # manifest carried "block_size" for this and nothing read it, which left
     # the claim in make_dsa_topk_manifest's comment unenforced.
+    # The binary was built for one tile, and the runner is the last place that
+    # can say so before a launch. Re-applying the admitted set here costs
+    # nothing and catches a manifest written against a tile the validator no
+    # longer admits.
+    if (threads, bits) not in topk_tile_space():
+        raise ValueError(
+            f"{KIND}: (block_size={threads}, bits_per_pass={bits}) is not an "
+            f"admitted tile; built tiles are {topk_tile_space()}"
+        )
     declared_block = manifest.get("block_size")
     if declared_block is not None and int(declared_block) != threads:
         raise ValueError(
@@ -363,9 +401,14 @@ def run_dsa_topk_manifest_problem(
     # always returns exactly seqlen_q, so without this no fixture could reach
     # the guard at all and deleting it passed every test. The surplus
     # workgroups must write nothing, which the guard region below checks.
-    grid_pad = int(manifest.get("grid_pad", 0))
-    if grid_pad < 0:
-        raise ValueError(f"{KIND} grid_pad must be >= 0, got {grid_pad}")
+    grid_pad = int(_raw_grid_pad)
+    # Bounded on both sides. It is test-only, and it sizes a guard allocation of
+    # grid_pad * k int32 on the host, so an unbounded value is an out-of-memory
+    # rather than a refusal.
+    if not 0 <= grid_pad <= _MAX_GRID_PAD:
+        raise ValueError(
+            f"{KIND} grid_pad must be in [0, {_MAX_GRID_PAD}], got {grid_pad}"
+        )
     if grid_pad:
         grid = (grid[0] + grid_pad, grid[1], grid[2])
     block = (threads, 1, 1)

@@ -27,24 +27,11 @@ the indexer. Each now lives beside the kernel whose arithmetic it bounds, in
 
 from __future__ import annotations
 
-from numbers import Integral
-from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from kernels.common.dsa_topk import int_field_errors
 
 I32_MAX = 2**31 - 1
-
-
-def _int_field_errors(**fields) -> str:
-    """Name the first field that is not a plain integer, or "" if all are.
-
-    A local twin of the one in ``kernels.common.dsa_topk``: this module is in
-    ``builders`` and may import ``kernels``, but the rule is three lines and
-    importing a private helper across the layer boundary for it would be worse
-    than stating it twice.
-    """
-    for name, value in fields.items():
-        if isinstance(value, bool) or not isinstance(value, Integral):
-            return f"{name} must be an int, got {value!r}"
-    return ""
 
 
 def with_size_bytes(signature: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -99,7 +86,7 @@ def resolve_shape(
         if ds is None or len(ds) != 3:
             raise ValueError(f"{kind} default_shape must be [{dims}], got {ds!r}")
         shape = (ds[0], ds[1], ds[2])
-    bad = _int_field_errors(**{d.strip(): v for d, v in zip(dims.split(","), shape)})
+    bad = int_field_errors(**{d.strip(): v for d, v in zip(dims.split(","), shape)})
     if bad:
         raise ValueError(f"{kind} shape: {bad}")
     return int(shape[0]), int(shape[1]), int(shape[2])

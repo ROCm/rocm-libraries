@@ -171,9 +171,10 @@ class TestTopkRefusals(unittest.TestCase):
     def test_the_declared_relation_filters_before_support_runs(self):
         """The DimRelation must do the filtering it is presented as doing.
 
-        ``is_valid_spec`` refuses seqlen_k <= k as well, so deleting the
+        ``is_valid_spec`` used to refuse seqlen_k <= k as well, so deleting the
         relation left every wiring and spec test passing and the relation
-        pinned by nothing. The capability prefilter runs before ``support()``
+        pinned by nothing. The validator no longer carries that opinion, which
+        makes this relation the only dispatch-side gate on the shape. The capability prefilter runs before ``support()``
         and is what lets a request be rejected without building a spec, so it
         is checked here on its own.
         """
@@ -203,6 +204,18 @@ class TestTopkRefusals(unittest.TestCase):
                 self.assertFalse(ok, f"{field}={bad!r} must be refused")
                 self.assertIn(field, why)
                 self.assertIn("must be an int", why)
+
+    def test_a_non_integer_request_is_refused_before_anything_else(self):
+        """The dispatch gate specifically, which a mutation sweep found nothing
+        failing without: the wiring tests all pass well-formed requests, and
+        the kernel-side gate would catch these a layer later with a different
+        message."""
+        (cand,) = topk_candidates()
+        for field, bad in (("seqlen_k", 4096.0), ("k", True)):
+            with self.subTest(field=field):
+                ok, why = cand.admits(_req(**{field: bad}))
+                self.assertFalse(ok)
+                self.assertIn(f"{field} must be an int", why)
 
     def test_dense_fallback_shape_is_refused(self):
         """seqlen_k <= k selects everything, so it routes to dense, not here."""

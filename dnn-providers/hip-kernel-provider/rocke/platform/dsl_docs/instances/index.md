@@ -243,7 +243,7 @@ It is a counting-only radix select with an order-preserving compaction, so the
 output is sorted ascending without a sort step and ties at the threshold resolve
 to the lower position. `seqlen_q`, `seqlen_k` and `k` are runtime arguments, so
 one binary per tile serves every shape and every k. It takes its own registry
-again (`dispatch_dsa_topk`), and `seqlen_k <= k` is refused as the dense-fallback
+again (`dispatch_dsa_topk`), and `seqlen_k <= k` is refused by the dispatch relation as the dense-fallback
 shape.
 
 ## Cross-Family Capability Matrix

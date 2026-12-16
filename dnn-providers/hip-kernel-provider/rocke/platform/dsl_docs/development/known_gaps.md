@@ -373,6 +373,52 @@ header change is a conscious decision when a `ROCKE_ADDR_BUFFER` producer lands.
 
 ---
 
+## 9. DSA top-k (`dsa_topk`) — Python-only builder, spec and dispatch
+
+**Subsystem:** `library/kernels/common/dsa_topk.py`, `library/dispatch/dsa/`
+
+The DSA top-k family has **no C++ twin** of its kernel builder, `TopkSpec`,
+`is_valid_spec`, `TopkRequest`, the `DimRelation` or the candidate
+registration. It is built and selected in Python only, following the gfx942
+MLA prefill family (§6) and `attention_dense` (§7). The instance doc said only
+"no C++ builder mirror", which understated the spec and dispatch halves.
+
+**What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
+against the Python lowerer runs on every top-k golden case at every
+`GOLDEN_FLAVORS` flavor under `ROCKE_CPP_STRICT=1`
+(`library/tests/test_attention_ir_cpp_parity.py::test_dsa_topk_ir_cpp_python_byte_identity`).
+The Python IR is pinned by the top-k golden through `check_golden`
+(`library/tests/test_dsa_topk_golden.py`), whose tile table derives from
+`topk_tile_space()` so a newly admitted tile has no recorded lowering until it
+is re-recorded.
+
+**What is NOT gated, and is follow-up work:**
+
+1. **Loop-induction overshoot.** `validate_runtime_dims` bounds
+   `seqlen_q*seqlen_k` and `seqlen_q*k` below `2**31`, but the chunk loops do
+   `add nsw i32 chunk, block_size`, so a single row near `I32_MAX` can reach
+   poison without either product overflowing. Reaching it needs a score matrix
+   of roughly 8 GiB, so it is a bound to tighten (`seqlen_k` at
+   `I32_MAX - block_size`, or i64 loop counters) rather than a live defect.
+2. **Indexer-side type discipline.** The reject-not-coerce rule now holds
+   across the top-k validators, both manifests' shape handling and the top-k
+   dispatch request. The indexer's own `_validate_q_pos_base`,
+   `_validate_offsets` and `IndexerRequest` still coerce, so `'5'`, `1.9` and
+   `True` are accepted there. `resolve_shape` is shared, so the indexer's
+   launched dims are already checked.
+3. **A C++ twin** of the builder, spec and dispatch, if per-family mirrors are
+   restored.
+
+Until then, keep emission changes gated by the two tests above, and run the
+guard mutation sweep rather than trusting that a new guard is covered. Two
+sweeps over this family's diff found 18 guards deletable with every test
+still green, and the first sweep's enumeration was itself incomplete, which
+is why the second was needed. Two remain uncovered on purpose: the LDS
+budget gate, unreachable with the admitted tiles and pinned as such, and
+`select`'s re-check of `admits`, which is defensive and named in place.
+
+---
+
 ## Verification commands
 
 ```bash

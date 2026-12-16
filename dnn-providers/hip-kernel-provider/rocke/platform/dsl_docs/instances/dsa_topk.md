@@ -14,7 +14,7 @@ The family design doc is
 [`library/builders/dsa/DESIGN.md`](../../../library/builders/dsa/DESIGN.md), and
 it owns the pipeline role (§2.3), the primitive (§4.1), the output contract
 (§4.2) and the reduction budget (§7.2). This page is the shipped instance, and
-it departs from that spec in six ways. The design doc's own §4.1 and §7.2
+it departs from that spec in eight ways. The design doc's own §4.1, §4.2, §7.2 and §10.1
 point back here.
 
 | Spec says (§4.1 / §7.2) | Shipped | Why |
@@ -25,6 +25,7 @@ point back here.
 | Sorted-ascending output "when the sort is cheap enough to be worth it", a point to measure | Always sorted, at no cost | The compaction walks positions in ascending order, so sortedness falls out of the algorithm rather than being paid for. That also fixes the tie-break to lowest-position-wins, which is what lets the gate be an exact index match instead of a tolerance. |
 | §4.2 fills unused slots with "a sentinel value that the gather skips" | The sentinel is `-1` and the gather must bound by `topk_count` or mask `idx >= 0` | Nothing makes a skip automatic: a negative index neither faults nor reliably zero-fills, so the duty is the consumer's and is stated in the Output contract above |
 | §10.1 leaves the tie rule at the k-th threshold open | Lowest position wins, exactly | The compaction walks positions ascending, so the rule falls out of the algorithm at no cost, and it is what lets the gate be an exact index match rather than a tolerance |
+| §7.2 prices the standalone form by the score matrix written once and read back once | The row is re-read `32 / bits_per_pass + 1` times, 5x at `bits_per_pass=8` and 9x at 4 | Each radix pass streams the row and the compaction streams it once more. That multiplier is the whole traffic difference between the two digit widths, and what `model_GB/s` is computed from |
 | §4.2 declares `topk_idx` as `[total_q, k]` for prefill and `[B, k]` for decode | `[seqlen_q, k]`, one sequence's query rows, no batch or varlen axis | There is no batch dimension and no cu_seqlens, so packed varlen prefill and batched decode are not supported yet. A uniform decode step maps on as `seqlen_q = 1` per sequence with `q_pos_base = seqlen_k - 1`, one launch per sequence. Lifting this is a dispatch and ABI change, not a kernel one. |
 
 ## Role in the DSA pipeline
@@ -78,8 +79,11 @@ from `q_pos_base` arithmetically and never inferred from the indexer's
 masked-score sentinel, because the indexer's per-head weights are signed, so a
 real score can be negative.
 
-When `seqlen_k <= k` the top k of everything is everything, so that shape takes
-the dense fallback and the spec validator refuses it outright.
+When `seqlen_k <= k` the top k of everything is everything. The kernel computes
+that correctly, so `is_valid_spec` admits it. Two other layers refuse it for
+their own reasons: the dispatch candidate's `DimRelation`, because such a
+request belongs on the dense path, and the manifest, because timing it would
+measure an identity rather than a selection.
 
 ## Algorithm
 
@@ -176,7 +180,7 @@ would pass unnoticed; poison turns it into an immediate failure.
 ## Validation
 
 - Host contract and oracle semantics: `library/tests/test_dsa_topk_spec.py`
-  (validator refusals including the dense-fallback boundary, the key mapping
+  (validator refusals, the launch gates, the key mapping
   including negative zero, and the oracle's own causal, ordering, short-row and
   tie behaviour).
 - Golden IR: `library/tests/test_dsa_topk_golden.py`, over gfx942 and gfx950
@@ -213,7 +217,7 @@ from "this cannot work".
 
 | Limit | Why | What lifting it costs |
 |---|---|---|
-| `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. The write-offset gate is unreachable today because `seqlen_k > k` is refused first, so the score gate always fires before it |
+| `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. Both gates are live: the write-offset one became reachable when the dense-fallback refusal moved out to dispatch, and it is now the only guard against a wrapped `topk_idx` offset |
 | `bits_per_pass` in (4, 8) | `32 % w == 0` also admits 1, 2, 16 and 32, and the kernel would lower them, but nothing records or runs those | Golden and GPU numeric cases for the new width, then widening `TOPK_BITS_PER_PASS` |
 | Block size must be one of `TOPK_BLOCK_SIZES = (64, 256, 1024)` | Any multiple of wave_size clears the wave check, so 128, 512 and 192 all reach the validator, but only the three listed widths have a recorded lowering and a GPU case | A golden and a GPU numeric shape for the new width, then widening `TOPK_BLOCK_SIZES`. `test_every_admitted_tile_has_a_gpu_case` fails until the shape exists |
 | `(64, 8)` is refused even though both halves are admitted | 8 bits is 256 bins and the bin scan is single-block, so `block_exclusive_scan_i32` refuses a length above `block_size` | A multi-pass scan. The five remaining tiles are the cross product minus this one |

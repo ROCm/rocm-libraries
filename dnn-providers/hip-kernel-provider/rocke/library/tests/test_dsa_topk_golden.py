@@ -20,8 +20,9 @@ someone adds an arch-specific path to an instance documented as arch-neutral.
 
 This golden is library-owned rather than a family of the platform parity
 harness: the harness lives in ``platform/`` and may not grow a new import of a
-library kernel (``platform/tests/test_library_reach.py``). There is no C++
-*builder* mirror for this family, but the C++ lowerer is family-agnostic:
+library kernel (``platform/tests/test_library_reach.py``). There is no C++ twin of
+the builder, spec or dispatch for this family (``dsl_docs/development/known_gaps.md``
+§9), but the C++ lowerer is family-agnostic:
 ``test_attention_ir_cpp_parity.py`` lowers these same cases through both engines
 and requires byte-identical IR.
 
