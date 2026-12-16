@@ -483,7 +483,7 @@ inline bool validProblem(const Problem& p)
 
 } // namespace detail
 
-/// The dpw: plan (run_ps_dgrad.py in the nm3 kit): pw_s2_dgrad_reason(p) holds -- groups
+/// The dpw: plan: pw_s2_dgrad_reason(p) holds -- groups
 /// 1, no dilation, 1x1, no padding, stride 2, an even W -- the label's kernel serves the
 /// flat forward problem N x K x 1 x (Ho*Wo) -> C (pw_s2_dgrad_problem), and dX fits the
 /// i32 offsets (the engine's rule).

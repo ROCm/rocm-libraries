@@ -112,7 +112,7 @@ RECIPES = {"pw": "direct_nchw_fwd"}
 #: ``direct_nchw_scatter2`` writing all of dX (pw_s2_dgrad_problem in
 #: conv_direct_nchw_phase.py).
 RECIPES["dpw"] = "direct_nchw_fwd"
-#: The backward-weight recipes (the nm3 wgrad harness run_ps_wgrad.py): "pw" /
+#: The backward-weight recipes: "pw" /
 #: "pwf" run a 1x1 stride-2 wgrad as subsample2 (zeroing dW) and the label's 1x1
 #: stride-1 kernel over the subsampled image (pwf: viewed as one flat row);
 #: "stem" runs a stride-2 small-C odd stem as the phase split (zeroing the
@@ -437,7 +437,7 @@ def stem_geometry(identity: KernelIdentity) -> tuple[int, int]:
 
 def stem_main_spec(identity: KernelIdentity, arch: str = _ARCH):
     """``(spec, why)``: the phase kernel's spec on the first stem probe it
-    validates on (the probes of the nm3 kit's compile_stw.py; the emitted code
+    validates on (the emitted code
     reads only the baked filter, padding and knobs), or ``(None, why)``."""
     from kernels.common import conv_direct_nchw_stem_wgrad as sw
     from kernels.common.conv_direct_grouped import DirectConvProblem

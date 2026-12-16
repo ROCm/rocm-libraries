@@ -1440,7 +1440,7 @@ def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache, monkeypatch):
     # runtime-channel ones (one K-atom, one M-tile), the single-kernel
     # fused-weight generic dgrad, the grouped windowed MFMA dgrad (WIP, cpg =
     # kpg a multiple of 8), the native-NCHW grouped dgrad (P3) and the same
-    # through the native-NCHW forward (I1).
+    # through the native-NCHW forward too.
     assert _variants(plans) == {
         "direct_grouped_dgrad",
         "direct_grouped_dgrad_mfma",

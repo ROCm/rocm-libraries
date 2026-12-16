@@ -869,7 +869,7 @@ inline bool launchFits(const Launch& launch)
 
 inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const Problem& p);
 
-/// The pw: plan (run_ps_fwd.py in the nm3 kit): pw_s2_reason(p) holds -- groups 1, no
+/// The pw: plan: pw_s2_reason(p) holds -- groups 1, no
 /// dilation, 1x1, no padding, stride 2 -- and the label's kernel serves the flat problem
 /// N x C x 1 x (Ho*Wo).
 inline std::optional<FwdPlan> pwFwdPlan(const FwdInstance& instance, const Problem& p)

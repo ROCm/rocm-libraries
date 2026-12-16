@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the label-carried implicit-GEMM KDPs of the gfx950 conv AOT engines (dn1 IG).
+"""Write the label-carried implicit-GEMM KDPs of the gfx950 conv AOT engines.
 
 Input: label files (first token per line, '#' comments) of rocKE implicit-GEMM identities.
 Per direction:

@@ -79,7 +79,7 @@ _DGL_CT = 64
 _DGL_VEC = 8
 _DGL_BLOCK = 256
 _DGL_PAD = 8
-#: (io, operand, vec, tile) of the dg_lds K1 cells (nm3 BD rows: bf16 dgrad F4x4 / F4x6).
+#: (io, operand, vec, tile) of the dg_lds K1 cells (bf16 dgrad F4x4 / F4x6).
 _DGL_CELLS = (("bf16", "fp16", 8, (4, 4)), ("bf16", "fp16", 8, (4, 6)))
 _PRESCALE_BLOCK = 256
 _IO = ("fp16", "bf16")
@@ -300,7 +300,7 @@ class RtFilterSpec:
     #: swaps the channel axes on the fly, so the dgrad runs as the forward over
     #: dY with padding ``2 - pad`` and no weight pre-pass.
     dgrad: bool = False
-    #: (nm3 BD, python only, default off) the dgrad filter read staged through
+    #: (python only, default off) the dgrad filter read staged through
     #: LDS: a workgroup loads a ``_DGL_CT x 9 x _DGL_KT`` block of the original
     #: filter with 16-B row loads, then each lane transforms 8 reduction
     #: channels of one output, so neighbouring lanes store neighbouring 16-B

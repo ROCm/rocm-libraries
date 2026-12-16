@@ -140,7 +140,7 @@ def _fmt(values) -> str:
 
 def pw_record(identity, label, problem, rocke) -> str:
     """A ``pw:`` instance: subsample2 then the label's 1x1 stride-1 kernel over the
-    flat subsampled image (run_ps_fwd.py of the nm3 kit)."""
+    flat subsampled image."""
     from kernels.common.conv_direct_nchw_phase import (
         SubsampleSpec,
         pw_s2_problem,
@@ -320,8 +320,8 @@ def dgrad_synth_shape(label, identity):
 def dgrad_record(identity, label, problem, rocke) -> str:
     """rocKE's plan of a native dgrad catalog entry on the forward problem ``problem`` as
     one record ("D" for a decline): plan_for of the dgrad families; the flipped Winograd
-    over dgrad_4c_transposed_problem (spec.grid(), as run_wr3.py of the nm3 kit); a dpw:
-    entry as run_ps_dgrad.py (the 1x1 forward over pw_s2_dgrad_problem, then the scatter).
+    over dgrad_4c_transposed_problem (spec.grid()); a dpw:
+    entry as the 1x1 forward over pw_s2_dgrad_problem, then the scatter.
     The filter staging is the engine's (the dgrad's CYXK repack, K padded to the spec's
     alignment), restated here."""
     DirectConvProblem, identity_supports_problem, plan_for, direct_spec_for_problem = rocke
@@ -615,7 +615,7 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         q = pw_s2_problem(p, flat=recipe == "pwf")
         elements = q.N * q.total_c * q.H * q.W
         xs_bytes = 2 * elements
-        zel = k * c  # dW.numel(): the subsample zeroes dW (run_ps_wgrad.py)
+        zel = k * c  # dW.numel(): the subsample zeroes dW
         if zel % 8 or zel // 8 > elements:
             return "D"
         ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)
