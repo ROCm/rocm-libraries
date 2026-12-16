@@ -3509,13 +3509,17 @@ TEST(TestGpuSdpaFwdTiledFp32, DropoutAcrossTileBoundaryAndWideHeadDimV)
 TEST(TestGpuSdpaFwdFp8, OcpE4m3AmaxAcrossTileBoundaryAndWideHeadDimV)
 {
     SKIP_IF_NO_DEVICES();
+    // Single row with a positive sink above every key score and an additive bias peaking strictly
+    // inside the second key tile (skv = 130, base = 128, tid = 2), so amaxS is strictly below 1.0
+    // and thousands of times larger than any base = 0 key. DV = 1088 (> TILE_K * MAX_DV_CHUNKS)
+    // exercises the outer dvBase loop and its dvBase == 0 amaxS guard.
     constexpr int64_t BATCH = 1;
-    constexpr int64_t H = 2;
+    constexpr int64_t H = 1;
     constexpr int64_t HKV = 1;
-    constexpr int64_t SQ = 4;
+    constexpr int64_t SQ = 1;
     constexpr int64_t SKV = 135;
     constexpr int64_t D = 16;
-    constexpr int64_t DV = 160;
+    constexpr int64_t DV = 1088;
 
     Tensor<fp8_e4m3> q({BATCH, H, SQ, D});
     Tensor<fp8_e4m3> k({BATCH, HKV, SKV, D});
@@ -3523,6 +3527,13 @@ TEST(TestGpuSdpaFwdFp8, OcpE4m3AmaxAcrossTileBoundaryAndWideHeadDimV)
     fillFp8(q, SEED_Q + 301);
     fillFp8(k, SEED_K + 301);
     fillFp8(v, SEED_V + 301);
+
+    Tensor<float> bias({BATCH, H, SQ, SKV});
+    bias.fillWithValue(-4.0f);
+    bias.setHostValue(4.0f, 0, 0, 0, 130);
+    Tensor<float> sink({1, H, 1, 1});
+    sink.fillWithValue(6.0f);
+
     Tensor<float> descaleQ({1});
     Tensor<float> descaleK({1});
     Tensor<float> descaleV({1});
@@ -3548,7 +3559,8 @@ TEST(TestGpuSdpaFwdFp8, OcpE4m3AmaxAcrossTileBoundaryAndWideHeadDimV)
         oCpu,
         SdpaFwdOptions<float>{}
             .setScale(0.25f)
-            .setBand(-1, 0, false)
+            .setMask(static_cast<const TensorBase<float>*>(&bias))
+            .setSink(&sink)
             .setDescales(&descaleQ, &descaleK, &descaleV)
             .setSoftmaxScales(SCALE_S, 1.0f / SCALE_S)
             .setAmax(&amaxSCpu, &amaxOCpu));
@@ -3559,12 +3571,16 @@ TEST(TestGpuSdpaFwdFp8, OcpE4m3AmaxAcrossTileBoundaryAndWideHeadDimV)
         oGpu,
         GpuSdpaFwdOptions<float>{}
             .setScale(0.25f)
-            .setBand(-1, 0, false)
+            .setMask(static_cast<TensorBase<float>*>(&bias))
+            .setSink(&sink)
             .setDescales(&descaleQ, &descaleK, &descaleV)
             .setSoftmaxScales(SCALE_S, 1.0f / SCALE_S)
             .setAmax(&amaxSGpu, &amaxOGpu));
     amaxSGpu.memory().hostData();
     amaxOGpu.memory().hostData();
+    // Confirm the peak came from base = 128 below the sink rather than trivially saturating at 1.0.
+    ASSERT_GT(amaxSCpu.getHostValue(0), 0.05f);
+    ASSERT_LT(amaxSCpu.getHostValue(0), 0.9f);
     EXPECT_NEAR(
         amaxSGpu.getHostValue(0), amaxSCpu.getHostValue(0), 1e-4f * amaxSCpu.getHostValue(0));
     EXPECT_NEAR(

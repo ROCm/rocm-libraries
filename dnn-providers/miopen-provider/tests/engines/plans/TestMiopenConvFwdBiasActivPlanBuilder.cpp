@@ -1125,6 +1125,21 @@ flatbuffers::FlatBufferBuilder cbaGraphWithOutputAboveSizeLimit(bool withBias)
                : createValidConvFwdActivGraph(xDims, xStrides, wDims, wStrides, yDims, yStrides);
 }
 
+// Descending input strides put the zero-extent dim outermost so packedStridesInLayoutOrder would
+// multiply HUGE_DIM * HUGE_DIM before reaching dim 0, overflowing int64_t into wrappedOutputStrides
+// if the saturatingExtent guard in checkOutputMatchesFusedDescriptor were omitted.
+flatbuffers::FlatBufferBuilder cbaGraphWithZeroExtentOutputOverflowingDims()
+{
+    constexpr int64_t HUGE_DIM = int64_t{1} << 40;
+    const std::vector<int64_t> dims = {0, HUGE_DIM, HUGE_DIM, 1};
+    const std::vector<int64_t> inputStrides = {4, 3, 2, 1};
+    const std::vector<int64_t> wrappedOutputStrides = {0, HUGE_DIM, 1, 1};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const auto wStrides = generateStrides(wDims);
+    return createValidConvFwdActivGraph(
+        dims, inputStrides, wDims, wStrides, dims, wrappedOutputStrides);
+}
+
 // Graphs that pass the node-level checks of isApplicable and are declined by the tensor checks,
 // with the decline reason of each.
 std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
@@ -1138,6 +1153,9 @@ std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
                       "Convolution forward: tensor x has more than 2147483647 elements"});
     graphs.push_back({cbaGraphWithOutputAboveSizeLimit(/*withBias=*/false),
                       "Convolution forward: tensor y has more than 2147483647 elements"});
+    graphs.push_back(
+        {cbaGraphWithZeroExtentOutputOverflowingDims(),
+         "Fused convolution output has dims whose element count reaches the 64-bit limit"});
     return graphs;
 }
 
@@ -1191,15 +1209,7 @@ TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, AcceptsForwardSize
 TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability,
      DeclinesZeroExtentOutputWithOverflowingDims)
 {
-    constexpr int64_t HUGE_DIM = int64_t{1} << 40;
-    const std::vector<int64_t> dims = {0, HUGE_DIM, HUGE_DIM, 1};
-    const std::vector<int64_t> unitStrides = {1, 1, 1, 1};
-    const std::vector<int64_t> wDims = {1, 1, 1, 1};
-    const auto wStrides = generateStrides(wDims);
-
-    const auto builder
-        = createValidConvFwdActivGraph(dims, unitStrides, wDims, wStrides, dims, unitStrides);
-    EXPECT_FALSE(isCbaGraphApplicable(builder));
+    EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithZeroExtentOutputOverflowingDims()));
 }
 
 // isApplicable must apply the handle-free checks before consulting the device.
