@@ -4564,8 +4564,7 @@ class LogicalScheduler:
         GR refilling the slot this slot's A LRs read can then issue once
         those are done, a fraction into the slot, instead of after the B LRs
         too.  Only ring tensors are staged, the rest stay behind every LR,
-        and only when the stages keep the _gr_sort_key order the vmcnt
-        counts were computed in.
+        and only when the stages keep the _gr_sort_key order (see _markIssueEarly).
         """
         cfg = self.config
         gated = [gr for gr in ordered_grs if not gr.issueEarly]
