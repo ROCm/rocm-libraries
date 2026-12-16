@@ -510,7 +510,38 @@ def test_retarget_leaves_matching_target_untouched(tmp_path):
 def test_retarget_missing_source_does_not_raise():
     # Opportunistic rewrite: an unreadable/missing source is left alone rather
     # than crashing before the real assembler invocation.
-    Assembler._retargetAssemblySource("gfx942", "/no/such/file.s")
+    assert Assembler._retargetAssemblySource("gfx942", "/no/such/file.s") == ""
+
+
+def test_retarget_reports_the_declared_feature_tail(tmp_path):
+    src = tmp_path / "k.s"
+    src.write_text('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950:sramecc+"\ns_endpgm\n')
+    assert Assembler._retargetAssemblySource("gfx950", str(src)) == ":sramecc+"
+    plain = tmp_path / "p.s"
+    plain.write_text('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"\ns_endpgm\n')
+    assert Assembler._retargetAssemblySource("gfx950", str(plain)) == ""
+
+
+def test_assembler_passes_the_declared_features_to_mcpu(tmp_path, monkeypatch):
+    # The assembler rejects a .amdgcn_target whose features differ from -mcpu, so a
+    # hand-written kernel declaring gfx950:sramecc+ must be assembled as gfx950:sramecc+.
+    from pathlib import Path
+
+    import tensilelite.Toolchain.Component as C
+    from tensilelite.Common import SemanticVersion
+
+    calls = []
+    monkeypatch.setattr(C, "_getVersion", lambda *a, **k: SemanticVersion(1, 2, 3))
+    monkeypatch.setattr(C, "_invoke", lambda args, desc="": calls.append(list(args)) or b"")
+    asm = C.Assembler(Path("/x/amdclang++"), co_version="5")
+    src = tmp_path / "k.s"
+    src.write_text('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950:sramecc+"\ns_endpgm\n')
+    asm("gfx950", 64, str(src), str(tmp_path / "k.o"))
+    assert "-mcpu=gfx950:sramecc+" in calls[0]
+    plain = tmp_path / "p.s"
+    plain.write_text('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"\ns_endpgm\n')
+    asm("gfx950", 64, str(plain), str(tmp_path / "p.o"))
+    assert "-mcpu=gfx950" in calls[1]
 
 
 # --------------------------------------------------------------------------- #

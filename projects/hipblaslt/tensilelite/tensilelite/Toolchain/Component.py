@@ -263,7 +263,10 @@ class Assembler(Component):
         ]
 
     @staticmethod
-    def _retargetAssemblySource(targetGfx: str, srcPath: str):
+    def _retargetAssemblySource(targetGfx: str, srcPath: str) -> str:
+        """Point the source's target directives at targetGfx, keeping any `:feature`
+        tail. Returns that tail (e.g. ":sramecc+"; "" when there is none) so the
+        assembler can be given the same target ID the source declares."""
         path = Path(srcPath)
         try:
             src = path.read_text()
@@ -272,7 +275,7 @@ class Assembler(Component):
             # unreadable, not text) is left alone -- the assembler invocation
             # right after this will raise its own clear error if srcPath is
             # genuinely bad, rather than a confusing traceback from this helper.
-            return
+            return ""
 
         target = f"amdgcn-amd-amdhsa--{targetGfx}"
         # The processor is the whole hyphenated name: a stepping (gfx1250-strict)
@@ -294,6 +297,9 @@ class Assembler(Component):
         if updated != src:
             print2(f"Retargeting assembly source {path.name} to {targetGfx}")
             path.write_text(updated)
+
+        declared = search(rf'\.amdgcn_target\s+"amdgcn-amd-amdhsa--{processor}(:[^"]*)?"', updated)
+        return (declared.group(1) or "") if declared else ""
 
     @staticmethod
     def _checkCodeObjectVersion(srcPath: str, coVersion: str):
@@ -331,7 +337,9 @@ class Assembler(Component):
             destPath: The destination path for the generated object file.
         """
         targetGfx = compilerTargetOf(targetGfx, self.path)
-        self._retargetAssemblySource(targetGfx, srcPath)
+        # The assembler requires -mcpu to match the source's .amdgcn_target exactly,
+        # features included (a hand-written kernel may declare e.g. gfx950:sramecc+).
+        features = self._retargetAssemblySource(targetGfx, srcPath)
         args = self._default_args
         coVersion = codeObjectVersionFor(self._code_object_version, targetGfx)
         if coVersion != self._code_object_version:
@@ -343,7 +351,7 @@ class Assembler(Component):
             args = args + ["-Xclangas", "-target-feature", "-Xclangas", "+real-true16"]
         args = [
             *args,
-            f"-mcpu={targetGfx}",
+            f"-mcpu={targetGfx}{features}",
             "-mwavefrontsize64" if wavefrontSize == 64 else "-mno-wavefrontsize64",
             srcPath,
             "-o",
