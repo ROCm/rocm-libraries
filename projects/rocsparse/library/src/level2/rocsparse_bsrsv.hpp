@@ -72,6 +72,15 @@ namespace rocsparse
                                                 rocsparse_mat_info        info,
                                                 size_t*                   buffer_size);
 
+    // atomic_min of row + base into zero_pivot over the block rows that have no
+    // diagonal block in trm, when the diag type of descr is non-unit. A unit
+    // diagonal has no structural zero. trm must have been built for I and J.
+    template <typename I, typename J>
+    rocsparse_status bsrsv_structural_zero_pivot_async(rocsparse_handle          handle,
+                                                       const rocsparse_mat_descr descr,
+                                                       const trm_info_t*         trm,
+                                                       J*                        zero_pivot);
+
     template <typename T, typename I, typename J>
     rocsparse_status bsrsv_solve_core(rocsparse_handle          handle,
                                       rocsparse_direction       dir,

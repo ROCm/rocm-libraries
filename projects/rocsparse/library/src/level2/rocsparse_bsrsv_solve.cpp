@@ -627,12 +627,14 @@ namespace rocsparse
         RETURN_IF_HIP_ERROR(
             rocsparse_hipMemsetAsync(done_array, 0, sizeof(int) * static_cast<size_t>(mb), stream));
 
-        // If diag type is unit, re-initialize zero pivot to remove structural zeros
-        if(descr->diag_type == rocsparse_diag_type_unit)
-        {
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_async(
-                static_cast<int64_t>(1), zero_pivot, std::numeric_limits<J>::max(), stream));
-        }
+        // The pivot is shared by every analysis of the container, and another
+        // analysis, reuse or solve may have left its own zeros in it. The solve
+        // reports the structural zeros of trm_info under the current diag type
+        // and the numerical zeros it meets, so it starts from those.
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_async(
+            static_cast<int64_t>(1), zero_pivot, std::numeric_limits<J>::max(), stream));
+        RETURN_IF_ROCSPARSE_ERROR((rocsparse::bsrsv_structural_zero_pivot_async<I, J>(
+            handle, descr, trm_info, zero_pivot)));
 
         // Pointers to differentiate between transpose mode
         const I* local_bsr_row_ptr = bsr_row_ptr;

@@ -635,10 +635,9 @@ namespace
                 static_cast<J*>(container->get_position()));
         }
 
-        rocsparse_status solve_public()
+        rocsparse_status solve_public(rocsparse_fill_mode fill = rocsparse_fill_mode_lower)
         {
-            const rocsparse_status status
-                = rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower);
+            const rocsparse_status status = rocsparse_set_mat_fill_mode(descr.d, fill);
             if(status != rocsparse_status_success)
             {
                 return status;
@@ -698,6 +697,71 @@ namespace
             EXPECT_EQ(rocsparse_bsrsv_zero_pivot(handle, info.d, &position),
                       rocsparse_status_zero_pivot);
             EXPECT_EQ(position, row);
+        }
+
+        void expect_public_no_zero_pivot()
+        {
+            rocsparse_int position = -2;
+            EXPECT_EQ(rocsparse_bsrsv_zero_pivot(handle, info.d, &position),
+                      rocsparse_status_success);
+            EXPECT_EQ(position, -1);
+        }
+
+        // What runs with a unit diagonal on the upper analysis between the
+        // non-unit lower analysis and the non-unit lower solve.
+        enum class upper_step_t
+        {
+            reuse,
+            analysis,
+            solve
+        };
+
+        // Block row 3 has no diagonal block. A unit upper analysis, then a
+        // non-unit lower analysis, which records the structural zero in the
+        // pivot the two share. The unit step on the upper analysis clears that
+        // pivot, so the non-unit lower solve must report the structural zero of
+        // its own analysis again.
+        void expect_non_unit_solve_after_unit_upper_step(upper_step_t step)
+        {
+            ASSERT_NO_FATAL_FAILURE(build(3));
+            ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+                      rocsparse_status_success);
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_upper,
+                                                              rocsparse_analysis_policy_force)),
+                      rocsparse_status_success);
+            ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+                      rocsparse_status_success);
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_force)),
+                      rocsparse_status_success);
+            expect_public_zero_pivot(3);
+
+            ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+                      rocsparse_status_success);
+            switch(step)
+            {
+            case upper_step_t::reuse:
+                ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_upper,
+                                                                  rocsparse_analysis_policy_reuse)),
+                          rocsparse_status_success);
+                break;
+            case upper_step_t::analysis:
+                ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_upper,
+                                                                  rocsparse_analysis_policy_force)),
+                          rocsparse_status_success);
+                break;
+            case upper_step_t::solve:
+                ASSERT_EQ(solve_public(rocsparse_fill_mode_upper), rocsparse_status_success);
+                ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                break;
+            }
+            expect_public_no_zero_pivot();
+
+            ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+                      rocsparse_status_success);
+            ASSERT_EQ(solve_public(), rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            expect_public_zero_pivot(3);
         }
 
         // Transposed analysis and solve of the lower matrix through the core
@@ -1054,6 +1118,51 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_after_unit_solve_reports_stru
     ASSERT_EQ(
         (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
         rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), 3);
+}
+
+TEST_F(internal_level2_bsrsv_analysis_reuse, non_unit_solve_after_unit_upper_reuse_reports_zero)
+{
+    expect_non_unit_solve_after_unit_upper_step(upper_step_t::reuse);
+}
+
+TEST_F(internal_level2_bsrsv_analysis_reuse, non_unit_solve_after_unit_upper_analysis_reports_zero)
+{
+    expect_non_unit_solve_after_unit_upper_step(upper_step_t::analysis);
+}
+
+TEST_F(internal_level2_bsrsv_analysis_reuse, non_unit_solve_after_unit_upper_solve_reports_zero)
+{
+    expect_non_unit_solve_after_unit_upper_step(upper_step_t::solve);
+}
+
+// The reuse case at the 64-bit index types, through the core entries.
+TEST_F(internal_level2_bsrsv_analysis_reuse, non_unit_solve_after_unit_upper_reuse_reports_zero_i64)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_upper, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), 3);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_upper, rocsparse_analysis_policy_reuse)),
+        rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), std::numeric_limits<int64_t>::max());
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ((solve_stored<int64_t, int64_t>()), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     EXPECT_EQ(stored_pivot<int64_t>(), 3);
 }
 

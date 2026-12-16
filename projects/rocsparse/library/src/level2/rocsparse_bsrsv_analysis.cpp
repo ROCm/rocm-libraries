@@ -67,24 +67,45 @@ namespace rocsparse
         RETURN_IF_ROCSPARSE_ERROR(
             bsrsv_info->create_zero_pivot_async(rocsparse::get_indextype<J>(), handle->stream));
 
-        const int64_t m = trm->get_m();
-        if(descr->diag_type == rocsparse_diag_type_non_unit && m > 0)
-        {
-            static constexpr uint32_t block_size = 256;
-            RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
-                (rocsparse::bsrsv_structural_zero_pivot_kernel<block_size, I, J>),
-                dim3(rocsparse::get_grid_size_x(handle, (m - 1) / block_size + 1, block_size)),
-                dim3(block_size),
-                0,
-                handle->stream,
-                m,
-                static_cast<const I*>(trm->get_diag_ind()),
-                static_cast<J*>(bsrsv_info->get_position()),
-                descr->base);
-        }
+        RETURN_IF_ROCSPARSE_ERROR((rocsparse::bsrsv_structural_zero_pivot_async<I, J>(
+            handle, descr, trm, static_cast<J*>(bsrsv_info->get_position()))));
         return rocsparse_status_success;
     }
 }
+
+template <typename I, typename J>
+rocsparse_status rocsparse::bsrsv_structural_zero_pivot_async(rocsparse_handle          handle,
+                                                              const rocsparse_mat_descr descr,
+                                                              const trm_info_t*         trm,
+                                                              J*                        zero_pivot)
+{
+    const int64_t m = trm->get_m();
+    if(descr->diag_type == rocsparse_diag_type_non_unit && m > 0)
+    {
+        static constexpr uint32_t block_size = 256;
+        RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+            (rocsparse::bsrsv_structural_zero_pivot_kernel<block_size, I, J>),
+            dim3(rocsparse::get_grid_size_x(handle, (m - 1) / block_size + 1, block_size)),
+            dim3(block_size),
+            0,
+            handle->stream,
+            m,
+            static_cast<const I*>(trm->get_diag_ind()),
+            zero_pivot,
+            descr->base);
+    }
+    return rocsparse_status_success;
+}
+
+#define ROCSPARSE_BSRSV_STRUCTURAL_ZERO_PIVOT_INST(I, J)                          \
+    template rocsparse_status rocsparse::bsrsv_structural_zero_pivot_async<I, J>( \
+        rocsparse_handle, const rocsparse_mat_descr, const rocsparse::trm_info_t*, J*)
+
+ROCSPARSE_BSRSV_STRUCTURAL_ZERO_PIVOT_INST(int32_t, int32_t);
+ROCSPARSE_BSRSV_STRUCTURAL_ZERO_PIVOT_INST(int64_t, int32_t);
+ROCSPARSE_BSRSV_STRUCTURAL_ZERO_PIVOT_INST(int64_t, int64_t);
+
+#undef ROCSPARSE_BSRSV_STRUCTURAL_ZERO_PIVOT_INST
 
 template <typename T, typename I, typename J>
 rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          handle,
