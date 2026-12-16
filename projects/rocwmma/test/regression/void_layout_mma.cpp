@@ -74,6 +74,10 @@ namespace
     template <uint32_t FragM, uint32_t FragN, uint32_t FragK, typename InputT>
     void runVoidLayoutMma(layout_t layoutA, layout_t layoutB)
     {
+        // HipDevice exits the process if there is no device, so check first.
+        int count = 0;
+        if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
+            GTEST_SKIP() << "no ROCm-capable device";
         auto& device = HipDevice::instance();
         if(device->getGcnArch() == HipDevice::UNSUPPORTED_ARCH)
             GTEST_SKIP() << "unsupported host device";
