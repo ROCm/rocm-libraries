@@ -1005,9 +1005,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 auto wait_own_fills = [&]() {
                     if constexpr(kMx)
                     {
-#if defined(__gfx125__)
-                        __builtin_amdgcn_s_wait_asynccnt(0);
-#endif
+                        s_wait_asynccnt_hw<0>();
                     }
                     s_wait_tensorcnt<0>();
                 };
@@ -1761,9 +1759,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
                 if constexpr(kMx)
                 {
-#if defined(__gfx125__)
-                    __builtin_amdgcn_s_wait_asynccnt(0);
-#endif
+                    s_wait_asynccnt_hw<0>();
                 }
                 s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
                 // the accumulators into the block GEMM's C tile, for the epilogue
@@ -1837,9 +1833,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         // the stage's scale words (async loads of its issuers) land first
                         if(is_stage_issuer(f))
                         {
-#if defined(__gfx125__)
-                            __builtin_amdgcn_s_wait_asynccnt(0);
-#endif
+                            s_wait_asynccnt_hw<0>();
                         }
                     }
                     if constexpr(Policy::kTensorWaitAllWaves)
@@ -2136,9 +2130,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // exit drains TENSORcnt and orders the last LDS reads before LDS is reused.
                 if constexpr(kMx && kMxScaleLdsActive)
                 {
-#if defined(__gfx125__)
-                    __builtin_amdgcn_s_wait_asynccnt(0);
-#endif
+                    s_wait_asynccnt_hw<0>();
                 }
                 s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
                 return c_block_tile;
