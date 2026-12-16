@@ -2913,3 +2913,20 @@ def test_the_nhwc_planner_skips_native_nchw_binaries(monkeypatch):
         N=1, H=16, W=16, groups=1, cpg=64, kpg=64, KH=3, KW=3, PAD=1, stride=1
     )
     assert dks.direct_plans(cache, problem, "fwd", _ARCH) == ([], [])
+
+
+@pytest.mark.parametrize("kpg", (3, 4))
+def test_native_nchw_fwd_small_k_caps_yield_only_small_k_rows(kpg):
+    """A baked-K native-NCHW cap takes only its small-K geometries: routing it
+    through the general grid would build kernels the small-K binary never
+    uses. Both K = 3 and K = 4 produce jobs, and every one is small-K."""
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    caps = next(c for c in DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_FWD][1] if c.kpg == kpg)
+    jobs = [
+        job
+        for _, job in dks._caps_jobs(_ARCH, 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")[1]
+    ]
+    assert jobs
+    assert all(job.spec_kwargs.get("smallk") for job in jobs)
