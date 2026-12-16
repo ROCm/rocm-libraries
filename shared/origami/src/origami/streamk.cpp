@@ -589,30 +589,21 @@ hybrid_mode_t select_hybrid_mode(const problem_t& problem,
   // overhead.
   if (tiles <= streamk_hybrid_defaults_t::MIN_TILES_FOR_DYNAMIC) return hybrid_mode_t::static_;
 
-  size_t available_cus = (sm_count_target > 0)
-                             ? std::min<size_t>(sm_count_target, hardware.N_CU)
-                             : hardware.N_CU;
-  if (available_cus == 0) available_cus = hardware.N_CU;
+  // CUs the kernel is expected to get: the hint when one caps the device, else
+  // every CU. Without a hint a known-idle device (no contention) needs no
+  // rebalancing, so only unknown contention goes on to the rule.
+  const size_t cus    = resolve_num_cus(static_cast<std::int64_t>(sm_count_target), hardware.N_CU);
+  const bool has_hint = cus < hardware.N_CU;
+  if (!has_hint && !problem.contention_unknown) return hybrid_mode_t::static_;
 
-  // No cotenant means static already matches the full CU count -- nothing
-  // left for dynamic to rebalance.
-  const bool has_cotenant = available_cus < hardware.N_CU;
-  if (!has_cotenant) return hybrid_mode_t::static_;
+  // At higher occupancy the resident overlap already absorbs a cotenant's
+  // CU-count mismatch. occupancy <= 0 means unknown, so stay static.
+  if (config.occupancy <= 0 ||
+      config.occupancy > streamk_hybrid_defaults_t::MAX_OCCUPANCY_FOR_DYNAMIC)
+    return hybrid_mode_t::static_;
 
-  // Few wavefronts resident per CU means little overlap to absorb a
-  // cotenant's CU-count mismatch on its own, so dynamic rebalancing helps
-  // regardless of tiles_per_cu. (occupancy <= 0 means "unknown" -- fall
-  // through to the tiles_per_cu check instead.)
-  if (config.occupancy > 0 &&
-      config.occupancy <= streamk_hybrid_defaults_t::MAX_OCCUPANCY_FOR_UNCONDITIONAL_DYNAMIC)
-    return hybrid_mode_t::dynamic;
-
-  // At higher occupancy that overlap already absorbs small mismatches, so
-  // dynamic only pays off once the grid is heavily overloaded relative to
-  // the CUs actually available to it.
-  const double tiles_per_cu =
-      static_cast<double>(tiles) / static_cast<double>(available_cus);
-  return (tiles_per_cu > streamk_hybrid_defaults_t::TILES_PER_CU_THRESHOLD_HIGH_OCCUPANCY)
+  const double tiles_per_cu = static_cast<double>(tiles) / static_cast<double>(cus);
+  return (tiles_per_cu > streamk_hybrid_defaults_t::MIN_TILES_PER_CU_FOR_DYNAMIC)
              ? hybrid_mode_t::dynamic
              : hybrid_mode_t::static_;
 }

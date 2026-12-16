@@ -19,10 +19,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
-`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It builds rocjitsu with
-Ninja, matching the MIOpen component CI naming check. Missing build tools,
-including `ninja-build`, are installed through `sudo apt-get`; the environment
-needs passwordless sudo and network access to the package repositories and GitHub.
+`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It launches tests with
+`mirage --in-process`, using the interposer and configs supplied by TheRock's
+`--rocjitsu --mirage` artifacts. It does not build rocjitsu or install packages.
 
 With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
@@ -175,6 +174,10 @@ family:
   numbers below 17, checked with the `float` threshold.
 - **`int8` input.** There is no tolerance: the result is integer-valued and compared for
   equality.
+- **FP8 and BFP8 convolution** (`hipdnn_shim_conv_settings.cpp`). Inputs are exact powers of two in
+  `{0, 0.25, 0.5, 1}`, and the host exponent bias is matched to the device. Served outputs are
+  checked within `1 * epsilon` (0.125 for FP8, 0.25 for BFP8) rather than `Tolerance<T>()`, which
+  multiplies by 80.
 
 If a new shim test needs a different threshold, add it next to the case that needs it with
 the reason, rather than raising `Tolerance<T>()` for every test.

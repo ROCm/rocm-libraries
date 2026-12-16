@@ -197,6 +197,10 @@ _CASES: tuple[dict, ...] = (
     dict(sliding_window=-64),
     dict(causal=False, sliding_window=64),
     dict(sliding_window=100),
+    # The window cap (I32_FAR): it comes before the block_n multiple check.
+    dict(sliding_window=1 << 30),
+    dict(sliding_window=2147483647),
+    dict(sliding_window=(1 << 30) - 64),
     dict(varlen=True, persistent=True),
     dict(varlen=True, causal=False),
     dict(waves_per_eu=0),
@@ -1114,6 +1118,8 @@ def _gfx950_cases():
         ),
         dict(right_bound=1, varlen=True),
         dict(right_bound=2147483647),
+        dict(right_bound=1 << 30),
+        dict(right_bound=(1 << 30) - 1),
         dict(
             paged=True,
             causal=False,
@@ -1216,6 +1222,18 @@ def _gfx950_cases():
         dict(seqlen_kv=1 << 22),
         dict(fp8, seqlen_kv=1 << 22),
         dict(fp8, seqlen_kv=1 << 23),
+        # The additive bias runs on the grid body only, and not with paged K/V, a
+        # KV split or fp8 K/V: one case per refusal, and the plain bias spec.
+        dict(use_additive_bias=True),
+        *[
+            dict(use_additive_bias=True, **extra)
+            for extra in (
+                dict(persistent=True),
+                dict(paged=True, block_size=16, num_kv_blocks=64),
+                dict(kv_segments=2),
+                fp8,
+            )
+        ],
         # Physical cache (16 rows/block), not logical sequence length. At
         # 2^18 blocks only fp8 gets as far as the concrete paged rejection.
         dict(paged=True, block_size=16, num_kv_blocks=1 << 18),

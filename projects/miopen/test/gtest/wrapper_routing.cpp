@@ -18,6 +18,7 @@
 #ifdef MIOPEN_ENABLE_HIPDNN_WRAPPER
 
 #include "../../src/private/hipdnn_graph.hpp"
+#include "../../src/private/hipdnn_types.hpp"
 #include "../../src/private/lru_cache.hpp"
 #include "../../src/private/routing.hpp"
 
@@ -1747,6 +1748,36 @@ TEST_P(CPU_WrapperRoutingReentryMacro_NONE, AnEntryPointServedByMiopenIsNotRejec
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentryMacro_NONE, ::testing::Values(0));
+
+class CPU_WrapperHipdnnTypes_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_WrapperHipdnnTypes_NONE, TranslatesHipdnnErrors)
+{
+    namespace fe = hipdnn_frontend;
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::GRAPH_NOT_SUPPORTED, ""}),
+              miopenStatusUnsupportedOp);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT, ""}),
+              miopenStatusUnsupportedOp);
+    EXPECT_EQ(
+        hipdnn::TranslateHipdnnError({fe::ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, ""}),
+        miopenStatusUnsupportedOp);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_VALUE, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::ATTRIBUTE_NOT_SET, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::SHAPE_DEDUCTION_FAILED, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_TENSOR_NAME, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_VARIANT_PACK, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::HIPDNN_BACKEND_ERROR, ""}),
+              miopenStatusInternalError);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperHipdnnTypes_NONE, ::testing::Values(0));
 
 } // namespace
 

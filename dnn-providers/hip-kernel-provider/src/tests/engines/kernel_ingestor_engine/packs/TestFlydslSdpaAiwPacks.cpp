@@ -117,12 +117,12 @@ TEST(TestFlydslSdpaAiwPacks, ShipsEveryVariantOnce)
         }
     }
 
-    EXPECT_EQ(kernels, classes.size() + strided.size()) << "two objects claim one class";
+    EXPECT_EQ(kernels, classes.size() + strided.size() + 2U) << "two objects claim one class";
     for(const char* dtype : {"bf16", "f16"})
     {
         for(const int64_t masked : {0, 1})
         {
-            for(const int64_t headDim : {64, 128, 256})
+            for(const int64_t headDim : {32, 64, 128, 256})
             {
                 for(const auto& [hasBias, f32] :
                     {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {1, 1}})
@@ -134,6 +134,10 @@ TEST(TestFlydslSdpaAiwPacks, ShipsEveryVariantOnce)
                         << " bias=" << hasBias << " f32=" << f32;
                 }
             }
+            EXPECT_EQ(classes.count({dtype, 80, 80, masked, 0, 0, 80, 0, 0}), 1U)
+                << dtype << " head_dim=80 masked=" << masked;
+            EXPECT_EQ(classes.count({dtype, 0, 0, masked, 0, 0, 80, 0, 0}), 1U)
+                << dtype << " padded tier 80 masked=" << masked;
             // Sinks: plain, with a mask in Q's dtype and with an f32 one.
             for(const int64_t headDim : {64, 128})
             {
@@ -247,6 +251,103 @@ TEST(TestFlydslSdpaAiwPacks, EveryKernelDeclaresTheFiftyEightSlotSignature)
         }
     }
     EXPECT_GT(checked, 0U);
+}
+
+TEST(TestFlydslSdpaAiwPacks, RanksNarrowerTiersAboveWiderPreferredTiles)
+{
+    const auto& set = loadedSet(FLYDSL_SDPA_AIW.engineName);
+    const auto intField = [](const KernelDescriptor& k, const char* name) -> int64_t {
+        const auto* v = tryGetMetadataField<int64_t>(k.metadata, name);
+        return v == nullptr ? -1 : *v;
+    };
+    const auto strField = [](const KernelDescriptor& k, const char* name) -> std::string {
+        const auto* v = tryGetMetadataField<std::string>(k.metadata, name);
+        return v == nullptr ? std::string{} : *v;
+    };
+
+    const KernelDescriptor* d32 = nullptr;
+    const KernelDescriptor* d64 = nullptr;
+    const KernelDescriptor* d80 = nullptr;
+    const KernelDescriptor* dmax64 = nullptr;
+    const KernelDescriptor* dmax80Pref = nullptr;
+    const KernelDescriptor* dmax80Default = nullptr;
+
+    for(const auto& pack : set.packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            const auto dtype = strField(kernel, FLYDSL_SDPA_RDNA_DTYPE_FIELD);
+            const auto causal = intField(kernel, FLYDSL_SDPA_RDNA_CAUSAL_FIELD);
+            const auto hasBias = intField(kernel, FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD);
+            const auto hasSink = intField(kernel, FLYDSL_SDPA_RDNA_HAS_SINK_FIELD);
+            const auto hasDropout = intField(kernel, FLYDSL_SDPA_AIW_HAS_DROPOUT_FIELD);
+            const auto headDim = intField(kernel, FLYDSL_SDPA_RDNA_HEAD_DIM_FIELD);
+            const auto headDimV = intField(kernel, FLYDSL_SDPA_RDNA_HEAD_DIM_V_FIELD);
+            const auto headDimMax = intField(kernel, FLYDSL_SDPA_RDNA_HEAD_DIM_MAX_FIELD);
+            const auto preferFeature = strField(kernel, "prefer_feature");
+            if(dtype != "bf16" || causal != 0 || hasBias != 0 || hasSink != 0 || hasDropout != 0
+               || headDim != headDimV)
+            {
+                continue;
+            }
+            if(headDim == 32)
+            {
+                d32 = &kernel;
+            }
+            else if(headDim == 64)
+            {
+                d64 = &kernel;
+            }
+            else if(headDim == 80)
+            {
+                d80 = &kernel;
+            }
+            else if(headDim == 0 && headDimMax == 64)
+            {
+                dmax64 = &kernel;
+            }
+            else if(headDim == 0 && headDimMax == 80)
+            {
+                if(preferFeature != "none" && !preferFeature.empty())
+                {
+                    dmax80Pref = &kernel;
+                }
+                else
+                {
+                    dmax80Default = &kernel;
+                }
+            }
+        }
+    }
+
+    ASSERT_NE(d32, nullptr);
+    ASSERT_NE(d64, nullptr);
+    ASSERT_NE(d80, nullptr);
+    ASSERT_NE(dmax64, nullptr);
+    ASSERT_NE(dmax80Pref, nullptr);
+    ASSERT_NE(dmax80Default, nullptr);
+
+    const auto scoreAt = [](int64_t headDim, int64_t seqLenQ, const KernelDescriptor& kernel) {
+        SdpaGraphSpec spec;
+        spec.headDim = headDim;
+        spec.seqLenQ = seqLenQ;
+        spec.seqLenKv = 128;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        KernelDefinition def;
+        def.kernelId = kernel.id;
+        def.name = kernel.name;
+        def.priority = kernel.priority;
+        def.metadata = kernel.metadata;
+        return scoreKernel(FLYDSL_SDPA_AIW, fixture.context(), def, *bound);
+    };
+
+    EXPECT_GT(scoreAt(32, 16, *d32), scoreAt(32, 16, *dmax80Pref));
+    EXPECT_GT(scoreAt(64, 16, *d64), scoreAt(64, 16, *dmax80Pref));
+    EXPECT_GT(scoreAt(80, 16, *d80), scoreAt(80, 16, *dmax80Pref));
+    EXPECT_GT(scoreAt(48, 16, *dmax64), scoreAt(48, 16, *dmax80Pref));
+    EXPECT_GT(scoreAt(72, 16, *dmax80Pref), scoreAt(72, 16, *dmax80Default));
 }
 
 } // namespace

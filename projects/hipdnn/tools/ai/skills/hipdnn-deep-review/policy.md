@@ -39,7 +39,7 @@ An unwaived M-rule `FAIL` is `BLOCKING`. An `UNVERIFIED` M-rule becomes a findin
 ([SKILL.md](SKILL.md) *Completion*). A waiver is a code plus a one-to-two-sentence reason; a bare "N/A" is not one. Codes:
 `W-DOC` (docs or comments only), `W-BUILD` (build or CI only), `W-REVERT` (the linked
 reverted PR), `W-HOTFIX` (test deferred to a linked follow-up; needs a named approver),
-`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker), `W-NOTICKET`
+`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker; never execution-state coverage, see *Review rules*), `W-NOTICKET`
 (credible reason plus a commitment to link). Docs-only changes, named tool-driven
 mechanical changes, reverts and one-line obviously correct edits need no tracker or new
 tests; M3 always applies.
@@ -91,6 +91,13 @@ diff; reformat churn mixed into a functional change.
 - A required (architecture, suite) pair with no executed run is at least `IMPORTANT`. Green
   is not coverage: a suite counts only for cases that executed, on the engine and
   architecture under review. Skipped, filtered-out or other-engine runs are no evidence.
+- A capture run counts only for the execution states it ran: cold first execute, warm (a capture after an eager run of the
+  same plan), restored plan, and capture mode (Global, ThreadLocal, Relaxed). A warm capture is no evidence for a cold or
+  restored first execute, and one capture mode is no evidence for another.
+  `W-FLAG` cannot waive execution-state coverage for an engine that reports `SUPPORTS_GRAPH_CAPTURE`: the *Execution state*
+  dimension of [lanes/test-breadth.md](lanes/test-breadth.md) still applies.
+- A changed file `AUTH` reports unexercised (no run enabled its flag) is `IMPORTANT` when it is on a reported capture path
+  (code that an engine reporting `SUPPORTS_GRAPH_CAPTURE` runs), `SUGGESTION` otherwise.
 - Blast radius comes from what the diff changes, not its path: plumbing needs standard CI;
   a change to defaults or dispatch needs a multi-architecture run; an architecture-scoped
   change needs only those devices; an expanded support surface needs a full sweep. Do not
@@ -103,3 +110,33 @@ diff; reformat churn mixed into a functional change.
   words, internal-only links or data, local workspace details) and `IMPORTANT` for content
   unfit for an open-source repository that is not private (planning chatter, process
   references).
+
+### Package and plugin-API versions
+
+Every version finding is kind `source-claim`. The sources are RFC 0005
+(`projects/hipdnn/docs/rfcs/0005_Versioning.md`) §4.2, §4.4 and §4.6, and RFC 0008 for plugin ABI additions. The tiers
+apply to the PR-net range `$BASE..$HEAD`, compared against the live target tip and the newest release ref. They are stated
+only here: step 7 of [lanes/public-api.md](lanes/public-api.md) cites them, and `scripts/versions.py` mirrors them.
+
+| Deviation | Tier |
+|---|---|
+| Break of API the newest release ships, with no major bump (0.x included) | BLOCKING |
+| Version number at head below $BASE (a revert PR goes to Needs human decision) | BLOCKING |
+| Required plugin entry point, removal of a plugin entry point the newest release ships (any removal when no release ref exists), or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
+| Engine or heuristic API version bumped above $BASE but not above the tip, for different floors or entry points | BLOCKING |
+| $TARGET is a release branch, and a changed component is not above its tip | BLOCKING |
+| Changed component not above the target tip on develop: a missing bump, a number taken on the target, or a number already bumped this cycle by another PR | IMPORTANT |
+| Dependent of a bumped public dependency not bumped | IMPORTANT |
+| Addition bumped only at patch level | IMPORTANT |
+| Optional plugin entry point or added floor constant, or heuristic-facing addition, without a minor API bump | IMPORTANT |
+| plugin_sdk bump, and the PR does not show the plugin-filter tests ran. Test plugins report the plugin_sdk package version as their engine API version (TestPluginCommon.hpp), so a bump can lift a fixture over a floor | IMPORTANT |
+| New public declaration without an "Introduced in" comment | SUGGESTION |
+| Behavior-only change with no patch bump | SUGGESTION |
+| Missing "Introduced in" on declarations the PR does not add | FUTURE WORK |
+
+A new C function with a minor bump above the tip produces no finding. Over-bumping produces no finding. Minor versus
+patch, when intent decides, goes under **Needs human decision**. An undescribed public API change stays under
+**Needs human decision** by the rule above, whatever its version tier.
+
+A patch-class change whose bumped number the target tip already holds (head above `$BASE`, not above the tip) is the row of a
+number taken on the target; a patch-class change with no bump (head not above `$BASE`) is the behavior-only row.

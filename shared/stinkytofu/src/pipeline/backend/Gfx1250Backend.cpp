@@ -33,6 +33,7 @@
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/AsmVerifierPass.hpp"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/pipeline/BackendRegistry.hpp"
 #include "stinkytofu/pipeline/ModuleAdaptors.hpp"
@@ -53,6 +54,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -342,6 +344,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     // Rebuild the CFG on every function.
     mpm.addPass(createFunctionToModuleAdaptor(createCFGBuilderPass()));
 
+    // A v_nop after every tensor op, per function, once scheduling and VGPR MSB placement are
+    // done. Every pass below sees it as a real instruction; SW prefetch keeps each pair together.
+    mpm.addPass(createFunctionToModuleAdaptor(createInsertTensorOpVNopPass()));
+
     // Whole-kernel expert SCHED_MODE=2: wait-alu insertion + mode2 enable.
     if (moduleOptions.EnableESM2) {
         mpm.addPass(createFunctionToModuleAdaptor(createPrefetchBridgeSubstitutionPass()));
@@ -442,6 +448,11 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // <outputDir>/<kernel>/accumulate_instruction_size_pass_debug.txt (same
         // layout as Backend).
         pm.addPass(createAccumulateInstructionSizePass(module));
+
+        // After every pass that inserts instructions, so it checks the stream the kernel ships
+        // with; before RemoveInstructionPass, a debug knob that may remove required instructions
+        // on purpose. A violation fails this kernel.
+        pm.addPass(createHazardVerifierPass());
 
         // Pass the whole-kernel function list so removal applies kernel-wide
         // (entry + callable functions).
