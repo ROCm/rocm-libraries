@@ -577,8 +577,12 @@ namespace rocwmma
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
         // Fragments will keep mma register layout.
-        using FragmentLayout
-            = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
+        // Cooperative fragments only hold a part of the block in each wave and are not valid
+        // mma operands (see MmaConfig), so they keep the storage register layout instead.
+        using FragmentLayout = conditional_t<
+            SchedulerTraits::is_cooperative,
+            StorageLayout,
+            RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>>;
 
         // Vector size properties derived from the matrix layout
         constexpr static uint32_t MaxVW = layout_traits<MatrixLayout>::MaxVectorWidth;
@@ -588,6 +592,8 @@ namespace rocwmma
     template <uint32_t BlockDim, uint32_t BlockK, typename DataT, typename Scheduler>
     struct IOLayoutInt<accumulator, BlockDim, BlockK, DataT, void, Scheduler>
     {
+        using SchedulerTraits = scheduler_traits<Scheduler>;
+
         // Select an appropriate MmaDim
         constexpr static uint32_t MmaDim = detail::MmaDimSelector<BlockDim, DataT>::Result;
 
@@ -604,8 +610,13 @@ namespace rocwmma
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
         // Fragments will keep mma interleaved layout.
-        using FragmentLayout
-            = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
+        // Cooperative fragments are not valid mma operands. They are loaded and stored through
+        // row_major or col_major fragments, so they adopt the row_major storage register layout.
+        using FragmentLayout = conditional_t<
+            SchedulerTraits::is_cooperative,
+            typename IOLayoutInt<accumulator, BlockDim, BlockK, DataT, row_major, Scheduler>::
+                StorageLayout,
+            RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>>;
     };
 
 } // namespace rocwmma

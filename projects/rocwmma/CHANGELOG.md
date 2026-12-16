@@ -23,6 +23,7 @@ Documentation for rocWMMA is available at
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
 * Fixed `matrix_a` and `matrix_b` fragments without a data layout (`void`) when they hold more than one mma block, for example 32x16x16 float16. Loading or storing them with the run-time `layout_t` overloads silently scrambled the data when the two layouts differed, and `mma_sync` was only correct for row-major A and column-major B. These fragments now keep the register layout of row-major A and column-major B.
+* Fixed cooperative `accumulator` fragments. With more than one wave, `store_matrix_sync` after `load_matrix_sync` did not return the loaded data, and some sizes, such as 16x16 over two waves, failed to compile. Cooperative accumulators now keep the loaded register layout, like cooperative `matrix_a` and `matrix_b` fragments. As before, cooperative fragments can't be used with `mma_sync`.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 
