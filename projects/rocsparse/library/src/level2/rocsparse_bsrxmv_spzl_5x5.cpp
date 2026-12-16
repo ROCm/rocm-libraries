@@ -195,7 +195,7 @@ namespace rocsparse
 
         sdata[hipThreadIdx_x] = sum;
 
-        __threadfence_block();
+        __syncthreads();
 
         if(dir == rocsparse_direction_column)
         {
