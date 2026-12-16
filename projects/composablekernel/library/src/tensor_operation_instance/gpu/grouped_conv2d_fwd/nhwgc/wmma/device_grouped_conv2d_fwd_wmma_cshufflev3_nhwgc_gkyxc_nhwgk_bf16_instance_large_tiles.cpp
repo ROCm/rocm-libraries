@@ -24,39 +24,43 @@ void add_device_grouped_conv2d_fwd_wmma_cshufflev3_nhwgc_gkyxc_nhwgk_bf16_instan
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_cshufflev3_bf16_instances_large_tiles<2,
-                                                                           NHWGC,
-                                                                           GKYXC,
-                                                                           Empty_Tuple,
-                                                                           NHWGK,
-                                                                           ConvFwdDefault>{});
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_large_tiles<2,
+                                                                      NHWGC,
+                                                                      GKYXC,
+                                                                      Empty_Tuple,
+                                                                      NHWGK,
+                                                                      BF16,
+                                                                      ConvFwdDefault>{});
 
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_cshufflev3_bf16_instances_large_tiles<2,
-                                                                           NHWGC,
-                                                                           GKYXC,
-                                                                           Empty_Tuple,
-                                                                           NHWGK,
-                                                                           ConvFwd1x1P0>{});
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_large_tiles<2,
+                                                                      NHWGC,
+                                                                      GKYXC,
+                                                                      Empty_Tuple,
+                                                                      NHWGK,
+                                                                      BF16,
+                                                                      ConvFwd1x1P0>{});
 
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_cshufflev3_bf16_instances_large_tiles<2,
-                                                                           NHWGC,
-                                                                           GKYXC,
-                                                                           Empty_Tuple,
-                                                                           NHWGK,
-                                                                           ConvFwd1x1S1P0>{});
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_large_tiles<2,
+                                                                      NHWGC,
+                                                                      GKYXC,
+                                                                      Empty_Tuple,
+                                                                      NHWGK,
+                                                                      BF16,
+                                                                      ConvFwd1x1S1P0>{});
 
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_cshufflev3_bf16_instances_large_tiles<2,
-                                                                           NHWGC,
-                                                                           GKYXC,
-                                                                           Empty_Tuple,
-                                                                           NHWGK,
-                                                                           ConvFwdOddC>{});
+        device_grouped_conv_fwd_wmma_cshufflev3_instances_large_tiles<2,
+                                                                      NHWGC,
+                                                                      GKYXC,
+                                                                      Empty_Tuple,
+                                                                      NHWGK,
+                                                                      BF16,
+                                                                      ConvFwdOddC>{});
 }
 
 } // namespace instance
