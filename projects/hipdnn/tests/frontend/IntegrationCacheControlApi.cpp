@@ -267,8 +267,11 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
         EXPECT_NE(envWinsEff.storeUrl.find("padded_env"), std::string::npos) << envWinsEff.storeUrl;
     }
     {
-        const ScopedEnvironmentVariableSetter envLocalhost(
-            "HIPDNN_CACHE_STORE_URL", "file://localhost" + paddedEnvDir.u8string());
+        const auto paddedStr = paddedEnvDir.u8string();
+        const auto localhostUrl = std::string("file://localhost")
+                                  + (!paddedStr.empty() && paddedStr.front() == '/' ? "" : "/")
+                                  + paddedStr;
+        const ScopedEnvironmentVariableSetter envLocalhost("HIPDNN_CACHE_STORE_URL", localhostUrl);
         const auto [lhEff, lhErr] = hipdnn_frontend::getCacheConfig();
         ASSERT_TRUE(lhErr.is_good()) << lhErr.get_message();
         EXPECT_FALSE(lhEff.persistenceDisabled);

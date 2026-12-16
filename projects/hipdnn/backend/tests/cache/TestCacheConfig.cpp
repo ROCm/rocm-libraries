@@ -201,8 +201,10 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
         EXPECT_TRUE(isCacheConfigOverriddenByEnv());
     }
     {
-        const ScopedEnvironmentVariableSetter envUrl("HIPDNN_CACHE_STORE_URL",
-                                                     "file://localhost" + wsDir.u8string());
+        const auto wsStr = wsDir.u8string();
+        const auto localhostUrl = std::string("file://localhost")
+                                  + (!wsStr.empty() && wsStr.front() == '/' ? "" : "/") + wsStr;
+        const ScopedEnvironmentVariableSetter envUrl("HIPDNN_CACHE_STORE_URL", localhostUrl);
         const auto cfg = resolveCacheConfig();
         EXPECT_FALSE(cfg.persistenceDisabled);
         EXPECT_EQ(cfg.root, wsDir);

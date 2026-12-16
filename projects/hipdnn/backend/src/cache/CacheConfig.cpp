@@ -107,6 +107,15 @@ std::optional<std::filesystem::path> parseFileStoreUrl(std::string_view text,
           || toLower(rawPath.substr(0, 13)) == "%userprofile%";
     if(!isLocalWin)
     {
+        const auto sep = rawPath.find_first_of("/\\");
+        if(sep == std::string::npos || rawPath.substr(0, sep).find(':') != std::string::npos)
+        {
+            if(unsupportedAuthority != nullptr)
+            {
+                *unsupportedAuthority = true;
+            }
+            return std::filesystem::path{};
+        }
         // Non-empty authority on Windows maps to UNC "\\server\share\...".
         return std::filesystem::path("\\\\" + rawPath);
     }
