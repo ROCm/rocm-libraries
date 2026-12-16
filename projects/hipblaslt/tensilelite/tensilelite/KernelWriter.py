@@ -9117,7 +9117,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       tpALocal = self.states.bpr if tensorParametersA["bpe"] * vwa < self.states.bpr else tensorParametersA["bpe"] * vwa
       numVgprG2LAllocatedLocal = roundUp((kernel["NumLoadsCoalescedA"] * kernel["NumLoadsPerpendicularA"] * \
           tpALocal) / (float)(self.states.bpr))
-      if (self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]):
+      # gfx11 (WMMA_V1, no ECC-half) 8-bit sub-dword global reads need the same one-register-per-load staging as
+      # gfx12: each buffer_load_d16_u8 writes the low half of its own register (else the loads of a dword collide).
+      if (self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"] or bpeMax == 1):
         if bpeMax * vwa < self.states.bpr:
           # This check is to reserve porential usage of VGPRs for gfx12 8-bit code gen
           # We should optimize the usage for better performance.
@@ -9212,7 +9214,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       numVgprG2LAllocatedLocal = roundUp((kernel["NumLoadsCoalescedB"] * kernel["NumLoadsPerpendicularB"] * \
           tpBLocal) / (float)(self.states.bpr))
 
-      if (self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]):
+      if (self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"] or bpeMax == 1):
         if bpeMax * vwb < self.states.bpr:
           # This check is to reserve porential usage of VGPRs for gfx12 8-bit code gen
           # We should optimize the usage for better performance.
