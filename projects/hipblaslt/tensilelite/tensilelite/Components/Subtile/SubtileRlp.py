@@ -316,13 +316,6 @@ def rlpUso(kernel: dict) -> bool:
   from .SubtileLdsRing import ldsRingDepth
   if os.environ.get(_ENV_USO, "0") == "0":
     return False
-  if int(kernel["PrefetchGlobalRead"]) < 3:
-    # Unfixed defect, stated here rather than left to emerge from the LDS
-    # arithmetic.  Until now PGR2 reached a ring of 2 or 3 stages and the
-    # depth test below switched USO off on its own, so every passing USO
-    # result was PGR3 or PGR4.  Asking for the depth it actually needs shows
-    # PGR2 failing at every K on MXF4 and at K=1024 on MXFP8 (section 4.2b).
-    return False
   if rlpByEpoch(kernel):
     # The write ring mirrors the permutation step for step, and under epoch
     # granularity a step is several stages with plain ones in between -- a
@@ -346,7 +339,6 @@ def rlpUsoWantsExtraLdsBlk(state: dict) -> bool:
   if os.environ.get(_ENV_USO, "0") == "0":
     return False
   return (state.get("UseSubtileImpl", False) and bool(rlpPeriod(state))
-          and int(state["PrefetchGlobalRead"]) >= 3
           and not rlpByEpoch(state))
 
 

@@ -1601,7 +1601,15 @@ def mainLoop(writer, kernel):
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,
-          uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
+          # The uniform epoch seeds one macro-tile level per partition and
+          # nothing past it, so it fills exactly as many ring stages as the
+          # prefetch is deep.  Give it a deeper ring and the stages beyond the
+          # prefetch are read before anything writes them: PGR2 at depth 3 and
+          # depth 4 both come out wrong, with RLP nowhere in the picture, and
+          # both are correct the moment this is off.  Depth == pgr is every
+          # kernel that had it before, so nothing that worked changes.
+          uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2
+                           and ldsRingDepth(kernel) == schedulerPgr),
           grLoadsPerAtom=grLoadsPerAtom,
           partitionOrder=schedulerPartitionOrder,
           grPlacement=grPlacement,
