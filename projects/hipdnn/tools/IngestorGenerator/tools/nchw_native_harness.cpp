@@ -120,6 +120,10 @@ std::string wgradRecord(const native::WgradInstance& instance,
     }
     std::ostringstream out;
     out << "A|zero=" << (plan->zeroDw ? 1 : 0) << "|ws=" << plan->workspaceBytes;
+    if(plan->zeroWsBytes > 0)
+    {
+        out << "|zws=" << plan->zeroWsOffset << ":" << plan->zeroWsBytes;
+    }
     for(const auto& step : plan->steps)
     {
         const char* kind = "";
@@ -131,6 +135,7 @@ std::string wgradRecord(const native::WgradInstance& instance,
         case native::WgradKernel::SUBSAMPLE: kind = "subsample"; break;
         case native::WgradKernel::PHASE_SPLIT: kind = "phase_split"; break;
         case native::WgradKernel::GATHER: kind = "gather"; break;
+        case native::WgradKernel::CAST: kind = "cast"; break;
         }
         std::vector<std::string> pointers;
         for(const auto& operand : step.pointers)
