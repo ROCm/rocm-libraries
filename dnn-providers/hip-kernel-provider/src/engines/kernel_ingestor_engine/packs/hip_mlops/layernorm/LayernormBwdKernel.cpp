@@ -104,11 +104,12 @@ size_t partialSumCount(const ProblemDescription& problem,
                        int multiProcessorCount,
                        const LayernormBwdConfig& config)
 {
-    return config.parallel ? parallelSize(multiProcessorCount,
-                                          static_cast<size_t>(LayernormBwdParams::MAX_LOCAL_SIZE),
-                                          static_cast<size_t>(problem.innerSize()),
-                                          static_cast<size_t>(problem.outerSize()))
-                           : 0;
+    return config.parallel
+               ? parallelSize(multiProcessorCount,
+                              static_cast<size_t>(LayernormBwdParams::MAX_PARALLEL_LOCAL_SIZE),
+                              static_cast<size_t>(problem.innerSize()),
+                              static_cast<size_t>(problem.outerSize()))
+               : 0;
 }
 
 } // namespace
@@ -119,9 +120,9 @@ LayernormBwdConfig defaultLayernormBwdConfig(const LayernormBwdParams& params,
     const auto problem = bwdProblem(params);
     const auto innerSize = static_cast<size_t>(problem.innerSize());
     const auto outerSize = static_cast<size_t>(problem.outerSize());
-    const size_t reqd = reqdWorkItemCount(multiProcessorCount,
-                                          static_cast<size_t>(LayernormBwdParams::MAX_LOCAL_SIZE));
-    return {innerSize <= reqd && innerSize * outerSize > reqd};
+    const size_t reqd = reqdWorkItemCount(
+        multiProcessorCount, static_cast<size_t>(LayernormBwdParams::MAX_PARALLEL_LOCAL_SIZE));
+    return {innerSize <= reqd && innerSize * outerSize > reqd, rowLocalSize(problem.innerSize())};
 }
 
 std::vector<KernelLaunchShape> layernormBwdLaunchShapes(int64_t outerSize,
@@ -193,6 +194,9 @@ LayernormKernelBuild buildLayernormBwdKernel(const LayernormBwdParams& params,
     options.add("HIP_PLUGIN_LAYERNORM_INNER_SIZE", innerSize);
     options.add("HIP_PLUGIN_LAYERNORM_STRIDE", stride);
     options.add("HIP_PLUGIN_LAYERNORM_LOCAL_SIZE", localSize);
+    // The backward kernels use one workgroup per row and no vectorized accesses.
+    options.add("HIP_PLUGIN_LAYERNORM_BLOCK_Y", 1);
+    options.add("HIP_PLUGIN_LAYERNORM_VEC_SIZE", 1);
     options.add("HIP_PLUGIN_LAYERNORM_PARALLEL_SIZE", partialSums);
     options.add("HIP_PLUGIN_LAYERNORM_INPUT_TYPE", inputTypeString);
     options.add("HIP_PLUGIN_LAYERNORM_OUTPUT_TYPE", outputTypeString);
@@ -240,7 +244,7 @@ size_t layernormBwdWorkspaceBytes(const LayernormBwdParams& params,
     const auto outerSize = static_cast<size_t>(problem.outerSize());
     const auto innerSize = static_cast<size_t>(problem.innerSize());
     const auto stride = static_cast<size_t>(problem.stride());
-    const auto localSize = static_cast<size_t>(LayernormBwdParams::MAX_LOCAL_SIZE);
+    const auto localSize = static_cast<size_t>(LayernormBwdParams::MAX_PARALLEL_LOCAL_SIZE);
 
     // Workspace only needed for the parallel backward pass or for fallback mean/rstd calculations
     const bool parallel = config.parallel;

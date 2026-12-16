@@ -6,9 +6,10 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <string>
+
 #include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/sampling.hpp>
-#include <string>
 
 namespace nb = nanobind;
 using namespace nb::literals;

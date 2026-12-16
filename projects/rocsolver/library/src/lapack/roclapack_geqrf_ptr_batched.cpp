@@ -160,7 +160,7 @@ try
             hipStream_t stream;
             rocblas_get_stream(handle, &stream);
 
-            I blocks = (strideP - 1) / 32 + 1;
+            I blocks = ceildiv(strideP, 32);
             ROCSOLVER_LAUNCH_KERNEL(copy_array_to_ptrs, dim3(blocks, batch_count), dim3(32, 1), 0,
                                     stream, strideP, tau, (T*)ipiv);
         }
