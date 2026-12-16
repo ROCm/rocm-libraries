@@ -1963,13 +1963,13 @@ def _assign_uhd_packed_rel_dirs(generics) -> dict[str, Path]:
     used_dirs: set[Path] = set()
     for g in generics:
         if not _needs_uhd_short_dir(g):
-            used_dirs.add(g.rel_dir)
-            for parent in g.rel_dir.parents:
-                if parent != Path("."):
-                    used_dirs.add(parent)
+            reserved_paths = [g.rel_dir, g.rel_dir / g.path.name]
             for sidecar in getattr(g, "sidecars", ()):
-                used_dirs.add(sidecar.rel_dir)
-                for parent in sidecar.rel_dir.parents:
+                reserved_paths.append(sidecar.rel_dir)
+                reserved_paths.append(sidecar.rel_dir / sidecar.name)
+            for reserved in reserved_paths:
+                used_dirs.add(reserved)
+                for parent in reserved.parents:
                     if parent != Path("."):
                         used_dirs.add(parent)
     mapping: dict[str, Path] = {}

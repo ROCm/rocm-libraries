@@ -1826,10 +1826,14 @@ def test_assign_uhd_packed_rel_dirs_avoids_unchanged_sidecar_dirs():
         id="11111111-1111-1111-1111-111111111111",
         rel_dir=Path("."),
         path=Path("root.uhd.json"),
-        sidecars=(SimpleNamespace(rel_dir=colliding_dir / "nested", name="model.bin"),),
+        sidecars=(
+            SimpleNamespace(rel_dir=colliding_dir / "nested", name="model.bin"),
+            SimpleNamespace(rel_dir=Path("h"), name=digest[:9]),
+        ),
     )
 
     mapping = _assign_uhd_packed_rel_dirs([root_uhd_with_colliding_sidecar, nested_uhd])
     assigned = mapping[nested_uhd.id.lower()]
     assert assigned != colliding_dir
-    assert assigned == Path("h") / digest[:9]
+    assert assigned != Path("h") / digest[:9]
+    assert assigned == Path("h") / digest[:10]
