@@ -1807,3 +1807,29 @@ def test_in_tree_uhd_packed_paths_stay_well_under_windows_max_path():
         assert full_len <= 165, f"{packed_rel} ({full_len} chars)"
         if is_nested and uhd.path.name == "heuristic.uhd.json":
             assert full_len <= 120, f"{packed_rel} ({full_len} chars)"
+
+
+def test_assign_uhd_packed_rel_dirs_avoids_unchanged_sidecar_dirs():
+    from types import SimpleNamespace
+
+    nested_uhd = SimpleNamespace(
+        type="uhd",
+        id="7bd1634d-b1dc-4486-a2e6-7e576b327258",
+        rel_dir=Path("heuristics/very_long_engine_name/gfx942/general_bwd/variant"),
+        path=Path("heuristic.uhd.json"),
+        sidecars=(),
+    )
+    digest = hkp_pipeline._uhd_short_id_digest(nested_uhd.id.lower())
+    colliding_dir = Path("h") / digest[:8]
+    root_uhd_with_colliding_sidecar = SimpleNamespace(
+        type="uhd",
+        id="11111111-1111-1111-1111-111111111111",
+        rel_dir=Path("."),
+        path=Path("root.uhd.json"),
+        sidecars=(SimpleNamespace(rel_dir=colliding_dir / "nested", name="model.bin"),),
+    )
+
+    mapping = _assign_uhd_packed_rel_dirs([root_uhd_with_colliding_sidecar, nested_uhd])
+    assigned = mapping[nested_uhd.id.lower()]
+    assert assigned != colliding_dir
+    assert assigned == Path("h") / digest[:9]

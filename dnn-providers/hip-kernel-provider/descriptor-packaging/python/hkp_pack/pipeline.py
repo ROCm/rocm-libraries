@@ -1960,7 +1960,18 @@ def _assign_uhd_packed_rel_dirs(generics) -> dict[str, Path]:
         (g for g in generics if _needs_uhd_short_dir(g)),
         key=lambda g: (canonical_id(g.id), g.rel_dir.as_posix(), g.path.name),
     )
-    used_dirs: set[Path] = {g.rel_dir for g in generics if not _needs_uhd_short_dir(g)}
+    used_dirs: set[Path] = set()
+    for g in generics:
+        if not _needs_uhd_short_dir(g):
+            used_dirs.add(g.rel_dir)
+            for parent in g.rel_dir.parents:
+                if parent != Path("."):
+                    used_dirs.add(parent)
+            for sidecar in getattr(g, "sidecars", ()):
+                used_dirs.add(sidecar.rel_dir)
+                for parent in sidecar.rel_dir.parents:
+                    if parent != Path("."):
+                        used_dirs.add(parent)
     mapping: dict[str, Path] = {}
     for generic in nested_uhds:
         cid = canonical_id(generic.id)
