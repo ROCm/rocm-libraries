@@ -78,7 +78,6 @@ namespace
 
 using conv_aot::archiveOf;
 using conv_aot::dtypeName;
-using conv_aot::findTensor;
 using conv_aot::kernelSignature;
 
 void checkHip(hipError_t status, const char* what)
@@ -114,10 +113,6 @@ struct MatchedProblem
     data_objects::DataType dtype;
 };
 
-using conv_aot::hasPackedNhwcStrides;
-using conv_aot::hasSpatialRankTwo;
-using conv_aot::isDeviceTensor;
-
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
 /// FLOAT accumulation, cross-correlation, 2-D padding (symmetric per axis is NOT required
 /// here -- deriveGeometry/the instance's own admission decide whether an asymmetric-padding
@@ -127,48 +122,25 @@ using conv_aot::isDeviceTensor;
 /// dY NHWK, X NHWC, dW KYXC, groups = X.dims[1] / dW.dims[1] dividing dY's K.
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
-    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(ARCH),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != wgrad::WAVE_SIZE || context.graph.nodeCount() != 1)
+    const auto* node
+        = conv_aot::matchBackwardConvNode<data_objects::ConvolutionWrwAttributes,
+                                          data_objects::NodeAttributes::ConvolutionWrwAttributes>(
+            context, ARCH, wgrad::WAVE_SIZE);
+    if(node == nullptr)
     {
         return std::nullopt;
     }
-    const auto& node = context.graph.getNodeWrapper(0);
-    if(node.attributesType() != data_objects::NodeAttributes::ConvolutionWrwAttributes
-       || node.attributes() == nullptr || node.computeDataType() != data_objects::DataType::FLOAT)
-    {
-        return std::nullopt;
-    }
-    const auto& attributes = node.attributesAs<data_objects::ConvolutionWrwAttributes>();
-    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
-       || !hasSpatialRankTwo(attributes.pre_padding())
-       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
-       || !hasSpatialRankTwo(attributes.dilation()))
-    {
-        return std::nullopt;
-    }
-    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
-    {
-        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
-        {
-            return std::nullopt;
-        }
-    }
-
+    const auto& attributes = *node;
     const Binding binding{
         attributes.dy_tensor_uid(), attributes.x_tensor_uid(), attributes.dw_tensor_uid()};
-    const auto* dy = findTensor(context, binding.dy);
-    const auto* x = findTensor(context, binding.x);
-    const auto* dw = findTensor(context, binding.dw);
-    if(binding.dy == binding.x || binding.dy == binding.dw || binding.x == binding.dw
-       || !isDeviceTensor(dy) || !isDeviceTensor(x) || !isDeviceTensor(dw)
-       || !hasPackedNhwcStrides(dy) || !hasPackedNhwcStrides(x) || !hasPackedNhwcStrides(dw)
-       || dy->data_type() != x->data_type() || dy->data_type() != dw->data_type())
+    const auto tensors = conv_aot::packedTensorTriple(context, {binding.dy, binding.x, binding.dw});
+    if(!tensors)
     {
         return std::nullopt;
     }
+    const auto* dy = (*tensors)[0];
+    const auto* x = (*tensors)[1];
+    const auto* dw = (*tensors)[2];
     const auto* dyDims = dy->dims();
     const auto* xDims = x->dims();
     const auto* dwDims = dw->dims(); // [K, C/groups, Y, X] KYXC, channel at position 1 like

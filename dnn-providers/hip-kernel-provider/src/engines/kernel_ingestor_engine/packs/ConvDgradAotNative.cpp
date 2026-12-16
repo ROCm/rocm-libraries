@@ -74,7 +74,6 @@ namespace
 
 using conv_aot::archiveOf;
 using conv_aot::dtypeName;
-using conv_aot::findTensor;
 using conv_aot::kernelSignature;
 
 void checkHip(hipError_t status, const char* what)
@@ -153,10 +152,6 @@ struct MatchedProblem
     data_objects::DataType dtype;
 };
 
-using conv_aot::hasPackedNhwcStrides;
-using conv_aot::hasSpatialRankTwo;
-using conv_aot::isDeviceTensor;
-
 /// The graph contract: one ConvolutionBwdAttributes node on @p engine's architecture (at
 /// its wave size) with FLOAT accumulation, cross-correlation, 2-D symmetric padding, three
 /// distinct device tensors of one 16-bit dtype in packed NHWC, groups = dX.C / W.dims[1]
@@ -164,49 +159,25 @@ using conv_aot::isDeviceTensor;
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
-    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(engine.target.arch),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != engine.target.waveSize
-       || context.graph.nodeCount() != 1)
+    const auto* node
+        = conv_aot::matchBackwardConvNode<data_objects::ConvolutionBwdAttributes,
+                                          data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+            context, engine.target.arch, engine.target.waveSize);
+    if(node == nullptr)
     {
         return std::nullopt;
     }
-    const auto& node = context.graph.getNodeWrapper(0);
-    if(node.attributesType() != data_objects::NodeAttributes::ConvolutionBwdAttributes
-       || node.attributes() == nullptr || node.computeDataType() != data_objects::DataType::FLOAT)
-    {
-        return std::nullopt;
-    }
-    const auto& attributes = node.attributesAs<data_objects::ConvolutionBwdAttributes>();
-    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
-       || !hasSpatialRankTwo(attributes.pre_padding())
-       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
-       || !hasSpatialRankTwo(attributes.dilation()))
-    {
-        return std::nullopt;
-    }
-    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
-    {
-        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
-        {
-            return std::nullopt;
-        }
-    }
-
+    const auto& attributes = *node;
     const Binding binding{
         attributes.dy_tensor_uid(), attributes.w_tensor_uid(), attributes.dx_tensor_uid()};
-    const auto* dy = findTensor(context, binding.dy);
-    const auto* w = findTensor(context, binding.w);
-    const auto* dx = findTensor(context, binding.dx);
-    if(binding.dy == binding.w || binding.dy == binding.dx || binding.w == binding.dx
-       || !isDeviceTensor(dy) || !isDeviceTensor(w) || !isDeviceTensor(dx)
-       || !hasPackedNhwcStrides(dy) || !hasPackedNhwcStrides(w) || !hasPackedNhwcStrides(dx)
-       || dy->data_type() != w->data_type() || dy->data_type() != dx->data_type())
+    const auto tensors = conv_aot::packedTensorTriple(context, {binding.dy, binding.w, binding.dx});
+    if(!tensors)
     {
         return std::nullopt;
     }
+    const auto* dy = (*tensors)[0];
+    const auto* w = (*tensors)[1];
+    const auto* dx = (*tensors)[2];
     const auto* dxDims = dx->dims();
     const auto* wDims = w->dims();
     const auto* dyDims = dy->dims();

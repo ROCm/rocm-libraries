@@ -19,7 +19,9 @@
 
 #include <hip/hip_runtime_api.h>
 
+#include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -27,6 +29,7 @@
 
 #include "compilation/KpackKernelLoader.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 
 /// @file ConvAotNativeCommon.hpp
 /// Host helpers the conv AOT engines' native packs (ConvFwdAotNative.cpp,
@@ -43,6 +46,71 @@ inline const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
     const auto& tensors = context.graph.getTensorMap();
     const auto it = tensors.find(uid);
     return it == tensors.end() ? nullptr : it->second;
+}
+
+/// The node of the one-node graph contract both backward packs (dgrad, wgrad) serve: a
+/// valid graph without shape overrides, on @p arch (prefix match) at @p waveSize, whose one
+/// node is @p Type (attributes @p Attributes) with FLOAT accumulation, cross-correlation and
+/// a 2-D stride, dilation and symmetric padding. nullptr when the graph is anything else.
+template <typename Attributes, auto Type>
+const Attributes* matchBackwardConvNode(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                                        std::string_view arch,
+                                        int64_t waveSize)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
+       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
+                                          std::string(arch),
+                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
+       || context.deviceProperties.warpSize != waveSize || context.graph.nodeCount() != 1)
+    {
+        return nullptr;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != Type || node.attributes() == nullptr
+       || node.computeDataType() != data_objects::DataType::FLOAT)
+    {
+        return nullptr;
+    }
+    const auto& attributes = node.template attributesAs<Attributes>();
+    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
+       || !hasSpatialRankTwo(attributes.pre_padding())
+       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
+       || !hasSpatialRankTwo(attributes.dilation()))
+    {
+        return nullptr;
+    }
+    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
+    {
+        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
+        {
+            return nullptr;
+        }
+    }
+    return &attributes;
+}
+
+/// The graph's tensors @p uids, when they are three distinct device tensors in packed NHWC
+/// of one dtype (the backward packs' operands); nullopt otherwise.
+inline std::optional<std::array<const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*, 3>>
+    packedTensorTriple(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                       const std::array<int64_t, 3>& uids)
+{
+    if(uids[0] == uids[1] || uids[0] == uids[2] || uids[1] == uids[2])
+    {
+        return std::nullopt;
+    }
+    std::array<const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*, 3> tensors{};
+    for(size_t i = 0; i < tensors.size(); ++i)
+    {
+        tensors[i] = findTensor(context, uids[i]);
+        if(!isDeviceTensor(tensors[i]) || !hasPackedNhwcStrides(tensors[i])
+           || tensors[i]->data_type() != tensors[0]->data_type())
+        {
+            return std::nullopt;
+        }
+    }
+    return tensors;
 }
 
 /// The catalog's dtype spelling of a 16-bit tensor type (the only two the packs serve).

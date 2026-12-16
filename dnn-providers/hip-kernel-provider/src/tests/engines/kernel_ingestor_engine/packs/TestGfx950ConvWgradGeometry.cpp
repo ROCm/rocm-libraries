@@ -610,7 +610,7 @@ TEST(TestGfx950ConvWgradGeometry, DirectCapabilityOutsideItsFamilyIsRefused)
         return catalog::firstEntry(
             "fp16", [&](const catalog::Entry& e) { return e.text("direct_variant") == variant; });
     };
-    const auto refused = [](catalog::Fields fields, const std::string& what) {
+    const auto refused = [](const catalog::Fields& fields, const std::string& what) {
         EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << what;
     };
     const auto& tiled = entryOf("direct_wgrad_tiled");
