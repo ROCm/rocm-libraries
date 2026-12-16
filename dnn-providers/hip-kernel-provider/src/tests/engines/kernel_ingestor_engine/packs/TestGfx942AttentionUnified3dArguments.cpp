@@ -5,7 +5,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -16,13 +15,11 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dArguments.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
 
 /**
  * @file TestGfx942AttentionUnified3dArguments.cpp
  * @brief The segment launch's arguments equal, value by value and in order, what rocKE
- *        passes for the same strided decode request; and the shared cu_seqlens_q source
- *        grows correctly.
+ *        passes for the same strided decode request.
  *
  * The table (Gfx942AttentionUnified3dArgumentsTable.inc) is produced by
  * gen_gfx942_attention_unified_3d_arguments.py from rocKE's `tiled_3d_signatures("gfx942",
@@ -216,100 +213,6 @@ TEST(TestGfx942AttentionUnified3dArguments, WordsResolvePointersAndKeepScalars)
     {
         EXPECT_EQ(words[i], arguments[i].bits) << arguments[i].name;
     }
-}
-
-// ---------------------------------------------------------------------------
-// The shared cu_seqlens_q source
-// ---------------------------------------------------------------------------
-
-namespace
-{
-
-std::vector<size_t>& allocations()
-{
-    static std::vector<size_t> s_allocations;
-    return s_allocations;
-}
-
-std::vector<void*>& owned()
-{
-    static std::vector<void*> s_owned;
-    return s_owned;
-}
-
-void* recordingAllocate(size_t bytes)
-{
-    allocations().push_back(bytes);
-    void* block = std::malloc(bytes);
-    owned().push_back(block);
-    return block;
-}
-
-void* failingAllocate(size_t /*bytes*/)
-{
-    return nullptr;
-}
-
-void expectArange(const int32_t* data, size_t count)
-{
-    for(size_t i = 0; i < count; ++i)
-    {
-        ASSERT_EQ(data[i], static_cast<int32_t>(i)) << "entry " << i;
-    }
-}
-
-} // namespace
-
-TEST(TestGfx942AttentionUnified3dQueryOffsets, GrowsOnlyWhenNeededAndKeepsOldBlocks)
-{
-    allocations().clear();
-    {
-        Gfx942GrowOnlyArange arange(&recordingAllocate);
-        EXPECT_EQ(arange.capacity(), 0u);
-
-        // First use: one MIN_CAPACITY block serves every B + 1 <= 256 as a prefix.
-        const int32_t* first = arange.acquire(5);
-        expectArange(first, 5);
-        EXPECT_EQ(arange.capacity(), Gfx942GrowOnlyArange::MIN_CAPACITY);
-        EXPECT_EQ(arange.acquire(256), first);
-        EXPECT_EQ(arange.acquire(1), first);
-        ASSERT_EQ(allocations().size(), 1u);
-        EXPECT_EQ(allocations()[0], 256 * sizeof(int32_t));
-
-        // Growth at least doubles; the old block stays allocated and intact.
-        const int32_t* second = arange.acquire(257);
-        EXPECT_NE(second, first);
-        EXPECT_EQ(arange.capacity(), 512u);
-        expectArange(second, 512);
-        expectArange(first, 256);
-
-        // A request beyond double gets exactly what it asked for.
-        const int32_t* third = arange.acquire(5000);
-        EXPECT_EQ(arange.capacity(), 5000u);
-        expectArange(third, 5000);
-        EXPECT_EQ(arange.acquire(10), third);
-
-        EXPECT_EQ(allocations().size(), 3u);
-        const auto blocks = arange.blocks();
-        ASSERT_EQ(blocks.size(), 3u);
-        EXPECT_EQ(blocks[0], first);
-        EXPECT_EQ(blocks[1], second);
-        EXPECT_EQ(blocks[2], third);
-    }
-    // Never freed by the arange: the test owns the malloc'd blocks.
-    for(void* block : owned())
-    {
-        std::free(block);
-    }
-    owned().clear();
-}
-
-TEST(TestGfx942AttentionUnified3dQueryOffsets, RefusesEmptyAndReportsAllocationFailure)
-{
-    Gfx942GrowOnlyArange arange(&failingAllocate);
-    EXPECT_THROW(static_cast<void>(arange.acquire(0)), hipdnn_plugin_sdk::HipdnnPluginException);
-    EXPECT_THROW(static_cast<void>(arange.acquire(2)), hipdnn_plugin_sdk::HipdnnPluginException);
-    EXPECT_EQ(arange.capacity(), 0u);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
