@@ -43,6 +43,9 @@ constexpr int kVec = 8;
  * ds_read_b64 serviced per pass. */
 constexpr int kBanks = 64;
 constexpr int kHalf = 32;
+/* pk16 adds every split's partial into the fp16 dW: past this many splits the
+ * rounding error of the running sum leaves the fp16 accuracy bar. */
+constexpr int kPk16MaxSplits = 64;
 
 int wave_k(const rocke_direct_wgrad_tiled_spec_t* s)
 {
@@ -304,6 +307,7 @@ extern "C" rocke_direct_wgrad_tiled_spec_t rocke_direct_wgrad_tiled_spec_default
     s.gpack = false;
     s.slab = false;
     s.l64 = false;
+    s.pp_sched = false;
     return s;
 }
 
@@ -419,9 +423,21 @@ extern "C" rocke_status_t rocke_direct_wgrad_tiled_kernel_name(
     snprintf(un_buf, sizeof un_buf, "un%d", s->unfold_n);
     snprintf(qg_buf, sizeof qg_buf, "qg%d", s->q_groups);
     const char* parts[6] = {f_buf, wt_buf, w_buf, rps_buf, pf_buf, tb_buf};
-    const char* flag_names[13]
-        = {"bf16", u_buf, un_buf, qg_buf, "pp", "ppt", "rt", "os", "d16", "pk", "gp", "sl", "l64"};
-    int flag_on[13] = {problem_is_bf16(p) ? 1 : 0,
+    const char* flag_names[14] = {"bf16",
+                                  u_buf,
+                                  un_buf,
+                                  qg_buf,
+                                  "pp",
+                                  "ppt",
+                                  "rt",
+                                  "os",
+                                  "d16",
+                                  "pk",
+                                  "gp",
+                                  "sl",
+                                  "l64",
+                                  "pps"};
+    int flag_on[14] = {problem_is_bf16(p) ? 1 : 0,
                        s->row_unroll ? 1 : 0,
                        s->unfold_n > 1 ? 1 : 0,
                        s->q_groups > 1 ? 1 : 0,
@@ -433,8 +449,9 @@ extern "C" rocke_status_t rocke_direct_wgrad_tiled_kernel_name(
                        s->pk16 ? 1 : 0,
                        s->gpack ? 1 : 0,
                        s->slab ? 1 : 0,
-                       s->l64 ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 13, out, out_cap, NULL);
+                       s->l64 ? 1 : 0,
+                       s->pp_sched ? 1 : 0};
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 14, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_tiled_spec_t* s,
@@ -512,6 +529,10 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "q_groups must be 1, 2 or 4");
     }
+    if(s->pp_sched && !s->pingpong)
+    {
+        ROCKE_SPEC_FAIL(reason, reason_cap, "pp_sched needs the ping-pong");
+    }
     if(s->pp_tight && !pingpong_halves(s))
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "pp_tight needs the ping-pong in halves");
@@ -551,6 +572,11 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     if(p->kpg < wave_k(s) || p->cpg < wave_c(s))
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "wave tile wider than the group's channels");
+    }
+    if(s->pk16 && rocke_direct_wgrad_tiled_n_splits(s) > kPk16MaxSplits)
+    {
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "pk16 sums its splits in fp16: at most %d", kPk16MaxSplits);
     }
     if(rocke_direct_wgrad_tiled_acc_vgprs(s) > 192)
     {
@@ -643,7 +669,7 @@ struct Ctx
 
     int KH, KW, PAD, NW, WK16, WC16, BK, BC, CHK, CHC, UN, WU, SEG, STRIP, D, NB, HPB, U, T_PRO;
     bool AUTO; /* rows_per_seg == 0: whole strips, one-round grid */
-    bool GP, L64;
+    bool GP, L64, PPS; /* gpack, l64, pp_sched */
     int IK, IC, N_INSTR, QG, GDY_ELEMS, GX_ELEMS;
     std::vector<int> swz_k, swz_c;
 
@@ -792,6 +818,23 @@ void issue_row(Ctx& c, const Seg& sg, int buf, V t)
     V x_ok = e.land(live, e.land(x0, x12));
     V dy_row = e.mul(ho, P.p_A_stride_hi);
     V x_row = e.mul(hi, P.p_B_stride_hi);
+    /* pp_sched forms every DMA address of the row before the first DMA;
+     * otherwise each DMA issues as soon as its address is formed. */
+    struct Load
+    {
+        V rsrc, lds, voff;
+    };
+    std::vector<Load> loads;
+    auto dma = [&](V rsrc, V lds, V voff) {
+        if(c.PPS)
+        {
+            loads.push_back({rsrc, lds, voff});
+        }
+        else
+        {
+            rocke_b_async_buffer_load_lds(e.b, rsrc, lds, voff, c.c0, 4, 0);
+        }
+    };
     for(int i = 0; i < (int)sg.dy.size(); ++i)
     {
         V okk = e.land(sg.dy[i].ok, dy_ok);
@@ -804,7 +847,7 @@ void issue_row(Ctx& c, const Seg& sg, int buf, V t)
         o = e.muli(o, kWave * 16);
         o = e.zext64(o);
         V lds = rocke_b_smem_ptr_add(e.b, base, o);
-        rocke_b_async_buffer_load_lds(e.b, sg.a_rsrc, lds, voff, c.c0, 4, 0);
+        dma(sg.a_rsrc, lds, voff);
     }
     for(int i = 0; i < (int)sg.xs.size(); ++i)
     {
@@ -817,7 +860,16 @@ void issue_row(Ctx& c, const Seg& sg, int buf, V t)
         o = e.muli(o, kWave * 16);
         o = e.zext64(o);
         V lds = rocke_b_smem_ptr_add(e.b, base, o);
-        rocke_b_async_buffer_load_lds(e.b, sg.b_rsrc, lds, voff, c.c0, 4, 0);
+        dma(sg.b_rsrc, lds, voff);
+    }
+    if(c.PPS)
+    {
+        /* Every address in its own register before the first DMA. */
+        rocke_b_sched_barrier(e.b, 0);
+        for(const Load& l : loads)
+        {
+            rocke_b_async_buffer_load_lds(e.b, l.rsrc, l.lds, l.voff, c.c0, 4, 0);
+        }
     }
 }
 
@@ -865,7 +917,7 @@ void mid_barrier(Ctx& c)
 {
     wait_rows(c, false);
     rocke_b_s_barrier_bare(c.e.b);
-    if(pingpong_halves(c.spec))
+    if(pingpong_halves(c.spec) || c.PPS)
     {
         rocke_b_sched_barrier(c.e.b, 0);
     }
@@ -877,7 +929,12 @@ void step(Ctx& c, const Seg& sg, int buf, V t, Ring& ring, std::vector<V>& accs,
     const Em& e = c.e;
     wait_rows(c, true);
     rocke_b_s_barrier_bare(e.b);
-    bool late = pingpong_halves(c.spec);
+    if(c.PPS)
+    {
+        /* The row's setup stays after the barrier (not in the MFMA tail). */
+        rocke_b_sched_barrier(e.b, 0);
+    }
+    bool late = pingpong_halves(c.spec) || c.PPS;
     if(!late)
     {
         issue_row(c, sg, (buf + c.D) % c.NB, e.addi(t, c.D));
@@ -907,7 +964,7 @@ void step(Ctx& c, const Seg& sg, int buf, V t, Ring& ring, std::vector<V>& accs,
     }
     if(!compute)
     {
-        if(late)
+        if(pingpong_halves(c.spec))
         {
             mid_barrier(c);
         }
@@ -935,7 +992,7 @@ void step(Ctx& c, const Seg& sg, int buf, V t, Ring& ring, std::vector<V>& accs,
     }
     if(c.spec->pingpong)
     {
-        if(pingpong_halves(c.spec))
+        if(pingpong_halves(c.spec) || c.PPS)
         {
             rocke_b_sched_barrier(e.b, 0);
         }
@@ -1120,6 +1177,7 @@ rocke_kernel_def_t*
     c.WC16 = spec->wave_c16;
     c.GP = spec->gpack;
     c.L64 = spec->l64;
+    c.PPS = spec->pp_sched;
     c.BK = block_k(spec);
     c.BC = block_c(spec);
     c.CHK = c.BK / kVec;

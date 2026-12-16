@@ -132,6 +132,12 @@ class DirectWgradTiledSpec:
     # (64-bit) to its first image, so one launch covers a batch whose
     # operands pass the 2^31-byte buffer range (A_bytes / B_bytes unused).
     l64: bool = False
+    # Ping-pong: schedule fences keep the next row's DMA setup (row
+    # masks, addresses) off the MFMA phase's tail and inside the memory
+    # phase, which issues its fragment reads before the DMAs; a row's DMA
+    # addresses are all formed before its first DMA, so no address register
+    # is rewritten while an earlier DMA still reads it.
+    pp_sched: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -258,6 +264,8 @@ class DirectWgradTiledSpec:
             flags["sl"] = True
         if self.l64:
             flags["l64"] = True
+        if self.pp_sched:
+            flags["pps"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -302,6 +310,11 @@ class DirectWgradTiledSpec:
         )
 
 
+#: pk16 adds every split's partial into the fp16 dW: past this many splits the
+#: rounding error of the running sum leaves the fp16 accuracy bar.
+_PK16_MAX_SPLITS = 64
+
+
 def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     from rocke.core.arch import ArchTarget
 
@@ -340,6 +353,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "unfold_n above 4 needs KW == 1"
     if spec.q_groups not in (1, 2, 4):
         return False, "q_groups must be 1, 2 or 4"
+    if spec.pp_sched and not spec.pingpong:
+        return False, "pp_sched needs the ping-pong"
     if spec.pp_tight and not spec.pingpong_halves:
         return False, "pp_tight needs the ping-pong in halves"
     if spec.pingpong_halves and spec.n_waves % 2:
@@ -361,6 +376,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
     if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
         return False, "wave tile wider than the group's channels"
+    if spec.pk16 and spec.n_splits() > _PK16_MAX_SPLITS:
+        return False, f"pk16 sums its splits in fp16: at most {_PK16_MAX_SPLITS}"
     if spec.acc_vgprs() > 192:
         return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
     if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
@@ -633,6 +650,7 @@ def build_direct_wgrad_tiled(
         wave_c_id = b.div(wave, ci(spec.waves_k))
 
     L64 = spec.l64
+    PPS = spec.pp_sched
     if not L64:
         a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
         b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
@@ -740,20 +758,35 @@ def build_direct_wgrad_tiled(
         )
         dy_row = b.mul(ho, sdy_h)
         x_row = b.mul(hi, sx_h)
+        # pp_sched forms every DMA address of the row before the first DMA;
+        # otherwise each DMA issues as soon as its address is formed.
+        loads = []
+
+        def dma(rsrc, lds, voff):
+            if PPS:
+                loads.append((rsrc, lds, voff))
+            else:
+                b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
+
         for i, (off, ok) in enumerate(dy_offs):
             voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
             lds = b.smem_ptr_add(
                 dy_addr[buf] if QG == 1 else b.smem_ptr_add(dy_addr[buf], qg_dy_bytes),
                 b.zext(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE * 16)), I64),
             )
-            b.async_buffer_load_lds(a_rsrc, lds, voff, c0, 4)
+            dma(a_rsrc, lds, voff)
         for i, (off, ok) in enumerate(x_offs):
             voff = b.select(b.land(ok, x_ok), b.mul(b.add(off, x_row), c_two), oob)
             lds = b.smem_ptr_add(
                 x_addr[buf] if QG == 1 else b.smem_ptr_add(x_addr[buf], qg_x_bytes),
                 b.zext(b.mul(b.add(b.mul(wave, ci(IC)), ci(i)), ci(_WAVE * 16)), I64),
             )
-            b.async_buffer_load_lds(b_rsrc, lds, voff, c0, 4)
+            dma(b_rsrc, lds, voff)
+        if PPS:
+            # Every address in its own register before the first DMA.
+            b.sched_barrier(0)
+            for rsrc, lds, voff in loads:
+                b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
     # ---- fragment read addresses (element index into a buffer) -------------
     # See _frag_row: a lane's 8 reduction elements are 8 columns of one image.
@@ -851,17 +884,20 @@ def build_direct_wgrad_tiled(
         """The ping-pong barrier between a group's reads and its MFMAs."""
         wait_rows(False)
         b.s_barrier_bare()
-        if spec.pingpong_halves:
+        if spec.pingpong_halves or PPS:
             b.sched_barrier(0)
 
     def step(buf: int, t: Value, ring, accs, compute: bool, issue):
         """One row: wait, barrier, DMA row t + D, read, MFMA."""
         wait_rows(True)
         b.s_barrier_bare()
+        if PPS:
+            # The row's setup stays after the barrier (not in the MFMA tail).
+            b.sched_barrier(0)
         # Ping-pong pins this phase with scheduling fences; there the DMA goes
         # after the reads, or the waitcnt pass (which cannot tell the X buffer
         # reads from the new DMA's target) drains the DMAs before every read.
-        late = spec.pingpong_halves
+        late = spec.pingpong_halves or PPS
         if not late:
             issue((buf + D) % NB, b.add(t, ci(D)))
         newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
@@ -878,7 +914,7 @@ def build_direct_wgrad_tiled(
             b.sched_barrier(0)
             issue((buf + D) % NB, b.add(t, ci(D)))
         if not compute:
-            if late:
+            if spec.pingpong_halves:
                 # Keep two barriers per row: the groups share the buffers, so
                 # the lagging group must stay half a row (not a row) behind.
                 mid_barrier()
@@ -899,7 +935,7 @@ def build_direct_wgrad_tiled(
                             b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
                         )
         if spec.pingpong:
-            if spec.pingpong_halves:
+            if spec.pingpong_halves or PPS:
                 b.sched_barrier(0)
             b.s_setprio(0)
         elif AUTO:
@@ -1272,7 +1308,8 @@ class WgradSlabFoldSpec:
     ``slices`` slices of quads, each slice loads every ``slices``-th slab as
     16-byte vectors through a buffer descriptor (an index past the last slab
     loads out of range, i.e. 0), and the slices meet in LDS. Shape-generic: ``parts`` and ``n`` are
-    kernargs.
+    kernargs; ``n`` must be a multiple of 4 (the one-slice store guards a quad
+    by its first element; the plan refuses other counts).
     """
 
     out: str = "fp16"
@@ -1310,7 +1347,26 @@ def check_wgrad_slab_fold_launch(
     the wgrad grid: a smaller ``parts`` drops slabs, a larger one adds stale
     scratch (or zeros past ``A_bytes``), and either gives a wrong dW without a
     fault. ``n_splits`` is the wgrad spec's ``n_splits()``.
+
+    The fold stores dW in quads and guards a quad by its first element, so
+    ``n_elems`` must be a multiple of 4 (an odd dW would write up to three
+    elements past dW and read past the scratch); the scratch size is an i32
+    kernarg, so the slabs and the ``a_bytes`` passed must stay under 2 GiB.
     """
+    if n_elems % 4:
+        raise ValueError(
+            f"slab fold: n_elems={n_elems} is not a multiple of 4 "
+            "(the fold stores dW in quads)"
+        )
+    if 4 * parts * n_elems >= 1 << 31:
+        raise ValueError(
+            f"slab fold: {parts} slabs of {n_elems} elements pass the i32 "
+            "A_bytes range (2 GiB)"
+        )
+    if a_bytes >= 1 << 31:
+        raise ValueError(
+            f"slab fold: A_bytes={a_bytes} passes the i32 kernarg range (2 GiB)"
+        )
     if parts != n_splits:
         raise ValueError(
             f"slab fold: parts={parts}, but the wgrad launch writes {n_splits} slabs"
@@ -1351,6 +1407,9 @@ def build_wgrad_slab_fold(spec: WgradSlabFoldSpec, arch: str = "gfx950") -> Kern
     from rocke.core.ir import F32, I32, PtrType
     from rocke.helpers.io import io_ir_type
 
+    ok, why = is_valid_slab_fold_spec(spec)
+    if not ok:
+        raise ValueError(f"invalid WgradSlabFoldSpec for {arch}: {why}")
     S, Q, E, U = spec.slices, spec.quads, spec.elems_per_block, _FOLD_UNROLL
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = _FOLD_THREADS

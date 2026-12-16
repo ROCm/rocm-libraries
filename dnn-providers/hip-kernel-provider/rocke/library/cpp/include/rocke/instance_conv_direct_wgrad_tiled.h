@@ -71,6 +71,7 @@ extern "C" {
  *      gpack: bool = False         # WIP
  *      slab: bool = False          # WIP
  *      l64: bool = False           # WIP
+ *      pp_sched: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_wgrad_tiled_spec
 {
@@ -106,6 +107,10 @@ typedef struct rocke_direct_wgrad_tiled_spec
     bool slab;
     /* WIP: dY / X descriptors rebased (64-bit) to each segment's first image. */
     bool l64;
+    /* Ping-pong: schedule fences keep the next row's DMA setup inside the
+     * memory phase, and a row's DMA addresses are all formed before its first
+     * DMA. */
+    bool pp_sched;
 } rocke_direct_wgrad_tiled_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -127,7 +132,7 @@ void rocke_direct_wgrad_tiled_launch_geometry(const rocke_direct_wgrad_tiled_spe
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}p{PAD}[x{PAD_W}],
  * wt{wk}x{wc}, w{waves_k}x{waves_c}, rps{n}, pf{n}, tb{n}, flags [bf16, u{n},
- * un{n}, qg{n}, pp, ppt, rt, os, d16, pk, gp, sl, l64]). */
+ * un{n}, qg{n}, pp, ppt, rt, os, d16, pk, gp, sl, l64, pps]). */
 rocke_status_t rocke_direct_wgrad_tiled_kernel_name(const rocke_direct_wgrad_tiled_spec_t* spec,
                                                     char* out,
                                                     size_t out_cap);

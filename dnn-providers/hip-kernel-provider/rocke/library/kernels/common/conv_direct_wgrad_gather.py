@@ -64,7 +64,8 @@ class WgradGatherSpec:
     # WIP: grouped layers with cpg == kpg in {4, 8, 16} (any stride). A block
     # owns block_k output channels = whole groups, and stages only the X
     # channels of those groups ([pixel][block_k] rows, one DMA chunk per
-    # pixel slice, out-of-image columns zeroed by the buffer bounds). An MFMA
+    # pixel slice; a chunk whose column or row is outside the image gets an
+    # offset past the whole-tensor descriptor, which reads zeros). An MFMA
     # atom spans 16 output channels and the (s, c) columns of the same 16 input
     # channels: the off-diagonal (cross-group) products are computed and
     # dropped by the epilogue.

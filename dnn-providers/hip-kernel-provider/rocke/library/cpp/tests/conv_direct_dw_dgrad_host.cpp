@@ -77,6 +77,8 @@
 #include "rocke/instance_conv_direct_grouped_dw_dgrad.h"
 #include "rocke/instance_conv_direct_grouped_wgrad_mfma.h"
 #include "rocke/instance_conv_direct_grouped_wgrad_wmma.h"
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp"
+#include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_wgrad_gather.h"
 #include "rocke/instance_conv_direct_wgrad_tiled.h"
 #include "rocke/instance_conv_direct_wgrad_wmma.h"
@@ -103,6 +105,19 @@ static_assert(sizeof(rocke_direct_dgrad_wmma_spec_t) == 144 && ROCKE_ABI_VERSION
 
 #define ERR_CAP 1024
 #define NAME_CAP 512
+
+/* Layout canary for the public native-NCHW fwd spec: a caller allocates
+ * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
+ * ROCKE_ABI_VERSION too (32 added the smallk/swizzle/skew/persist knobs). Editing
+ * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
+ * platform/cpp/include/rocke/abi.h and BINARY_ABI in
+ * platform/python/rocke/core/native_engine.py, then update this pin.
+ * 64-bit only. */
+#if INTPTR_MAX == INT64_MAX
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 32,
+              "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
+              "rocke/abi.h, then update this pin");
+#endif
 
 static int g_failures = 0;
 
@@ -1418,6 +1433,57 @@ static void test_wgrad_tiled_geometry(void)
           reason);
 }
 
+/* pp_sched needs the ping-pong; pk16 sums its splits in fp16, so at most 64
+ * of them (Python's texts). */
+static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+    s.problem = dense_problem(16, 32, 64, 64);
+    s.rows_per_seg = 12;
+    s.pp_sched = true;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled accepted pp_sched without the ping-pong");
+    CHECK(strcmp(reason, "pp_sched needs the ping-pong") == 0,
+          "wgrad_tiled pp_sched reason: %s",
+          reason);
+    s.pingpong = true;
+    reason[0] = '\0';
+    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled pp_sched with the ping-pong refused: %s",
+          reason);
+
+    const int heights[2] = {96, 99};
+    const int want_splits[2] = {64, 66};
+    for(int i = 0; i < 2; ++i)
+    {
+        rocke_direct_wgrad_tiled_spec_t k = rocke_direct_wgrad_tiled_spec_default();
+        k.problem = dense_problem(heights[i], 32, 64, 64);
+        k.problem.KH = 3;
+        k.problem.KW = 3;
+        k.problem.PAD = 1;
+        k.problem.dtype = "fp16";
+        k.pk16 = true;
+        k.rows_per_seg = 3;
+        int splits = rocke_direct_wgrad_tiled_n_splits(&k);
+        CHECK(splits == want_splits[i], "wgrad_tiled pk16 H=%d: %d splits", heights[i], splits);
+        reason[0] = '\0';
+        bool ok = rocke_direct_wgrad_tiled_is_valid_spec(&k, "gfx950", reason, sizeof(reason));
+        if(splits <= 64)
+        {
+            CHECK(ok, "wgrad_tiled pk16 at %d splits refused: %s", splits, reason);
+        }
+        else
+        {
+            CHECK(!ok, "wgrad_tiled pk16 accepted %d splits", splits);
+            CHECK(strcmp(reason, "pk16 sums its splits in fp16: at most 64") == 0,
+                  "wgrad_tiled pk16 reason: %s",
+                  reason);
+        }
+    }
+}
+
 /* Every validator whose builder keeps a channel total in an int refuses
  * groups * cpg or groups * kpg past INT32_MAX first, with Python's
  * channel_totals_reason text (test_conv_direct_grouped_backend_parity.py pins
@@ -1617,6 +1683,387 @@ static void test_problem_dims_refused(void)
     rocke_fwd_smallk_wmma_spec_t sk = rocke_fwd_smallk_wmma_spec_default();
     sk.problem = dense_problem(32, 48, 64, 4);
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
+}
+
+/* One bad native-NCHW forward spec per refusal, main and small-K path alike
+ * (mirrors test_refusal_table in library/tests/test_conv_direct_nchw_fwd.py): the
+ * shared problem / knob checks run before the small-K ones, and a spec past the
+ * masked-access offset is refused on both paths. */
+static rocke_direct_nchw_fwd_spec_t nchw_fwd_main_spec(void)
+{
+    rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+    rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
+    p.N = 1;
+    p.H = 32;
+    p.W = 32;
+    p.groups = 1;
+    p.cpg = 128;
+    p.kpg = 64;
+    s.problem = p;
+    return s;
+}
+
+static rocke_direct_nchw_fwd_spec_t nchw_fwd_smallk_spec(void)
+{
+    rocke_direct_nchw_fwd_spec_t s = nchw_fwd_main_spec();
+    s.problem.cpg = 64;
+    s.problem.kpg = 3;
+    s.atom = "16x16x32";
+    s.tile_i = 4;
+    s.tile_j = 64;
+    s.tile_k = 16;
+    s.ck = 32;
+    s.waves_m = 1;
+    s.waves_n = 4;
+    s.lds_pad = 0;
+    s.smallk = true;
+    return s;
+}
+
+struct NchwFwdRefusal
+{
+    const char* label;
+    bool smallk;
+    void (*mutate)(rocke_direct_nchw_fwd_spec_t*);
+    const char* piece;
+};
+
+static void test_nchw_fwd_refusals(void)
+{
+    static const NchwFwdRefusal cases[] = {
+        {"main fp32",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.dtype = "fp32"; },
+         "unsupported dtype"},
+        {"main groups",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.groups = 2; },
+         "groups==1"},
+        {"main dilation",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.dil_h = 2;
+             s->problem.dil_w = 2;
+         },
+         "dilation"},
+        {"main stride 3",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.stride = 3; },
+         "stride 3"},
+        {"main tile_i 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_i = 0; },
+         "tile_i must be a positive"},
+        {"main num_xcds 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->num_xcds = 0; },
+         "num_xcds must be a positive"},
+        {"main num_xcds -8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->chiplet_swizzle = true;
+             s->num_xcds = -8;
+         },
+         "num_xcds must be a positive"},
+        {"main chunk 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->chiplet_swizzle = true;
+             s->chiplet_chunk = 0;
+         },
+         "chiplet_chunk must be a positive"},
+        {"main lds_wpad",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_wpad = -1; },
+         "lds_wpad"},
+        {"main waves_per_eu",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_per_eu = -1; },
+         "waves_per_eu"},
+        {"main swizzle_wgm 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->swizzle_wgm = 0; },
+         "swizzle_wgm"},
+        {"main commit_skew",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->commit_skew = -1; },
+         "commit_skew"},
+        {"main load_spread",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->load_spread = -1; },
+         "load_spread"},
+        {"main persist",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = -1; },
+         "persist >= 0"},
+        {"main num_cus 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->num_cus = 0;
+         },
+         "num_cus"},
+        {"main num_cus % xcds",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->num_cus = 100;
+         },
+         "num_cus"},
+        {"main oversize",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 4096;
+             s->problem.H = 512;
+             s->problem.W = 512;
+         },
+         "masked-access offset"},
+        {"main threads overflow",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->waves_n = 1 << 26;
+             s->tile_i = 1 << 30;
+         },
+         "too many threads"},
+        {"main col_split s1",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->col_split = true; },
+         "col_split needs"},
+        {"main C % ck",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.cpg = 48; },
+         "not divisible by ck"},
+        {"main W % 8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.W = 12; },
+         "multiple of 8"},
+        {"main persist_ep",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist_ep = 1; },
+         "persist_ep"},
+        {"main persist split",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->split_c = 2;
+         },
+         "split_c 1 only"},
+        {"main split_c 3",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 3; },
+         "split_c must be"},
+        {"main split_c 8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 8; },
+         "not divisible by split_c"},
+        {"main split_c workspace",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 64;
+             s->problem.H = 192;
+             s->problem.W = 192;
+             s->split_c = 4;
+         },
+         "split_c workspace must fit"},
+        {"sk fp32",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.dtype = "fp32"; },
+         "unsupported dtype"},
+        {"sk groups",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.groups = 2; },
+         "groups==1"},
+        {"sk dilation",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.dil_h = 2;
+             s->problem.dil_w = 2;
+         },
+         "dilation"},
+        {"sk tile_i 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_i = 0; },
+         "tile_i must be a positive"},
+        {"sk num_xcds 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->num_xcds = 0; },
+         "num_xcds must be a positive"},
+        {"sk chunk 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->chiplet_chunk = 0; },
+         "chiplet_chunk must be a positive"},
+        {"sk lds_wpad",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_wpad = -1; },
+         "lds_wpad"},
+        {"sk waves_per_eu",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_per_eu = -1; },
+         "waves_per_eu"},
+        {"sk swizzle_wgm 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->swizzle_wgm = 0; },
+         "swizzle_wgm"},
+        {"sk persist -1",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = -1; },
+         "persist >= 0"},
+        {"sk oversize",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 4096;
+             s->problem.H = 512;
+             s->problem.W = 512;
+         },
+         "masked-access offset"},
+        {"sk stride 2",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.stride = 2; },
+         "smallk: stride 1"},
+        {"sk K 9",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.kpg = 9; },
+         "smallk: K 9 > 8"},
+        {"sk atom",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->atom = "32x32x16"; },
+         "smallk: atom"},
+        {"sk waves_m",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_m = 2; },
+         "smallk: atom"},
+        {"sk tile_k",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_k = 32; },
+         "smallk: atom"},
+        {"sk waves_n",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_n = 3; },
+         "smallk: waves_n"},
+        {"sk tile_j",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_j = 24; },
+         "smallk: tile_j % 16"},
+        {"sk ck", true, [](rocke_direct_nchw_fwd_spec_t* s) { s->ck = 16; }, "smallk: ck % 32"},
+        {"sk C % ck",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.cpg = 48; },
+         "smallk: C 48 not divisible"},
+        {"sk W % 8",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.W = 12; },
+         "smallk: W 12"},
+        {"sk Wo odd",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.KH = 4;
+             s->problem.KW = 4;
+         },
+         "smallk: Wo % 2"},
+        {"sk split_c",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 2; },
+         "smallk: no split_c"},
+        {"sk col_split",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->col_split = true; },
+         "smallk: no split_c"},
+        {"sk whole_halo",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->whole_halo = true; },
+         "smallk: no split_c"},
+        {"sk skew",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->commit_skew = 2; },
+         "smallk: no commit_skew"},
+        {"sk persist",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = 1; },
+         "smallk: no persist"},
+        {"sk accumulators",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->tile_i = 11;
+             s->waves_n = 2;
+         },
+         "smallk: 264 accumulator registers"},
+        {"sk persist_ep",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->persist_ep = 1;
+         },
+         "smallk: no persist/persist_ep"},
+        {"sk lds_pad",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_pad = 8; },
+         "smallk: keep lds_pad"},
+    };
+    char why[ERR_CAP];
+    why[0] = '\0';
+    rocke_direct_nchw_fwd_spec_t ok_main = nchw_fwd_main_spec();
+    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&ok_main, "gfx950", why, sizeof why),
+          "main base spec refused: %s",
+          why);
+    rocke_direct_nchw_fwd_spec_t ok_sk = nchw_fwd_smallk_spec();
+    why[0] = '\0';
+    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&ok_sk, "gfx950", why, sizeof why),
+          "smallk base spec refused: %s",
+          why);
+    for(const NchwFwdRefusal& c : cases)
+    {
+        rocke_direct_nchw_fwd_spec_t s = c.smallk ? nchw_fwd_smallk_spec() : nchw_fwd_main_spec();
+        c.mutate(&s);
+        why[0] = '\0';
+        CHECK(!rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+              "%s accepted",
+              c.label);
+        CHECK(strstr(why, c.piece) != NULL, "%s: reason '%s' lacks '%s'", c.label, why, c.piece);
+    }
+}
+
+/* num_xcds / num_cus change the emitted code only where they are read, so only
+ * then do they join the kernel name (mirrors test_label_pieces). */
+/* The LDS fit is compared in 64 bits: rocke_arch_fits_lds takes a long, which
+ * is 32 bits on LLP64 hosts, so a size whose low 32 bits are small would
+ * pass there. */
+static void test_nchw_lds_fits_is_64_bit(void)
+{
+    const rocke_arch_target_t* t = rocke_arch_target_from_gfx("gfx950");
+    CHECK(t != NULL, "gfx950 target");
+    if(t == NULL)
+    {
+        return;
+    }
+    CHECK(rocke_dnchw::lds_fits(t, 1024), "small size fits");
+    CHECK(rocke_dnchw::lds_fits(t, t->lds_capacity_bytes), "capacity fits");
+    CHECK(!rocke_dnchw::lds_fits(t, (long long)t->lds_capacity_bytes + 1), "capacity + 1");
+    CHECK(!rocke_dnchw::lds_fits(t, 1460288933856LL), "low 32 bits 53216 must not fit");
+    CHECK(!rocke_dnchw::lds_fits(t, (1LL << 32) + 1024), "2^32 + 1024 must not fit");
+    CHECK(!rocke_dnchw::lds_fits(t, -1), "negative size");
+}
+
+static void test_nchw_fwd_name_pieces(void)
+{
+    char name[NAME_CAP];
+    rocke_direct_nchw_fwd_spec_t s = nchw_fwd_main_spec();
+    CHECK(rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name) == ROCKE_OK, "name");
+    CHECK(strstr(name, "_nx") == NULL && strstr(name, "_nc256") == NULL,
+          "default name carries nx / nc: %s",
+          name);
+    s.num_xcds = 4;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nx") == NULL, "num_xcds named without a swizzle: %s", name);
+    s.chiplet_swizzle = true;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nx4") != NULL, "num_xcds 4 not named: %s", name);
+    s = nchw_fwd_main_spec();
+    s.num_cus = 64;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nc64") == NULL, "num_cus named without persist: %s", name);
+    s.persist = 1;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nc64") != NULL, "num_cus 64 not named: %s", name);
 }
 
 /* The WMMA wgrad validators' empty-problem refusals (every zero extent, an
@@ -1881,6 +2328,7 @@ int main(void)
     test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
+    test_wgrad_tiled_pp_sched_and_pk16_cap();
     test_total_channels_past_i32();
     test_ceil_floor_div();
     test_problem_output_extents();
@@ -1907,6 +2355,9 @@ int main(void)
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
+    test_nchw_fwd_refusals();
+    test_nchw_fwd_name_pieces();
+    test_nchw_lds_fits_is_64_bit();
     test_reg_knobs_spatial_and_stream();
     if(g_failures != 0)
     {
