@@ -286,12 +286,19 @@ namespace rocalution
 
         /** \brief Get the convergence history, or nullptr if recording is disabled.
          * \pre The preconditioner must be built and \p niter must not be null.
-         * \param[out] niter Iteration count, or zero on the host or if the HIP
-         * history query fails.
-         * \details A non-null buffer can be empty. Read the history only if
-         * the returned pointer is non-null and \c *niter is positive.
-         * The preconditioner owns the buffer. Clear(), Build(), ReBuildNumeric()
-         * and destruction invalidate the returned pointer.
+         * \param[out] niter Iteration count of the last factorization, or zero
+         * if it ran on the host or the HIP history query failed.
+         * \details Let `n = *niter`. If the pointer is null or `n` is zero,
+         * there is no history to read. Otherwise, the residual norms occupy
+         * `[n, 2*n)`. Read or copy `[0, n)` only if
+         * `ComputeNrmCorrection` was enabled and the algorithm recorded
+         * correction norms. Otherwise these entries may be uninitialized.
+         *
+         * The preconditioner owns the buffer. MoveToHost() and MoveToAccelerator()
+         * preserve the history and iteration count. Destruction, Clear(), Build()
+         * and ReBuildNumeric() invalidate the pointer, including when a solver
+         * clears or rebuilds the preconditioner or BuildMoveToAcceleratorAsync()
+         * calls Build().
          */
         ROCALUTION_EXPORT
         const double* GetConvergenceHistory(int* niter);
