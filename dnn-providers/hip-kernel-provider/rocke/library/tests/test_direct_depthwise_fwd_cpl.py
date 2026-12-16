@@ -404,7 +404,7 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         emit = self._emitter()
         src = (
             Path(__file__).parent / "parity" / "conv_direct_grouped_emit.c"
-        ).read_text()
+        ).read_text(encoding="utf-8")
         for name, value in (
             ("WGRAD_SK_CFG_BASE", emit._WGRAD_SK_CFG_BASE),
             ("FOLD_KNOB_CFG_BASE", emit._FOLD_KNOB_CFG_BASE),
