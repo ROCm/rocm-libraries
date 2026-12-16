@@ -168,6 +168,17 @@ struct MatchedProblem
 /// The AOT problem block of one family's ABI, the arguments after the leading six.
 using ConvKernargs = std::variant<conv::ImplicitGemmKernargs, conv::DirectKernargs>;
 
+/// The trailing Stage 1 arguments of a label-carried split-K forward kernel (ws_ptr is the
+/// workspace) and Stage 2's (conv_fwd_split_k_reduce: ws_ptr, d_ptr, elems, ws_bytes,
+/// d_bytes, ks_count). Mirrors ConvArgs._split_values and _extras_and_grid in rocKE.
+struct SplitKLaunch
+{
+    int32_t ks;
+    int32_t ksCount;
+    int32_t elems;
+    int32_t wsBytes;
+};
+
 /// One launch of a batch-split kernel: the images it computes, after those of the
 /// launches before it, as a problem of its own.
 struct BatchChunkLaunch
@@ -202,6 +213,9 @@ struct ConvLaunch
     native::WeightStaging nativeStaging = {};
     /// A native pw: kernel's first launch (direct_nchw_subsample2).
     std::optional<conv::LaunchGeometry> subsample = std::nullopt;
+    /// A label-carried split-K implicit-GEMM kernel: Stage 1 into the fp32
+    /// [ksCount][M][K] slabs at the start of the workspace (reduce = Stage 2's grid).
+    std::optional<SplitKLaunch> splitK = std::nullopt;
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -801,10 +815,40 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
         {
             return std::nullopt;
         }
+        // split_c holds a split-K label's launch degree (> 1); 1 otherwise.
+        const auto degree = intMetadata(kernel, "split_c");
+        const auto tileK = intMetadata(kernel, "tile_k");
+        const bool splitLabel = id->find("-2stage-") != std::string::npos;
+        if(!degree || !tileK || *tileK < 1 || (*degree > 1) != splitLabel || *degree < 1
+           || *degree > 256)
+        {
+            return std::nullopt;
+        }
         auto base = kernel;
         base.metadata["block_q"] = int64_t{0};
+        base.metadata["split_c"] = int64_t{1};
         base.metadata["instance_id"] = std::string("label-carried");
-        return gfx950Instance(base);
+        auto decoded = gfx950Instance(base);
+        if(decoded && id->find("-patch-") != std::string::npos)
+        {
+            auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
+            if(gemm == nullptr || gemm->groupMerge != 1 || gemm->grouped || *degree > 1)
+            {
+                return std::nullopt;
+            }
+            gemm->patch = true;
+        }
+        if(decoded && *degree > 1)
+        {
+            auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
+            if(gemm == nullptr || gemm->groupMerge != 1 || gemm->asyncDma)
+            {
+                return std::nullopt;
+            }
+            gemm->tileK = *tileK;
+            gemm->splitK = *degree;
+        }
+        return decoded;
     }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
@@ -1221,8 +1265,29 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
         }
         return convLaunch;
     }
-    const auto launch = conv::aotInstanceLaunch(
-        matched.problem, matched.geometry, std::get<conv::AotInstance>(instance));
+    const auto& gemm = std::get<conv::AotInstance>(instance);
+    if(gemm.patch)
+    {
+        // A patch kernel runs the width-folded problem; A runs along C, B along Y * C.
+        const auto folded = conv::patchFoldedProblem(matched.problem);
+        if(!folded || gemm.vectorA <= 0 || gemm.vectorB <= 0 || gemm.vectorC <= 0
+           || folded->c % gemm.vectorA != 0 || (folded->y * folded->c) % gemm.vectorB != 0
+           || folded->k % gemm.vectorC != 0)
+        {
+            return std::nullopt;
+        }
+        const auto patchLaunch = conv::launchGeometry(
+            *folded, matched.geometry, gemm.tileM, gemm.tileN, gemm.warpM, gemm.warpN, 64);
+        const auto patchArgs
+            = patchLaunch ? conv::implicitGemmKernargs(*folded, matched.geometry, *patchLaunch)
+                          : std::nullopt;
+        if(!patchArgs)
+        {
+            return std::nullopt;
+        }
+        return ConvLaunch{*patchLaunch, *patchArgs};
+    }
+    const auto launch = conv::aotInstanceLaunch(matched.problem, matched.geometry, gemm);
     const auto kernargs
         = launch ? conv::implicitGemmKernargs(matched.problem, matched.geometry, *launch)
                  : std::nullopt;
@@ -1230,7 +1295,25 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return ConvLaunch{*launch, *kernargs};
+    if(gemm.splitK <= 1)
+    {
+        return ConvLaunch{*launch, *kernargs};
+    }
+    // Split-K (two-stage): Stage 1 into the fp32 slabs, Stage 2 folds them into Y.
+    const auto split
+        = conv::splitKLaunch(matched.problem, matched.geometry, gemm.tileK, gemm.splitK, *launch);
+    if(!split)
+    {
+        return std::nullopt;
+    }
+    ConvLaunch convLaunch{split->stage1, *kernargs};
+    convLaunch.reduce = split->stage2;
+    convLaunch.workspaceBytes = (split->wsBytes + 255) / 256 * 256;
+    convLaunch.splitK = SplitKLaunch{static_cast<int32_t>(split->ks),
+                                     static_cast<int32_t>(split->ksCount),
+                                     static_cast<int32_t>(split->elems),
+                                     static_cast<int32_t>(split->wsBytes)};
+    return convLaunch;
 }
 
 /// One launch per batch chunk, each its images as a problem of its own, as rocKE's
@@ -1433,8 +1516,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
+        // A label-carried instance (instance_id = its rocKE label) stays a candidate and
+        // takes no part in the width selection, so the engine's own candidate set is
+        // exactly what it is without the label-carried catalog.
+        const auto* id = stringMetadata(*candidates[i], "instance_id");
+        const bool labelCarried = id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0;
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
-           gemm != nullptr && gemm->groupMerge == 1)
+           gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
@@ -1585,6 +1673,52 @@ const std::vector<KernelArgument>& kernelSignature(const ConvKernargs& kernargs)
     return std::holds_alternative<conv::DirectKernargs>(kernargs) ? s_direct : s_implicitGemm;
 }
 
+/// Stage 1 of a label-carried split-K forward kernel: the implicit-GEMM ABI, then ws_ptr,
+/// ws_bytes, ks, ks_count (ConvArgs with split_k in rocKE's conv_args.py).
+const std::vector<KernelArgument>& splitKStage1Signature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        auto signature = convFwdKernelSignature(conv::IMPLICIT_GEMM_KERNARG_NAMES);
+        auto offset = signature.back().offset + signature.back().size;
+        offset = (offset + POINTER_BYTES - 1) / POINTER_BYTES * POINTER_BYTES;
+        signature.push_back({"global_buffer", POINTER_BYTES, offset, "ws_ptr"});
+        offset += POINTER_BYTES;
+        for(const auto* name : {"ws_bytes", "ks", "ks_count"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
+/// Stage 2 of a split-K forward kernel (fwd_split_k_reduce_signature in rocKE's
+/// conv_fwd_split_k_reduce.py): ws_ptr, d_ptr, elems, ws_bytes, d_bytes, ks_count.
+const std::vector<KernelArgument>& splitKStage2Signature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        std::vector<KernelArgument> signature;
+        uint32_t offset = 0;
+        for(const auto* name : {"ws_ptr", "d_ptr"})
+        {
+            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
+            offset += POINTER_BYTES;
+        }
+        for(const auto* name : {"elems", "ws_bytes", "d_bytes", "ks_count"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
 /// One launch of a batch-split kernel, ready to run: its code with this chunk's grid,
 /// and the byte offsets of its activation and output windows.
 struct PreparedBatchChunk
@@ -1704,6 +1838,15 @@ public:
         _nativePlan = std::move(plan);
         _nativeStaging = staging;
     }
+    /// A label-carried split-K kernel's Stage 1 / Stage 2 values; null otherwise.
+    const SplitKLaunch* splitK() const
+    {
+        return _splitK ? &*_splitK : nullptr;
+    }
+    void setSplitK(SplitKLaunch splitK)
+    {
+        _splitK = splitK;
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1721,6 +1864,7 @@ private:
     std::optional<native::FwdPlan> _nativePlan;
     native::WeightStaging _nativeStaging;
     std::optional<IngestorKernelCode> _subsampleCode;
+    std::optional<SplitKLaunch> _splitK;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1843,6 +1987,30 @@ public:
                 launch->subsample->gridX, launch->subsample->gridY, launch->subsample->gridZ);
             subsample.setSharedMemBytes(0);
             prepared->setSubsample(std::move(subsample));
+        }
+        else if(launch->splitK)
+        {
+            const auto loadAs = [&](const KernelDefinition& definition,
+                                    const std::vector<KernelArgument>& abi,
+                                    const conv::LaunchGeometry& geometry) {
+                auto code = buildIngestorKernelCode(_loader, context, definition, abi);
+                code.setBlockSize(geometry.blockX, 1, 1);
+                code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
+                code.setSharedMemBytes(0);
+                return code;
+            };
+            prepared = std::make_unique<PreparedConvFwd>(
+                loadAs(launchKernelDefinition(kernel, SPLIT_C_CONV_LAUNCH),
+                       splitKStage1Signature(),
+                       launch->geometry),
+                loadAs(launchKernelDefinition(kernel, SPLIT_C_REDUCE_LAUNCH),
+                       splitKStage2Signature(),
+                       *launch->reduce),
+                matched->binding,
+                matched->geometry.tensorBytes,
+                launch->kernargs,
+                launch->workspaceBytes);
+            prepared->setSplitK(*launch->splitK);
         }
         else
         {
@@ -2057,6 +2225,11 @@ private:
         }
         const auto& bytes = convPrepared.bytes();
         auto* reduce = convPrepared.reduceKernelForStream(stream);
+        if(const auto* split = convPrepared.splitK(); split != nullptr && reduce != nullptr)
+        {
+            launchSplitK(convPrepared, *split, *reduce, stream, operands, workspace);
+            return;
+        }
         if(reduce == nullptr)
         {
             launchConvKernel(convPrepared.kernelForStream(stream),
@@ -2103,6 +2276,62 @@ private:
                          {workspace, operands[1], operands[2]},
                          {workspaceBytes, bytes[1], bytes[2]},
                          convPrepared.kernargs());
+    }
+
+    /// A label-carried split-K kernel on NHWC @p operands: Stage 1 writes the fp32 slabs
+    /// at the start of @p workspace (D is passed but not written), Stage 2 folds them into
+    /// the output, in that order on @p stream.
+    static void launchSplitK(const PreparedConvFwd& convPrepared,
+                             const SplitKLaunch& split,
+                             compilation::IRunnableKernel& reduce,
+                             hipStream_t stream,
+                             const std::array<void*, 3>& operands,
+                             void* workspace)
+    {
+        const auto& bytes = convPrepared.bytes();
+        if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0
+           || !conv::bufferRangesDoNotOverlap(
+               {reinterpret_cast<uintptr_t>(operands[0]),
+                reinterpret_cast<uintptr_t>(operands[1]),
+                reinterpret_cast<uintptr_t>(workspace)},
+               std::array<int32_t, 3>{bytes[0], bytes[1], split.wsBytes})
+           || !conv::bufferRangesDoNotOverlap(
+               {reinterpret_cast<uintptr_t>(workspace),
+                reinterpret_cast<uintptr_t>(operands[1]),
+                reinterpret_cast<uintptr_t>(operands[2])},
+               std::array<int32_t, 3>{split.wsBytes, bytes[1], bytes[2]}))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " split-K requires a 16-byte aligned workspace of the requested size "
+                      "that overlaps no tensor");
+        }
+        const auto& values = std::get<conv::ImplicitGemmKernargs>(convPrepared.kernargs());
+        auto& stage1 = convPrepared.kernelForStream(stream);
+        std::apply(
+            [&](const auto&... args) {
+                stage1.launch(stream,
+                              operands[0],
+                              operands[1],
+                              operands[2],
+                              bytes[0],
+                              bytes[1],
+                              bytes[2],
+                              args...,
+                              workspace,
+                              split.wsBytes,
+                              split.ks,
+                              split.ksCount);
+            },
+            values);
+        reduce.launch(stream,
+                      workspace,
+                      operands[2],
+                      split.elems,
+                      split.wsBytes,
+                      bytes[2],
+                      split.ksCount);
     }
 
     /// The prepared convolution of @p launch, on NHWC operands: a batch-split kernel's
