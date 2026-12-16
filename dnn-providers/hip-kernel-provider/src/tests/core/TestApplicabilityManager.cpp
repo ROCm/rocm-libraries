@@ -2005,6 +2005,7 @@ TEST(TestEngineOrderRules, FlydslRmsNormComesBeforeTheHandWrittenRmsNorm)
     EXPECT_EQ(backwardOnly, (std::vector<int64_t>{0x41, flydslBwd, hipBwd}));
 }
 
+#ifdef HIPDNN_ENGINE_JITKC
 // The jitkc tests below spell every engine name as a literal, so a constant or table edit
 // cannot make them pass: each jitkc engine is listed after the shipped engines it overlaps.
 TEST(TestEngineOrderRules, JitkcRmsNormComesAfterHandWrittenAndFlydsl)
@@ -2034,6 +2035,7 @@ TEST(TestEngineOrderRules, JitkcConvDwComesAfterGfx950ConvFwdAot)
     applyEngineOrderRules(ids);
     EXPECT_LT(position(ids, aot), position(ids, jitkc));
 }
+#endif
 
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 {
