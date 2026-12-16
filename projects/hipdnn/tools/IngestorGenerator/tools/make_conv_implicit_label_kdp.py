@@ -114,12 +114,13 @@ def main():
             continue
         if d == "wgrad":
             fields = {f.name for f in dataclasses.fields(cbf.Gfx950ConvWgradAotSpec)}
+            if ident.split_k > 1 and not ident.two_stage:
+                # The packed 16-bit atomic reduction is not shipped: the label packages
+                # its two-stage (fp32 workspace) twin instead.
+                ident = KernelIdentity.from_dict(_common.two_stage_twin(ident.to_dict()))
             kw = {n: getattr(ident, n) for n in fields if hasattr(ident, n) and n != "layout"}
             kw = {k: v for k, v in ints(kw).items() if v is not None}
             kw.update(dtype=ident.dtype_a, instance_id=ident.stable_hash())
-            if ident.split_k > 1 and not ident.two_stage:
-                dropped.append((label, "single-stage split-K (16-bit atomic) is not packaged"))
-                continue
             if ident.split_k > 1:
                 kw["split_k"] = 2
             spec = cbf.Gfx950ConvWgradAotSpec(**kw)

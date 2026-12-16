@@ -113,6 +113,21 @@ def apply_excludes(
     return kept
 
 
+def two_stage_twin(identity: dict) -> dict:
+    """The fp32-workspace twin of a single-stage split-K implicit-GEMM wgrad identity:
+    the same tile, pipeline, group_merge, prefetch flags and split_k with ``two_stage``
+    on (Stage 1 accumulates fp32 partial sums into a workspace, Stage 2 reduces them),
+    the plain fp32 epilogue and the default workspace replica count the two-stage
+    instances carry. Its partial sums are not rounded to 16 bit, unlike the packed
+    16-bit atomic reduction of the single-stage original."""
+    twin = dict(identity)
+    twin["two_stage"] = True
+    twin["ws_replicas"] = 8
+    twin["epilogue"] = "default"
+    twin["vector_size_c"] = 1
+    return twin
+
+
 def stable_hash(identity: dict) -> str:
     from benchmarks.common.kernel_cache import KernelIdentity
 
