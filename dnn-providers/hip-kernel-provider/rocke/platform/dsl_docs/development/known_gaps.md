@@ -251,22 +251,9 @@ needs no third copy: it turns the bias feature on in its arch descriptor.
 The RDNA WMMA kernels (gfx11 / gfx12) are not part of this gap: they build the
 bias in their own body (`wmma_fmha_fwd_v2` and `wmma_fmha_decode`, spec field
 `bias: "f32" | "q"`), on the dense, ragged and paged layouts; see
-[RDNA additive bias](../instances/attention.md#rdna-additive-bias).
-
-Two gaps remain in the hipDNN catalog that serves them
-(`IngestorGenerator/configs/gfx1151_wmma_attention.yaml`), not in the kernels:
-
-- **Paged sinks with a bias.** The kernels compose attention sinks with an additive
-  bias, but no paged object with both ships (it would add another 96 objects per
-  shard), so `hipkernel:Gfx1151WmmaAttention` declines such a graph with its cause
-  logged (`attn_mask`). Shipping them is a catalog-size decision.
-- **gfx11 FP32-bias spills.** Three gfx11 paged FP32-bias geometries reach the
-  256-VGPR limit and spill a little scratch (llvm-readelf `.private_segment_fixed_size`):
-  head 96 at page 16 (`block_m` 128, 24 bytes) and head 256 at pages 32 and 64
-  (8 bytes); their no-bias and Q-dtype-bias siblings, and every gfx12 object, do not.
-  `block_m` 64 (head 96) and `block_n` 16 (head 256) compile without scratch; switching
-  those objects to them needs a timing comparison on gfx11 first. (The no-bias head 128
-  page 16 object on gfx11 already spills 12 bytes on develop.)
+[RDNA additive bias](../instances/attention.md#rdna-additive-bias). The hipDNN
+catalog that serves them has its own gaps, listed under
+[RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps).
 
 ---
 

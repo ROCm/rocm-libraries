@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
 
@@ -304,10 +305,19 @@ class TestWmmaFmhaFwdV2Spec(unittest.TestCase):
                                     build_wmma_fmha_fwd_v2(spec, arch=arch)
                                 )
                                 self.assertIn("kt_full", text)
-                                # The built kernel takes and reads the bias, not only
-                                # its signature.
-                                for name in tail[-4:]:
-                                    self.assertIn(name, text)
+                                self._assert_body_reads_bias(text)
+
+    def _assert_body_reads_bias(self, text):
+        """The kernel body, not only its signature, uses the bias: an op takes each
+        stride as an operand, and the pointer offset off attn_bias_ptr feeds a
+        later op (the address or buffer resource the bias loads read through)."""
+        for name in ("bias_stride_b", "bias_stride_h", "bias_stride_q"):
+            self.assertRegex(text, rf"= [a-z_]+\.[a-z_]+ \(.*%{name}\b")
+        offset = re.search(
+            r"(%\w+) : \S+ = tile\.global_ptr_add \( %attn_bias_ptr,", text
+        )
+        self.assertIsNotNone(offset, "no op offsets attn_bias_ptr")
+        self.assertRegex(text, rf"= [a-z_]+\.[a-z_0-9]+ \(.*{offset.group(1)}\b")
 
     def test_dispatch_abi_names_the_v_table_layout(self):
         # Adding block_table_v moved every later paged argument; persisted ids

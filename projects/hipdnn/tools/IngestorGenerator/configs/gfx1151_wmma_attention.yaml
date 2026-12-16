@@ -28,7 +28,8 @@
 # (FP32 or the Q dtype, as the dense ones do). Each paged object also ships with attention sinks
 # (sinks 1: one per-query-head sink logit, sink_ptr, read as f32 or in the Q
 # dtype as the launch's sink_is_f32 says); no paged object with both sinks and a
-# bias ships yet (the kernels compose them; known_gaps.md). Paged
+# bias ships yet (the kernels compose them; see "RDNA hipDNN catalog gaps" in
+# rocke/library/dispatch/attention/README.md). Paged
 # graphs are this engine's whatever their query length: the decode engine's
 # objects are dense.
 #

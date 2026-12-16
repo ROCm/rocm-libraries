@@ -575,8 +575,10 @@ targets) as two hipDNN engines: `hipkernel:Gfx1151WmmaAttention` is the prefill
 in the causal class (runtime no-mask/causal/window bounds) for Q/V buckets
 64/64, 96/96, 128/128, 192/128, 256/128 and 256/256 x bias none/f32/q, plus
 paged prefill objects for the cuDNN paged-K/V graph (buckets 64/96/128/256 x
-page size 16/32/64 x query form), each with and without attention sinks
-(`use_sinks`, catalog field `sinks`), and
+page size 16/32/64 x query form): without attention sinks per bias kind
+(none/f32/q), and with attention sinks (`use_sinks`, catalog field `sinks`)
+without a bias, so no paged object has both
+([catalog gaps](#rdna-hipdnn-catalog-gaps)), and
 `hipkernel:Gfx1151WmmaAttentionDecode` is the split-KV decode (buckets
 64/128/256 x bias), a two-launch kernel whose `merge` launch is a companion
 kernel of the same code object (RFC 0017 §15.1 `sources`). On dense graphs
@@ -596,6 +598,24 @@ decode-shaped requests to the split-KV decode with its workspace and merge
 kernel; v8 adds the paged prefill's separate V page table (`block_table_v`)
 after `block_table`, which moves every later paged argument. Callers built
 against an earlier header must be rebuilt.
+
+### RDNA hipDNN catalog gaps
+
+Two gaps are in the catalog (`IngestorGenerator/configs/gfx1151_wmma_attention.yaml`),
+not in the kernels:
+
+- **Paged sinks with a bias.** The kernels compose attention sinks with an additive
+  bias, but no paged object with both ships (it would add another 96 objects per
+  shard), so `hipkernel:Gfx1151WmmaAttention` declines such a graph with its cause
+  logged (`attn_mask`). Shipping them is a catalog-size decision.
+- **gfx11 FP32-bias spills.** The gfx11 paged FP32-bias objects of head 256 at pages
+  32 and 64 (8 per gfx11 shard) reach the 256-VGPR limit and spill 8 bytes of scratch
+  (llvm-readelf `.private_segment_fixed_size`); their no-bias and Q-dtype-bias
+  siblings, and every gfx12 object, do not. `block_n` 16 compiles them without
+  scratch; switching needs a timing comparison on gfx11 first. Spills at the VGPR
+  limit depend on the compile target and compiler: the shipped objects are built for
+  `gfx11-generic` / `gfx12-generic`; built for `gfx1151` instead, the head 96 page 16
+  FP32-bias object (255 VGPRs as shipped) spills too.
 
 ### Tuned RDNA WMMA candidates
 

@@ -232,19 +232,23 @@ attn_bias_dtype="f32" | "q")` (only the RDNA routes accept `attn_bias_dtype="q"`
 CDNA routes take an f32 bias); `UnifiedAttentionProblem.use_additive_bias` does not apply
 here.
 The bias is `[B|1, Hq|1, Sq|1, Sk]` with a unit key stride and one runtime element stride
-per leading axis (0 broadcasts), read in fp32 or in the Q dtype through a bounded buffer resource (per (batch, head) in
-the prefill, per batch in the decode), so a read past the slice returns 0. It is indexed by the query
-head (GQA / MQA), and the query row is sequence-local on the ragged and paged layouts.
+per leading axis (0 broadcasts), read in fp32 or in the Q dtype through a bounded buffer
+resource (per (batch, head) in the prefill, per batch in the decode), so a read past the
+slice returns 0. It is indexed by the query head (GQA / MQA), and the query row is
+sequence-local on the ragged and paged layouts.
 Scores take softcap, then ALiBi, QQ-bias and the bias, then the masks: the bias comes
-before the masks as in the gfx942 / gfx950 dense kernels (the gfx950 unified kernels mask
-first, then add it). It composes with every mask, LSE, sinks, ALiBi, QQ-bias, softcap and
-fp8 K/V in the kernels, on the dense, ragged and paged layouts. The hipDNN engines
+before the masks as in the gfx942 / gfx950 dense kernels and the gfx950 unified 3D
+split-KV kernel (which loads the bias under the mask predicate, then applies the mask
+select); the gfx950 unified 2D kernel masks first, then adds it. It composes with every
+mask, LSE, sinks, ALiBi, QQ-bias, softcap and fp8 K/V in the kernels, on the dense,
+ragged and paged layouts. The hipDNN engines
 `hipkernel:Gfx1151WmmaAttention` and `hipkernel:Gfx1151WmmaAttentionDecode` ship
 fp32 and Q-dtype bias objects of every dense bucket and decode bucket, and of every
 paged prefill object without attention sinks, so hipDNN's `attn_mask` is served on
 dense and paged graphs. The kernels compose sinks with a bias, but the catalog does not
 ship paged objects with both yet, so such a graph is declined with its cause logged
-([known gaps](../development/known_gaps.md)). Numerics: the bias cases of
+([RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps)).
+Numerics: the bias cases of
 [test_wmma_fmha_fwd_v2_features.py](../../../library/tests/test_wmma_fmha_fwd_v2_features.py),
 [test_wmma_fmha_fwd_v2_numeric.py](../../../library/tests/test_wmma_fmha_fwd_v2_numeric.py)
 and [test_wmma_fmha_decode_numeric.py](../../../library/tests/test_wmma_fmha_decode_numeric.py).

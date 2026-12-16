@@ -738,16 +738,13 @@ std::optional<BiasParameters> biasFor(std::string_view engine,
         result.strides[axis] = extent == 1 ? 0 : static_cast<int32_t>(stride);
     }
 
-    int64_t elementBytes = 0;
     if(tensor->data_type() == data_objects::DataType::FLOAT)
     {
         result.kind = BiasKind::F32;
-        elementBytes = 4;
     }
     else if(tensor->data_type() == problem.dataType)
     {
         result.kind = BiasKind::Q;
-        elementBytes = 2;
     }
     else
     {
@@ -757,7 +754,7 @@ std::optional<BiasParameters> biasFor(std::string_view engine,
                "read an FP32 or a Q-dtype bias");
         return std::nullopt;
     }
-    if(!addressFitsI32(*tensor, elementBytes))
+    if(!addressFitsI32(*tensor, biasElementBytes(result.kind)))
     {
         HIPDNN_PLUGIN_LOG_INFO(
             (sdpa_graph::DeclinedBy{engine, "size_limit"})
@@ -2568,7 +2565,9 @@ public:
         const float scaleLog2 = scale * 1.4426950408889634F;
         void* bias = p.attnBias ? find(binding.bias.uid) : nullptr;
         // attn_bias_ptr is read with FLOAT or 16-bit loads: the matcher checks the declared
-        // alignment, this the pointer the variant pack binds.
+        // alignment, this the pointer the variant pack binds. Through hipDNN the backend
+        // refuses a pointer off the declared alignment first; this guards a plan run
+        // without that check.
         if(bias != nullptr)
         {
             const auto align = static_cast<uintptr_t>(biasElementBytes(binding.bias.kind));
@@ -2651,27 +2650,14 @@ public:
                 }
             }
             // A paged launch: the sink, the query form's operands, the page lookup, then a
-            // bias object's bias.
+            // bias object's bias (launchWithBias).
             const auto launchPaged = [&](const auto&... query) {
                 void* seqLenKv = findI32(paged.seqLenKv, "seq_len_kv");
                 void* pageTable = findI32(paged.pageTable, "page table K");
                 void* pageTableV = findI32(paged.pageTableV, "page table V");
-                if(binding.sink.has_value())
-                {
-                    launchPrefill(sink,
-                                  binding.sinkIsF32,
-                                  query...,
-                                  seqLenKv,
-                                  pageTable,
-                                  pageTableV,
-                                  p.pageTableStride,
-                                  p.kPageStride,
-                                  p.vPageStride,
-                                  p.numPages);
-                }
-                else
-                {
-                    launchWithBias(query...,
+                const auto afterSink = [&](const auto&... sinkArgs) {
+                    launchWithBias(sinkArgs...,
+                                   query...,
                                    seqLenKv,
                                    pageTable,
                                    pageTableV,
@@ -2679,6 +2665,14 @@ public:
                                    p.kPageStride,
                                    p.vPageStride,
                                    p.numPages);
+                };
+                if(binding.sink.has_value())
+                {
+                    afterSink(sink, binding.sinkIsF32);
+                }
+                else
+                {
+                    afterSink();
                 }
             };
             switch(binding.layout)

@@ -840,6 +840,13 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.bias = true;
             s.biasDims = std::vector<int64_t>{4, 2, 1, 128};
         });
+    add("an additive bias with a negative batch stride",
+        "attn_mask",
+        "axis 0 must have extent 1 or 4 and a stride in [0, 2^31)",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasStrides = std::vector<int64_t>{-(int64_t{8} * 128), 128, 128, 1};
+        });
     add("an INT32 additive bias", "attn_mask", "FLOAT or the Q data type", [](PagedSpec& s) {
         s.bias = true;
         s.biasDtype = data_objects::DataType::INT32;

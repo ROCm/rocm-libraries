@@ -603,10 +603,12 @@ std::shared_ptr<TensorAttributes> lengthVector(int64_t uid, const std::string& n
 
 /// The paged SDPA graph of @p paged: vLLM's view of the TRITON_ATTN cache when
 /// interleaved (K / V the two halves of [num_blocks, Hkv, page, 2D]). A sink case's
-/// sink_token is in @p sinkType (the I/O data type when unset).
+/// sink_token is in @p sinkType (the I/O data type when unset); a bias case's attn_mask
+/// declares @p biasAlignment bytes (the tensor default when unset).
 std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
                                        const Geometry& g,
-                                       std::optional<DataType> sinkType = std::nullopt)
+                                       std::optional<DataType> sinkType = std::nullopt,
+                                       std::optional<int64_t> biasAlignment = std::nullopt)
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name(paged.name)
@@ -670,11 +672,16 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
     if(paged.bias != Bias::NONE)
     {
         const auto dims = biasDimsOf(paged, g);
-        attributes.set_bias(makeTensor(BIAS_UID,
-                                       "attn_mask",
-                                       paged.bias == Bias::F32 ? DataType::FLOAT : paged.dataType,
-                                       dims,
-                                       hipdnn_data_sdk::utilities::generateStrides(dims)));
+        const auto mask = makeTensor(BIAS_UID,
+                                     "attn_mask",
+                                     paged.bias == Bias::F32 ? DataType::FLOAT : paged.dataType,
+                                     dims,
+                                     hipdnn_data_sdk::utilities::generateStrides(dims));
+        if(biasAlignment.has_value())
+        {
+            mask->set_alignment(*biasAlignment);
+        }
+        attributes.set_bias(mask);
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
@@ -905,6 +912,17 @@ std::vector<PagedCase> pagedCases()
          -1,
          false,
          false},
+        // The 96 bucket at page 16 (block_m 128): chunked prefill beside decodes, GQA.
+        {"ragged_fp16_d96_p16_gqa",
+         fp16,
+         QueryForm::RAGGED,
+         8,
+         2,
+         96,
+         16,
+         {140, 17, 0, 70},
+         {130, 1, 0, 9},
+         {0, 3, 1, 0}},
         {"ragged_fp16_d256_p32_window",
          fp16,
          QueryForm::RAGGED,
@@ -1009,6 +1027,16 @@ std::vector<PagedCase> pagedCases()
          "bias_q_denseq_seqlenq_bf16_d256_p64_lse_per_batch_row",
          Bias::Q,
          {true, false, true}},
+        // The 96 bucket's page-16 FP32-bias object (block_m 128; on gfx11 one VGPR under
+        // the limit), in both query forms.
+        {"ragged_fp16_d96_p16_gqa",
+         "bias_f32_ragged_fp16_d96_p16_gqa",
+         Bias::F32,
+         {true, true, true}},
+        {"denseq_seqlenq_bf16_d80_p16_lse",
+         "bias_f32_denseq_seqlenq_bf16_d80_p16_lse_per_head_row",
+         Bias::F32,
+         {false, true, true}},
     };
     for(const auto& variant : biasVariants)
     {
@@ -1377,27 +1405,43 @@ class IntegrationGpuGfx1151WmmaAttentionPagedBias : public IntegrationGpuGfx1151
 {
 };
 
-/// The plan checks its declared attn_mask alignment; execute checks the pointer the variant
-/// pack binds. One off the bias's element size is refused rather than read with misaligned
-/// FLOAT or 16-bit loads.
+/// A plan whose attn_mask declares exactly its element size (the least the matcher accepts)
+/// builds and runs, and execute refuses a bias pointer one below that size rather than let
+/// the kernels read it with misaligned FLOAT or 16-bit loads. The backend checks the pointer
+/// against the declared alignment before the engine sees it, so the refusal is the
+/// backend's, naming the attn_mask uid; the engine's own launch check guards a caller that
+/// reaches it without that check.
 TEST_P(IntegrationGpuGfx1151WmmaAttentionPagedBias, RefusesABiasPointerOffItsElementSize)
 {
     const auto& paged = GetParam();
     const auto g = geometryOf(paged);
     const PagedProblem problem(paged, g);
-    const auto graph = buildPagedGraph(paged, g);
+    const int64_t elementBytes
+        = paged.bias == Bias::F32 ? int64_t{sizeof(float)} : int64_t{sizeof(uint16_t)};
+    const auto graph = buildPagedGraph(paged, g, std::nullopt, elementBytes);
     ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(*graph));
 
     DeviceInputs device(paged, g, problem);
     const auto batch = problem.makeBatch(paged.seqLenKv, paged.seqLenQ, paged.gaps, 1);
     ASSERT_NO_FATAL_FAILURE(device.upload(paged, batch));
-    const size_t offset = paged.bias == Bias::F32 ? sizeof(uint16_t) : 1;
+    const auto offset = static_cast<size_t>(elementBytes / 2);
     auto variantPack = device.variantPack;
     variantPack[BIAS_UID] = static_cast<char*>(variantPack.at(BIAS_UID)) + offset;
-    const auto result = graph->execute(_handle, variantPack, nullptr);
-    EXPECT_NE(result.code, ErrorCode::OK)
-        << "a bias pointer " << offset << " bytes off its element size was accepted";
+    auto result = graph->execute(_handle, variantPack, nullptr);
+    EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR)
+        << "a bias pointer " << offset << " bytes off its element size: " << result.err_msg;
+    const auto refusal = "Tensor uid " + std::to_string(BIAS_UID)
+                         + " device pointer is not aligned to the required "
+                         + std::to_string(elementBytes) + " bytes";
+    EXPECT_NE(result.err_msg.find(refusal), std::string::npos)
+        << "expected '" << refusal << "' in: " << result.err_msg;
     ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+
+    // The same plan runs on the aligned pointer.
+    result = graph->execute(_handle, device.variantPack, nullptr);
+    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    expectMatchesReference(paged, g, problem, batch, device, "element-size alignment");
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick,

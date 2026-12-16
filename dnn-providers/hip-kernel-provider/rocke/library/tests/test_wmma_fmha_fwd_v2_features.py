@@ -301,6 +301,22 @@ CASES = {
         layout="paged", ps=16, lens_q=(40, 9), lens_k=(64, 80), dq=64, flags="u",
         bias=("f32", (0, 0, 0, 1)), ninf=(32, "inf"),
     ),
+    # The d96 page-16 objects keep block_m 128; the gfx11 FP32-bias one sits one VGPR
+    # under the limit (and spills when built for gfx1151 rather than gfx11-generic),
+    # so it runs in both query forms, beside its Q-dtype sibling.
+    "bias_f32_denseq_used_paged16_d96": dict(
+        layout="paged", ps=16, lens_q=(3, 1, 2), gaps=(1, 3, 2), lens_k=(70, 17, 140),
+        Hq=8, Hkv=2, dq=96, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged16_d96": dict(
+        layout="paged", ps=16, lens_q=(130, 9), lens_k=(130, 200), dq=96,
+        mask="causal", br=1, wr=0, flags="u", bias=("f32", (1, 0, 1, 1)),
+    ),
+    "bias_q_used_paged16_window_d96": dict(
+        layout="paged", ps=16, lens_q=(40, 5), lens_k=(97, 33), Hq=4, Hkv=1, dq=96,
+        mask="causal", br=1, wl=47, wr=0, flags="u", bias=("q", (1, 1, 1, 1)),
+    ),
     # The gfx11 d96 paged objects at pages 32 and 64 ship block_m 64; the d256 ones
     # are wave-paired (block_m 64) at every page size. Each bias kind at each.
     "bias_f32_denseq_used_paged32_d96_m64": dict(
