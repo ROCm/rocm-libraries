@@ -1,0 +1,56 @@
+{
+  "pass_": false,
+  "available_controls_pass": true,
+  "numbers": {
+    "row00-p1": {
+      "current_us": 15.766960990672208,
+      "accepted_us": 15.734330415725708,
+      "tolerance_us": 0.3562596379494174,
+      "delta_us": 0.032630574946500346,
+      "within_tolerance": true,
+      "run_drift_pct": 0.11881384000447391
+    },
+    "row00-p0": {
+      "current_us": 15.769059074168302,
+      "accepted_us": null,
+      "tolerance_us": null,
+      "delta_us": null,
+      "within_tolerance": null,
+      "run_drift_pct": 0.10672563177947919
+    },
+    "row01-p1": {
+      "current_us": 17.00111068024927,
+      "accepted_us": 17.120426041739325,
+      "tolerance_us": 0.3562596379494174,
+      "delta_us": -0.11931536149005595,
+      "within_tolerance": true,
+      "run_drift_pct": 0.16109589207482336
+    },
+    "row01-p0": {
+      "current_us": 16.98962717640157,
+      "accepted_us": 17.12021730384048,
+      "tolerance_us": 0.3562596379494174,
+      "delta_us": -0.13059012743891074,
+      "within_tolerance": true,
+      "run_drift_pct": 0.14395676094883056
+    },
+    "row22-p1": {
+      "current_us": 10.246933236414073,
+      "accepted_us": 10.314783028193883,
+      "tolerance_us": 0.3562596379494174,
+      "delta_us": -0.06784979177981043,
+      "within_tolerance": true,
+      "run_drift_pct": 1.9529537149486136
+    },
+    "row22-p0": {
+      "current_us": 10.253485854791135,
+      "accepted_us": 10.304446366368508,
+      "tolerance_us": 0.3562596379494174,
+      "delta_us": -0.05096051157737236,
+      "within_tolerance": true,
+      "run_drift_pct": 1.8538081745386035
+    }
+  },
+  "physical_gpu": "5",
+  "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+}

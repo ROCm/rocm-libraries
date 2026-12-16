@@ -1,0 +1,5 @@
+PASS
+ ! hack coalesced-lds-reuse: commit f00510ab19 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! hack epilogue-trim: commit 625891a509 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! PROPOSAL k-loop-unroll4: closest ['k-loop-unroll'] -- review overlap
+ hack LOC: [('lds-ring', 1199), ('specialized-prologue', 614), ('preshuffle-to-registers', 535), ('epilogue-trim', 498), ('AIHPBLAS-5999-compact-scales', 278), ('prologue-trim', 262), ('whole-line-output-store', 189), ('scale-preload', 187), ('AIHPBLAS-5998-preshuffle', 173), ('custom-store-epilogue', 150), ('activation-lookahead', 122), ('prefetch-lookahead', 111), ('wide-row-activation-copies', 98), ('early-weight-loads', 89), ('copy-issue-order', 77), ('xcd-grouping', 57), ('coalesced-lds-reuse', 53), ('direct-epilogue-entry', 44), ('grouped-activation-prefetch', 21), ('ring-barrier-removal', 10)]
