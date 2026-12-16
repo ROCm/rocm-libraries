@@ -24,19 +24,18 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_copy.hpp"
+#include "rpp_hip_stage.hpp"
 
-// permutationTensor is in host memory; it is staged into the scratch buffer on the stream.
 template <typename T>
 RppStatus hip_exec_ricap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                                 RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
                                 rpp::Handle& handle) {
-    Rpp32u* permutation =
-        reinterpret_cast<Rpp32u*>(handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem);
-    RPP_HIP_RETURN_IF_ERROR(hipMemcpyAsync(permutation, permutationTensor,
-                                           sizeof(Rpp32u) * 4 * dstDescPtr->n,
-                                           hipMemcpyHostToDevice, handle.GetStream()));
-    rpp::RicapCopyMap map{{}, permutation, rpp::copy_dims(srcDescPtr, dstDescPtr)};
+    rpp::ScratchStage stage(handle);
+    rpp::RicapCopyMap map{{},
+                          stage.device(permutationTensor, 4 * dstDescPtr->n),
+                          rpp::copy_dims(srcDescPtr, dstDescPtr)};
+    RPP_RETURN_IF_ERROR(stage.status());
     for (int k = 0; k < 4; k++)
         map.crop[k] =
             rpp::roi_rect(roiPtrInputCropRegion, k, roiType, map.dims.srcW, map.dims.srcH);
