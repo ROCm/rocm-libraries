@@ -73,7 +73,6 @@ namespace
 {
 
 using conv_aot::archiveOf;
-using conv_aot::ArgumentSpec;
 using conv_aot::dtypeName;
 using conv_aot::findTensor;
 using conv_aot::kernelSignature;

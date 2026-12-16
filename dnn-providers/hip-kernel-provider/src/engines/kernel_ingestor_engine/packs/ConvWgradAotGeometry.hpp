@@ -2366,9 +2366,16 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     }
     // cpg/kpg 0 is rocKE's "runtime channel count": tiled takes both as kernargs, gather bakes
     // cpg and takes kpg at runtime, every other family bakes both.
-    if(perAxis                                          ? (instance.cpg != 0 || instance.kpg != 0)
-       : *variant == DirectVariant::DIRECT_WGRAD_GATHER ? (instance.cpg == 0 || instance.kpg != 0)
-                                                        : (instance.cpg == 0 || instance.kpg == 0))
+    bool channelsOk = instance.cpg != 0 && instance.kpg != 0;
+    if(perAxis)
+    {
+        channelsOk = instance.cpg == 0 && instance.kpg == 0;
+    }
+    else if(*variant == DirectVariant::DIRECT_WGRAD_GATHER)
+    {
+        channelsOk = instance.cpg != 0 && instance.kpg == 0;
+    }
+    if(!channelsOk)
     {
         return std::nullopt;
     }
