@@ -481,8 +481,7 @@ void GpuFpReferenceMoeGroupedMatmul::backwardWithDefines(
     int64_t previousOffset = 0;
     for(int64_t expert = 0; expert < expertCount; ++expert)
     {
-        const int64_t offset
-            = static_cast<int64_t>(ftoHost[static_cast<size_t>(expert * ftoStride0)]);
+        const auto offset = static_cast<int64_t>(ftoHost[static_cast<size_t>(expert * ftoStride0)]);
         if(offset < 0 || offset > tokenRows)
         {
             throw std::runtime_error(prefix + "FirstTokenOffset[" + std::to_string(expert)

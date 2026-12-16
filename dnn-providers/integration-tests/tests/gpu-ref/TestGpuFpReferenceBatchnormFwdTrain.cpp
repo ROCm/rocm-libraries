@@ -669,10 +669,10 @@ TEST(TestGpuBatchnormFwdTrainRefWelford, LargeOffsetMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();
 
-    constexpr int64_t kChannels = 2;
-    constexpr int64_t kSpatial = 32;
-    const std::vector<int64_t> dims = {1, kChannels, kSpatial, kSpatial};
-    const std::vector<int64_t> affineDims = {1, kChannels, 1, 1};
+    constexpr int64_t K_CHANNELS = 2;
+    constexpr int64_t K_SPATIAL = 32;
+    const std::vector<int64_t> dims = {1, K_CHANNELS, K_SPATIAL, K_SPATIAL};
+    const std::vector<int64_t> affineDims = {1, K_CHANNELS, 1, 1};
 
     Tensor<float> x(dims);
     Tensor<float> scale(affineDims);
@@ -690,7 +690,7 @@ TEST(TestGpuBatchnormFwdTrainRefWelford, LargeOffsetMatchesCpu)
     Tensor<float> nextRunVarCpu(affineDims);
     Tensor<float> nextRunVarGpu(affineDims);
 
-    for(int64_t c = 0; c < kChannels; ++c)
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
     {
         const float offset = (c == 0) ? 1e5f : -1e5f;
         scale.setHostValue((c == 0) ? 1.25f : 0.75f, 0, c, 0, 0);
@@ -698,11 +698,11 @@ TEST(TestGpuBatchnormFwdTrainRefWelford, LargeOffsetMatchesCpu)
         prevRunMean.setHostValue(offset * 0.5f, 0, c, 0, 0);
         prevRunVar.setHostValue(0.8f, 0, c, 0, 0);
 
-        for(int64_t h = 0; h < kSpatial; ++h)
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
         {
-            for(int64_t w = 0; w < kSpatial; ++w)
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
             {
-                const int64_t idx = (h * kSpatial) + w;
+                const int64_t idx = (h * K_SPATIAL) + w;
                 const float delta = (c == 0) ? static_cast<float>((idx % 13) - 6) * 0.1f
                                              : static_cast<float>((idx % 9) - 4) * 0.15f;
                 x.setHostValue(offset + delta, 0, c, h, w);
@@ -754,8 +754,8 @@ TEST(TestGpuBatchnormFwdTrainRefWelford, LargeChannelExtentMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();
 
-    constexpr int64_t kExtent = 1024;
-    const std::vector<int64_t> dims = {1, 1, kExtent, kExtent};
+    constexpr int64_t K_EXTENT = 1024;
+    const std::vector<int64_t> dims = {1, 1, K_EXTENT, K_EXTENT};
     const std::vector<int64_t> affineDims = {1, 1, 1, 1};
 
     Tensor<float> x(dims);
@@ -774,11 +774,11 @@ TEST(TestGpuBatchnormFwdTrainRefWelford, LargeChannelExtentMatchesCpu)
     Tensor<float> nextRunVarCpu(affineDims);
     Tensor<float> nextRunVarGpu(affineDims);
 
-    for(int64_t h = 0; h < kExtent; ++h)
+    for(int64_t h = 0; h < K_EXTENT; ++h)
     {
-        for(int64_t w = 0; w < kExtent; ++w)
+        for(int64_t w = 0; w < K_EXTENT; ++w)
         {
-            const int64_t idx = (h * kExtent) + w;
+            const int64_t idx = (h * K_EXTENT) + w;
             x.setHostValue(10.0f + static_cast<float>((idx % 17) - 8) * 0.01f, 0, 0, h, w);
         }
     }

@@ -116,9 +116,9 @@ inline bool checkBlockScaleDequantizeParamsImpl(const std::vector<int64_t>& xDim
     }
 
     const size_t leadingDims = xDims.size() - blockSize.size();
-    for(size_t i = 0; i < blockSize.size(); ++i)
+    for(const int32_t bs : blockSize)
     {
-        if(blockSize[i] <= 0)
+        if(bs <= 0)
         {
             return fail(ValidationErrorKind::INVALID_ARGUMENT,
                         "BlockScaleDequantize requires positive block sizes.");

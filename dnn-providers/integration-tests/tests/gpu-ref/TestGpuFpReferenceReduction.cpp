@@ -205,7 +205,7 @@ void runNanBoundaryParityTest()
             auto* xData = x.memory().hostData();
             for(int64_t i = 0; i < EXTENT; ++i)
             {
-                const float v = static_cast<float>((i % 17) - 8);
+                const auto v = static_cast<float>((i % 17) - 8);
                 xData[i] = static_cast<T>(v);
                 xData[EXTENT + i] = static_cast<T>(v + 1.0f);
             }

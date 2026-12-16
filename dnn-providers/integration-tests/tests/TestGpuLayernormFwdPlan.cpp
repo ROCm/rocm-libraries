@@ -263,6 +263,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableTrueWhenEpsilonIsRuntimePassByV
     constexpr int64_t EPSILON_UID = 14;
     constexpr int64_t MEAN_UID = 15;
     constexpr int64_t INV_VARIANCE_UID = 16;
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
 
     const auto graphBuilder = createLayernormFwdGraph(X_UID,
                                                       Y_UID,
@@ -273,7 +274,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableTrueWhenEpsilonIsRuntimePassByV
                                                       INV_VARIANCE_UID,
                                                       {2, 3, 4, 5},
                                                       TensorLayout::NCHW,
-                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      epsilon,
                                                       2,
                                                       DataType::FLOAT,
                                                       DataType::FLOAT,
@@ -308,6 +309,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableFalseWhenEpsilonIsUnsupportedPa
     constexpr int64_t EPSILON_UID = 14;
     constexpr int64_t MEAN_UID = 15;
     constexpr int64_t INV_VARIANCE_UID = 16;
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
 
     const auto graphBuilder = createLayernormFwdGraph(X_UID,
                                                       Y_UID,
@@ -318,7 +320,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableFalseWhenEpsilonIsUnsupportedPa
                                                       INV_VARIANCE_UID,
                                                       {2, 3, 4, 5},
                                                       TensorLayout::NCHW,
-                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      epsilon,
                                                       2,
                                                       DataType::FLOAT,
                                                       DataType::FLOAT,
@@ -354,6 +356,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPass
     constexpr int64_t EPSILON_UID = 14;
     constexpr int64_t MEAN_UID = 15;
     constexpr int64_t INV_VARIANCE_UID = 16;
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
 
     const auto graphBuilder = createLayernormFwdGraph(X_UID,
                                                       Y_UID,
@@ -364,7 +367,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPass
                                                       INV_VARIANCE_UID,
                                                       {2, 3, 4, 5},
                                                       TensorLayout::NCHW,
-                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      epsilon,
                                                       2,
                                                       DataType::FLOAT,
                                                       DataType::FLOAT,
@@ -407,6 +410,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForNormalizedDimCountOutOfRa
     constexpr int64_t BIAS_UID = 13;
     constexpr int64_t EPSILON_UID = 14;
 
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
     const GpuLayernormFwdPlanBuilder planBuilder;
     for(const int64_t badNormDimCount : {int64_t{0}, int64_t{5}})
     {
@@ -419,7 +423,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForNormalizedDimCountOutOfRa
                                                           std::nullopt,
                                                           {2, 3, 4, 5},
                                                           TensorLayout::NCHW,
-                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                          epsilon,
                                                           badNormDimCount,
                                                           DataType::FLOAT,
                                                           DataType::FLOAT,

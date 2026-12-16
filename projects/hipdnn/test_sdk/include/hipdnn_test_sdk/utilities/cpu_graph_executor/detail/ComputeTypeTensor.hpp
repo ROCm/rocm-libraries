@@ -143,15 +143,12 @@ void visitConvComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType type, F
 template <typename ComputeType, typename StorageType>
 ComputeType loadAs(const StorageType& value)
 {
-    if constexpr(std::is_integral_v<ComputeType> && std::is_integral_v<StorageType>)
-    {
-        return static_cast<ComputeType>(value);
-    }
-    else if constexpr(std::is_integral_v<StorageType>)
+    if constexpr(std::is_integral_v<StorageType> && !std::is_integral_v<ComputeType>)
     {
         return safeConvert<ComputeType>(static_cast<double>(value));
     }
-    else if constexpr(std::is_floating_point_v<ComputeType> || std::is_same_v<StorageType, float>)
+    else if constexpr(std::is_integral_v<StorageType> || std::is_floating_point_v<ComputeType>
+                      || std::is_same_v<StorageType, float>)
     {
         return static_cast<ComputeType>(value);
     }

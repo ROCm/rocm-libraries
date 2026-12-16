@@ -491,7 +491,7 @@ TEST(TestGpuFpReferenceBlockScale, ExhaustiveSubByteAndScaleCodecsMatchCpu)
                                           3.5f,    5.0f,   6.0f,  7.5f,  28.0f, 100.0f};
     const auto checkEncodeProbes = [&](auto tag) {
         using SubByteT = decltype(tag);
-        const int64_t n = static_cast<int64_t>(encodeProbes.size());
+        const auto n = static_cast<int64_t>(encodeProbes.size());
         Tensor<float> cpuX({n});
         Tensor<float> gpuX({n});
         Tensor<SubByteT> cpuY({n});

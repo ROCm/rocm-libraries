@@ -993,7 +993,7 @@ TEST(TestGpuReferenceGraphExecutor, UnsupportedOperationsReturnFalse)
     EXPECT_FALSE(executor.isApplicable(customBuilder.GetBufferPointer(), customBuilder.GetSize()));
 
     flatbuffers::FlatBufferBuilder gdnBuilder;
-    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    const std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
     const auto gdnAttrs = CreateGdnAttributes(gdnBuilder);
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
@@ -1202,7 +1202,7 @@ TEST(TestGpuReferenceGraphExecutor, AnyNonScalarOperandIsPassByValueCatchesRunti
                                      false,
                                      TensorValue::Float32Value,
                                      builder.CreateStruct(Float32Value(1.0f)).Union()));
-    std::vector<flatbuffers::Offset<Node>> nodes;
+    const std::vector<flatbuffers::Offset<Node>> nodes;
     const auto graph = CreateGraphDirect(builder,
                                          "PbvScanGraph",
                                          DataType::FLOAT,
@@ -1258,7 +1258,7 @@ TEST(TestGpuReferenceGraphExecutor, ResolveDoubleScalarOperandHandlesPbvAndRejec
             {16, &hostBool},
         };
 
-        auto makeRuntimePbv = [](int64_t uid, DataType dt) {
+        const auto makeRuntimePbv = [](int64_t uid, DataType dt) {
             TensorAttributesT t;
             t.uid = uid;
             t.data_type = dt;

@@ -1005,7 +1005,7 @@ void runLargeExtentRMSNormFwdTest(int64_t innerSize,
                               : static_cast<XType>(1.0f + static_cast<float>(i % 13) * 0.1f);
         xPtr[i] = xVal;
         scalePtr[i] = constantInput ? 1.5f : (1.0f + static_cast<float>(i % 7) * 0.1f);
-        const double xd = static_cast<double>(xVal);
+        const auto xd = static_cast<double>(xVal);
         truthSumSq += xd * xd;
     }
 
@@ -1060,9 +1060,9 @@ void runLargeExtentRMSNormBwdTest(int64_t innerSize,
         dyPtr[i] = dyVal;
         scalePtr[i] = wVal;
 
-        const double xd = static_cast<double>(xVal);
-        const double dyd = static_cast<double>(dyVal);
-        const double wd = static_cast<double>(wVal);
+        const auto xd = static_cast<double>(xVal);
+        const auto dyd = static_cast<double>(dyVal);
+        const auto wd = static_cast<double>(wVal);
         truthSumSq += xd * xd;
         truthSumDyXW += dyd * wd * xd;
     }
@@ -1070,10 +1070,10 @@ void runLargeExtentRMSNormBwdTest(int64_t innerSize,
     const double epsilon = 1e-5;
     const double truthInvRms
         = 1.0 / std::sqrt(truthSumSq / static_cast<double>(innerSize) + epsilon);
-    const float invRmsF = static_cast<float>(truthInvRms);
+    const auto invRmsF = static_cast<float>(truthInvRms);
     invRms.setHostValue(invRmsF, 0, 0);
 
-    const double rstdD = static_cast<double>(invRmsF);
+    const auto rstdD = static_cast<double>(invRmsF);
     const double rstdCubeD = rstdD * rstdD * rstdD;
     const double meanDyXW = truthSumDyXW / static_cast<double>(innerSize);
 
@@ -1085,9 +1085,9 @@ void runLargeExtentRMSNormBwdTest(int64_t innerSize,
     const int64_t step = std::max<int64_t>(1, innerSize / 64);
     for(int64_t i = 0; i < innerSize; i += step)
     {
-        const double dyd = static_cast<double>(dyPtr[i]);
-        const double xd = static_cast<double>(xPtr[i]);
-        const double wd = static_cast<double>(scalePtr[i]);
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto wd = static_cast<double>(scalePtr[i]);
         const double expectedDx = (dyd * wd * rstdD) - (meanDyXW * xd * rstdCubeD);
         const double expectedDscale = dyd * xd * rstdD;
 

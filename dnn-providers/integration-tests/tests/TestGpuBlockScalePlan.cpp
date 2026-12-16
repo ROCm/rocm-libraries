@@ -665,7 +665,7 @@ TEST(TestGpuBlockScalePlanDevice, ExecuteQuantizeWithTransposeHintAndFrontendInf
     feGraph.set_io_data_type(hipdnn_frontend::DataType::FLOAT)
         .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
         .set_compute_data_type(hipdnn_frontend::DataType::FLOAT);
-    auto feX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto feX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     feX->set_uid(1).set_name("x").set_dim(xDims).set_stride(xStrides).set_data_type(
         hipdnn_frontend::DataType::FLOAT);
     hipdnn_frontend::graph::BlockScaleQuantizeAttributes feAttrs;

@@ -1854,7 +1854,7 @@ void runLargeExtentLayernormBwdTest(int64_t innerSize, double tolDx, double tolA
         dyPtr[i] = dyVal;
         scalePtr[i] = 1.0f + static_cast<float>(i % 7) * 0.1f;
 
-        const double xd = static_cast<double>(xVal);
+        const auto xd = static_cast<double>(xVal);
         ++count;
         const double delta = xd - truthMean;
         truthMean += delta / static_cast<double>(count);
@@ -1870,9 +1870,9 @@ void runLargeExtentLayernormBwdTest(int64_t innerSize, double tolDx, double tolA
     double sumDyScale = 0.0;
     for(int64_t i = 0; i < innerSize; ++i)
     {
-        const double dyd = static_cast<double>(dyPtr[i]);
-        const double xd = static_cast<double>(xPtr[i]);
-        const double sd = static_cast<double>(scalePtr[i]);
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto sd = static_cast<double>(scalePtr[i]);
         sumDyScaleXc += dyd * sd * (xd - truthMean);
         sumDyScale += dyd * sd;
     }
@@ -1890,9 +1890,9 @@ void runLargeExtentLayernormBwdTest(int64_t innerSize, double tolDx, double tolA
     const int64_t step = std::max<int64_t>(1, innerSize / 64);
     for(int64_t i = 0; i < innerSize; i += step)
     {
-        const double dyd = static_cast<double>(dyPtr[i]);
-        const double xd = static_cast<double>(xPtr[i]);
-        const double sd = static_cast<double>(scalePtr[i]);
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto sd = static_cast<double>(scalePtr[i]);
 
         const double expectedDx = truthRstd * dyd * sd - a * (xd - truthMean) - b;
         const double expectedDscale = dyd * (xd - truthMean) * truthRstd;

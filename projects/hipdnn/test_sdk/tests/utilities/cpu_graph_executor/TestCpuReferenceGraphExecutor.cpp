@@ -1358,7 +1358,7 @@ TEST(TestCpuReferenceGraphExecutor, UnsupportedOperationsReturnFalseAndExecuteTh
 
     {
         flatbuffers::FlatBufferBuilder builder;
-        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        const std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
         const auto gdnAttrs = CreateGdnAttributes(builder);
         std::vector<flatbuffers::Offset<Node>> nodes;
         nodes.push_back(CreateNodeDirect(

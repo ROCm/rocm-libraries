@@ -21,10 +21,10 @@ namespace rms_validation_detail
 {
 
 template <typename T>
-constexpr bool isFp8V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
+constexpr bool IS_FP8_V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
 
 } // namespace rms_validation_detail
 
@@ -48,7 +48,7 @@ public:
         }
     }
 
-    template <typename U = T, std::enable_if_t<rms_validation_detail::isFp8V<U>, int> = 0>
+    template <typename U = T, std::enable_if_t<rms_validation_detail::IS_FP8_V<U>, int> = 0>
     explicit CpuFpReferenceMiopenRmsValidation(float relativeTolerance)
         : _relativeTolerance(static_cast<double>(relativeTolerance))
     {

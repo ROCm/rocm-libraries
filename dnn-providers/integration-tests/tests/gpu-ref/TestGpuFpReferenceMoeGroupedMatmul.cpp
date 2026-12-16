@@ -725,7 +725,7 @@ TEST(TestGpuMoeGroupedMatmulBwdRef, EmptyExpertRangesAreZeroFilled)
     runBwdParity(doutput, token, offsets, dweightGpu, dweightCpu, matmul::getTolerance<float>());
 
     dweightGpu.memory().hostData();
-    for(int64_t e : {0, 2})
+    for(const int64_t e : {0, 2})
     {
         for(int64_t k = 0; k < K; ++k)
         {

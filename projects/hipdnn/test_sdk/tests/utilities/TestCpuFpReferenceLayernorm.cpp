@@ -1484,7 +1484,7 @@ void runLargeExtentLayernormFwdTest(int64_t innerSize, double tolStat, double to
         scalePtr[i] = 1.0f + static_cast<float>(i % 7) * 0.1f;
         biasPtr[i] = -0.5f + static_cast<float>(i % 5) * 0.2f;
 
-        const double xd = static_cast<double>(xVal);
+        const auto xd = static_cast<double>(xVal);
         ++count;
         const double delta = xd - truthMean;
         truthMean += delta / static_cast<double>(count);

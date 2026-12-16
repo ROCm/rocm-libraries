@@ -398,7 +398,7 @@ TEST_F(TestConvolutionBwdPlan, ExecutePlanConvolutionModeAndQuantized)
     params.computeType = DataType::INT32;
 
     ConvolutionBwdPlan patient(std::move(params));
-    std::unordered_map<int64_t, void*> variantPack
+    const std::unordered_map<int64_t, void*> variantPack
         = {{1, dx.memory().hostData()}, {2, w.memory().hostData()}, {3, dy.memory().hostData()}};
     patient.execute(variantPack);
 

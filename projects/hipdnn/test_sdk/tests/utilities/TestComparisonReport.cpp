@@ -231,8 +231,8 @@ TEST(TestComparisonDiffByDataTypeDispatch, LogicalFlagMismatchProducesSummary)
 {
     Tensor<bool> ref({4});
     Tensor<bool> actual({4});
-    ref.fillTensorWithValue(false);
-    actual.fillTensorWithValue(false);
+    ref.fillTensorWithValue(0.0f);
+    actual.fillTensorWithValue(0.0f);
     actual.setHostValue(true, 1);
 
     std::ostringstream oss;

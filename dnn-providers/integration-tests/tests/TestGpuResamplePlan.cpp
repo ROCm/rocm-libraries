@@ -1466,9 +1466,10 @@ TEST(TestGpuResamplePlanArbitraryStrideDevice, MixedLayoutsAndIndependentIndexSt
         gpuY.markDeviceModified();
         gpuIndex.markDeviceModified();
 
-        std::unordered_map<int64_t, void*> cpuPack{{RESAMPLE_FIRST_UID, xTensor.rawHostData()},
-                                                   {RESAMPLE_SECOND_UID, cpuY.rawHostData()},
-                                                   {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
+        const std::unordered_map<int64_t, void*> cpuPack{
+            {RESAMPLE_FIRST_UID, xTensor.rawHostData()},
+            {RESAMPLE_SECOND_UID, cpuY.rawHostData()},
+            {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
         hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
         cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuPack);
         cpuY.markHostModified();
@@ -1529,9 +1530,10 @@ TEST(TestGpuResamplePlanArbitraryStrideDevice, MixedLayoutsAndIndependentIndexSt
                              {RESAMPLE_INDEX_UID, cpuIndex.rawDeviceData()}});
         gpuDx.markDeviceModified();
 
-        std::unordered_map<int64_t, void*> cpuBwdPack{{RESAMPLE_FIRST_UID, dyTensor.rawHostData()},
-                                                      {RESAMPLE_SECOND_UID, cpuDx.rawHostData()},
-                                                      {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
+        const std::unordered_map<int64_t, void*> cpuBwdPack{
+            {RESAMPLE_FIRST_UID, dyTensor.rawHostData()},
+            {RESAMPLE_SECOND_UID, cpuDx.rawHostData()},
+            {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
         cpuExecutor.execute(bwdBuilder.GetBufferPointer(), bwdBuilder.GetSize(), cpuBwdPack);
         cpuDx.markHostModified();
 

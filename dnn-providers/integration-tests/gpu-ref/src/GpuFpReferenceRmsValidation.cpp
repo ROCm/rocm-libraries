@@ -25,10 +25,10 @@ namespace
 {
 
 template <typename T>
-constexpr bool isFp8V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
-                        || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
+constexpr bool IS_FP8_V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
 
 double magnitudeFromBits(unsigned long long bits)
 {
@@ -44,8 +44,8 @@ GpuFpReferenceRmsValidation<T>::GpuFpReferenceRmsValidation(float relativeTolera
     // For FP8 types, store the unrounded float tolerance directly so 8-bit quantization
     // does not alter the RMS threshold; for float/half/bf16/double, round through T the
     // same way createRmsValidator() hands the CPU validator its tolerance.
-    : _relativeTolerance(isFp8V<T> ? static_cast<double>(relativeTolerance)
-                                   : static_cast<double>(static_cast<T>(relativeTolerance)))
+    : _relativeTolerance(IS_FP8_V<T> ? static_cast<double>(relativeTolerance)
+                                     : static_cast<double>(static_cast<T>(relativeTolerance)))
 {
     if(!std::isfinite(_relativeTolerance) || _relativeTolerance < 0.0)
     {

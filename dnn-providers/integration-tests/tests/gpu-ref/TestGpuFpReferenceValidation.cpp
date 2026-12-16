@@ -1370,12 +1370,12 @@ class ScopedErrorLogCapture
 {
 public:
     ScopedErrorLogCapture()
-        : _lock(s_mutex)
+        : _lock(captureMutex())
         , _prevCallback(
               hipdnn_data_sdk::logging::detail::getGlobalCallback().load(std::memory_order_acquire))
         , _prevLevel(hipdnn_data_sdk::logging::getLogLevel())
     {
-        s_activeMessages = &_messages;
+        activeMessages() = &_messages;
         hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_ERROR);
         hipdnn_data_sdk::logging::registerLoggingCallback(&callback);
     }
@@ -1384,7 +1384,7 @@ public:
     {
         hipdnn_data_sdk::logging::registerLoggingCallback(_prevCallback);
         hipdnn_data_sdk::logging::setLogLevel(_prevLevel);
-        s_activeMessages = nullptr;
+        activeMessages() = nullptr;
     }
 
     ScopedErrorLogCapture(const ScopedErrorLogCapture&) = delete;
@@ -1398,14 +1398,23 @@ public:
 private:
     static void callback(hipdnnSeverity_t severity, const char* message)
     {
-        if(severity == HIPDNN_SEV_ERROR && message != nullptr && s_activeMessages != nullptr)
+        if(severity == HIPDNN_SEV_ERROR && message != nullptr && activeMessages() != nullptr)
         {
-            s_activeMessages->emplace_back(message);
+            activeMessages()->emplace_back(message);
         }
     }
 
-    inline static std::mutex s_mutex;
-    inline static std::vector<std::string>* s_activeMessages = nullptr;
+    static std::mutex& captureMutex()
+    {
+        static std::mutex s_mutex;
+        return s_mutex;
+    }
+
+    static std::vector<std::string>*& activeMessages()
+    {
+        static std::vector<std::string>* s_activeMessages = nullptr;
+        return s_activeMessages;
+    }
 
     std::unique_lock<std::mutex> _lock;
     hipdnnCallback_t _prevCallback;

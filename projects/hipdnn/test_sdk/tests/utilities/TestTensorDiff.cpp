@@ -511,7 +511,7 @@ TEST(TestComputeTensorDiff, PackedFourBitNonRowMajorMatchesUnpacked)
     const std::vector<int64_t> dims = {2, 2, 3};
     const std::vector<int64_t> nhwcStrides = {6, 1, 2};
     PackedFp4Tensor packed(dims, nhwcStrides);
-    Tensor<fp4_e2m1> unpacked(dims);
+    const Tensor<fp4_e2m1> unpacked(dims);
 
     packed.fillTensorWithRandomValues(-4.0f, 4.0f, 99);
     // Use same strides so random draws match coordinate-for-coordinate
@@ -599,8 +599,8 @@ TEST(TestComputeTensorDiff, EightBitAndScaleAndIntegralTypesDetectMismatches)
     {
         Tensor<bool> ref({3});
         Tensor<bool> actual({3});
-        ref.fillTensorWithValue(false);
-        actual.fillTensorWithValue(false);
+        ref.fillTensorWithValue(0.0f);
+        actual.fillTensorWithValue(0.0f);
         actual.setHostValue(true, 2);
         const auto s = computeTensorDiff<bool>(ref, actual, 0.0f, 0.0f);
         EXPECT_EQ(s.mismatchCount, 1u);

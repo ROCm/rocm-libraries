@@ -1234,8 +1234,8 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNdhwc)
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesDouble)
 {
-    constexpr int64_t kExtent = 1024;
-    const std::vector<int64_t> dims = {1, 1, kExtent, kExtent};
+    constexpr int64_t K_EXTENT = 1024;
+    const std::vector<int64_t> dims = {1, 1, K_EXTENT, K_EXTENT};
     const std::vector<int64_t> channelDims = {1, 1};
 
     Tensor<float> xFloat(dims);
@@ -1272,11 +1272,11 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesD
     Tensor<float> dbiasFloat(channelDims);
     Tensor<double> dbiasDouble(channelDims);
 
-    for(int64_t h = 0; h < kExtent; ++h)
+    for(int64_t h = 0; h < K_EXTENT; ++h)
     {
-        for(int64_t w = 0; w < kExtent; ++w)
+        for(int64_t w = 0; w < K_EXTENT; ++w)
         {
-            const int64_t idx = (h * kExtent) + w;
+            const int64_t idx = (h * K_EXTENT) + w;
             // Offset of 10.0 across 2^20 elements sums past 10^7, where naive float summation
             // stops accumulating 0.01 increments.
             const float xVal = 10.0f + static_cast<float>((idx % 17) - 8) * 0.01f;
@@ -1337,9 +1337,9 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesD
                 1e-5);
 
     double maxYDiff = 0.0;
-    for(int64_t h = 0; h < kExtent; ++h)
+    for(int64_t h = 0; h < K_EXTENT; ++h)
     {
-        for(int64_t w = 0; w < kExtent; ++w)
+        for(int64_t w = 0; w < K_EXTENT; ++w)
         {
             const double diff = std::abs(static_cast<double>(yFloat.getHostValue(0, 0, h, w))
                                          - yDouble.getHostValue(0, 0, h, w));
@@ -1377,9 +1377,9 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesD
         static_cast<double>(dbiasFloat.getHostValue(0, 0)), dbiasDouble.getHostValue(0, 0), 1e-4);
 
     double maxDxDiff = 0.0;
-    for(int64_t h = 0; h < kExtent; ++h)
+    for(int64_t h = 0; h < K_EXTENT; ++h)
     {
-        for(int64_t w = 0; w < kExtent; ++w)
+        for(int64_t w = 0; w < K_EXTENT; ++w)
         {
             const double diff = std::abs(static_cast<double>(dxFloat.getHostValue(0, 0, h, w))
                                          - dxDouble.getHostValue(0, 0, h, w));
@@ -1391,10 +1391,10 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesD
 
 TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
 {
-    constexpr int64_t kChannels = 2;
-    constexpr int64_t kSpatial = 32;
-    const std::vector<int64_t> dims = {1, kChannels, kSpatial, kSpatial};
-    const std::vector<int64_t> channelDims = {1, kChannels};
+    constexpr int64_t K_CHANNELS = 2;
+    constexpr int64_t K_SPATIAL = 32;
+    const std::vector<int64_t> dims = {1, K_CHANNELS, K_SPATIAL, K_SPATIAL};
+    const std::vector<int64_t> channelDims = {1, K_CHANNELS};
 
     Tensor<float> xFloat(dims);
     Tensor<double> xDouble(dims);
@@ -1430,7 +1430,7 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
     Tensor<float> dbiasFloat(channelDims);
     Tensor<double> dbiasDouble(channelDims);
 
-    for(int64_t c = 0; c < kChannels; ++c)
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
     {
         const float offset = (c == 0) ? 1e5f : -1e5f;
         const float scaleVal = (c == 0) ? 1.25f : 0.75f;
@@ -1444,11 +1444,11 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
         prevRunVarFloat.setHostValue(0.8f, 0, c);
         prevRunVarDouble.setHostValue(0.8, 0, c);
 
-        for(int64_t h = 0; h < kSpatial; ++h)
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
         {
-            for(int64_t w = 0; w < kSpatial; ++w)
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
             {
-                const int64_t idx = (h * kSpatial) + w;
+                const int64_t idx = (h * K_SPATIAL) + w;
                 const float delta = (c == 0) ? static_cast<float>((idx % 13) - 6) * 0.1f
                                              : static_cast<float>((idx % 9) - 4) * 0.15f;
                 const float xVal = offset + delta;
@@ -1512,7 +1512,7 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
         nullptr,
         BATCHNORM_DEFAULT_EPSILON);
 
-    for(int64_t c = 0; c < kChannels; ++c)
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
     {
         // At magnitude 1e5, 1 float ULP is 2^-7 = 0.0078125.
         EXPECT_NEAR(
@@ -1535,9 +1535,9 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
 
         double maxYDiff = 0.0;
         double maxDxDiff = 0.0;
-        for(int64_t h = 0; h < kSpatial; ++h)
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
         {
-            for(int64_t w = 0; w < kSpatial; ++w)
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
             {
                 maxYDiff = std::max(maxYDiff,
                                     std::abs(static_cast<double>(yFloat.getHostValue(0, c, h, w))

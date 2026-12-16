@@ -260,7 +260,7 @@ inline bool
 
     if(generateIndex.has_value())
     {
-        if((*generateIndex == false && hasIndex) || (*generateIndex == true && !hasIndex))
+        if((!*generateIndex && hasIndex) || (*generateIndex && !hasIndex))
         {
             return fail(ValidationErrorKind::INVALID_ARGUMENT,
                         "Resample forward generate_index flag is inconsistent with index tensor "
@@ -508,12 +508,6 @@ inline bool checkResampleFwdNodeParams(
             indexTensor->strides());
     }
 
-    std::optional<bool> generateIndex;
-    if(nodeAttributes.generate_index().has_value())
-    {
-        generateIndex = nodeAttributes.generate_index().value();
-    }
-
     return checkResampleFwdParams(
         hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(xTensor->dims()),
         hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(xTensor->strides()),
@@ -531,7 +525,7 @@ inline bool checkResampleFwdNodeParams(
         nodeAttributes.padding_mode(),
         indexDims.has_value() ? &indexDims.value() : nullptr,
         indexStrides.has_value() ? &indexStrides.value() : nullptr,
-        generateIndex);
+        nodeAttributes.generate_index());
 }
 
 /// FlatBuffers node-level validation helper shared by CPU and GPU resample backward plan builders.
