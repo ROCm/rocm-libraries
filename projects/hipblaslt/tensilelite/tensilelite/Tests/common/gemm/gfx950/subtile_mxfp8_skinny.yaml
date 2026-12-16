@@ -6,9 +6,11 @@
 # A 16-wide macrotile is half of the 32-row MX-scale swizzle group, so two adjacent
 # workgroups share one group.  These shapes tile the 16-wide dimension across many
 # workgroups (odd and even counts, partial last tile, up to 8192) and use K at exact
-# scale epochs, odd half-epochs and deep K, to exercise the per-workgroup scale SRD
-# base (floor(WG*MT/swizzleSize0)) and the aligned scale local read with its
-# start-parity byte fix-up (the one-register "perm" scheme).
+# scale epochs (multiples of 256), at an odd number of half epochs (K = 384: three
+# DepthU 128 iterations, ending half way through a 256-K scale epoch), with a K
+# tail (K = 352: two iterations and a tail of 96) and deep K, to exercise the
+# per-workgroup scale SRD base (floor(WG*MT/swizzleSize0)) and the aligned scale
+# local read with its start-parity byte fix-up (the one-register "perm" scheme).
 #
 # DestDataType is s (float32) ON PURPOSE: the client's BFloat16 tolerance is
 # 0.1*(|a|+|b|+1), which lets a ~20% error pass; float32 uses 2e-4.
@@ -77,6 +79,8 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [16, 512, 1, 512]
           - Exact: [48, 512, 1, 512]
+          - Exact: [48, 512, 1, 384]     # odd number of half epochs
+          - Exact: [112, 768, 1, 352]    # K tail of 96
           - Exact: [64, 1024, 1, 1024]
           - Exact: [112, 768, 1, 768]
           - Exact: [16, 8192, 1, 8192]
@@ -113,6 +117,8 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [512, 16, 1, 512]
           - Exact: [512, 48, 1, 512]
+          - Exact: [512, 48, 1, 384]     # odd number of half epochs
+          - Exact: [1024, 112, 1, 352]   # K tail of 96
           - Exact: [1024, 112, 1, 1024]
           - Exact: [8192, 16, 1, 8192]
           - Exact: [8192, 48, 1, 8192]
