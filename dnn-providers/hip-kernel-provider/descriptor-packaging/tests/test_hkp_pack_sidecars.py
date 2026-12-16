@@ -1677,7 +1677,9 @@ def test_pack_arch_flattens_nested_uhd_and_sidecar_into_short_dir(tmp_path):
     assert (expected_dir / "model.bin").read_bytes() == b"packed-model-bytes"
     assert not (out_arch_dir / nested_rel).exists()
 
-    shipped_doc = json.loads((expected_dir / "heuristic.uhd.json").read_text(encoding="utf-8"))
+    shipped_doc = json.loads(
+        (expected_dir / "heuristic.uhd.json").read_text(encoding="utf-8")
+    )
     assert shipped_doc["tree_data"]["artifact"] == "model.bin"
 
     wheel_prefix = (
@@ -1755,9 +1757,11 @@ def test_assign_uhd_packed_rel_dirs_handles_hash_prefix_collisions(monkeypatch):
     monkeypatch.setattr(
         hkp_pipeline,
         "_uhd_short_id_digest",
-        lambda cid: ("deadbeefaa" + ("1" * 54))
-        if cid.endswith("1")
-        else ("deadbeefaa" + ("2" * 54)),
+        lambda cid: (
+            ("deadbeefaa" + ("1" * 54))
+            if cid.endswith("1")
+            else ("deadbeefaa" + ("2" * 54))
+        ),
     )
 
     mapping = _assign_uhd_packed_rel_dirs([uhd_b, uhd_shallow, non_uhd, uhd_a])
