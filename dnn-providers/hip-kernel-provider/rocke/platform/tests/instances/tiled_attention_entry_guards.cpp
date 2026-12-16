@@ -371,7 +371,7 @@ static int check_gfx942_3d_right_bound(void)
         s.sliding_window = builds[i].sliding_window;
         err[0] = '\0';
         const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-            &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
         if(st != ROCKE_OK || ll == NULL)
         {
             fprintf(stderr,
@@ -404,7 +404,7 @@ static int check_gfx942_3d_right_bound(void)
         s.use_alibi = refusals[i].use_alibi;
         err[0] = '\0';
         const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-            &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx942 3D right_bound=%d", refusals[i].right_bound);
         failures += expect_refused(what, st, ll, err, refusals[i].reason);
     }
