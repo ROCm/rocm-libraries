@@ -435,6 +435,8 @@ class StateValues:
   numVgprSKConsts: int                   = 0
   startVgprIdentityMatrix: int           = -1
   startVgprInfCheck: int                 = -1
+  startVgprWmmaSecondAcc: int            = -1
+  wmmaAccRing: bool                      = False
 
   numSgprSizesSum: int                   = 0
   numSgprSizesFree: int                  = 0
@@ -742,6 +744,8 @@ class CodeModules:
   perIterGlobalRead: Optional[List[Module]]                           = None
   perIterLocalWrite: Optional[List[Tuple[List[int], Module]]]         = None
   perIterLocalWriteCodeNGLL: Optional[List[Tuple[List[int], Module]]] = None
+  ## Tail-loop entry filler (see wmmaTailEntryFillerNeeded)
+  wmmaTailEntry: Optional[Module]                                     = None
 
 @dataclass
 class ExternClasses:
@@ -3536,7 +3540,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       emitInitCHere = self.states.doShadowInit != 2
       # The skip-branch reads LoopCounterL in assembly, so initC must be emitted AFTER
       # calculateLoopNumIter
-      deferInitC = emitInitCHere and bool(kernel["InitCIterWmma"])
+      deferInitC = emitInitCHere and self.initCIterWmmaEnabled(kernel)
 
       def emitInitC(skipVMov):
         module.add(self.initC(kernel, skipVMov))
@@ -4727,7 +4731,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # generate no Load Loop Body code
     body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
                                NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
-    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+    # F32X kernels whose part-major groups span the call keep DsSpread (see f32xGroupSpansCall).
+    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR) and not self.f32xGroupSpansCall(kernel):
       # Without local-read prefetch the NGLL and NLL ds_loads feed their own WMMAs, as in the
       # unroll loop: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread
       # must not pace them. With local-read prefetch they stay spread, the NLL included.
@@ -6229,7 +6234,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     preLoopLocalReadDrainEmitted = False
 
     # InitCIterWmma is resolved to 0/1 in SolutionStructs/Solution.py (-1 auto path).
-    initCIterWmma = bool(kernel["InitCIterWmma"])
+    initCIterWmma = self.initCIterWmmaEnabled(kernel)
 
     if kernel["PrefetchGlobalRead"]:
       if self.states.doShadowInit:
@@ -6697,7 +6702,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if self.states.dcpTokenGate:
               self._dcpAdvanceTokens("Read")
 
-      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR) and not self.f32xGroupSpansCall(kernel):
         # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
         # on by a WMMA of the same trip (an exposed s_wait_dscnt), as in the no-load loop.
         moveIntoNoDsSpread(loop)
@@ -7810,6 +7815,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # tail: macs
       module.addComment1("tail loop: macs")
+      # Filler WMMA for the tail-loop entry (see wmmaTailEntryFillerNeeded).
+      self.codes.wmmaTailEntry = None
+      if self.states.startVgprWmmaSecondAcc >= 0 and self.wmmaTailEntryFillerNeeded(kernel):
+        self.codes.wmmaTailEntry = Module("tail loop entry")
+        module.add(self.codes.wmmaTailEntry)
       module.add(self.openLoop(kernel, tensorParametersA, tensorParametersB, -1, None))
 
       # Try to use InnerUnroll in the tail loop if allowed:
@@ -7960,6 +7970,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # tail: close
       self.states.inTailLoop = False
+      self.codes.wmmaTailEntry = None
 
       # FIXME: Add back.
       if mEnd == 1:
@@ -8230,7 +8241,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # Region-clone jobs for StinkyTofu RegionClonePass.
       cloneList = []
-      if kernel.get("InitCIterWmma", 0) == 1:
+      if self.initCIterWmmaEnabled(kernel):
         cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
                                           startLabel="label_LoopBeginL"))
         if kernel["ReuseAcrossPersistent"]:
@@ -10833,6 +10844,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.states.b.tmpVgprCvtSub = vgprIdx
         vgprIdx += 1
   
+      # Second accumulator of the WMMAs (see wmmaSecondAccNeeded).
+      self.states.startVgprWmmaSecondAcc = -1
+      self.states.wmmaAccRing = False
+      if self.wmmaSecondAccNeeded(kernel):
+        vgprIdx = ((vgprIdx + 1) // 2) * 2  # even, like ValuC and every 64-bit operand
+        self.states.startVgprWmmaSecondAcc = vgprIdx
+        vgprIdx += self.wmmaAccNumVgprs(kernel)
+        self.states.wmmaAccRing = self.wmmaAccRingPossible(kernel)
+
       # The prefetch addresses start on an even register. From an odd index, Serial takes
       # the slot that alignment would leave empty.
       serialFirst = bool(kernel["PrefetchGL2"]) and vgprIdx % 2 == 1
@@ -12356,6 +12376,68 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def closeShadowInit(self, kernel):
     return ""
+
+  def f32xGroupSpansCall(self, kernel) -> bool:
+    """True if mfmaIter emits the part-major F32X WMMAs of a call as one group.
+
+    That happens with fewer than two inner tiles per call. The scheduler keeps the
+    order of such a group only while DsSpread paces the loop's ds_loads.
+    """
+    if not (self.states.asmCaps["HasWMMA_V3"] and kernel["UseF32XEmulation"]
+            and not kernel["ProblemType"]["DataType"].isComplex()
+            and not kernel["ProblemType"]["Sparse"]):
+      return False
+    inner = 1 if kernel["HalfPLRA"] else 0  # mfmaIter's inner tile index
+    innerTiles = kernel["MIWaveTile"][inner]
+    if kernel["numSubTiles"] > 1:
+      innerTiles //= kernel["numSubTiles"]
+    return innerTiles < 2
+
+  def wmmaSecondAccNeeded(self, kernel) -> bool:
+    """True if the kernel needs a second accumulator for its WMMAs.
+
+    Complex kernels pass each pair's sum through it. Single-tile kernels
+    alternate it in their unrolled loops (see wmmaAccRingPossible).
+    """
+    if not (self.states.asmCaps["HasWMMA_V3"]
+            and kernel["EnableMatrixInstruction"]
+            and not kernel.get("UseSubtileImpl", False)):
+      return False
+    if kernel["ProblemType"]["DataType"].isComplex():
+      return True
+    if tuple(kernel["MIWaveTile"]) != (1, 1) or kernel["UseF32XEmulation"]:
+      return False
+    return self.wmmaAccRingPossible(kernel)
+
+  def wmmaAccRingPossible(self, kernel) -> bool:
+    """True if the unrolled loops of a single-tile kernel can alternate two accumulators.
+
+    A body needs an even number of WMMAs so the sum is back in ValuC at its end.
+    SWMMAC cannot pass its sum on, so sparse kernels are excluded.
+    """
+    return bool(not kernel["ProblemType"]["Sparse"]
+                and not kernel["ProblemType"]["DataType"].isComplex()
+                and (kernel["LoopIters"] * kernel["InnerUnroll"]) % 2 == 0
+                and not kernel["UseCustomMainLoopSchedule"])
+
+  def wmmaTailEntryFillerNeeded(self, kernel) -> bool:
+    """True if a ring kernel needs a filler WMMA in front of its tail loop.
+
+    FP32 bodies of eight or more WMMAs need it; it runs once per tile that
+    enters the tail loop.
+    """
+    return bool(self.states.wmmaAccRing
+                and kernel["ProblemType"]["DataType"].isSingle()
+                and kernel["LoopIters"] * kernel["InnerUnroll"] >= 8)
+
+  def initCIterWmmaEnabled(self, kernel) -> bool:
+    """True if the first loop iteration is cloned to zero C (InitCIterWmma)."""
+    return bool(kernel.get("InitCIterWmma", 0)) and not self.states.wmmaAccRing
+
+  def wmmaAccNumVgprs(self, kernel) -> int:
+    """VGPRs of the accumulator of one WMMA tile."""
+    return int(kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"]
+               // kernel["WavefrontSize"] * kernel["MIRegPerOut"])
 
   ##############################################################################
   # Initialize C
