@@ -28,6 +28,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <algorithm>
+#include <cstdio>
 #include <limits>
 #include "common.hpp"
 
@@ -2230,6 +2231,21 @@ TEST_CASE("gfx950 pci_chip_id id75a0 vs id75a8", "[hardware]") {
   REQUIRE(hw_v2.pci_chip_id.value() == 0x75a8);
 }
 
+TEST_CASE("gfx1150 models the same DRAM rate on the device and arch paths", "[hardware]") {
+  using origami::hardware_t;
+  const auto arch = hardware_t::architecture_t::gfx1150;
+  // As hipBLASLt builds it from the device: the 2.9 GHz engine and 2.8 GHz memory clocks HIP
+  // reports.
+  const hardware_t device(arch, 16, 64 * 1024, 512 * 1024, hardware_t::get_arch_constants(arch), 1,
+                          2 * 1024 * 1024, 2.9, 2.8);
+  // As the tests and offline tools build it: memory clock = engine clock / mem_clock_ratio.
+  const auto from_arch = hardware_t::get_hardware_for_arch(arch, 16, 64 * 1024, 512 * 1024,
+                                                           2 * 1024 * 1024, 2'900'000);
+  REQUIRE(device.mem3_perf_ratio == Catch::Approx(from_arch.mem3_perf_ratio));
+  // 60 GB/s, in bytes per 2.9 GHz engine cycle.
+  REQUIRE(device.mem3_perf_ratio * 2.9 == Catch::Approx(60.0));
+}
+
 TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {
   using origami::hardware_t;
   const auto c      = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1170);
@@ -2305,4 +2321,55 @@ TEST_CASE("Origami: prediction_result_t score defaults to NaN", "[origami]") {
     REQUIRE(std::isfinite(r.latency));
     REQUIRE(std::isnan(r.score));
   }
+}
+
+TEST_CASE("gfx1151 device path models 2.1 GHz and keeps the memory bandwidths", "[hardware]") {
+  using origami::hardware_t;
+  const auto arch_enum = hardware_t::architecture_t::gfx1151;
+  // max. SCLK / max. MCLK as printed by hipblaslt-bench.
+  const int sclk_khz = 2'900'000;
+  const int mclk_khz = 1'000'000;
+
+  hipDeviceProp_t prop{};
+  std::snprintf(prop.gcnArchName, sizeof(prop.gcnArchName), "gfx1151:xnack-");
+  prop.multiProcessorCount = 20;
+  prop.sharedMemPerBlock   = 65536;
+  prop.regsPerBlock        = 131072;
+  prop.l2CacheSize         = 2 << 20;
+  prop.clockRate           = sclk_khz;
+  prop.memoryClockRate     = mclk_khz;
+  const auto dev  = hardware_t::get_hardware_for_properties(prop);
+  const auto arch = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, 2'100'000);
+
+  REQUIRE(dev.N_CU == 40);
+  // hipBLASLt models 2.1 GHz, not the 2.9 GHz peak HIP reports, and the arch path at 2.1 GHz is
+  // the same machine.
+  REQUIRE(dev.compute_clock_ghz == Catch::Approx(hardware_t::GFX115X_MODEL_CLOCK_GHZ));
+  REQUIRE(dev.mem1_perf_ratio == Catch::Approx(arch.mem1_perf_ratio));
+  REQUIRE(dev.mem2_perf_ratio == Catch::Approx(arch.mem2_perf_ratio));
+  REQUIRE(dev.mem3_perf_ratio == Catch::Approx(arch.mem3_perf_ratio));
+  // L2 in bytes per cycle (2.47 TB/s at 2.1 GHz); MALL and DRAM in B/ns.
+  const double clk = dev.compute_clock_ghz;
+  REQUIRE(dev.mem1_perf_ratio == Catch::Approx(2470.0 / 2.1));
+  REQUIRE(dev.mem2_perf_ratio * clk == Catch::Approx(1.21875121875121875122 * 930.0));
+  REQUIRE(dev.mem3_perf_ratio * clk == Catch::Approx(215.0));
+  // The arch path keeps MALL and DRAM bandwidths and L2 bytes per cycle at any compute clock.
+  const auto peak = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, sclk_khz);
+  REQUIRE(peak.mem1_perf_ratio == Catch::Approx(dev.mem1_perf_ratio));
+  REQUIRE(peak.mem2_perf_ratio * peak.compute_clock_ghz == Catch::Approx(dev.mem2_perf_ratio * clk));
+  REQUIRE(peak.mem3_perf_ratio * peak.compute_clock_ghz == Catch::Approx(dev.mem3_perf_ratio * clk));
+
+  // The reported memory clock does not change the modelled bandwidths.
+  prop.memoryClockRate = mclk_khz / 2;
+  const auto other = hardware_t::get_hardware_for_properties(prop);
+  REQUIRE(other.mem3_perf_ratio == Catch::Approx(dev.mem3_perf_ratio));
+
+  // gfx1150 (HIP: 2900 / 2800 MHz) is modelled at the same clock with 60 GB/s DRAM.
+  std::snprintf(prop.gcnArchName, sizeof(prop.gcnArchName), "gfx1150");
+  prop.multiProcessorCount = 8;
+  prop.memoryClockRate     = 2'800'000;
+  const auto point = hardware_t::get_hardware_for_properties(prop);
+  REQUIRE(point.compute_clock_ghz == Catch::Approx(hardware_t::GFX115X_MODEL_CLOCK_GHZ));
+  REQUIRE(point.mem3_perf_ratio * point.compute_clock_ghz == Catch::Approx(60.0));
+  REQUIRE(point.mem1_perf_ratio == Catch::Approx(1497.0 / 2.2));
 }

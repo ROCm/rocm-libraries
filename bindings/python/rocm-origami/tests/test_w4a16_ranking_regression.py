@@ -175,3 +175,14 @@ class TestW4A16RankingRegression:
             pytest.fail(
                 f"Ranking regression detected for {arch_name}/{kernel_set}:\n{diff_summary}"
             )
+
+
+def test_gfx1151_device_rates():
+    """The gfx1151 test device has the MALL and DRAM rates hipBLASLt's device path models
+    (B/ns), at any model clock."""
+    hardware = W4A16_HARDWARE["gfx1151"]
+    clock = hardware.compute_clock_ghz
+    assert hardware.mem2_perf_ratio * clock == pytest.approx(
+        1.21875121875121875122 * 930.0
+    )
+    assert hardware.mem3_perf_ratio * clock == pytest.approx(215.0)

@@ -269,7 +269,9 @@ NB_MODULE(_pyorigami, m) {
       .def_rw("mi_dtype", &origami::problem_t::mi_dtype)
       .def_rw("a_mx_block_size", &origami::problem_t::a_mx_block_size)
       .def_rw("b_mx_block_size", &origami::problem_t::b_mx_block_size)
-      .def_rw("uniform_summation_order", &origami::problem_t::uniform_summation_order);
+      .def_rw("uniform_summation_order", &origami::problem_t::uniform_summation_order)
+      .def_rw("lda", &origami::problem_t::lda)
+      .def_rw("ldb", &origami::problem_t::ldb);
 
   nanobind::class_<origami::staggerU_t>(m, "staggerU_t")
       .def(nanobind::init<>())
@@ -597,6 +599,9 @@ NB_MODULE(_pyorigami, m) {
       .def_ro("L_mem_l2", &memory_terms_t::L_mem_l2)
       .def_ro("L_mem_mall", &memory_terms_t::L_mem_mall)
       .def_ro("L_mem_dram", &memory_terms_t::L_mem_dram)
+      .def_ro("L_load_latency", &memory_terms_t::L_load_latency)
+      .def_ro("L_camp", &memory_terms_t::L_camp)
+      .def_ro("L_round_trip", &memory_terms_t::L_round_trip)
       .def_ro("L_mem", &memory_terms_t::L_mem);
 
   using tile_terms_t = origami::gemm::tile_latency_terms_t;

@@ -834,6 +834,11 @@ struct problem_t {
   /// below the tile count runs every tile whole (streamk::uniform_order_data_parallel), and any
   /// other is snapped onto a row-uniform one (streamk::uniform_grid).
   bool uniform_summation_order = false;
+
+  /// Leading dimensions of A and B in elements (the distance between consecutive rows of
+  /// the stored matrix); 0 = unknown.  Used to model DRAM channel camping.
+  std::size_t lda = 0;
+  std::size_t ldb = 0;
 };
 
 /**

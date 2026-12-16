@@ -242,6 +242,46 @@ struct heuristic_defaults_t {
   static constexpr double GFX1250_MAX_RESIDENT_WGS    = 2.0;
   /// Scale of the LocalSplitU LDS reduction.
   static constexpr double GFX1250_LSU_REDUCTION_SCALE = 3.5;
+
+  /// gfx115x Stream-K: cycles per C element of a partial tile on the critical path (the
+  /// workgroup that finishes a tile waits for, reads and adds the f32 partial of each other
+  /// workgroup).  Measured on the gfx1151/gfx1150 W4A16 Stream-K kernels (DebugDisableInstrMask,
+  /// 2200 MHz): the spread of predicted over measured time between the kernels of a problem is
+  /// smallest from 0.75 to 1.5 (1743 / 346 kernel x problem pairs where the term acts), and on
+  /// single-tile problems the time the global loads add to the 128x128 and 160x128 kernels is
+  /// 1.2 cycles per partial element.
+  static constexpr double GFX115X_SK_FIXUP_CYCLES_PER_ELEM = 1.0;
+
+  /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
+  /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
+  /// L_mem reference); a shader-clock sweep of one of them kept the cycles nearly constant.
+  static constexpr double GFX1151_LOAD_LATENCY_CYCLES = 1050.0;
+};
+
+/**
+ * @brief In-kernel conversion of a narrow A operand to the MI type (e.g. int4 weights to
+ *        bf16/fp16) between the global read and the LDS write.
+ *
+ * Every wave expands its share of the MT_M x MT_K A tile with VALU instructions that issue on the
+ * SIMDs that run the matrix instructions (RDNA has no separate matrix pipe), then writes it to
+ * LDS as the MI type.  Calibrated on gfx1151 W4A16 kernels with DebugDisableInstrMask: per wave
+ * and K-iteration, the compute-only kernels take 33.7 cycles per WMMA + 1.8 per VALU + 4.5 per
+ * 512 B ds_write (median error 4.9% over 1834 kernel x problem pairs).
+ */
+struct dequant_params_t {
+  /// VALU lane-operations per converted A element (counted in the main loops of the TensileLite
+  /// W4A16 kernels: symmetric scales; zero-point kernels take 12-14% more).
+  static constexpr double INT4_TO_BF16_VALU_PER_ELEM = 3.5;
+  static constexpr double INT4_TO_F16_VALU_PER_ELEM  = 2.25;
+  /// Cycles per byte of the ds_write of the converted tile: about 5 per 512-byte wave32 ds_write
+  /// (DebugDisableInstrMask, gfx1151/gfx1150 at 2200 MHz: 3.1-8.1 depending on type and arch).
+  static constexpr double LDS_WRITE_CYCLES_PER_BYTE = 5.0 / 512.0;
+  /// Cycles a dequantize VALU instruction costs the K-loop, in units of the kernel's VALU issue
+  /// cycles: the DebugDisableInstrMask regression of compute-only kernel time per wave and
+  /// K-iteration on WMMA, VALU, ds_write and ds_read counts (gfx1151, 2200 MHz, median error
+  /// 4.7-5.1%): 1.56 (bf16) and 2.05 (fp16); gfx1150 gives 2.3 and 1.7.
+  static constexpr double INT4_TO_BF16_VALU_CYCLES = 1.6;
+  static constexpr double INT4_TO_F16_VALU_CYCLES  = 2.1;
 };
 
 /**
@@ -250,28 +290,55 @@ struct heuristic_defaults_t {
  *
  * The two architectures run the same kernels on the same ISA, so every constant that describes
  * the kernels is the same on both.  What differs is read from hardware_t (CUs, SIMDs per CU,
- * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the decode model.
+ * MALL, memory rates) and from the kernel's CUOccupancy.
  */
 struct w4a16_params_t {
   // Legend: the tag at the end of each constant says how its value was obtained.
   //   [EMPIRICAL] chosen by sweeping it against measured hipBLASLt kernel times;
   //   [KERNEL]    a property of the kernels of the set, not fitted;
   //   [DEFAULT]   a fallback for a config that does not carry the value, not fitted.
-  //   [MEASURED]  measured on the device (the DRAM bandwidths of the decode model, in
-  //               w4a16_decode_dram_bytes_per_us below).
+  //   [MEASURED]  measured on the device (the DRAM bandwidths of the dot-kernel model, in
+  //               dot_kernel_dram_bytes_per_us below).
 
   // --- Tile latency model ---
-  // Dequantize VALU per element, with its dependency stalls (bf16 rounds f32 products, fp16
-  // uses packed halves).
-  static constexpr double BF16_DEQUANT_VALU_PER_ELEM = 10.0;  // [EMPIRICAL]
-  static constexpr double F16_DEQUANT_VALU_PER_ELEM  = 5.0;  // [EMPIRICAL]
-  // Cycles per C element of a Stream-K partial tile on the critical path: the workgroup that
-  // finishes a tile waits for, reads and adds the f32 partial of each other workgroup.
-  // This one depends on the memory system, not only on the kernels: it was fitted on gfx1151,
-  // which holds the partials in its MALL.  gfx1150 has no MALL and takes the same value because
-  // its picks do not depend on it: from 0 to twice this value none of 632 measured problems
-  // changes kernel.
-  static constexpr double SK_FIXUP_CYCLES_PER_ELEM = 2.71;  // [EMPIRICAL]
+  // (The dequantize cost is the generic in-kernel conversion term, dequant_params_t.)
+  // Cycles of a K-iteration's bookkeeping (loop counter, address updates, barriers, waits) per CU:
+  // median over the library's kernels of the time per K-iteration with the MI, LDS, dequantize
+  // and load instructions removed (DebugDisableInstrMask 59, 2200 MHz, K swept at fixed M, N),
+  // times the workgroups per CU.
+  static constexpr double GFX1151_K_ITER_CYCLES = 165.0;  // [MEASURED]
+  static constexpr double GFX1150_K_ITER_CYCLES = 205.0;  // [MEASURED]
+  // Epilogue work of an output tile other than its stores (accumulator read-out, conversion,
+  // address and bounds work, Stream-K bookkeeping), in core cycles per tile:
+  // EPI_TILE_CYCLES + EPI_CYCLES_PER_ELEMENT * MT_M * MT_N.  Fit of the K-independent time with
+  // the global stores also removed (DebugDisableInstrMask 63, K swept at fixed M, N) as
+  // launch + timesteps * (per-tile term): 851 + 0.435 / tile element on gfx1150, 947 + 0.467 on
+  // gfx1151 (133 kernel x (M, N) each, median error 14%).
+  static constexpr double EPI_TILE_CYCLES        = 900.0;  // [MEASURED]
+  static constexpr double EPI_CYCLES_PER_ELEMENT = 0.45;   // [MEASURED]
+
+  // gfx1150 L2 sharing over long K.  The workgroups that share an operand's tiles start together
+  // but drift apart, and once they are further apart than the L2 holds, later sharers read the
+  // tile from DRAM again.  Of the sharing the first timestep shows, a fraction
+  // clamp((K-iterations - ONSET) / SPAN, 0, 1) is lost; workgroups that share a CU drift faster.
+  // Fit of the L2-to-memory read bytes (GL2C_EA_RDREQ) of 470 full kernels on 28 shapes
+  // (2200 MHz, --flush): K >= 12288 went from 1.28x / 1.59x the predicted bytes (one / more
+  // workgroups per CU) to 1.05x / 1.03x; K < 12288 is unchanged.
+  static constexpr double GFX1150_SHARE_DRIFT_ONSET_ITERS       = 64.0;    // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_SPAN_ITERS        = 3000.0;  // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_ONSET_ITERS_MULTI = 96.0;    // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_SPAN_ITERS_MULTI  = 768.0;   // [MEASURED]
+
+  // gfx1151 memory round trip of a K-iteration.  A workgroup issues one iteration's loads and
+  // waits for them, so its memory-only iteration takes at least their round trip, whatever the
+  // bytes: ROUND_TRIP_HIT when they hit L2, ROUND_TRIP_MISS when they miss, interpolated by the
+  // iteration's L2 miss share.  Workgroups that share a CU overlap their round trips.  Fit of the
+  // memory-only time (DebugDisableInstrMask 57: MI, LDS and dequantize removed, 2100 MHz) of 159
+  // kernels on 10 shapes: model / measured from 1.43x to 1.05x geomean (rms log 0.62 to 0.44).
+  // On 64x1024x2048 the loops run about 4800 cycles per iteration whatever the tile (MT32x64x64:
+  // 4.3 MB read in 68-75 us, 63 GB/s).
+  static constexpr double GFX1151_ROUND_TRIP_HIT_CYCLES  = 1500.0;  // [MEASURED]
+  static constexpr double GFX1151_ROUND_TRIP_MISS_CYCLES = 5000.0;  // [MEASURED]
 
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.
@@ -294,13 +361,6 @@ struct w4a16_params_t {
   static constexpr double DP_MAX_WAVE_ROUNDING         = 1.06;  // [EMPIRICAL]
   // Rule 5: token tiles (MT_N at most this) get one workgroup per SIMD of the CU.
   static constexpr size_t TOKEN_TILE_MAX_N = 48;  // [EMPIRICAL]
-
-  // --- Decode kernels (dot2 WaveSplitK: one wave per workgroup, MT_M weight rows x MT_N
-  // tokens, K split over the wave's lanes; see compute_w4a16_decode_latency) ---
-  // Cycles of a wave: fixed (start, prologue, reduction, store), and per K iteration (the
-  // load-to-use latency of its global reads and the work on them).
-  static constexpr double DECODE_WAVE_CYCLES = 5000.0;  // [EMPIRICAL]
-  static constexpr double DECODE_ITER_CYCLES = 1500.0;  // [EMPIRICAL]
 };
 
 /// Whether the W4A16 model applies to @p problem on @p hardware. The latency model and the
@@ -317,20 +377,33 @@ inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {
   }
 }
 
-/// Peak DRAM read bandwidth of the device for the W4A16 decode model, in bytes/us (measured), or
-/// nullopt where the device has no decode model.
-// TODO(AIESW-51613): these values should come from hardware_t (mem3_perf_ratio is the DRAM
-// bandwidth), not from here.  The values hardware_t holds today are wrong: about 623 GB/s on
-// gfx1151 and 31 GB/s on gfx1150, against the 247 and 84.1 GB/s measured.  The tile model is
-// calibrated with them (it underestimates the memory latency and gfx1150's value compensates
-// for that), so the Origami model has to be fixed before they can change.  Until then the
-// decode model keeps the measured bandwidths here.
-inline std::optional<double> w4a16_decode_dram_bytes_per_us(const hardware_t& hardware) {
+/**
+ * @brief Dot-product kernels without a matrix instruction (MI 1x1x64 in Origami's configs, e.g.
+ *        dot2 WaveSplitK decode kernels): one wave per workgroup owns MT_M rows of A x MT_N
+ *        columns of B and splits K over its lanes.  The tile model (MI tiles, LDS, workgroup
+ *        waves) does not describe them; compute_dot_kernel_latency does, where the device has a
+ *        measured DRAM rate (dot_kernel_dram_bytes_per_us).  Fitted on the gfx1150/gfx1151 W4A16
+ *        decode kernels.
+ */
+struct dot_kernel_params_t {
+  // Cycles of a wave: fixed (start, prologue, reduction, store), and per K iteration (the
+  // load-to-use latency of its global reads and the work on them).
+  // The wave term was 1.29x (gfx1151) / 1.32x (gfx1150) the measured time of the kernels with
+  // their global loads removed (DebugDisableInstrMask, 2200 MHz) at 5000 / 1500; scaled by 1/1.3.
+  static constexpr double WAVE_CYCLES = 3850.0;  // [MEASURED]
+  static constexpr double ITER_CYCLES = 1150.0;  // [MEASURED]
+};
+
+/// DRAM bandwidth of the device for the dot-kernel model, in bytes/us: the rate GEMMs stream at
+/// (hardware_t::mem3_perf_ratio), or nullopt where the device has no dot-kernel model.  The
+/// DebugDisableInstrMask study (2200 MHz) measured the dot2 kernels with their dot2 instructions
+/// removed at 0.83x (gfx1151) and 0.73x (gfx1150) the time the earlier peak table (247 / 84.1
+/// GB/s) gave, i.e. at 205 / 61 GB/s; hardware_t gives 215 / 60 GB/s.
+inline std::optional<double> dot_kernel_dram_bytes_per_us(const hardware_t& hardware) {
   switch (hardware.arch) {
     case hardware_t::architecture_t::gfx1150:
-      return 84.1e3;  // [MEASURED] Strix Point: 78.3 GiB/s
     case hardware_t::architecture_t::gfx1151:
-      return 247.0e3;  // [MEASURED] Strix Halo: 230 GiB/s
+      return hardware.mem3_perf_ratio * hardware.compute_clock_ghz * 1e3;
     default:
       return std::nullopt;
   }

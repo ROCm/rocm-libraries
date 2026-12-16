@@ -1492,7 +1492,8 @@ namespace TensileLite
                 if(sizes.size() >= 4)
                 {
                     // Built as PredictionLibrary builds the ranking's problem, so both see
-                    // the same operand layouts and pick the same WGM.
+                    // the same operand layouts and pick the same WGM.  lda/ldb (DRAM channel
+                    // camping in the latency model) do not enter the WGM choice.
                     auto miDataType = datatypeToAnalyticalDatatype(problem.computeInputTypeA());
                     if(problem.f32XdlMathOp() == rocisa::DataType::XFloat32)
                         miDataType = origami::data_type_t::XFloat32;
@@ -7500,6 +7501,9 @@ namespace TensileLite
                     .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
                     .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
                     .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
+                    // As PredictionLibrary ranks: DRAM channel camping depends on them.
+                    .lda = problem.a().dimensions() > 1 ? problem.a().strides()[1] : 0,
+                    .ldb = problem.b().dimensions() > 1 ? problem.b().strides()[1] : 0,
                 };
                 if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
                 {

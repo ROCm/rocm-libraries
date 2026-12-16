@@ -73,7 +73,10 @@ hardware_t::hardware_t(architecture_t arch,
           lds_capacity,
           rf_capacity,
           num_xcds,
-          1e9 * constants.mem1_perf_ratio / (compute_clock_ghz * 1e6),
+          // TB/s -> bytes per compute-clock cycle; memory_clock * mem_clock_ratio stands in for
+          // the compute clock, and mem3 carries the remaining clock ratio in its constant.
+          1e9 * constants.mem1_perf_ratio
+              / ((constants.l2_clock_ghz > 0 ? constants.l2_clock_ghz : compute_clock_ghz) * 1e6),
           1e9 * constants.mem2_perf_ratio / (memory_clock_ghz * 1e6 * constants.mem_clock_ratio),
           1e9 * constants.mem3_perf_ratio / (memory_clock_ghz * 1e6),
           L2_capacity,
@@ -148,6 +151,12 @@ hardware_t hardware_t::get_hardware_for_properties(hipDeviceProp_t properties,
   auto num_xcds   = (num_xcds_override > 0)
                       ? num_xcds_override
                       : get_default_num_xcds(arch_enum);
+  double compute_clock_ghz = properties.clockRate / 1.e6;
+  double memory_clock_ghz  = properties.memoryClockRate / 1.e6;
+  if (constants.model_clock_ghz > 0) {
+    compute_clock_ghz = constants.model_clock_ghz;
+    memory_clock_ghz  = compute_clock_ghz / constants.mem_clock_ratio;
+  }
   return hardware_t(arch_enum,
                     n_cu,
                     properties.sharedMemPerBlock,
@@ -155,8 +164,8 @@ hardware_t hardware_t::get_hardware_for_properties(hipDeviceProp_t properties,
                     constants,
                     num_xcds,
                     properties.l2CacheSize,
-                    properties.clockRate / 1.e6,
-                    properties.memoryClockRate / 1.e6,
+                    compute_clock_ghz,
+                    memory_clock_ghz,
                     pci_chip_id);
 }
 

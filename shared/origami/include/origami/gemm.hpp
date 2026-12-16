@@ -216,8 +216,8 @@ ORIGAMI_EXPORT size_t cluster_size(const hardware_t& hardware, const config_t& c
 /**
  * @brief Data type operand A has in LDS
  *
- * The type of A in global memory, unless the kernel converts A before writing it to LDS (a
- * W4A16 kernel dequantizes its int4 A to the MI type).
+ * The type of A in global memory, unless the kernel converts A before writing it to LDS (int4
+ * A dequantized to a bf16/fp16 MI type).
  *
  * @param problem Problem characteristics (@see origami::problem_t)
  * @param hardware Hardware characteristics (@see origami::hardware_t)
@@ -546,8 +546,9 @@ ORIGAMI_EXPORT double compute_memory_latency(const problem_t& problem,
 /**
  * @brief The terms compute_memory_latency combines, as it computes them.
  *
- * Latencies are cycles per K-iteration of one tile on every active CU; L_mem is the largest of
- * the three level latencies and equals compute_memory_latency.
+ * Latencies are cycles per K-iteration of one tile on every active CU; L_mem is
+ * max(L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram, L_round_trip) + L_camp and equals
+ * compute_memory_latency.
  */
 struct ORIGAMI_EXPORT memory_latency_terms_t {
   double H_mem_l2_A   = 0.0;  ///< L2 hit rate of A (estimate_cache_hit_rates)
@@ -557,7 +558,10 @@ struct ORIGAMI_EXPORT memory_latency_terms_t {
   double L_mem_l2     = 0.0;  ///< temporal A/B loads at the occupancy-scaled L2 bandwidth
   double L_mem_mall   = 0.0;  ///< L2 misses at MALL bandwidth (0 without a MALL)
   double L_mem_dram   = 0.0;  ///< MALL misses and non-temporal loads at DRAM bandwidth
-  double L_mem        = 0.0;  ///< max(L_mem_l2, L_mem_mall, L_mem_dram)
+  double L_load_latency = 0.0;  ///< load round trip on top of the L2 transfer (gfx1151; else 0)
+  double L_camp       = 0.0;  ///< exposed DRAM channel camping (gfx115x; else 0)
+  double L_round_trip = 0.0;  ///< per-iteration load round trip (gfx1151 W4A16; else 0)
+  double L_mem        = 0.0;  ///< max(L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram, L_round_trip) + L_camp
 };
 
 /**
@@ -585,13 +589,18 @@ ORIGAMI_EXPORT memory_latency_terms_t compute_memory_latency_terms(const problem
  * @param hardware Hardware characteristics (@see origami::hardware_t)
  * @param config Kernel configuration.
  * @param context Execution context with derived parameters.
+ * @param scalar_store_fraction Optional out: share of the epilogue that is scalar-edge store work.
+ * @param store_memory Optional out: the part of the epilogue that is the stores' memory time.
+ * @param reduction Optional out: the part that is the in-kernel K-split reduction.
  * @return double Epilogue latency in cycles.
  */
 ORIGAMI_EXPORT double compute_epilogue_latency(const problem_t& problem,
                                 const hardware_t& hardware,
                                 const config_t& config,
                                 const context_t& context,
-                                double* scalar_store_fraction = nullptr);
+                                double* scalar_store_fraction = nullptr,
+                                double* store_memory = nullptr,
+                                double* reduction = nullptr);
 
 /**
  * @brief LDS->VGPR read time of one MT_K-deep K-iteration of a tile.
