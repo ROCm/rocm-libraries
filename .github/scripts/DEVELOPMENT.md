@@ -191,10 +191,11 @@ Matrix jobs use short display names, run under destination-specific concurrency,
 and synchronize commits oldest-first. A failed destination retries its own range
 without delaying or moving another destination's checkpoint. The first matrix
 run bootstraps from the nearest successful legacy workflow job.
-`pr_detect_changed_subtrees.py` emits the same one-worker-per-destination
-matrix for manual reruns. The manual workflow uses the automatic workflow's
-per-destination concurrency group, so automatic and manual publication cannot
-race and one failed manual target cannot cancel another.
+`pr_detect_changed_subtrees.py` rejects an unmerged manual-rerun input before
+it emits the one-worker-per-destination matrix. A merged pull request with no
+auto-push destination remains a valid empty plan. The manual workflow uses the
+automatic workflow's per-destination concurrency group, so automatic and manual
+publication cannot race and one failed manual target cannot cancel another.
 
 The planner supports one-commit squash merges into `develop`. It requires each
 first-parent source commit to map exactly to one merged pull request and rejects

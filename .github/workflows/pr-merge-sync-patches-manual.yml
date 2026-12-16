@@ -75,7 +75,8 @@ jobs:
             --repo "$REPOSITORY" \
             --pr "$PR_NUMBER" \
             --config ".github/repos-config.json" \
-            --require-auto-push
+            --require-auto-push \
+            --require-merged
 
   mirror:
     name: mirror / ${{ matrix.subtree }}

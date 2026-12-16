@@ -7,10 +7,11 @@ This script analyzes a pull request's changed files and determines which subtree
 (defined in .github/repos-config.json by category/name) were affected.
 
 Steps:
-    1. Fetch the changed files in the PR using the GitHub API.
-    2. Load the subtree mapping from repos-config.json.
-    3. Match changed paths against known category/name prefixes.
-    4. Emit both a newline-separated subtree list and a one-worker-per-subtree matrix.
+    1. Optionally require the pull request to be merged.
+    2. Fetch the changed files in the PR using the GitHub API.
+    3. Load the subtree mapping from repos-config.json.
+    4. Match changed paths against known category/name prefixes.
+    5. Emit both a newline-separated subtree list and a one-worker-per-subtree matrix.
 
 Arguments:
     --repo              : Full repository name (e.g., org/repo)
@@ -19,6 +20,7 @@ Arguments:
     --require-auto-pull : If set, only include entries with auto_subtree_pull=true.
     --require-auto-push : If set, only include entries with auto_subtree_push=true.
     --require-monorepo-source : If set, only include entries with monorepo_source_of_truth=true.
+    --require-merged    : If set, reject an open or otherwise unmerged pull request.
     --dry-run           : If set, will only log actions without making changes.
     --debug             : If set, enables detailed debug logging.
 
@@ -72,6 +74,11 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--require-monorepo-source",
         action="store_true",
         help="Only include entries with monorepo_source_of_truth=true",
+    )
+    parser.add_argument(
+        "--require-merged",
+        action="store_true",
+        help="Reject a pull request that has not been merged",
     )
     parser.add_argument(
         "--dry-run",
@@ -175,6 +182,14 @@ def main(argv=None) -> None:
     args = parse_arguments(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
     client = GitHubCLIClient()
+    if args.require_merged:
+        merge_sha = client.get_squash_merge_commit(args.repo, int(args.pr))
+        if not merge_sha:
+            raise RuntimeError(
+                f"PR #{args.pr} in {args.repo} must be merged before destination detection"
+            )
+        logger.info(f"Validated merged PR #{args.pr} at {merge_sha}")
+
     config = load_repo_config(args.config)
     changed_files = client.get_changed_files(args.repo, int(args.pr))
 

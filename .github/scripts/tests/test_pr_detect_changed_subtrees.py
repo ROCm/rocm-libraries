@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
@@ -67,6 +67,56 @@ FULL_CONFIG = [
         monorepo_source_of_truth=False,
     ),
 ]
+
+
+# ---------------------------------------------------------------------------
+# merged-PR validation
+# ---------------------------------------------------------------------------
+
+
+class MergedPullRequestValidationTest(unittest.TestCase):
+
+    def test_require_merged_rejects_before_changed_file_detection(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = None
+        with patch.object(sut, "GitHubCLIClient", return_value=client), patch.object(
+            sut, "load_repo_config"
+        ) as load_config:
+            with self.assertRaisesRegex(
+                RuntimeError, "PR #42.*must be merged before destination detection"
+            ):
+                sut.main(
+                    [
+                        "--repo",
+                        "ROCm/rocm-libraries",
+                        "--pr",
+                        "42",
+                        "--require-merged",
+                    ]
+                )
+
+        client.get_squash_merge_commit.assert_called_once_with(
+            "ROCm/rocm-libraries", 42
+        )
+        client.get_changed_files.assert_not_called()
+        load_config.assert_not_called()
+
+    def test_default_detection_does_not_require_merged_pr(self):
+        client = MagicMock()
+        client.get_changed_files.return_value = ["projects/rocblas/file.cpp"]
+        with patch.object(sut, "GitHubCLIClient", return_value=client), patch.object(
+            sut, "load_repo_config", return_value=FULL_CONFIG
+        ), patch.object(sut, "output_subtrees"):
+            sut.main(
+                [
+                    "--repo",
+                    "ROCm/rocm-libraries",
+                    "--pr",
+                    "42",
+                ]
+            )
+
+        client.get_squash_merge_commit.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
