@@ -633,14 +633,16 @@ small cards.
 `-fsanitize=address -shared-libasan`, links with `lld`, defines `ROCSPARSE_WITH_ASAN`, and depends
 on `hip-runtime-amd-asan`. With no `-a` / `GPU_TARGETS`, the ASAN build defaults to `gfx908:xnack+`,
 `gfx90a:xnack+` and `gfx942:xnack+`; an explicit `GPU_TARGETS` replaces that list. Device
-instrumentation needs an `xnack+` target and `HSA_XNACK=1` at run time, so a target without `xnack+`
-(for example `-a gfx950`) builds uninstrumented device code. To match the nightly on MI350, use
-`-a gfx950:xnack+`. The Fortran clients are forced off. The nightly lists gfx94X, gfx950 and
-gfx125X, and gfx125X is skipped because it has no full-ASAN build variant. In the ASAN nightlies of
-2026-12-12 and 2026-12-15, no rocSPARSE job finished: each ended when the self-hosted runner lost
-communication during the Test step. No test failure or sanitizer report was recorded. A finished run
-would catch host and (xnack+) device memory errors: out-of-bounds and use-after-free. The PR opt-in
-(`ci:host-asan`) covers host code only, per the repo's `docs/ci_behavior_manipulation.md`.
+instrumentation needs an `xnack+` target and XNACK enabled at run time (`HSA_XNACK=1`; on gfx908 /
+MI100 the node also needs the `amdgpu.noretry=0` kernel parameter, which `HSA_XNACK=1` alone does
+not replace), so a target without `xnack+` (for example `-a gfx950`) builds uninstrumented device
+code. To match the nightly on MI350, use `-a gfx950:xnack+`. The Fortran clients are forced off. The
+nightly lists gfx94X, gfx950 and gfx125X, and gfx125X is skipped because it has no full-ASAN build
+variant. In the ASAN nightlies of 2026-12-12 and 2026-12-15, no rocSPARSE job finished: each ended
+when the self-hosted runner lost communication during the Test step. No test failure or sanitizer
+report was recorded. A finished run would catch host and (xnack+) device memory errors:
+out-of-bounds and use-after-free. The PR opt-in (`ci:host-asan`) covers host code only, per the
+repo's `docs/ci_behavior_manipulation.md`.
 
 **Runtime (Jenkins `asan.groovy`):** `ASAN_OPTIONS=detect_leaks=1`,
 `LSAN_OPTIONS=suppressions=suppr.txt` (suppresses leaks in `libhsa-runtime64`, `libamd_comgr`,
@@ -648,7 +650,9 @@ would catch host and (xnack+) device memory errors: out-of-bounds and use-after-
 ASAN lane runs `*quick*:*pre_checkin*`. `asan.groovy` calls `./install.sh -c --address-sanitizer`
 with no `-a`, so the build is the `xnack+` default list above, and `runTestWithSanitizerCommand`
 does not set `HSA_XNACK=1`. Those objects load only with XNACK enabled, so this lane runs GPU tests
-only on nodes where XNACK is on by default. Setting `HSA_XNACK=1` there is the fix.
+only on nodes where XNACK is on by default. Setting `HSA_XNACK=1` there is the fix on gfx90a and
+gfx942. gfx908 (MI100) needs more: `HSA_XNACK=1` alone does not enable XNACK there, and the node's
+kernel also needs `amdgpu.noretry=0`.
 
 **Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan` plus a `ci:gfx<family>`
 label) and run nightly. In the nightlies of 2026-12-12 and 2026-12-15 the sampled jobs for these

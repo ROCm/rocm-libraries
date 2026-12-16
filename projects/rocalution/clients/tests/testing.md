@@ -570,8 +570,8 @@ The TheRock nightly (`therock-multi-arch-ci-nightly.yml`) runs the `comprehensiv
 (`ROCALUTION_EMULATION_EXTENDED=1`, timeout 4 h). The workflow lists Linux gfx94X and gfx950 and
 Windows gfx1151 and builds gfx125X without testing it. In the nightlies sampled on 2026-12-10,
 2026-12-12, 2026-12-14 and 2026-12-15, rocALUTION ran on Linux gfx94X and Windows gfx1151, not on
-gfx950. TheRock never selects the `full` sweep (no emulation variable); its nightly runs
-`comprehensive`.
+gfx950. No scheduled TheRock run selects the `full` sweep; the nightly runs `comprehensive`. A pull
+request gets `full` only with `test_filter:full`.
 
 Math CI has no `extended` job for rocALUTION (checked on 2026-12-15), so `extended.groovy` does not
 run there. The Jenkins `precheckin` lane runs the full `rocalution-test` sweep: the name filter is
@@ -685,14 +685,18 @@ sanitizer report was recorded.
 `amdclang++`) builds with `-fsanitize=address -shared-libasan`, links with `lld`, defaults GPU
 targets to `amdgcnspirv`, `gfx908:xnack+`, `gfx90a:xnack+` and `gfx942:xnack+` (an explicit
 `GPU_TARGETS` replaces that list), and depends on `hip-runtime-amd-asan`. Device instrumentation
-needs an `xnack+` target and `HSA_XNACK=1` at run time, so a target without `xnack+` builds
-uninstrumented device code. To match the nightly on MI350, include `gfx950:xnack+` in `GPU_TARGETS`.
-The nightly lists gfx94X, gfx950 and gfx125X, and gfx125X is skipped because it has no full-ASAN
-build variant. In the ASAN nightlies of 2026-12-12 and 2026-12-15, no rocALUTION job finished: each
-ended when the self-hosted runner lost communication during the Test step. No test failure or
-sanitizer report was recorded. A finished run would catch host and (xnack+) device memory errors.
-The PR opt-in (`ci:host-asan`) covers host code only, per the repo's
-`docs/ci_behavior_manipulation.md`.
+needs an `xnack+` target and XNACK enabled at run time (`HSA_XNACK=1`; on gfx908 / MI100 the node
+also needs the `amdgpu.noretry=0` kernel parameter, which `HSA_XNACK=1` alone does not replace), so
+a target without `xnack+` builds uninstrumented device code. So does the `amdgcnspirv` object: it
+has no device instrumentation, and unlike rocSPARSE, rocALUTION does not reject that combination at
+configure time. To match the nightly on MI350, run CMake directly with
+`-DBUILD_ADDRESS_SANITIZER=ON -DGPU_TARGETS=gfx950:xnack+`. Do not append `gfx950:xnack+` to the
+default list, because that keeps `amdgcnspirv`. The nightly lists gfx94X, gfx950 and gfx125X, and
+gfx125X is skipped because it has no full-ASAN build variant. In the ASAN nightlies of 2026-12-12
+and 2026-12-15, no rocALUTION job finished: each ended when the self-hosted runner lost
+communication during the Test step. No test failure or sanitizer report was recorded. A finished run
+would catch host and (xnack+) device memory errors. The PR opt-in (`ci:host-asan`) covers host code
+only, per the repo's `docs/ci_behavior_manipulation.md`.
 
 **Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan` plus a `ci:gfx<family>`
 label) and run nightly. In the nightlies of 2026-12-12 and 2026-12-15 the sampled jobs for these

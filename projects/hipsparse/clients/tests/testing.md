@@ -114,7 +114,8 @@ pattern. Hardware-independent checks live inside the single `hipsparse-test` Goo
 * **`<routine>_bad_arg` cases** — YAML `function: <routine>_bad_arg` dispatches to
   `testing_<routine>_bad_arg`, checking status-code marshalling for invalid inputs.
 
-**Framework:** GoogleTest (`find_package(GTest REQUIRED)`); `main` at
+**Framework:** GoogleTest (an installed copy if `find_package(GTest)` finds one, otherwise a fetched
+v1.15.2 or a source tree, per `cmake/hipsparse_gtest.cmake`); `main` at
 `clients/tests/hipsparse_gtest_main.cpp`, which defines `GOOGLE_TEST`.
 
 **Location / structure:** per-routine `clients/tests/test_<routine>.cpp` (registration via
@@ -508,12 +509,12 @@ shards on 2026-12-12 hit the 30-minute step timeout after passing cases. No test
 sanitizer report was recorded, so no sanitizer result can gate a merge yet.
 
 **What is explicitly not covered:** TSAN, UBSAN, and MSAN are not wired into hipSPARSE. Device
-instrumentation is the same constraint as rocSPARSE: an `xnack+` object run with `HSA_XNACK=1`. The
-full-ASAN nightly builds gfx94X and gfx950 and skips gfx125X, which has no full-ASAN variant. On
-2026-12-15 the hipSPARSE gfx950 jobs lost the runner during the Test step. On 2026-12-12, gfx950
-shards 1 and 2 ran `comprehensive` with `HSA_XNACK=1` and passed 9,492 and 10,212 cases with no
-failure and no AddressSanitizer report, then the 30-minute step timeout stopped them. The other
-hipSPARSE jobs that night lost the runner.
+instrumentation is the same constraint as rocSPARSE: an `xnack+` object run with XNACK enabled
+(`HSA_XNACK=1`; gfx908 also needs `amdgpu.noretry=0`). The full-ASAN nightly builds gfx94X and
+gfx950 and skips gfx125X, which has no full-ASAN variant. On 2026-12-15 the hipSPARSE gfx950 jobs
+lost the runner during the Test step. On 2026-12-12, gfx950 shards 1 and 2 ran `comprehensive` with
+`HSA_XNACK=1` and passed 9,492 and 10,212 cases with no failure and no AddressSanitizer report, then
+the 30-minute step timeout stopped them. The other hipSPARSE jobs that night lost the runner.
 
 ---
 
@@ -546,7 +547,7 @@ a build/compile check of the Fortran bindings rather than a correctness test sui
 | Gap | Regression risk | Impact | Mitigation today |
 |---|---|---|---|
 | No public/TheRock perf regression gate (PR or nightly) in this repo | Low | Low | Backend (rocSPARSE) perf regression is tracked outside this repo; in-repo `hipsparse-bench` for manual checks |
-| The CUDA-backend Jenkins lane's test step passed while selecting zero tests (`*checkin*csrmv*` filter; develop `precheckin-cuda` build #188). #16158 changed the filter on 2026-12-09 and the build for that change ran 33,284 tests, but nothing fails the lane when a filter selects none | Medium | High | None. Proposed: fail the step when the GoogleTest XML report has `tests="0"`. Do not rely on `--gtest_fail_if_no_test_selected`, which GoogleTest 1.15 (the version `cmake/hipsparse_gtest.cmake` pins) does not recognize. The same guard would fit the HIP-backend `precheckin` lane |
+| The CUDA-backend Jenkins lane's test step passed while selecting zero tests (`*checkin*csrmv*` filter; develop `precheckin-cuda` build #188). #16158 changed the filter on 2026-12-09 and the build for that change ran 33,284 tests, but nothing fails the lane when a filter selects none | Medium | High | None. Proposed: fail the step when the GoogleTest XML report has `tests="0"`. Do not rely on `--gtest_fail_if_no_test_selected`, which exists only in GoogleTest 1.17 and later. The CUDA lane links the GoogleTest installed in its image, because `find_package(GTest)` is tried first and the 1.15.2 pin in `cmake/hipsparse_gtest.cmake` is only the fetch fallback. The same guard would fit the HIP-backend `precheckin` lane |
 | CUDA-backend coverage beyond that lane is not part of the per-PR gate | Medium | Medium | None. Proposed: a scheduled CUDA lane for the wider suites |
 | Several GPU families that ship have no pre-merge lane in TheRock CI: MI355 (a label, or a gfx950 presubmit run whose scope already includes this project), MI200, MI100, Radeon on Linux | High | High | MI300 and Windows RDNA3 are the pre-merge lanes; Math CI adds MI355, MI200 and MI100 (see [Supported Configurations](#supported-configurations)) |
 | MI355, MI200 and MI100 pre-merge coverage depends on Math CI; the coverage upload is Jenkins-only too | High | High | None in TheRock CI today; update this document if the Math CI lanes change |
