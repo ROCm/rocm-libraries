@@ -105,6 +105,7 @@ inline constexpr std::string_view V_MASK_FIELD = "v_mask";
 inline constexpr int V_MASK_WIDTH_SHIFT = 16;
 inline constexpr std::string_view CAUSAL_FIELD = "causal";
 inline constexpr std::string_view BLOCK_M_FIELD = "block_m";
+inline constexpr std::string_view BLOCK_N_FIELD = "block_n";
 /// 0 for an object that serves any key length; otherwise the multiple the key length must
 /// be, because the object skips the KV tail mask.
 inline constexpr std::string_view KV_ALIGN_FIELD = "kv_align";
@@ -122,8 +123,9 @@ inline constexpr std::string_view PREFER_MIN_FIELD = "prefer_min";
 inline constexpr std::string_view PREFER_MAX_FIELD = "prefer_max";
 inline constexpr std::string_view PREFER_ROWS = "rows";
 inline constexpr std::string_view PREFER_SEQ_Q = "seq_q";
-/// Added to a preferred object's priority: more than any gap between priorities, so a
-/// preferred object outranks every one that is not.
+/// Added to a preferred object's priority within its head-dim tier; bucket objects
+/// (qk_mask != 0) carry a width-band penalty strictly larger than PREFERRED_BONUS so
+/// preferred tiles never cross into a narrower or exact tier.
 inline constexpr double PREFERRED_BONUS = 1000.0;
 
 inline constexpr std::string_view Q_TOKEN = "flydsl_sdpa_cdna.q.uid";
@@ -216,10 +218,15 @@ inline constexpr std::string_view HAS_DROPOUT_FIELD = "has_dropout";
 /// modification 43), the generic kernel two per row.
 inline constexpr int64_t DUALWAVE_THREADS_PER_ROW = 2;
 inline constexpr int64_t GENERIC_THREADS_PER_ROW = 2;
-/// The dual-wave kernel's row tile is a function of the head dim: 128 rows at 256, 256 below.
-constexpr int64_t dualwaveBlockM(int64_t headDim)
+/// The dual-wave kernel's row tile: 128 or 256 rows for headDim <= 128, and 128 rows for
+/// headDim == 192 or 256.
+constexpr bool dualwaveBlockMValid(int64_t headDim, int64_t blockM)
 {
-    return headDim == 256 ? 128 : 256;
+    if(headDim == 192 || headDim == 256)
+    {
+        return blockM == 128;
+    }
+    return blockM == 256 || (headDim <= 128 && blockM == 128);
 }
 
 /// 1 for a generic object built to split the keys across workgroups (vendored-kernel
@@ -233,12 +240,11 @@ inline constexpr std::string_view PACK_GQA_FIELD = "pack_gqa";
 inline constexpr std::string_view DV_SPLIT_FIELD = "dv_split";
 /// The split count: enough workgroups to fill the device -- SPLIT_WORKGROUPS_PER_UNIT per
 /// reported compute unit -- but no split shorter than SPLIT_MIN_TILES key tiles of
-/// SPLIT_TILE keys, and at most SPLIT_MAX. Deterministic in the problem and the device,
-/// so workspaceBytes and prepare agree.
+/// SPLIT_TILE keys, capped by candidateSplits(). Deterministic in the problem and the
+/// device, so workspaceBytes and prepare agree.
 inline constexpr int64_t SPLIT_WORKGROUPS_PER_UNIT = 2;
 inline constexpr int64_t SPLIT_TILE = 64;
 inline constexpr int64_t SPLIT_MIN_TILES = 4;
-inline constexpr int64_t SPLIT_MAX = 64;
 inline constexpr int64_t SPLIT_FALLBACK_COMPUTE_UNITS = 256;
 /// Threads per merge workgroup, one (batch, head, query) row each.
 inline constexpr int64_t MERGE_THREADS = 64;
@@ -592,6 +598,7 @@ inline std::optional<BiasStrides> servableStridedBias(const data_objects::Tensor
 inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
                                const SdpaProblem& problem)
 {
+    const int64_t elementBytes = cdnaElementBytes(problem.dataType);
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
     if(dims == nullptr || strides == nullptr || dims->empty() || dims->size() > SDPA_RANK
@@ -599,12 +606,6 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
        || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&bias)
        || bias.ragged_offset_tensor_uid().has_value()
        || !declaresAlignment(bias, VECTOR_ELEMENTS * BYTES_PER_ELEMENT))
-    {
-        return false;
-    }
-    // The vectorized objects read 2-byte elements (vendored-kernel modification 12); an f32
-    // graph's bias runs on the strided objects (modification 31), which read f32.
-    if(problem.dataType == data_objects::DataType::FLOAT)
     {
         return false;
     }
@@ -634,9 +635,10 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
     {
         return false;
     }
+    const int64_t strideElements = (elementBytes == 4) ? int64_t{4} : VECTOR_ELEMENTS;
     for(size_t axis = 0; axis < 3; ++axis)
     {
-        if(stride[axis] < 0 || stride[axis] % VECTOR_ELEMENTS != 0 || stride[axis] > INT32_LIMIT)
+        if(stride[axis] < 0 || stride[axis] % strideElements != 0 || stride[axis] > INT32_LIMIT)
         {
             return false;
         }
@@ -651,7 +653,7 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
     }
     const int64_t tileRows = std::min<int64_t>(problem.seqLenQ, 256);
     const auto span = checkedProduct({tileRows - 1, stride[2]});
-    return span.has_value() && (*span + problem.seqLenKv) * BYTES_PER_ELEMENT <= INT32_LIMIT;
+    return span.has_value() && (*span + problem.seqLenKv) * elementBytes <= INT32_LIMIT;
 }
 
 /**
@@ -731,10 +733,8 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
  */
 inline bool servableVectorZeroBias(const SdpaProblem& problem)
 {
-    // The vectorized objects read 2-byte elements; an f32 graph's bias objects are the strided
-    // ones (servableVectorBias).
-    return problem.dataType != data_objects::DataType::FLOAT && problem.seqLenKv % 4 == 0
-           && problem.seqLenKv * BYTES_PER_ELEMENT <= INT32_LIMIT;
+    return problem.seqLenKv % 4 == 0
+           && problem.seqLenKv * cdnaElementBytes(problem.dataType) <= INT32_LIMIT;
 }
 
 /// The zero bias's strides as the kernels take them: 0 on every axis, in the query's dtype,
@@ -1341,9 +1341,7 @@ inline std::optional<int64_t>
     };
     static constexpr std::array<Constant, 3> GENERIC_CONSTANTS{
         {{"any_diagonal", 1}, {"split_kv", 0}, {"pack_gqa", 0}}};
-    static constexpr std::array<Constant, 9> DUALWAVE_CONSTANTS{{{"kv_align", 0},
-                                                                 {"qk_mask", 0},
-                                                                 {"has_sink", 0},
+    static constexpr std::array<Constant, 7> DUALWAVE_CONSTANTS{{{"kv_align", 0},
                                                                  {"dv_split", 1},
                                                                  {"split_kv", 0},
                                                                  {"pack_gqa", 0},
@@ -1396,6 +1394,8 @@ struct CdnaTile
     int64_t dvSplit = 1;
     /// O's columns per slice when dvSplit > 1: the object's V head dim over dvSplit.
     int64_t dvTile = 0;
+    /// Explicit workgroup thread count when it differs from blockM * THREADS_PER_ROW (0 = default).
+    int64_t blockThreads = 0;
 };
 
 inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, CdnaFamily family)
@@ -1410,7 +1410,7 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         // Its wave count follows the row tile, and the tile the head dim: an object whose
         // two disagree would launch the wrong workgroup.
         const auto headDim = integerMetadata(kernel, HEAD_DIM_FIELD);
-        if(!headDim.has_value() || *blockM != dualwaveBlockM(*headDim))
+        if(!headDim.has_value() || !dualwaveBlockMValid(*headDim, *blockM))
         {
             return std::nullopt;
         }
@@ -1433,12 +1433,30 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         }
         dvTile = *headDimV / *dvSplit;
     }
-    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile};
+    int64_t blockThreads = 0;
+    if(*splitKv == 0 && *dvSplit == 1 && (*blockM == 32 || *blockM == 64) && *packGqa == 0
+       && integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0) == 512
+       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512
+       && integerMetadata(kernel, BLOCK_N_FIELD).value_or(64) == 32
+       && integerMetadata(kernel, QK_MASK_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_SINK_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_DROPOUT_FIELD).value_or(0) == 0
+       && stringMetadata(kernel, DTYPE_FIELD).value_or("") != "f32")
+    {
+        blockThreads = (*blockM / 16) * 64;
+    }
+    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile, blockThreads};
 }
 
-/// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family.
+/// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family
+/// (or explicit tile.blockThreads for 16-row/wave D=512 dv_split=1).
 inline int64_t candidateThreads(const CdnaTile& tile)
 {
+    if(tile.blockThreads > 0)
+    {
+        return tile.blockThreads;
+    }
     return tile.blockM * (tile.dualwave ? DUALWAVE_THREADS_PER_ROW : GENERIC_THREADS_PER_ROW);
 }
 
@@ -1487,22 +1505,6 @@ inline std::optional<std::array<int64_t, 3>> candidateGrid(const SdpaProblem& pr
     return std::array<int64_t, 3>{*gridX, 1, slices};
 }
 
-/// How many ways a split object divides the keys; 1 for any other object.
-inline int64_t candidateSplits(const SdpaProblem& problem, const CdnaTile& tile, int computeUnits)
-{
-    const auto grid = candidateGrid(problem, tile);
-    if(!tile.splitKv || !grid.has_value())
-    {
-        return 1;
-    }
-    const int64_t units = (computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS)
-                          * SPLIT_WORKGROUPS_PER_UNIT;
-    const int64_t byDevice = std::max<int64_t>(1, units / std::max<int64_t>(1, (*grid)[0]));
-    const int64_t tiles = (problem.seqLenKv + SPLIT_TILE - 1) / SPLIT_TILE;
-    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
-    return std::min({byDevice, byWork, SPLIT_MAX});
-}
-
 /// The split workspace: a normalized f32 partial O per (batch, query head, query
 /// position, split), then each partial's LSE; nothing when one split writes O directly.
 inline std::optional<size_t> splitWorkspaceBytes(const SdpaProblem& problem, int64_t splits)
@@ -1518,6 +1520,67 @@ inline std::optional<size_t> splitWorkspaceBytes(const SdpaProblem& problem, int
         return std::nullopt;
     }
     return static_cast<size_t>(*elements) * sizeof(float);
+}
+
+/// How many ways a split object divides the keys; 1 for any other object.
+inline int64_t candidateSplits(const SdpaProblem& problem,
+                               const CdnaTile& tile,
+                               int computeUnits,
+                               int64_t causal = 0,
+                               int64_t diagOffset = 0,
+                               int64_t windowLo = NO_WINDOW)
+{
+    const auto grid = candidateGrid(problem, tile);
+    if(!tile.splitKv || !grid.has_value())
+    {
+        return 1;
+    }
+    int64_t effectiveKvLen = problem.seqLenKv;
+    if(causal != 0 && windowLo != NO_WINDOW)
+    {
+        const int64_t maxKey = (problem.seqLenQ - 1 + diagOffset) - windowLo + 1;
+        effectiveKvLen
+            = std::clamp(std::min(problem.seqLenKv, maxKey), int64_t{1}, problem.seqLenKv);
+    }
+    if(effectiveKvLen <= 128)
+    {
+        return 1;
+    }
+    const int64_t cu = computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS;
+    const int64_t totalGrid = std::max<int64_t>(1, (*grid)[0]) * std::max<int64_t>(1, (*grid)[2]);
+    if(totalGrid >= 2 * cu)
+    {
+        return 1;
+    }
+    int64_t wgPerCu = 4;
+    if(effectiveKvLen < 512)
+    {
+        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
+    }
+    else if(totalGrid <= cu && problem.seqLenQ == 1)
+    {
+        wgPerCu = 6;
+    }
+    const int64_t units = cu * wgPerCu;
+    const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
+    const int64_t tiles = (effectiveKvLen + SPLIT_TILE - 1) / SPLIT_TILE;
+    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
+    const int64_t splitCap = (problem.seqLenQ == 1) ? 32 : 16;
+    int64_t splits = std::min({byDevice, byWork, splitCap});
+    if(problem.seqLenQ > 1)
+    {
+        constexpr size_t MAX_CHUNKED_WORKSPACE_BYTES = size_t{32} * 1024 * 1024;
+        while(splits > 1)
+        {
+            const auto ws = splitWorkspaceBytes(problem, splits);
+            if(ws.has_value() && *ws <= MAX_CHUNKED_WORKSPACE_BYTES)
+            {
+                break;
+            }
+            --splits;
+        }
+    }
+    return splits;
 }
 
 /// The bytes from @p tensor's first element to one past its last, through @p strides, or
@@ -1649,11 +1712,22 @@ inline bool familyKernelMatches(const MatchContext& context,
     }
     // A split object carries its merge kernel by name, and its partials must fit the
     // workspace's 32-bit addressing.
+    const auto diagOffset = tryGetBoundInt(bound, DIAG_OFFSET_TOKEN);
+    const auto windowLo = tryGetBoundInt(bound, WINDOW_TOKEN);
+    const auto boundCausal = tryGetBoundInt(bound, CAUSAL_TOKEN);
+    if(!diagOffset.has_value() || !windowLo.has_value() || !boundCausal.has_value())
+    {
+        return false;
+    }
     if(tile->splitKv
        && (stringMetadata(kernel, MERGE_SYMBOL_FIELD).value_or("").empty()
-           || !splitWorkspaceBytes(
-                   problem,
-                   candidateSplits(problem, *tile, context.deviceProperties.multiProcessorCount))
+           || !splitWorkspaceBytes(problem,
+                                   candidateSplits(problem,
+                                                   *tile,
+                                                   context.deviceProperties.multiProcessorCount,
+                                                   *boundCausal,
+                                                   *diagOffset,
+                                                   *windowLo))
                    .has_value()))
     {
         return false;
@@ -1688,9 +1762,8 @@ inline bool familyKernelMatches(const MatchContext& context,
         return false;
     }
     const auto anyDiagonal = familyKnob(kernel, ANY_DIAGONAL_FIELD, family);
-    const auto diagOffset = tryGetBoundInt(bound, DIAG_OFFSET_TOKEN);
-    if(!anyDiagonal.has_value() || !diagOffset.has_value()
-       || (*anyDiagonal == 0 && *diagOffset != 0))
+    if(!anyDiagonal.has_value()
+       || (*anyDiagonal == 0 && (*diagOffset != 0 || *windowLo != NO_WINDOW)))
     {
         return false;
     }
@@ -1698,10 +1771,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // causal compare alone, so they serve only a diagonal that stays inside the keys (the
     // generic prefill objects clamp it, vendored-kernel modification 30, at any query
     // length).
-    const auto boundCausal = tryGetBoundInt(bound, CAUSAL_TOKEN);
-    if(!boundCausal.has_value()
-       || ((tile->dualwave || tile->splitKv) && *boundCausal != 0
-           && diagonalPassesTheKeys(problem, *diagOffset)))
+    if((tile->dualwave || tile->splitKv) && *boundCausal != 0
+       && diagonalPassesTheKeys(problem, *diagOffset))
     {
         return false;
     }
@@ -1777,10 +1848,9 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // Only the generic kernel takes a window (vendored-kernel modification 11), or an LSE
+    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA or an LSE
     // with strides of its own (modification 20).
-    const auto windowLo = tryGetBoundInt(bound, WINDOW_TOKEN);
-    if(!windowLo.has_value() || (*windowLo != NO_WINDOW && tile->dualwave))
+    if(tile->dualwave && *windowLo != NO_WINDOW && (*boundCausal == 0 || *anyDiagonal == 0))
     {
         return false;
     }
@@ -1815,7 +1885,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // V with strides of its own at Q/K's head dim: only an object on the masked path reads
     // V through them.
     const auto vOwnStrides = tryGetBoundInt(bound, V_OWN_STRIDES_TOKEN);
-    if(!vOwnStrides.has_value() || (*vOwnStrides == 1 && *qkMask == 0 && *headDimV == *headDim))
+    if(!vOwnStrides.has_value()
+       || (*vOwnStrides == 1 && !tile->dualwave && *qkMask == 0 && *headDimV == *headDim))
     {
         return false;
     }
@@ -1843,12 +1914,6 @@ inline bool familyKernelMatches(const MatchContext& context,
         }
     }
     else if(vFollowsQk ? problem.headDimV != problem.headDim : *headDimV != problem.headDimV)
-    {
-        return false;
-    }
-    // The merge kernel and the split workspace know only the baked V width: a split object
-    // whose V follows a narrower runtime width would overrun both.
-    if(vFollowsQk && tile->splitKv && problem.headDimV != *headDimV)
     {
         return false;
     }
@@ -1978,7 +2043,7 @@ inline std::vector<KernelArgument> signatureOf(std::initializer_list<ArgumentRun
 
 inline const std::vector<KernelArgument>& dualwaveSignature()
 {
-    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {22, false}});
+    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {28, false}});
     return s_signature;
 }
 
@@ -2171,7 +2236,8 @@ public:
                            std::optional<DropoutMaskLaunch> dropoutMask = std::nullopt,
                            bool rawScores = true,
                            std::optional<size_t> zeroBiasAt = std::nullopt,
-                           bool vMask = false)
+                           bool vMask = false,
+                           bool splitVFollowsQk = false)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
@@ -2186,6 +2252,7 @@ public:
         , _rawScores(rawScores)
         , _zeroBiasAt(zeroBiasAt)
         , _vMask(vMask)
+        , _splitVFollowsQk(splitVFollowsQk)
     {
     }
 
@@ -2264,6 +2331,10 @@ public:
     {
         return _dualwave;
     }
+    bool splitVFollowsQk() const
+    {
+        return _splitVFollowsQk;
+    }
 
     /// Set when the scale is a pass-by-value tensor, read at each launch.
     const std::optional<hipdnn_plugin_sdk::ScalarOperand>& scaleOperand() const
@@ -2286,6 +2357,7 @@ private:
     bool _rawScores = true;
     std::optional<size_t> _zeroBiasAt;
     bool _vMask = false;
+    bool _splitVFollowsQk = false;
 };
 
 /**
@@ -2326,7 +2398,8 @@ public:
         {
             return used;
         }
-        return zeroBiasOffset(used) + zeroBiasBytes(problem.seqLenKv);
+        return zeroBiasOffset(used)
+               + zeroBiasBytes(problem.seqLenKv, cdnaElementBytes(problem.dataType));
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -2364,8 +2437,12 @@ public:
                                       tile->dualwave ? dualwaveSignature() : genericSignature());
         const int64_t threads = candidateThreads(*tile);
         // A split object runs one grid row per split (vendored-kernel modification 14).
-        const auto splits
-            = candidateSplits(problem, *tile, context.deviceProperties.multiProcessorCount);
+        const auto splits = candidateSplits(problem,
+                                            *tile,
+                                            context.deviceProperties.multiProcessorCount,
+                                            binding.causal,
+                                            binding.diagOffset,
+                                            binding.windowLo);
         code.setBlockSize(static_cast<unsigned int>(threads), 1, 1);
         code.setGridSize(static_cast<unsigned int>((*grid)[0]),
                          static_cast<unsigned int>((*grid)[1] * splits),
@@ -2463,6 +2540,11 @@ public:
                                               problem.numHeads,
                                               problem.seqLenQ,
                                               problem.seqLenKv);
+        const auto qkMask = familyKnob(kernel, QK_MASK_FIELD, _family);
+        const auto headDim = integerMetadata(kernel, HEAD_DIM_FIELD);
+        const auto headDimV = integerMetadata(kernel, HEAD_DIM_V_FIELD);
+        const bool splitVFollowsQk = tile->splitKv && qkMask == 1 && headDim.has_value()
+                                     && headDimV.has_value() && *headDimV == *headDim;
         return std::make_unique<PreparedFlydslSdpaCdna>(std::move(code),
                                                         binding,
                                                         problem,
@@ -2477,7 +2559,8 @@ public:
                                                         rawScores,
                                                         zeroBiasAt,
                                                         familyKnob(kernel, V_MASK_FIELD, _family)
-                                                            == 1);
+                                                            == 1,
+                                                        splitVFollowsQk);
     }
 
     void launch(const Handle& handle,
@@ -2548,7 +2631,8 @@ public:
                                  *preparedSdpa.zeroBiasAt(),
                                  problem.seqLenKv,
                                  handle.getStream(),
-                                 "flydsl_sdpa_cdna");
+                                 "flydsl_sdpa_cdna",
+                                 cdnaElementBytes(problem.dataType));
         }
         const auto& biasStrides = preparedSdpa.biasStrides();
         // Read by the strided bias objects only (vendored-kernel modification 31).
@@ -2688,7 +2772,7 @@ public:
                           qLayout, // read for its pointer only
                           o, // AlibiSlopes
                           qLayout,
-                          o, // Sink
+                          sink,
                           qLayout,
                           seqLenQ,
                           seqLenKv,
@@ -2711,7 +2795,13 @@ public:
                           i32(strides.kv.batch),
                           i32(strides.kv.head),
                           i32(biasStrides.batch),
-                          i32(biasStrides.head));
+                          i32(biasStrides.head),
+                          static_cast<int32_t>(binding.windowLo),
+                          i32(strides.v.sequence),
+                          i32(strides.v.batch),
+                          i32(strides.v.head),
+                          sinkStride,
+                          sinkOn);
             return;
         }
         kernel.launch(handle.getStream(),
@@ -2810,6 +2900,11 @@ public:
         }
         if(splits > 1)
         {
+            const auto mergeVarlenFlags
+                = preparedSdpa.splitVFollowsQk()
+                      ? static_cast<int32_t>((static_cast<uint32_t>(problem.headDimV) << 16)
+                                             | (static_cast<uint32_t>(varlenFlags) & 0xFFFFU))
+                      : varlenFlags;
             // Changing this argument list means changing mergeSignature() with it.
             preparedSdpa.mergeForStream(handle.getStream())
                 .launch(handle.getStream(),
@@ -2839,7 +2934,7 @@ public:
                         qLayout, // read for its pointer only
                         o, // RowOffQ
                         qLayout,
-                        varlenFlags);
+                        mergeVarlenFlags);
         }
     }
 
@@ -2863,8 +2958,14 @@ private:
             return cdnaPhiloxSources(context, binding).needWorkspace() ? DROPOUT_WORKSPACE_BYTES
                                                                        : 0;
         }
-        const auto bytes = splitWorkspaceBytes(
-            problem, candidateSplits(problem, tile, context.deviceProperties.multiProcessorCount));
+        const auto bytes
+            = splitWorkspaceBytes(problem,
+                                  candidateSplits(problem,
+                                                  tile,
+                                                  context.deviceProperties.multiProcessorCount,
+                                                  binding.causal,
+                                                  binding.diagOffset,
+                                                  binding.windowLo));
         if(!bytes.has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(

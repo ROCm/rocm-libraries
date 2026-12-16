@@ -175,7 +175,7 @@ def tdmStoreRejectReason(state):
     return "TDMStoreInst does not support PrefetchAcrossPersistent, whichever instructions load A and B: with TDM " \
            "loads the waits for its C load and store would also wait for the next tile's prefetch, which TENSORcnt " \
            "completes before them, and leave the prefetch nothing to hide"
-  if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["HalfPLR"] or state["ReuseAcrossPersistent"]):
+  if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["_HalfPLR"] or state["ReuseAcrossPersistent"]):
     return "TDMStoreInst does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and ReuseAcrossPersistent: " \
            "the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so their tensor_load_to_lds " \
            "still read past K"

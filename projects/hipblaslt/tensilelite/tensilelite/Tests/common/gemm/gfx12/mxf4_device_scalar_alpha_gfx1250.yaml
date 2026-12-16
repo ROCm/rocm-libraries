@@ -89,6 +89,7 @@ BenchmarkProblems:
         # Keep MBSK from falling back to MultipleBuffer at runtime.
         - AdaptiveGemmGSUA: [0]
         - AssertSummationElementMultiple: [16]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -155,6 +156,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: ["MultipleBuffer", "MultipleBufferSingleKernel"]
         - AdaptiveGemmGSUA: [0]
         - AssertSummationElementMultiple: [16]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -218,6 +220,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: ["MultipleBuffer", "MultipleBufferSingleKernel"]
         - AdaptiveGemmGSUA: [0]
         - AssertSummationElementMultiple: [16]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

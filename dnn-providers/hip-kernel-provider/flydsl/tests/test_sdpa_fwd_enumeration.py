@@ -110,8 +110,6 @@ _CDNA_CONSTANTS = {
     "sdpa_cdna": {"any_diagonal": 1, "split_kv": 0, "pack_gqa": 0},
     "sdpa_cdna_dualwave": {
         "kv_align": 0,
-        "qk_mask": 0,
-        "has_sink": 0,
         "dv_split": 1,
         "split_kv": 0,
         "pack_gqa": 0,
@@ -156,8 +154,9 @@ def _cdna_matches(op: str, k: dict, s: Spec) -> bool:
     biased = s.bias != "none"
     dualwave = op == "sdpa_cdna_dualwave"
     split = _flag(op, k, "split_kv") == 1
-    # Only a 16-bit, key-contiguous, row-aligned bias is read by the vectorized objects.
-    if biased and _flag(op, k, "bias_kstrided") == 0 and s.bias != "q_vec":
+    # Only a key-contiguous, row-aligned bias in the query's dtype is read by the vectorized objects.
+    expected_vec_bias = "f32_vec" if s.dtype == "f32" else "q_vec"
+    if biased and _flag(op, k, "bias_kstrided") == 0 and s.bias != expected_vec_bias:
         return False
     if _CDNA_CONSTANTS[op].get("any_diagonal", k.get("any_diagonal")) == 0 and (
         not s.diag_zero
@@ -181,8 +180,6 @@ def _cdna_matches(op: str, k: dict, s: Spec) -> bool:
         ):
             return False
     elif (s.head_dim_v != s.head_dim) if follows else (baked_dv != s.head_dim_v):
-        return False
-    if follows and split and s.head_dim_v != baked_dv:
         return False
     if qk_mask == 1:
         return s.head_dim <= baked_d and s.head_dim % QK_MASK_ALIGN == 0
@@ -279,7 +276,19 @@ def _aiw_knobs(instance: Instance) -> dict:
         sink=bool(k["has_sink"]),
         **({"dropout": True, "philox_width": 32} if k["has_dropout"] else {}),
     )
-    plan = tuning.plan(meta).knobs
+    if k.get("block_m") is not None:
+        overrides = tuning.FmhaKnobs(
+            block_m=k["block_m"],
+            block_n=32,
+            row_subtiles=1,
+            k_prefetch_dist=0,
+            v_prefetch_dist=0,
+        )
+    elif padded and k["head_dim_max"] == 80:
+        overrides = tuning.FmhaKnobs(row_subtiles=1)
+    else:
+        overrides = None
+    plan = tuning.plan(meta, overrides=overrides).knobs
     knobs = dict(k)
     knobs.update({name: int(getattr(plan, name)) for name in _AIW_SCHEDULE})
     # The workgroup is NUM_WAVES * 32: with the K prefetch off, one wave per 16 * row_subtiles

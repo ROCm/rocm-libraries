@@ -171,8 +171,6 @@ const char* CheckSupported(const ConvProblem& problem)
     // hipDNN has no setting for these, so a forwarded call would ignore them. Any
     // non-default value is declined: whether it changes the result depends on the
     // data type and device, and copying MIOpen's rules for that here would drift.
-    if(conv.deterministic != 0)
-        return "a non-default MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC is not forwarded to hipDNN";
     if(conv.fp16AltImpl != -1)
         return "a non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL is not forwarded to hipDNN";
     if(conv.fp8RoundingMode != miopenF8RoundingModeStochastic)
@@ -200,6 +198,7 @@ PlanKey MakePlanKey(miopenHandle_t handle, const ConvProblem& problem)
     AppendList(out, problem.conv.dilations);
     out.push_back(static_cast<int64_t>(problem.conv.mode));
     out.push_back(problem.conv.groupCount);
+    out.push_back(problem.conv.deterministic);
     return key;
 }
 
@@ -225,6 +224,8 @@ bool PopulateGraph(const ConvProblem& problem, fe::graph::Graph& graph)
     graph.set_io_data_type(types.front())
         .set_compute_data_type(computeType)
         .set_intermediate_data_type(computeType);
+    if(problem.conv.deterministic != 0)
+        graph.deselect_numeric_notes({fe::NumericalNote::NONDETERMINISTIC});
 
     auto a                    = MakeTensor(problem.tensors[0], types[0], kUidA);
     auto b                    = MakeTensor(problem.tensors[1], types[1], kUidB);
