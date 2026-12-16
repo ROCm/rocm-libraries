@@ -251,6 +251,12 @@ public:
     {
         return _hookTarget;
     }
+    // Counts one operation of a host-library loop (table.move, sort, ...) toward the count hook, so a loop
+    // inside one host call stays within the step budget.
+    void chargeStep()
+    {
+        step();
+    }
     Value unaryOp(Op op, const Value& a)
     {
         return unary(op, a, nullptr);

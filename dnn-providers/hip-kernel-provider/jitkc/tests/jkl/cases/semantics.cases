@@ -615,6 +615,12 @@ while true do end
 -- @@ budget_recursive_loop
 local function spin() while true do end end
 spin()
+-- @@ budget_table_move
+table.move({}, 1, 1 << 40, 2)
+-- @@ budget_table_insert
+table.insert(setmetatable({}, {__len = function() return 1 << 40 end}), 1, 0)
+-- @@ budget_table_remove
+table.remove(setmetatable({}, {__len = function() return 1 << 40 end}), 1)
 -- @@ memory_table
 local t = {}
 for i = 1, 1e9 do t[i] = {i} end

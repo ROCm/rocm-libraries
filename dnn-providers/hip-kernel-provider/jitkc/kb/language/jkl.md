@@ -115,7 +115,9 @@ No kernel or std path in the tree depends on any of these. They are listed so th
   array part (`2` here, where Lua gives `4`). No kernel or std path takes the length of a non-sequence (measured on
   every descriptor's paths).
 - **Budgets.** The step budget (50 million, deterministic) counts operations: statements, calls, operators, index
-  operations and loop iterations, not VM instructions.
+  operations and loop iterations, not VM instructions. The table library's loops (`concat`, `insert`, `remove`,
+  `move`, and each `sort` comparison) count one operation per element, so a huge range in one library call stops
+  at the budget too.
 - **Depth limits.** Language function calls nest at most 1,000 deep (`stack overflow`; Lua allows several hundred
   thousand). Host-call nesting (metamethods, `jitkc` bodies, imports) and syntax nesting stop at 200, as in Lua
   (`C stack overflow`). Expression evaluation nests at most 4,000 deep, counted across calls, so a left-deep chain

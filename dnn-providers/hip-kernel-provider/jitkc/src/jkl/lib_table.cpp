@@ -43,6 +43,7 @@ int tblConcat(jkl_State* l)
     last = jklL_optinteger(l, 4, last);
     std::string b;
     const auto add = [&](jkl_Integer k) {
+        jkl_step(l);
         jkl_geti(l, 1, k);
         if(jkl_isstring(l, -1) == 0)
         {
@@ -88,6 +89,7 @@ int tblInsert(jkl_State* l)
         }
         for(jkl_Integer i = e; i > pos; --i)
         {
+            jkl_step(l);
             jkl_geti(l, 1, i - 1);
             jkl_seti(l, 1, i);
         }
@@ -111,6 +113,7 @@ int tblRemove(jkl_State* l)
     jkl_geti(l, 1, pos);
     for(; pos < size; ++pos)
     {
+        jkl_step(l);
         jkl_geti(l, 1, pos + 1);
         jkl_seti(l, 1, pos);
     }
@@ -142,6 +145,7 @@ int tblMove(jkl_State* l)
         {
             for(jkl_Integer i = 0; i < n; ++i)
             {
+                jkl_step(l);
                 jkl_geti(l, 1, f + i);
                 jkl_seti(l, tt, t + i);
             }
@@ -150,6 +154,7 @@ int tblMove(jkl_State* l)
         {
             for(jkl_Integer i = n - 1; i >= 0; --i)
             {
+                jkl_step(l);
                 jkl_geti(l, 1, f + i);
                 jkl_seti(l, tt, t + i);
             }
