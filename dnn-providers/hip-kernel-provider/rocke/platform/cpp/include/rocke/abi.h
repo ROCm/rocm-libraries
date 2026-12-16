@@ -222,8 +222,10 @@ extern "C" {
  *     and the struct-return of rocke_dw_wgrad_fold_spec_default().
  * 30: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
  *     its old tail padding: size unchanged, but an old caller leaves that
- *     field unset. */
-#define ROCKE_ABI_VERSION 30
+ *     field unset.
+ * 31: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
+ *     which fills its old tail padding; an old caller leaves it unset. */
+#define ROCKE_ABI_VERSION 31
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
