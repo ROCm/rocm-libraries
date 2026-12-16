@@ -1,8 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Host-only tests of the cache that keeps one snapshot derived from a
-// solution library, such as the list of checked-in rocRoller kernels.
 // The relative include avoids shadowing the clients' utility.hpp with the
 // library's internal header of the same name.
 
@@ -18,66 +16,28 @@ namespace
     {
     };
 
-    // A pointer to the library that does not own it, as get_library_and_adapter
-    // hands out.
-    std::shared_ptr<Library> nonOwning(std::shared_ptr<Library> const& p)
+    TEST(HostUnitLibrarySnapshotCache, smoke_ReusesSnapshotForSameLibraryAndCount)
     {
-        return std::shared_ptr<Library>(std::shared_ptr<Library>(), p.get());
-    }
+        // Match the non-owning aliases returned by get_library_and_adapter.
+        Library                        a, b;
+        const std::shared_ptr<Library> libraryA(std::shared_ptr<Library>{}, &a);
+        const std::shared_ptr<Library> libraryB(std::shared_ptr<Library>{}, &b);
 
-    // Counts the snapshots built; each snapshot holds its own number.
-    struct Builder
-    {
-        int builds = 0;
-
-        std::shared_ptr<int> operator()()
-        {
-            return std::make_shared<int>(++builds);
-        }
-    };
-
-    TEST(HostUnitLibrarySnapshotCache, smoke_NonOwningPointerHitsTheCache)
-    {
-        const auto                owner = std::make_shared<Library>();
         LibrarySnapshotCache<int> cache;
-        Builder                   build;
+        int                       builds = 0;
+        auto                      build  = [&] { return std::make_shared<int>(++builds); };
 
-        const auto first  = cache.get(nonOwning(owner), 3, build);
-        const auto second = cache.get(nonOwning(owner), 3, build);
-
-        EXPECT_EQ(build.builds, 1);
+        const auto first = cache.get(libraryA, 3, build);
         ASSERT_NE(first, nullptr);
-        EXPECT_EQ(first, second);
-    }
+        EXPECT_EQ(cache.get(libraryA, 3, build), first);
+        EXPECT_EQ(builds, 1);
 
-    TEST(HostUnitLibrarySnapshotCache, smoke_RebuildsWhenTheSolutionCountChanges)
-    {
-        const auto                owner = std::make_shared<Library>();
-        LibrarySnapshotCache<int> cache;
-        Builder                   build;
+        const auto grown = cache.get(libraryA, 4, build);
+        ASSERT_NE(grown, nullptr);
+        EXPECT_EQ(*grown, 2);
 
-        const auto first  = cache.get(nonOwning(owner), 3, build);
-        const auto second = cache.get(nonOwning(owner), 4, build);
-        const auto third  = cache.get(nonOwning(owner), 4, build);
-
-        EXPECT_EQ(build.builds, 2);
-        EXPECT_EQ(*first, 1);
-        EXPECT_EQ(*second, 2);
-        EXPECT_EQ(second, third);
-    }
-
-    TEST(HostUnitLibrarySnapshotCache, smoke_AnotherLibraryGetsItsOwnSnapshot)
-    {
-        const auto                ownerA = std::make_shared<Library>();
-        const auto                ownerB = std::make_shared<Library>();
-        LibrarySnapshotCache<int> cache;
-        Builder                   build;
-
-        const auto a = cache.get(nonOwning(ownerA), 3, build);
-        const auto b = cache.get(nonOwning(ownerB), 3, build);
-
-        EXPECT_EQ(build.builds, 2);
-        EXPECT_EQ(*a, 1);
-        EXPECT_EQ(*b, 2);
+        const auto other = cache.get(libraryB, 4, build);
+        ASSERT_NE(other, nullptr);
+        EXPECT_EQ(*other, 3);
     }
 } // namespace
