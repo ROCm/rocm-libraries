@@ -1,0 +1,311 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Coverage for widerLDSTrMetadata: one ds_load_tr8_b64 covering an iteration PAIR instead of
+# one per iteration. Fixed for every group: bf16, MetadataLayout=1 (the ds_load_tr path wider
+# lives on), LDSTrInst=True, TDMInst=3, PrefetchGlobalRead=2.
+#
+# The metadata VALU buffer advances once per pair, so pass k runs emitted loop copy
+# (k % loopCopies) and wants buffer (k * pairsPerPass) % P. A static per-copy mapping exists
+# exactly when (loopCopies * pairsPerPass) % P == 0, and the groups below are the distinct
+# ways that equation resolves:
+#
+#   group 1  Sparse=2 NN, DepthU 256 -> LoopIters 4, two pairs per pass. The natural buffer
+#            count already divides, so wider engages with one loop copy and no extra buffers.
+#            ClusterLocalRead 0/1 x PrefetchLocalRead 0/1/2 walks every branch of the gate:
+#            CLR=1/PLR=0 is expected to fall back (it miscompared in testing while the same
+#            shape passes with MetadataLayout=0), the rest are expected to run wider.
+#   group 2  Sparse=1 NN, same forks. Metadata rides on A here, so LraTileAssignment takes its
+#            tile01==0 branch and VectorWidthA is pinned to 1.
+#   group 3  Sparse=2 NN, DepthU 128 -> LoopIters 2, one pair per pass. HalfPLR=1 emits three
+#            loop copies and the metadata side rotates through three buffers to close over
+#            them; HalfPLR=0 leaves a single copy, which cannot carry the parity, so wider
+#            falls back. This is the only group where the two settings are expected to differ.
+#   group 4  The transposes (Sparse=1 TN, Sparse=2 NT) at DepthU 256, which move the metadata
+#            tile's LDS write and local-read offsets.
+#
+# A solution reporting widerLDSTrMetadata=0 outside the cells named above is a coverage gap,
+# not a failure -- the gate always falls back to one read per iteration rather than rejecting,
+# so a kernel still builds either way. That also means a green run proves nothing on its own:
+# check that wider actually engaged before trusting it.
+#
+#   grep -c "widerLDSTrMetadata: 1" <output>/1_BenchmarkProblems/*/Data/00_Final.yaml
+#
+# Generated kernels carry the "wider:" lane-shift comments from LraTileAssignment, and a third
+# ValuMetadata_X* buffer appears wherever the rotation runs over three loop copies.
+#
+# All M, N and K are multiples of 8, as the sparse (2:4) metadata layout requires. Every K
+# crosses DepthU so the main loop runs: the original defect in this path only showed once a
+# second pass executed.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  PruneSparseMode: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: True
+  Architecture: gfx1250
+  PrintLevel: 2
+
+BenchmarkProblems:
+
+  ########################################################################
+  # group 1: Sparse=2 (metadata on B), NN, DepthU 256 -> LoopIters 4.
+  # Two pairs per pass; the natural buffer count divides, so wider needs
+  # neither an extra buffer nor an extra loop copy.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 2, 4, 2, 2]
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - ClusterLocalRead: [0, 1]
+        - PrefetchLocalRead: [0, 1, 2]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        # MetadataLayout=1 pins VectorWidthB on the sparse side; A stays wide.
+        - VectorWidthA: [2]
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [2]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]    # two main-loop passes, exact tiles
+          - Exact: [264, 200, 1, 1024]   # partial tile in both dims
+          - Exact: [512, 272, 1, 768]    # N edge only, K not a multiple of DepthU
+          - Exact: [136, 512, 1, 512]    # M edge only
+
+  ########################################################################
+  # group 2: Sparse=1 (metadata on A), NN, DepthU 256. LraTileAssignment
+  # takes its tile01==0 branch; MetadataLayout=1 pins VectorWidthA.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 1
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 2, 4, 2, 2]
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - ClusterLocalRead: [0, 1]
+        - PrefetchLocalRead: [0, 1, 2]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        - VectorWidthA: [1]
+        # 4 would push LdsBlockSizePerPadB past the TDM pad_interval range at DepthU 256.
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [264, 200, 1, 1024]
+          - Exact: [512, 272, 1, 768]
+          - Exact: [136, 512, 1, 512]
+
+  ########################################################################
+  # group 3: Sparse=2 NN at DepthU 128 -> LoopIters 2, one pair per pass.
+  # HalfPLR=1 emits three loop copies and the metadata rotation closes over
+  # them through three buffers; HalfPLR=0 leaves one copy, which cannot
+  # carry the parity, so wider falls back. The two settings are expected to
+  # disagree here and nowhere else.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+          - [16, 16, 64, 1, 1, 8, 8, 2, 2]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - HalfPLR: [0, 1]
+        - ClusterLocalRead: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        - VectorWidthA: [2]
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [2]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [264, 200, 1, 1024]
+          - Exact: [512, 272, 1, 384]
+          - Exact: [136, 512, 1, 512]
+
+  ########################################################################
+  # group 4a: Sparse=1 TN. Transposing A flips TLUA, which moves the
+  # metadata tile's LDS write and local-read offsets.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 1
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - ClusterLocalRead: [0, 1]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [264, 200, 1, 1024]
+
+  ########################################################################
+  # group 4b: Sparse=2 NT. Transposing B flips TLUB, same reason.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - ClusterLocalRead: [0, 1]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [2]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [264, 200, 1, 1024]

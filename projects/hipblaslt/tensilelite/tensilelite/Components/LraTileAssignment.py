@@ -418,6 +418,45 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
     NUM_READ_ELEMENT_PER_THREAD = 8
     NUM_UNROLLED_STRIDE_ELEMENTS = 16
 
+    @classmethod
+    def widerMetadataIterBytes(cls, state):
+        """
+        Unpadded LDS byte distance between two metadata unroll iterations, as seen by the
+        widerLDSTrMetadata lane shift in __call__ below, or 0 when the geometry has no shift.
+
+        Shared with Solution.assignDerivedParameters so the gate there and the code emitted
+        here are derived from one formula instead of two copies that can drift.
+        """
+        tile01 = 1 if state["ProblemType"]["Sparse"] == 2 else 0
+        ldsPad = state["LdsPadMetadata"] if state["LdsBlockSizePerPadMetadata"] == 0 else 0
+        strideUnroll = state["MacroTile%u" % tile01] + ldsPad
+        # metadata is byte sized, so MIInputPerThreadMetadata is already a byte count
+        multiplyBy = 1 if state["MIInputPerThreadMetadata"] // 4 == 2 else 2
+        strideK = cls.NUM_UNROLLED_STRIDE_ELEMENTS // cls.NUM_READ_ELEMENT_PER_THREAD \
+                  * cls.NUM_CONT_READ_ELEMENTS * multiplyBy
+        if strideK <= 0 or state["WavefrontSize"] < strideK:
+            return 0
+        return (state["WavefrontSize"] // strideK) * cls.NUM_CONT_READ_ELEMENTS * strideUnroll
+
+    @classmethod
+    def widerMetadataPadFits(cls, state):
+        """
+        Whether the widerLDSTrMetadata lane shift survives the LDS padding.
+
+        The shift is added to the UNPADDED lane offset and LdsBlockSizePerPad padding is applied
+        to the result, while LocalRead pads the tile+unroll part separately and the two are
+        summed. So shifting a lane by one unroll iteration only lands on that iteration's real
+        address when
+            pad(lane + iterBytes) + pad(inst) == pad(lane) + pad(inst + iterBytes)
+        which, for pad(x) = x + (x // B) * P, holds iff iterBytes is a whole number of pad
+        blocks. Today that is 2048 % 512 == 0 (MacroTileMetadata 256, 8 k rows per iteration),
+        with or without TDM -- but it is a coincidence of the geometry, not a guarantee.
+        """
+        if not state["LdsBlockSizePerPadMetadata"] or not state["LdsPadMetadata"]:
+            return True
+        iterBytes = cls.widerMetadataIterBytes(state)
+        return iterBytes != 0 and iterBytes % state["LdsBlockSizePerPadMetadata"] == 0
+
     def __call__(self, writer, kernel, tP):
         if not tP["enableLDSTr"]:
             comp = LraTileAssignmentMFMA()
@@ -505,6 +544,31 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
                 module.add(vectorStaticDivide(mReg, kReg, strideK , tmpSgprInfo, f"5. blockOffset = wtId / strideK({strideK})"))
 
                 module.add(vectorStaticMultiplyAdd(vgpr(kReg), vgpr(mReg), self.NUM_CONT_READ_ELEMENTS, vgpr(sReg), tmpSgprInfo,f"5.3 kOffset = kOffset + blockOffset * {self.NUM_CONT_READ_ELEMENTS}"))
+                if kernel.get("widerLDSTrMetadata", 0):
+                    # This is the "wider local read" the TODO above asks for.
+                    #
+                    # ds_load_tr8_b64 returns 2 VGPRs. The transpose builds the LOW VGPR of all
+                    # lanes out of source lanes t0-t7 / t16-t23, and the HIGH VGPR out of source
+                    # lanes t8-t15 / t24-t31. With multiplyBy == 2 those two lane groups address
+                    # the same k rows, so the high VGPR is a bit-for-bit duplicate of the low one
+                    # and carries nothing -- that is why forwarding it to the next unroll
+                    # iteration silently produces the previous iteration's metadata.
+                    #
+                    # Shift exactly the lane groups that feed the high VGPR forward by one unroll
+                    # iteration. The low VGPR is untouched (same source lanes, same addresses), so
+                    # the LDS write layout and every non-wider code path stay as they are, and the
+                    # high VGPR now holds the next iteration's metadata.
+                    iterKRows = (waveWidth // strideK) * self.NUM_CONT_READ_ELEMENTS
+                    # Solution turns widerLDSTrMetadata off when the LDS padding does not divide
+                    # an unroll iteration (see widerMetadataPadFits), so this cannot normally
+                    # fire. Keep it as an assertion: a silent mismatch here corrupts only tiles
+                    # the small validation sizes never read.
+                    assert self.widerMetadataPadFits(kernel), \
+                        "widerLDSTrMetadata: LdsBlockSizePerPadMetadata does not divide one unroll iteration"
+                    module.add(vectorStaticRemainder(dummy, mReg, dividendReg, waveWidth, tmpVgprRes, tmpSgprInfo, "wider: wtId = tid % wavelen"))
+                    module.add(vectorStaticDivide(mReg, mReg, self.NUM_READ_ELEMENT_PER_THREAD, tmpSgprInfo, f"wider: hiHalf = wtId // {self.NUM_READ_ELEMENT_PER_THREAD}"))
+                    module.add(vectorStaticRemainder(dummy, mReg, mReg, 2, tmpVgprRes, tmpSgprInfo, "wider: hiHalf %= 2 (lanes feeding the high VGPR)"))
+                    module.add(vectorStaticMultiplyAdd(vgpr(kReg), vgpr(mReg), iterKRows, vgpr(kReg), tmpSgprInfo, f"wider: high-VGPR lanes read the next unroll iter (+{iterKRows} k rows)"))
                 module.add(vectorStaticMultiply(vgpr(kReg), vgpr(kReg), strideUnroll, tmpSgprInfo, f"6.1 lrOffset = kOffset * strideUnroll({strideUnroll})"))
                 module.add(VAddU32(vgpr(tReg), vgpr(tReg), vgpr(kReg), "6.2 lrOffset = lrOffset + tileOffset"))
             else:

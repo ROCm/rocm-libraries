@@ -2257,7 +2257,6 @@ class KernelWriterAssembly(KernelWriter):
 
     PLR = self.states.numVgprBuffer
     numBi = PLR
-
     def valuBufferCount(tc):
       # Per-operand depth is chosen in vgprAllocationImplClassic.  Before that
       # runs, the shared scaffold count (numBi) still applies.
@@ -14999,7 +14998,24 @@ class KernelWriterAssembly(KernelWriter):
           if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
             idxM     = idxB if kernel["ProblemType"]["Sparse"] == 2 else idxA
             m_new    = idxM * (self.states.numReadsIterCoalescedMetadata * vgprPerInputM if not kernel["enableLDSTrMetadata"] else ceil(self.states.numReadsIterCoalescedMetadata * vgprPerInputM / 2) * 2)
-            mStr     = "ValuMetadata_X%u_I%u+%u+%u+%u" % (vgprBufferM_new, iuiM_new, m_new, vgprBufferM_new_offset, iuiM_new_offset)
+            vgprBufferM = vgprBufferM_new
+            vgprBufferM_offset = vgprBufferM_new_offset
+            iuiM_offset = iuiM_new_offset
+            if kernel["widerLDSTrMetadata"] and not tail:
+              # One ds_load_tr8_b64 on iteration 2*p covers both 2*p (low VGPR) and 2*p+1
+              # (high VGPR), and the odd iteration issues no read of its own. Address that
+              # high VGPR in place rather than copying it over with a v_mov: the copy costs a
+              # VALU slot plus an s_wait_alu depctr_va_vdst(0) right inside the MFMA stream,
+              # which on MFMA-dense wave tiles costs more than the ds_load it saves.
+              # The buffer advances once per PAIR -- must match KernelWriter.metadataBufferIdx,
+              # or the prefetch for the next pair overwrites the high VGPR before it is read.
+              # unrollLoopIdx is the emitted loop copy (lc / NLLindex); the buffer walks with
+              # it so the rotation closes over the copies (KernelWriter.metadataPairBuffers).
+              mPair = self.metadataPairBuffer(kernel, u, unrollLoopIdx)
+              vgprBufferM = (mPair // self.states.numIterPerCoalescedReadMetadata) * self.states.numIterPerCoalescedReadMetadata
+              vgprBufferM_offset = mPair % self.states.numIterPerCoalescedReadMetadata * kernel["InnerUnroll"] * vgprPerInputM
+              iuiM_offset += (u % 2)
+            mStr     = "ValuMetadata_X%u_I%u+%u+%u+%u" % (vgprBufferM, iuiM_new, m_new, vgprBufferM_offset, iuiM_offset)
             mStr     = vgpr(mStr, vgprPerInputM)
 
           if kernel["ProblemType"]["DataType"].isComplex():
@@ -19166,14 +19182,7 @@ class KernelWriterAssembly(KernelWriter):
               comment="lr%s += %u ((MT+Pad)*bpe)"%(tP["tensorChar"], inc) ))
 
     return module
-
-  ##############################################################################
-  # Local Read: Do It A/B
-  # iui = Inner Unroll Idx
-  # uIdx - Unroll Idx
-  # epsi = expand pointer swap index. Only used for PAP
-  ##############################################################################
-  def localReadDo(self, kernel, bufferIdx, iui, epsi, tP):
+  def localReadDo(self, kernel, bufferIdx, iui, epsi, tP, iterIdx=0):
 
     if _scaffoldRecordsReads(self):
       if self.do["LocalRead%s" % tP["tensorChar"]]:
@@ -19187,7 +19196,7 @@ class KernelWriterAssembly(KernelWriter):
 
     component = Component.LocalRead.find(self)
     if component:
-      return component(self, kernel, bufferIdx, iui, epsi, tP)
+      return component(self, kernel, bufferIdx, iui, epsi, tP, iterIdx)
 
   ##############################################################################
   # Save the local read pointers, for example when creating a duplicated

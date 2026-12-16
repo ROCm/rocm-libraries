@@ -69,7 +69,7 @@ class LocalReadVALU(LocalRead):
     iui = Inner Unroll Idx
     epsi = expand pointer swap index. Only used for PAP
     """
-    def __call__(self, writer, kernel, bufferIdx, iui, epsi, tP):
+    def __call__(self, writer, kernel, bufferIdx, iui, epsi, tP, iterIdx=0):
         tc = tP["tensorChar"]
 
         if tc == "A":
@@ -941,7 +941,7 @@ class LocalReadMFMA(LocalRead):
     iui = Inner Unroll Idx
     epsi = expand pointer swap index. Only used for PAP
     """
-    def __call__(self, writer, kernel, bufferIdx, iui, epsi, tP):
+    def __call__(self, writer, kernel, bufferIdx, iui, epsi, tP, iterIdx=0):
         imod = Module("LocalReadDo%s_I%s" % (tP["tensorChar"],iui))
         subTileIdx = writer.states.SubTileIdx if kernel["ForceUnrollSubIter"] else 0 # use SubTileIdx only for ForceUnrollSubIter
 
@@ -1239,6 +1239,15 @@ class LocalReadMFMA(LocalRead):
                                 paddedOffset -= addrIdx * 65536
                                 ds = DSModifiers(na=1, offset=paddedOffset)
                                 wtRegStride = 2 if wtRegStride < 2 else wtRegStride # wtRegStride at least need to be 2.
+                                # ds_load_tr_b64_b8 writes 2 VGPRs but the SWMMAC consumes only 1
+                                # metadata VGPR per unroll iteration. With widerLDSTrMetadata the
+                                # LRA points the lanes feeding the high VGPR one unroll iteration
+                                # further on, so the even iteration's read covers the odd one too
+                                # and the odd iteration issues no read at all. Nothing is copied:
+                                # mfmaIter addresses that high VGPR in place (KernelWriterAssembly),
+                                # so this costs zero extra instructions.
+                                if kernel.get("widerLDSTrMetadata", 0) and iterIdx % 2 == 1:
+                                    continue
                                 destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc, bufferIdx, iui, wtRegStride*tIdx, 2*v), blockWidth)
                                 localReadCode: Module = imod.add(Module("LocalRead%s Valu%u"%(tc, int(valufIdx))))
                                 self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
