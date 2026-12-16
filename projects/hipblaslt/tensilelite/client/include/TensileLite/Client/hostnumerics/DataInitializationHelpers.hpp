@@ -204,6 +204,10 @@ namespace TensileLite
                                                uint64_t         seed,
                                                const roc::hostnumerics::MxTensor& generated);
 
+            void initializeKFastTrigonometricMxFp8(
+                const roc::hostnumerics::MxTensor&         generated,
+                const roc::hostnumerics::GenerationRecipe& recipe);
+
             inline roc::hostnumerics::MxTensor generateMxData(rocisa::DataType         dataType,
                                                               rocisa::DataType         scaleType,
                                                               roc::hostnumerics::Shape shape,
@@ -287,6 +291,35 @@ namespace TensileLite
                     return generated;
                 }
                 auto generation = mxDataGeneration(dataInitialization, hostDataType, shape, seed);
+                const auto scaleMode  = mxScaleGenerationMode(scaleInitialization);
+                if(hostDataType == ScalarType::Float8E4M3 && hostScaleType == ScalarType::E8M0Zero
+                   && scaleMode == roc::hostnumerics::MxScaleGenerationMode::Derived)
+                {
+                    switch(dataInitialization)
+                    {
+                    case InitMode::TrigSin:
+                    case InitMode::TrigCos:
+                    case InitMode::TrigAbsSin:
+                    case InitMode::TrigAbsCos:
+                    case InitMode::TrigIndSin:
+                    case InitMode::TrigIndCos:
+                    case InitMode::TrigIndAbsSin:
+                    case InitMode::TrigIndAbsCos:
+                    {
+                        auto generated = roc::hostnumerics::MxTensor::allocate(
+                            std::move(shape),
+                            hostDataType,
+                            hostScaleType,
+                            static_cast<ptrdiff_t>(leadingDimension),
+                            blockAxis,
+                            blockSize);
+                        initializeKFastTrigonometricMxFp8(generated, generation.recipe());
+                        return generated;
+                    }
+                    default:
+                        break;
+                    }
+                }
                 return generateMx(std::move(shape),
                                   std::move(generation),
                                   {.dataType         = hostDataType,
@@ -294,7 +327,7 @@ namespace TensileLite
                                    .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
                                    .blockAxis        = blockAxis,
                                    .blockSize        = blockSize,
-                                   .scale            = mxScaleGenerationMode(scaleInitialization)});
+                                   .scale            = scaleMode});
             }
 
             // E8M0 scale bytes order their values, with 0xFF (NaN) above every finite scale.
