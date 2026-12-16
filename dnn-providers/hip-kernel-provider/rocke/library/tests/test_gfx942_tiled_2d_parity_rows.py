@@ -17,6 +17,7 @@ from pathlib import Path
 
 import kernels.common.attention_unified as au
 import pytest
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 _ROCKE = Path(__file__).resolve().parents[2]
 _EMITTER = _ROCKE / "library" / "tests" / "parity" / "gfx942_attention_tiled_2d_emit.py"
@@ -38,7 +39,10 @@ def _load(path: Path, name: str):
 
 def test_bindings_rows_are_the_emitter_rows_in_order():
     if not (_EMITTER.is_file() and _BINDINGS.is_file()):
-        pytest.skip("the parity emitters and the bindings tree are not installed")
+        skip_until(
+            SOURCE_TREE,
+            reason="the parity emitters and the bindings tree are not installed",
+        )
     emitter = _load(_EMITTER, "_gfx942_tiled_2d_parity_emitter")
     bindings = _load(_BINDINGS, "_gfx942_tiled_2d_parity_bindings")
     rows = bindings.GFX942_ATTENTION_TILED_2D
@@ -79,7 +83,7 @@ _PRODUCTION_ROWS = {
 @pytest.mark.parametrize("index", sorted(_PRODUCTION_ROWS))
 def test_production_rows_are_the_factory_specs(index, monkeypatch):
     if not _EMITTER.is_file():
-        pytest.skip("the parity emitters are not installed")
+        skip_until(SOURCE_TREE, reason="the parity emitters are not installed")
     emitter = _load(_EMITTER, "_gfx942_tiled_2d_parity_emitter_production")
     monkeypatch.setattr(au, "_RESOLVED_ATTENTION_ARCH", "gfx942")
     problem = _PRODUCTION_ROWS[index]

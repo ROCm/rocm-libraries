@@ -948,8 +948,8 @@ endif()
 
 # Library attention GPU numeric tests (gfx950 kernels, the gfx942 tiled 2D
 # exp2_fast numeric test, the tiled 2D boundary tile mask test (both arches), and
-# the unified mask tests' scalar-kernel cases, which
-# run on any GPU; require a GPU).
+# the unified mask tests' scalar-kernel cases, which run on any GPU; all of them
+# require a GPU).
 # Separate from the omnibus GPU suite so it can be targeted on its own when only
 # attention hardware is available: select it by name (`ctest -R
 # rocke_library_attention_gpu_pytest`), as `-L gpu` and `-L attention` also

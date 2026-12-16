@@ -16,8 +16,10 @@ import dataclasses
 import hashlib
 import importlib
 import re
+import types
 
 import kernels.common.attention_unified as au
+import numpy as np
 import pytest
 from builders.common import attention_spec_builder as asb
 from dispatch.attention import (
@@ -629,6 +631,42 @@ def test_knob_off_keeps_the_stored_identities(arch_name, spec_id):
 # ---------------------------------------------------------------------------
 # The on-GPU numeric cases reach bodies the knob covers
 # ---------------------------------------------------------------------------
+
+
+def test_production_cases_resolve_the_default_on_table(monkeypatch):
+    """Each production case of the GPU test resolves knob on with no override, at the
+    compute-unit count it is launched with, and the cases cover every body and group
+    size of the table; otherwise that test could pass with the knob off."""
+    from . import _boundary_tile_cases as bc
+
+    monkeypatch.setattr(au, "_RESOLVED_ATTENTION_ARCH", "gfx942")
+    cases = bc.production_cases()
+    assert len({c.name for c in cases}) == len(cases)
+    keys = set()
+    for case in cases:
+        inputs = types.SimpleNamespace(
+            query=np.empty((sum(q for q, _ in case.scenario.seq_lens), 0)),
+            sinks=object() if case.scenario.use_sinks else None,
+            alibi_slopes=None,
+            qq_bias=None,
+        )
+        problem = bc.production_problem(case.scenario, inputs)
+        spec = au._tiled_spec_from_problem(problem, "gfx942")
+        assert spec.use_boundary_tile_mask, case.name
+        assert au._gfx942_4warp_fast(problem, "gfx942") is False, case.name
+        keys.add(
+            (
+                spec.dtype,
+                spec.head_size,
+                spec.block_size,
+                problem.num_query_heads // problem.num_kv_heads,
+                bool(problem.sliding_window),
+            )
+        )
+    # Per dtype: d64 at block size 16 and 32 (4), d128 at group size 4 and 1 (2),
+    # d256 window at group size 8 and 1 (2); the ragged and narrow-window cases
+    # repeat a cell.
+    assert len(keys) == 8, sorted(keys)
 
 
 def test_numeric_cases_reach_admitted_bodies(arch):

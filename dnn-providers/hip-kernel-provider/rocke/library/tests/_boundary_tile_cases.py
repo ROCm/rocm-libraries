@@ -12,7 +12,7 @@ test checking nothing.
 from __future__ import annotations
 
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import kernels.common.attention_unified as au
 import numpy as np
@@ -136,6 +136,54 @@ def _prefill_cases(dtype: str) -> list[Scenario]:
         ),
         s("d128-softcap", seq_lens=[(1024, 1024)], softcap=30.0),
     ]
+
+
+# The compute-unit count the production cases are launched with: the part the knob's
+# default was measured on (the parity harness's own count would route some cells to a
+# different body).
+PRODUCTION_NUM_CUS = 304
+
+
+def production_cases() -> list[BoundaryCase]:
+    """One case per cell of the gfx942 default-on table, for the test that launches the
+    factory spec as it stands (no override) and expects the knob on."""
+
+    def cell(name, dtype, hq, hkv, d, bs, seq_lens=((1024, 1024),), **kw):
+        return BoundaryCase(
+            scenario(
+                f"{name}-{dtype}",
+                hq=hq,
+                hkv=hkv,
+                d=d,
+                bs=bs,
+                dtype=dtype,
+                seq_lens=list(seq_lens),
+                **kw,
+            )
+        )
+
+    out = []
+    for dtype in ("bf16", "fp16"):
+        out += [
+            cell("d64-ring-bs16-g8", dtype, 32, 4, 64, 16),
+            cell("d64-ring-bs32-g8", dtype, 64, 8, 64, 32),
+        ]
+    win = [(2048, 2048)]  # longer than every window, so each is clipped at the start
+    out += [
+        cell("d64-ring-bs32-ragged", "fp16", 64, 8, 64, 32, [(1024, 1024)] * 3),
+        cell("d128-ring-bs16-g4", "fp16", 32, 8, 128, 16, [(1024, 1024)] * 3),
+        cell("d128-ring-bs16-g1", "fp16", 40, 40, 128, 16),
+        cell("d256-window-g8-wide", "fp16", 16, 2, 256, 16, win, sliding_window=1024),
+        cell("d256-window-g8-narrow", "fp16", 16, 2, 256, 16, win, sliding_window=128),
+        cell("d256-window-g1-wide", "fp16", 16, 16, 256, 16, win, sliding_window=512),
+        cell("d256-window-g1-narrow", "fp16", 16, 16, 256, 16, win, sliding_window=256),
+    ]
+    return out
+
+
+def production_problem(case: Scenario, inputs) -> au.UnifiedAttentionProblem:
+    """The problem a production case is launched with."""
+    return replace(case_problem(case, inputs), num_cus=PRODUCTION_NUM_CUS)
 
 
 def cases(arch: str) -> list[BoundaryCase]:
