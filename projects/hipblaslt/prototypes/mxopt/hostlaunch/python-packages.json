@@ -1,0 +1,235 @@
+[
+  {
+    "name": "torch",
+    "version": "2.16.0a0+rocm10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/pytorch/whl-next/torch/torch-2.16.0a0%2Brocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "c6b2ebefcb1bacca39f3972f987ee31b0081fe40ad8f8d79d880b8b35554227a"
+    },
+    "installed_from_url": "file:///workspace/environment/wheels/torch-2.16.0a0%2Brocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl"
+  },
+  {
+    "name": "rocm",
+    "version": "10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm/rocm-10.3.0a20261127.tar.gz",
+    "hashes": {
+      "sha256": "365e7576a5e79ccb8355abfc7bf74e1ab93c87ffd20e883807652bbe0bdbb454"
+    }
+  },
+  {
+    "name": "rocm-sdk-core",
+    "version": "10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.3.0a20261127-py3-none-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "a5581aa63abcf89d0d50267ec17009b6e09b9362ceabc396185136b12cb11e9a"
+    }
+  },
+  {
+    "name": "rocm-sdk-libraries",
+    "version": "10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.3.0a20261127-py3-none-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "59817de52896cf18e8957aac8dfb99c773c39b0b017bd714a1dec9950dcf5e62"
+    }
+  },
+  {
+    "name": "rocm-sdk-device-gfx950",
+    "version": "10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx950/rocm_sdk_device_gfx950-10.3.0a20261127-py3-none-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "137ab79cfa11c24a21bb7a7b815f37779acf7f02d1432ad042b80fad6a600ef2"
+    }
+  },
+  {
+    "name": "amd-torch-device-gfx950",
+    "version": "2.16.0a0+rocm10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/pytorch/whl-next/amd-torch-device-gfx950/amd_torch_device_gfx950-2.16.0a0%2Brocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "cae47c386a54d018f55500862af9e09d45beb140b36187492d2a00e225423105"
+    }
+  },
+  {
+    "name": "triton",
+    "version": "3.9.0+gitb7ddcf86.rocm10.3.0a20261127",
+    "url": "https://nightly.repo.amd.com/rocm/pytorch/whl-next/triton/triton-3.9.0%2Bgitb7ddcf86.rocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl",
+    "hashes": {
+      "sha256": "3ebccfae23c04769ed43023b8bf8bf2758e8bb1a9e6b9acb11a8cfc3f384a664"
+    }
+  },
+  {
+    "name": "rocm-bootstrap",
+    "version": "0.3.0",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.3.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "62d0160ecdd86f7132dbab9aec257cb2c96327df2592b0633aa6bb56399cc095"
+    }
+  },
+  {
+    "name": "fsspec",
+    "version": "2026.9.0",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/fsspec/fsspec-2026.9.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
+    }
+  },
+  {
+    "name": "networkx",
+    "version": "3.7",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/networkx/networkx-3.7-py3-none-any.whl",
+    "hashes": {
+      "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0"
+    }
+  },
+  {
+    "name": "sympy",
+    "version": "1.14.0",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/sympy/sympy-1.14.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
+    }
+  },
+  {
+    "name": "mpmath",
+    "version": "1.3.0",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/mpmath/mpmath-1.3.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
+    }
+  },
+  {
+    "name": "typing_extensions",
+    "version": "4.16.0",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/typing-extensions/typing_extensions-4.16.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+    }
+  },
+  {
+    "name": "filelock",
+    "version": "4.3.3",
+    "url": "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl",
+    "hashes": {
+      "sha256": "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3"
+    }
+  },
+  {
+    "name": "Jinja2",
+    "version": "3.1.6",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/jinja2/jinja2-3.1.6-py3-none-any.whl",
+    "hashes": {
+      "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
+    }
+  },
+  {
+    "name": "MarkupSafe",
+    "version": "3.0.4",
+    "url": "https://files.pythonhosted.org/packages/4f/a7/aeedb5140afa41fc74c225e9184ab96723a6e873b6ee1c9fede7283456d8/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581"
+    }
+  },
+  {
+    "name": "flydsl",
+    "version": "0.4.0",
+    "url": "https://files.pythonhosted.org/packages/85/c0/04a3ba583bfc30eb91234149456f90eea9124ac31584a3ef57f606a2be5e/flydsl-0.4.0-cp312-cp312-manylinux_2_27_x86_64.whl",
+    "hashes": {
+      "sha256": "a9d71ea05977d785f7679246a9ac67c38f36325e7fa3c77a84a2ec4e50c0c90f"
+    }
+  },
+  {
+    "name": "numpy",
+    "version": "2.5.5",
+    "url": "https://files.pythonhosted.org/packages/99/61/522b973ba38987b22a4a71beaed2ea6ac9fd4f687baaa2bc9a45100625e0/numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507"
+    }
+  },
+  {
+    "name": "pybind11",
+    "version": "3.1.0",
+    "url": "https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
+    }
+  },
+  {
+    "name": "ninja",
+    "version": "1.13.2",
+    "url": "https://files.pythonhosted.org/packages/6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+    "hashes": {
+      "sha256": "65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c"
+    }
+  },
+  {
+    "name": "pandas",
+    "version": "3.1.2",
+    "url": "https://files.pythonhosted.org/packages/b3/23/bbcf4ce35c6d19c4b124a988bb7826ce524725468c714e2c25509809cecc/pandas-3.1.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "fd9db4e343bdea7949c1daa8c532839ebf3ab00176b435b51cd8528af1e3d045"
+    }
+  },
+  {
+    "name": "PyYAML",
+    "version": "6.0.4",
+    "url": "https://files.pythonhosted.org/packages/94/80/1d27f7084b983b7cfd1fb35e65a38276d9eddfdcdabc0922bb26cf9521bc/pyyaml-6.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0"
+    }
+  },
+  {
+    "name": "psutil",
+    "version": "7.2.2",
+    "url": "https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9"
+    }
+  },
+  {
+    "name": "einops",
+    "version": "0.8.2",
+    "url": "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl",
+    "hashes": {
+      "sha256": "54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193"
+    }
+  },
+  {
+    "name": "pyzstd",
+    "version": "0.20.1",
+    "url": "https://files.pythonhosted.org/packages/02/f1/838bfb925e58c1140171408917c00dda77bd0f97e92bdbc9824e4248357f/pyzstd-0.20.1-py3-none-any.whl",
+    "hashes": {
+      "sha256": "668bf7680e8300e9850b818cd80781ebc82b33c5ec06cdbb03a2028a8854e29f"
+    }
+  },
+  {
+    "name": "backports.zstd",
+    "version": "1.8.1",
+    "url": "https://files.pythonhosted.org/packages/dc/57/da3524e5e882abc36f09fbbee8c10155dc91c22b72707a12633923dc300a/backports_zstd-1.8.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "bdb1f64046867fbb8a798a771c9a7326fc45d92f43e72dc46ad0b75191cce70e"
+    }
+  },
+  {
+    "name": "python-dateutil",
+    "version": "4.0.0",
+    "url": "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl",
+    "hashes": {
+      "sha256": "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+    }
+  },
+  {
+    "name": "tzdata",
+    "version": "2026.6",
+    "url": "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl",
+    "hashes": {
+      "sha256": "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+    }
+  },
+  {
+    "name": "msgpack",
+    "version": "1.2.4",
+    "url": "https://files.pythonhosted.org/packages/1e/d9/f59bd841fc2fd2b74dc50ce85860a6a25f58e588dd48946aeaf2862cf990/msgpack-1.2.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "hashes": {
+      "sha256": "c4d5bbdbea8f5669b3a734d6c226772804fb120848f99cbe63a0ddee63b049c9"
+    }
+  }
+]
