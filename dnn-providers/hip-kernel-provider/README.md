@@ -33,6 +33,33 @@ HipKernelEngine
 - **Kernels** (`kernels/`): Device-side kernel source code embedded at build time
 - **Plugin SDK Integration**: Implements `IPlan`, `IPlanBuilder`, `IEngine` interfaces
 
+### Pointwise support by engine
+
+| Engine | Graphs | Availability |
+| --- | --- | --- |
+| `hipkernel:StandalonePointwise` (`4178892485795623278`, `0x39fe68933a65b16e`) | Exactly one pointwise node: 25 unary, binary and select modes, including parameterized/leaky ReLU and scalar operands. Not normalization fusion. | `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (on by default), with the production standalone pack shipped for the target architecture. |
+
+The [standalone pack contract](src/engines/kernel_ingestor_engine/descriptors/hip/standalone_pointwise/README.md)
+lists exact modes, parameter defaults and accepted dtype signatures. It supports
+rank 1-5, right-aligned input broadcasting and positive padded/permuted strides,
+with FLOAT computation and supported FLOAT/HALF/BFLOAT16 storage combinations.
+Comparison outputs and select masks use BOOLEAN; GEN_INDEX can output INT32.
+Operands can be device buffers, baked scalars or runtime pass-by-value host
+scalars. Runtime pass-by-value plans cannot be saved.
+
+Support claims use the standalone engine's ID, `hipkernel:StandalonePointwise`.
+On `gfx90a/linux`, the existing `Pointwise/{Default,Activation,Binary}` bundles
+and 72 `StandalonePointwise` cases (27 `quick`, 45 `standard`) are CPU-reference
+verified and claimed.
+Other architectures/platforms require their own verification before adding
+claims. See [running integration tests](../integration-tests/docs/running-tests.md)
+and [rendering the current support matrix](../integration-tests/docs/support-matrix.md);
+the committed overview is refreshed separately after claim changes merge.
+
+Standalone pointwise support does not extend to normalization fusion. The
+bundle set does not establish completion of the separate ALMIOPEN-2900
+per-operation test plan.
+
 ### Native kernel-ingestor bindings
 
 With `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, the pointwise and convolution reference

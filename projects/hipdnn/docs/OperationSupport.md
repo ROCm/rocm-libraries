@@ -42,6 +42,25 @@ hipDNN operations are implemented through plugins. Each plugin provides its own 
   - ASM SDPA engine: SDPA forward and backward
   - Optional engines, off by default: HIP Flash2 SDPA forward (`ENABLE_HIP_FLASH2_ENGINE`). The kernel ingestor (`HIPDNN_ENABLE_KERNEL_INGESTOR`, RFC 0017) is on by default
 
+#### HIP provider pointwise engines
+
+Standalone pointwise is served by its own kernel-ingestor engine, separate from the per-operation normalization engines:
+
+| Engine | Pointwise support | Constraints |
+| --- | --- | --- |
+| `hipkernel:StandalonePointwise` (`4178892485795623278`) | One pointwise node: 25 unary, binary and select modes, including parameterized/leaky ReLU, ELU, softplus, swish and GEN_INDEX | Optional kernel-ingestor pack. Rank 1-5, right-aligned broadcasting, positive padded/permuted strides, FLOAT compute and supported FLOAT/HALF/BFLOAT16 storage signatures. BOOLEAN masks/comparison outputs and GEN_INDEX INT32 outputs are supported. No normalization fusion. |
+
+See the provider's [pointwise support notes](../../../dnn-providers/hip-kernel-provider/README.md#pointwise-support-by-engine)
+and the [standalone contract](../../../dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors/hip/standalone_pointwise/README.md)
+for exact modes, dtype combinations, parameter rules and scalar operands.
+Runtime pass-by-value scalar plans cannot be saved.
+Standalone support does not imply support for normalization fusion.
+
+Bundle claims record exact engine/architecture/platform combinations, not a
+blanket operation guarantee. See the integration tests'
+[support matrix instructions](../../../dnn-providers/integration-tests/docs/support-matrix.md)
+to render current claims; the committed overview can lag merged claims.
+
 ### Reference Implementation
 
 - **[CPU Reference Implementation](./OperationSupport-ReferenceImpl.md)** - CPU-based reference implementation for validation and testing
