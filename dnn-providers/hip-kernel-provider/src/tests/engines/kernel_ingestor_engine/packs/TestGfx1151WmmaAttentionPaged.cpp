@@ -1033,6 +1033,25 @@ TEST(TestGfx1151WmmaAttentionPaged, DeclinesOperandsDeclaringLessThanTheKernelsL
                           "sink_token declares a " + std::to_string(bytes) + "-byte alignment");
         }
     }
+    // The bias loads FP32 or 16-bit Q-dtype elements: a multiple of 4 or 2 bytes, on a dense
+    // and a ragged Q.
+    for(const auto& base : {PagedSpec{}, raggedGraph()})
+    {
+        const auto f32Bias = withBias(base);
+        const auto qBias = withBias(base, base.dtype);
+        EXPECT_TRUE(matches(declining(f32Bias, BIAS_UID, 4)));
+        EXPECT_TRUE(matches(declining(qBias, BIAS_UID, 2)));
+        for(const auto& [what, spec, bytes] :
+            std::vector<std::tuple<std::string, PagedSpec, int64_t>>{
+                {"FLOAT", f32Bias, 1}, {"FLOAT", f32Bias, 2}, {"Q dtype", qBias, 1}})
+        {
+            SCOPED_TRACE("attn_mask " + what + ", " + std::to_string(bytes) + " bytes");
+            expectDecline(loggedDecline(declining(spec, BIAS_UID, bytes)),
+                          PREFILL_ENGINE,
+                          "alignment",
+                          "attn_mask declares a " + std::to_string(bytes) + "-byte alignment");
+        }
+    }
     for(const int64_t bytes : {1, 2})
     {
         SCOPED_TRACE("FLOAT sink_token, " + std::to_string(bytes) + " bytes");

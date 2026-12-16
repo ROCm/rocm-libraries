@@ -27,8 +27,8 @@
 # serves every mask. The no-sinks paged objects also ship per additive-bias kind
 # (FP32 or the Q dtype, as the dense ones do). Each paged object also ships with attention sinks
 # (sinks 1: one per-query-head sink logit, sink_ptr, read as f32 or in the Q
-# dtype as the launch's sink_is_f32 says), but no paged object takes both sinks
-# and a bias. Paged
+# dtype as the launch's sink_is_f32 says); no paged object with both sinks and a
+# bias ships yet (the kernels compose them; known_gaps.md). Paged
 # graphs are this engine's whatever their query length: the decode engine's
 # objects are dense.
 #
@@ -363,7 +363,7 @@ packs:
   # Sk] read per sequence and query head through the launch's bias strides),
   # FP32 or in the Q dtype: the no-sinks paged objects above again, per bias
   # kind. Appended after them so the existing objects keep their ids. No paged
-  # object takes both sinks and a bias; the matcher declines that graph.
+  # object with both sinks and a bias ships yet; the matcher declines that graph.
   - name: wmma_prefill_paged.{dtype}_d{head_dim}v{head_dim_v}_p{page_block_size}_m{md_block_m}_{tag}
     metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
     vocabulary:

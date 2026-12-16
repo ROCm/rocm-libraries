@@ -105,35 +105,6 @@ TEST(TestGfx1151WmmaAttentionCatalog, ShipsForNoArchitectureOutsideTheStatedList
     EXPECT_GT(kernels, 0U) << "the loaded set holds no kernels to check";
 }
 
-/// A string metadata field of @p kernel, or @p fallback when it is absent (the KMD
-/// defaults the dense objects leave implicit).
-std::string stringField(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
-                        const std::string& field,
-                        const std::string& fallback)
-{
-    const auto it = kernel.metadata.find(field);
-    if(it == kernel.metadata.end())
-    {
-        return fallback;
-    }
-    const auto* value = std::get_if<std::string>(&it->second);
-    return value == nullptr ? std::string("<not a string>") : *value;
-}
-
-/// An integer metadata field of @p kernel, or @p fallback when it is absent.
-int64_t intField(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
-                 const std::string& field,
-                 int64_t fallback)
-{
-    const auto it = kernel.metadata.find(field);
-    if(it == kernel.metadata.end())
-    {
-        return fallback;
-    }
-    const auto* value = std::get_if<int64_t>(&it->second);
-    return value == nullptr ? -1 : *value;
-}
-
 /// The bias kinds each object geometry ships, keyed by everything but the bias.
 std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_view engine)
 {
@@ -142,10 +113,12 @@ std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_vie
     {
         for(const auto& kernel : pack.kernels)
         {
-            std::string key = stringField(kernel, "dtype", "?") + " "
-                              + stringField(kernel, "kind", "?") + " "
-                              + stringField(kernel, "mask_mode", "?") + " "
-                              + stringField(kernel, "layout", "dense");
+            // The dense objects leave the KMD's defaults (layout, page size, query form,
+            // sinks) implicit.
+            std::string key = stringField(kernel, "dtype").value_or("?") + " "
+                              + stringField(kernel, "kind").value_or("?") + " "
+                              + stringField(kernel, "mask_mode").value_or("?") + " "
+                              + stringField(kernel, "layout").value_or("dense");
             for(const char* field : {"head_size",
                                      "head_size_v",
                                      "block_m",
@@ -156,9 +129,10 @@ std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_vie
                                      "seqused_q",
                                      "sinks"})
             {
-                key += std::string(" ") + field + "=" + std::to_string(intField(kernel, field, 0));
+                key += std::string(" ") + field + "="
+                       + std::to_string(integerField(kernel, field).value_or(0));
             }
-            kinds[key].insert(stringField(kernel, "bias", "?"));
+            kinds[key].insert(stringField(kernel, "bias").value_or("?"));
         }
     }
     return kinds;
@@ -171,8 +145,8 @@ std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_vie
 TEST(TestGfx1151WmmaAttentionCatalog, EveryObjectWithoutSinksShipsEachBiasKind)
 {
     const std::set<std::string> everyKind{"none", "f32", "q"};
-    for(const auto engine : {GFX1151_WMMA_ATTENTION_ENGINE_NAME,
-                             std::string_view("hipkernel:Gfx1151WmmaAttentionDecode")})
+    for(const auto engine :
+        {GFX1151_WMMA_ATTENTION_ENGINE_NAME, GFX1151_WMMA_ATTENTION_DECODE_ENGINE_NAME})
     {
         const auto kinds = biasKindsByGeometry(engine);
         ASSERT_FALSE(kinds.empty()) << engine << ": the loaded set holds no kernels to check";

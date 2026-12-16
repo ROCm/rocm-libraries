@@ -300,8 +300,14 @@ class TestWmmaFmhaFwdV2Spec(unittest.TestCase):
                                 sig = wmma_fmha_fwd_v2_signature(spec)
                                 names = [p["name"] for p in sig]
                                 self.assertEqual(names[-len(tail) :], tail)
-                                ir = build_wmma_fmha_fwd_v2(spec, arch=arch)
-                                self.assertIn("kt_full", serialize(ir))
+                                text = serialize(
+                                    build_wmma_fmha_fwd_v2(spec, arch=arch)
+                                )
+                                self.assertIn("kt_full", text)
+                                # The built kernel takes and reads the bias, not only
+                                # its signature.
+                                for name in tail[-4:]:
+                                    self.assertIn(name, text)
 
     def test_dispatch_abi_names_the_v_table_layout(self):
         # Adding block_table_v moved every later paged argument; persisted ids

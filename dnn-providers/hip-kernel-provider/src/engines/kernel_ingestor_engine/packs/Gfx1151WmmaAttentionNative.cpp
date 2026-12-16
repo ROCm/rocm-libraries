@@ -109,8 +109,9 @@
  * seq_len_q or seq_len_kv (seq_len_q, seq_len_kv) or ragged offset tensor (ragged);
  * operands declaring less alignment than the kernels access: 16 bytes for Q, K, V and O, 4
  * for the INT32 operands, the stats (LSE) and a FLOAT sink, 2 for a Q-dtype sink
- * (alignment); an additive bias together with attention sinks, which no paged object
- * takes (attn_mask); and stats with a ragged Q (stats). Both layouts decline an additive
+ * (alignment); an additive bias together with attention sinks, which the kernels compose
+ * but the catalog ships no paged object for yet (attn_mask); and stats with a ragged Q
+ * (stats). Both layouts decline an additive
  * bias declaring under its element size (4 for FLOAT, 2 otherwise; alignment), and one
  * whose layout or data type the kernels cannot read (attn_mask) or that spans 2^31 bytes
  * (size_limit); dense graphs decline stats declaring under 4 bytes (alignment).
@@ -149,7 +150,7 @@ constexpr std::string_view DECODE_DISPATCH_SYMBOL
 
 // The engine names the two .ued.json descriptors declare; each heads its own decline lines.
 constexpr std::string_view PREFILL_ENGINE_NAME = GFX1151_WMMA_ATTENTION_ENGINE_NAME;
-constexpr std::string_view DECODE_ENGINE_NAME = "hipkernel:Gfx1151WmmaAttentionDecode";
+constexpr std::string_view DECODE_ENGINE_NAME = GFX1151_WMMA_ATTENTION_DECODE_ENGINE_NAME;
 
 constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view KIND_FIELD = "kind";
@@ -675,6 +676,12 @@ struct BiasParameters
     std::array<int32_t, 3> strides{0, 0, 0};
 };
 
+/// The bytes of one bias element the kernels load: FP32, else the 16-bit Q dtype.
+constexpr int64_t biasElementBytes(BiasKind kind)
+{
+    return kind == BiasKind::F32 ? int64_t{sizeof(float)} : int64_t{sizeof(uint16_t)};
+}
+
 // hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read
 // it as [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query
 // head, and take one runtime stride per leading axis, where an extent-1 axis
@@ -1006,6 +1013,17 @@ bool hasElementAlignment(std::string_view engine,
     return false;
 }
 
+/// Whether a present @p bias's attn_mask declares the alignment of the elements the kernels
+/// load (biasElementBytes); a graph declaring less is declined with the cause logged.
+bool hasBiasAlignment(std::string_view engine,
+                      const MatchContext& context,
+                      const BiasParameters& bias)
+{
+    return bias.kind == BiasKind::NONE
+           || hasElementAlignment(
+               engine, "attn_mask", findTensor(context, bias.uid), biasElementBytes(bias.kind));
+}
+
 /// The stats (LSE) the kernels write as FP32 words: a written LSE must declare a 4-byte
 /// alignment.
 bool hasServedStatsAlignment(std::string_view engine,
@@ -1167,7 +1185,7 @@ std::optional<SinkOperand> sinkFor(std::string_view engine,
 /// num_blocks (the kernel bounds K and V page ids by one page count); unpacked INT32
 /// page tables [B,1,M,1] (unit entry stride), one for K and one for V (they may be one
 /// tensor) of one width M and one row stride; seq_len_q and seq_len_kv [B,1,1,1] bound
-/// the rows and keys, max_seq_len_kv (M * page when unset) bounds the keys at build
+/// the rows and keys, max_seq_len_kv (when unset, the attn_mask's key extent, else M * page) bounds the keys at build
 /// time. Q is dense [B, Hq, Sq, D] or ragged through offsets O shares. An additive bias
 /// selects the bias objects (biasFor), attention sinks the sinks objects (sinkFor); the two
 /// together and stats with a ragged Q are declined. Declines log under @p engine's name.
@@ -1443,7 +1461,8 @@ std::optional<BoundTokens>
     {
         logDecline(engine,
                    "attn_mask",
-                   "no paged object takes both attention sinks and an additive attention mask");
+                   "the catalog ships no paged object with both attention sinks and an additive "
+                   "attention mask yet");
         return std::nullopt;
     }
     // The bias is [B|1, Hq|1, Sq|1, max_seq_len_kv], each sequence reading its own live rows
@@ -1453,13 +1472,7 @@ std::optional<BoundTokens>
     {
         return std::nullopt;
     }
-    const auto* biasTensor
-        = bias->kind == BiasKind::NONE ? nullptr : findTensor(context, bias->uid);
-    if(!hasElementAlignment(engine,
-                            "attn_mask",
-                            biasTensor,
-                            bias->kind == BiasKind::F32 ? int64_t{sizeof(float)}
-                                                        : int64_t{sizeof(uint16_t)}))
+    if(!hasBiasAlignment(engine, context, *bias))
     {
         return std::nullopt;
     }
@@ -1584,14 +1597,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     {
         return std::nullopt;
     }
-    const auto* biasTensor
-        = bias->kind == BiasKind::NONE ? nullptr : findTensor(context, bias->uid);
-    if(!hasServedStatsAlignment(engine, context, *lse)
-       || !hasElementAlignment(engine,
-                               "attn_mask",
-                               biasTensor,
-                               bias->kind == BiasKind::F32 ? int64_t{sizeof(float)}
-                                                           : int64_t{sizeof(uint16_t)}))
+    if(!hasServedStatsAlignment(engine, context, *lse) || !hasBiasAlignment(engine, context, *bias))
     {
         return std::nullopt;
     }
@@ -2565,14 +2571,13 @@ public:
         // alignment, this the pointer the variant pack binds.
         if(bias != nullptr)
         {
-            const bool f32 = binding.bias.kind == BiasKind::F32;
-            const uintptr_t align = f32 ? alignof(float) : alignof(uint16_t);
+            const auto align = static_cast<uintptr_t>(biasElementBytes(binding.bias.kind));
             if(reinterpret_cast<uintptr_t>(bias) % align != 0)
             {
                 throw hipdnn_plugin_sdk::HipdnnPluginException(
                     HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    f32 ? "gfx1151 WMMA attention FLOAT attn_mask must be 4-byte aligned"
-                        : "gfx1151 WMMA attention attn_mask must be 2-byte aligned");
+                    "gfx1151 WMMA attention attn_mask must be aligned to its "
+                        + std::to_string(align) + "-byte elements");
             }
         }
         hipStream_t stream = handle.getStream();

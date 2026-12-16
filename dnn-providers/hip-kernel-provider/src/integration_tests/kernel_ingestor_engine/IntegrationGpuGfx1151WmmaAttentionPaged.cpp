@@ -28,6 +28,7 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/ShallowTensor.hpp>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/attributes/SdpaAttributes.hpp>
@@ -198,17 +199,6 @@ std::vector<int64_t> biasDimsOf(const PagedCase& paged, const Geometry& g)
             paged.biasFull[1] ? paged.queryHeads : 1,
             paged.biasFull[2] ? g.queryRows : 1,
             g.maxBlocksPerSeq * paged.pageSize};
-}
-
-/// Packed strides of @p dims.
-std::vector<int64_t> packedStridesOf(const std::vector<int64_t>& dims)
-{
-    std::vector<int64_t> strides(dims.size(), 1);
-    for(size_t i = dims.size() - 1; i > 0; --i)
-    {
-        strides[i - 1] = strides[i] * dims[i];
-    }
-    return strides;
 }
 
 int64_t elementsOf(const std::vector<int64_t>& dims)
@@ -684,7 +674,7 @@ std::shared_ptr<Graph> buildPagedGraph(const PagedCase& paged,
                                        "attn_mask",
                                        paged.bias == Bias::F32 ? DataType::FLOAT : paged.dataType,
                                        dims,
-                                       packedStridesOf(dims)));
+                                       hipdnn_data_sdk::utilities::generateStrides(dims)));
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
@@ -1000,6 +990,24 @@ std::vector<PagedCase> pagedCases()
         {"ragged_bf16_d256_p16",
          "bias_f32_ragged_bf16_d256_p16_per_batch_row",
          Bias::F32,
+         {true, false, true}},
+        // gfx11 serves d96 at pages 32 and 64 with its block_m 64 objects; d256 is
+        // wave-paired (block_m 64) at every page size.
+        {"decode_fp16_d96_p32_gqa_lse",
+         "bias_q_decode_fp16_d96_p32_gqa_lse",
+         Bias::Q,
+         {true, true, true}},
+        {"ragged_bf16_d96_p64_mixed_planes",
+         "bias_f32_ragged_bf16_d96_p64_mixed_planes_per_head_row",
+         Bias::F32,
+         {false, true, true}},
+        {"ragged_fp16_d256_p32_window",
+         "bias_f32_ragged_fp16_d256_p32_window",
+         Bias::F32,
+         {true, true, true}},
+        {"denseq_seqlenq_bf16_d256_p64_lse",
+         "bias_q_denseq_seqlenq_bf16_d256_p64_lse_per_batch_row",
+         Bias::Q,
          {true, false, true}},
     };
     for(const auto& variant : biasVariants)
@@ -1349,6 +1357,52 @@ TEST_P(IntegrationGpuGfx1151WmmaAttentionPaged, MatchesTheHipdnnReferenceAndRepl
 INSTANTIATE_TEST_SUITE_P(Quick,
                          IntegrationGpuGfx1151WmmaAttentionPaged,
                          ::testing::ValuesIn(pagedCases()),
+                         [](const auto& info) { return std::string(info.param.name); });
+
+/// The bias cases of pagedCases().
+std::vector<PagedCase> pagedBiasCases()
+{
+    std::vector<PagedCase> cases;
+    for(const auto& paged : pagedCases())
+    {
+        if(paged.bias != Bias::NONE)
+        {
+            cases.push_back(paged);
+        }
+    }
+    return cases;
+}
+
+class IntegrationGpuGfx1151WmmaAttentionPagedBias : public IntegrationGpuGfx1151WmmaAttentionPaged
+{
+};
+
+/// The plan checks its declared attn_mask alignment; execute checks the pointer the variant
+/// pack binds. One off the bias's element size is refused rather than read with misaligned
+/// FLOAT or 16-bit loads.
+TEST_P(IntegrationGpuGfx1151WmmaAttentionPagedBias, RefusesABiasPointerOffItsElementSize)
+{
+    const auto& paged = GetParam();
+    const auto g = geometryOf(paged);
+    const PagedProblem problem(paged, g);
+    const auto graph = buildPagedGraph(paged, g);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(*graph));
+
+    DeviceInputs device(paged, g, problem);
+    const auto batch = problem.makeBatch(paged.seqLenKv, paged.seqLenQ, paged.gaps, 1);
+    ASSERT_NO_FATAL_FAILURE(device.upload(paged, batch));
+    const size_t offset = paged.bias == Bias::F32 ? sizeof(uint16_t) : 1;
+    auto variantPack = device.variantPack;
+    variantPack[BIAS_UID] = static_cast<char*>(variantPack.at(BIAS_UID)) + offset;
+    const auto result = graph->execute(_handle, variantPack, nullptr);
+    EXPECT_NE(result.code, ErrorCode::OK)
+        << "a bias pointer " << offset << " bytes off its element size was accepted";
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         IntegrationGpuGfx1151WmmaAttentionPagedBias,
+                         ::testing::ValuesIn(pagedBiasCases()),
                          [](const auto& info) { return std::string(info.param.name); });
 
 } // namespace
