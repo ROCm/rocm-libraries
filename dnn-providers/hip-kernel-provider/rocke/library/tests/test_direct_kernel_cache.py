@@ -2878,6 +2878,7 @@ def test_the_default_layout_is_the_nhwc_table():
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 def test_every_native_nchw_row_is_built_on_gfx950(dtype):
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import DIRECT_SPLIT_REDUCE
 
     jobs = dks.enumerate_direct_jobs(
         arch=_ARCH,
@@ -2889,7 +2890,10 @@ def test_every_native_nchw_row_is_built_on_gfx950(dtype):
     built = {
         (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h) for j in jobs
     }
-    assert {j.identity.algorithm for j in jobs} == set(DIRECT_NCHW_CAPABILITIES)
+    # The split-C forward rows also build the shared fold helper they launch.
+    algorithms = {j.identity.algorithm for j in jobs}
+    assert algorithms - {DIRECT_SPLIT_REDUCE} == set(DIRECT_NCHW_CAPABILITIES)
+    assert DIRECT_SPLIT_REDUCE in algorithms
     for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
         for c in caps_list:
             assert (variant, c.KH, c.stride) in built, (variant, c)
@@ -2913,3 +2917,20 @@ def test_the_nhwc_planner_skips_native_nchw_binaries(monkeypatch):
         N=1, H=16, W=16, groups=1, cpg=64, kpg=64, KH=3, KW=3, PAD=1, stride=1
     )
     assert dks.direct_plans(cache, problem, "fwd", _ARCH) == ([], [])
+
+
+@pytest.mark.parametrize("kpg", (3, 4))
+def test_native_nchw_fwd_small_k_caps_yield_only_small_k_rows(kpg):
+    """A baked-K native-NCHW cap takes only its small-K geometries: routing it
+    through the general grid would build kernels the small-K binary never
+    uses. Both K = 3 and K = 4 produce jobs, and every one is small-K."""
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    caps = next(c for c in DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_FWD][1] if c.kpg == kpg)
+    jobs = [
+        job
+        for _, job in dks._caps_jobs(_ARCH, 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")[1]
+    ]
+    assert jobs
+    assert all(job.spec_kwargs.get("smallk") for job in jobs)

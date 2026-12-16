@@ -3231,7 +3231,9 @@ DIRECT_NCHW_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
             for k, s in itertools.product((3, 5), _STRIDES)
-        ),
+        )
+        # Small-K NCHW (smallk): K baked, 3x3 stride 1.
+        + tuple(DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=kk) for kk in (3, 4)),
     ),
     DIRECT_NCHW_DGRAD: (
         "dgrad",
@@ -6124,6 +6126,16 @@ def _knob_grid_base(
                     prefetch=pf,
                 )
     elif variant == DIRECT_NCHW_FWD:
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        # Small-K caps (K baked) take only their smallk geometries.
+        if caps is not None and caps.kpg:
+            yield from nchw_fwd_knobs(caps.stride, caps.kpg)
+            return
+        # The searched 3x3 geometries (split_c, whole_halo and col_split
+        # variants included), then the lever grid at the spec defaults.
+        if caps is not None and caps.KH == 3:
+            yield from nchw_fwd_knobs(caps.stride)
         # A small lever grid (as direct_wgrad's wave64 row): the LDS pads and
         # the two scheduling knobs, crossed; col_split only applies at stride
         # 2 (DirectNchwFwdSpec.validate rejects it otherwise). lds_wpad gets
@@ -6706,7 +6718,9 @@ def probe_problem(
         sc = knobs.get("split_c", 1)
         cpg = max(64 * sc, 256) + (8 if knobs.get("c_tail") or knobs.get("flat") else 0)
         return replace(probe_problem(caps, dtype, None, None), cpg=cpg)
-    if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA):
+    if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA) or (
+        variant == DIRECT_NCHW_FWD and caps.kpg
+    ):
         # Ungrouped, the small channel count baked; 128 of the runtime one
         # (a multiple of every channel block and chunk) on a 64x64 image.
         return DirectConvProblem(
@@ -7176,7 +7190,8 @@ def _caps_jobs(
                 )
             )
         if (
-            variant in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA)
+            variant
+            in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA, DIRECT_NCHW_FWD)
             and knobs.get("split_c", 1) > 1
         ):
             cell.append(_split_reduce_job(arch, wave_size, knobs["split_c"], dtype))

@@ -39,6 +39,94 @@ static rocke_direct_conv_problem_t
     return p;
 }
 
+static rocke_direct_conv_problem_t
+    make_problem_ck(int KH, int KW, int stride, int PAD, const char* dtype, int C, int K)
+{
+    rocke_direct_conv_problem_t p = make_problem(KH, KW, stride, PAD, dtype);
+    p.cpg = C;
+    p.kpg = K;
+    return p;
+}
+
+/* "+"-separated flag list: is `f` one of its flags. */
+static int has_flag(const char* flags, const char* f)
+{
+    size_t n = strlen(f);
+    const char* p = flags;
+    while(*p)
+    {
+        const char* end = strchr(p, '+');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if(len == n && strncmp(p, f, n) == 0)
+        {
+            return 1;
+        }
+        p += len + (end ? 1 : 0);
+    }
+    return 0;
+}
+
+/* The integer of the first flag "<prefix><int>" in a "+"-separated list, or 0. */
+static int flag_int(const char* flags, const char* prefix)
+{
+    size_t n = strlen(prefix);
+    const char* p = flags;
+    while(*p)
+    {
+        const char* end = strchr(p, '+');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if(len > n && strncmp(p, prefix, n) == 0)
+        {
+            return atoi(p + n);
+        }
+        p += len + (end ? 1 : 0);
+    }
+    return 0;
+}
+
+/* The spec knobs of one AOT geometry-table row (nchw_fwd_knobs; _aot() in the
+ * Python emitter). xc is the chiplet chunk, 0 = no chiplet_swizzle; flags is a
+ * "+"-separated list of "wh" (whole_halo), "cs" (col_split), "sk" (smallk),
+ * "ps<N>" (persist N), "pe" (persist_ep), or "". */
+static void set_aot(rocke_direct_nchw_fwd_spec_t* spec,
+                    const char* atom,
+                    int ti,
+                    int tj,
+                    int tk,
+                    int ck,
+                    int wm,
+                    int wn,
+                    int sg,
+                    int wpe,
+                    int pad,
+                    int sc,
+                    int xc,
+                    int skew,
+                    int ls,
+                    const char* flags)
+{
+    spec->atom = atom;
+    spec->tile_i = ti;
+    spec->tile_j = tj;
+    spec->tile_k = tk;
+    spec->ck = ck;
+    spec->waves_m = wm;
+    spec->waves_n = wn;
+    spec->stage_group = sg;
+    spec->waves_per_eu = wpe;
+    spec->lds_pad = pad;
+    spec->split_c = sc;
+    spec->chiplet_swizzle = xc != 0;
+    spec->chiplet_chunk = xc ? xc : 64;
+    spec->commit_skew = skew;
+    spec->load_spread = ls;
+    spec->whole_halo = has_flag(flags, "wh");
+    spec->col_split = has_flag(flags, "cs");
+    spec->smallk = has_flag(flags, "sk");
+    spec->persist = flag_int(flags, "ps");
+    spec->persist_ep = has_flag(flags, "pe");
+}
+
 /* Fill the config for index `idx`. Returns 0 on success, -1 if unknown. */
 static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
 {
@@ -161,6 +249,118 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->lds_pad = 2147483640;
         spec->lds_wpad = 2147483647;
+        break;
+    case 28: /* fp16 3x3 s1, whole_halo + chiplet_swizzle + commit_skew 5 + load_spread 4. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh");
+        break;
+    case 29: /* config 28 in bf16. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh");
+        break;
+    case 30: /* fp16 3x3 s1, whole_halo alone (LDS lead, no skew), waves_per_eu 2. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh");
+        break;
+    case 31: /* fp16 3x3 s1, load_spread 8 + whole_halo, no chiplet_swizzle. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 8, "wh");
+        break;
+    case 32: /* fp16 3x3 s1, split_c 2 + whole_halo (split-major grid decode). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 0, 0, 0, "wh");
+        break;
+    case 33: /* fp16 3x3 s1, split_c 2 + chiplet_swizzle (split-major cell axis). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 0, 0, "wh");
+        break;
+    case 34: /* fp16 3x3 s1, split_c 4, no other new knob (C 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 128, 64);
+        set_aot(spec, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 16, 4, 0, 0, 0, "");
+        break;
+    case 35: /* bf16 3x3 s1, split_c 4 + chiplet_swizzle + commit_skew + load_spread without whole_halo (C 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 128, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 4, "");
+        break;
+    case 36: /* fp16 3x3 s1, split_c 8 + whole_halo + commit_skew (C 256). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 256, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 8, 0, 5, 0, "wh");
+        break;
+    case 37: /* bf16 3x3 s1, split_c 8 + chiplet_swizzle + commit_skew + load_spread 8 (C 256). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 256, 64);
+        set_aot(spec, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, "");
+        break;
+    case 38: /* fp16 3x3 s1, 32x32x16 atom, split_c 2 + whole_halo + chiplet + skew + spread. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "32x32x16", 8, 32, 64, 32, 2, 2, 8, 2, 0, 2, 64, 1, 8, "wh");
+        break;
+    case 39: /* fp16 3x3 s2, col_split + chiplet_swizzle + commit_skew. */
+        spec->problem = make_problem_ck(3, 3, 2, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 8, 1, 64, 5, 0, "cs");
+        break;
+    case 40: /* fp16 3x3 s2, whole_halo (no right halo) + chiplet_swizzle + skew. */
+        spec->problem = make_problem_ck(3, 3, 2, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh");
+        break;
+    case 41: /* bf16 3x3 s2, split_c 4 + col_split + chiplet_swizzle + skew + load_spread (C 128). */
+        spec->problem = make_problem_ck(3, 3, 2, 1, "bf16", 128, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 8, 4, 64, 5, 8, "cs");
+        break;
+    case 42: /* fp16 smallk K 3, chiplet_chunk 16. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 3);
+        set_aot(spec, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk");
+        break;
+    case 43: /* bf16 smallk K 3, chiplet_chunk 128. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 3);
+        set_aot(spec, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 128, 0, 0, "sk");
+        break;
+    case 44: /* fp16 smallk K 3, 8 waves, tile_i 8. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 3);
+        set_aot(spec, "16x16x32", 8, 64, 16, 32, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk");
+        break;
+    case 45: /* fp16 smallk K 4, ck 64, no chiplet_swizzle. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 4);
+        set_aot(spec, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 0, 0, 0, "sk");
+        break;
+    case 46: /* bf16 smallk K 4, chiplet_chunk 32. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 4);
+        set_aot(spec, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk");
+        break;
+    case 47: /* fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 4);
+        set_aot(spec, "16x16x32", 4, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk");
+        break;
+    case 48: /* fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe");
+        break;
+    case 49: /* bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1");
+        break;
+    case 50: /* bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps2+pe");
+        break;
+    case 51: /* fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 0, "wh+ps1");
+        break;
+    case 52: /* fp16 3x3 s1, persist 2 with narrow halo loads, ck 64. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "ps2");
+        break;
+    case 53: /* bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 2, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 4, 64, 128, 32, 2, 2, 4, 0, 0, 1, 64, 3, 8, "cs+ps2+pe");
+        break;
+    case 54: /* fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 0, 2, 0, "wh+ps2");
+        break;
+    case 55: /* bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 16, 1, 64, 0, 0, "wh+ps2+pe");
         break;
     default:
         return -1;
