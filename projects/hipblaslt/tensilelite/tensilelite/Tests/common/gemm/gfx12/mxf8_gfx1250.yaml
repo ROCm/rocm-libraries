@@ -91,6 +91,7 @@ BenchmarkProblems:
         - DirectToVgprB: [False]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [false]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -164,6 +165,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ExpandPointerSwap: [false]
         - AssertSummationElementMultiple: [ 16 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -240,6 +242,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ExpandPointerSwap: [false]
         - AssertSummationElementMultiple: [ 32 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

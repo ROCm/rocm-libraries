@@ -339,6 +339,29 @@ def test_unavailable_paired_rejects_forced_but_auto_matches_off(derive):
     assert "ExpandPointerSwap is not supported" in out
 
 
+@pytest.mark.parametrize("mode", [-1, 1])
+def test_scaffold_tdmfuse_1_keeps_unpaired_placement(derive, mode):
+    # The scaffold's paired emit does not carry a TDMFuse=1 set, so it keeps develop's rule.
+    off, out = derive(0, TDMFuse=1)
+    assert off["Valid"], out
+    sol, out = derive(mode, TDMFuse=1)
+    if mode == 1:
+        assert not sol["Valid"]
+        assert "LDSSegmentInterleave=1 requires paired LDS placement: TDMFuse=1 is not supported" in out
+    else:
+        assert sol["Valid"], out
+        assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+
+
+def test_paired_buffers_take_tdmfuse_1_only_under_the_loop_model():
+    from tensilelite.SolutionStructs.segment_interleave import paired_buffer_reason
+    state = {"LDSSegmentInterleave": 1, "NumLdsBlk": 2, "1LDSBuffer": 0,
+             "PrefetchGlobalRead": 2, "WavefrontSize": 32, "TDMFuse": 1}
+    assert paired_buffer_reason(state) == "TDMFuse=1 is not supported"
+    assert paired_buffer_reason(dict(state, UseLoopModel=True)) is None
+    assert paired_buffer_reason(dict(state, TDMFuse=2, UseLoopModel=True)) == "TDMFuse=2 is not supported"
+
+
 @pytest.mark.parametrize("pgr", [1, 2])
 @pytest.mark.parametrize("mx_block", [16, 32])
 @pytest.mark.parametrize("mode", [-1, 1])
