@@ -1,0 +1,27 @@
+{
+ "id": 1422,
+ "seed": "lds_stage",
+ "what": [
+  "target:gfx1151:xnack-"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"lds_stage\",\n  \"kernel\": \"lds_stage.jitkc\",\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"c\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"writeonly\": true\n    },\n    {\n      \"name\": \"n\",\n      \"type\": \"i32\",\n      \"facts\": [\n        \"n >= 1\"\n      ]\n    }\n  ],\n  \"launch\": {\n    \"workgroup\": [\n      \"256\"\n    ],\n    \"grid\": [\n      \"ceil_div(n, 256)\"\n    ]\n  }\n}\n",
+ "kernel": "# c[i] = a[j] for the mirrored lane j of the workgroup: each lane writes its element to static LDS, the\n# workgroup waits on a barrier, and each lane reads its mirror's element.\nkernel: lds_stage\nlanguage: jkl\ncode:\n  local tid = jitkc.thread_id(0)\n  local i = jitkc.global_id(0)\n  local t = jitkc.lds(\"f32\", 256)\n  jitkc.if_(i:lt(n), function() t[tid] = a[i] end)\n  jitkc.barrier()\n  jitkc.if_(i:lt(n), function() c[i] = t[255 - tid] end)\n",
+ "target": "gfx1151:xnack-",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 0,
+ "md_mutate": false,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "'gfx1151:xnack-' is not a recognized processor for this target (ignoring processor)",
+   "LLVM ERROR: Cannot select: i32,ch = load<(load (s32), addrspace 1)>"
+  ]
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ],
+ "note": "as crash-target-unsupported-feature-xnack-on.json with the feature turned off: any feature suffix the processor lacks is diagnosed"
+}

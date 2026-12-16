@@ -572,8 +572,8 @@ LUA_SNIPPETS = [
     "jitkc.llvm_option('no-such-option', '1')",
     "jitkc.llvm_option('print-after-all', 'true')",
     "jitkc.llvm_option('enable-post-misched', 'false -mllvm -debug')",
-    # Integration round 4 (jitkc-cdna-sdpa, jitkc-wino): struct results, the CDNA attention intrinsics
-    # (permlane swaps, LDS DMA, transposing LDS read, MODE write, f32 MFMA), funnel shift.
+    # Struct results and CDNA intrinsics (permlane swaps, LDS DMA, transposing LDS read, MODE
+    # write, f32 MFMA), funnel shift.
     "local r = jitkc.intrinsic('llvm.amdgcn.permlane32.swap', '{i32,i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false) local _ = r:extract(1)",
     "local r = jitkc.intrinsic('llvm.amdgcn.permlane16.swap', '{i32,i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false) local _ = r:extract(0)",
     "local _ = jitkc.intrinsic('llvm.amdgcn.permlane32.swap', '{i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false)",
@@ -2182,7 +2182,7 @@ def main():
         if not worker.alive():
             worker = Worker(a.build)
         # A regression input may carry its own timeout: two inputs (a large spilling GEMM and a large
-        # unrolled attention) compile successfully but take longer than a fuzz case.
+        # unrolled kernel) compile successfully but take longer than a fuzz case.
         cls, st, where, msg, err = worker.run(
             case, max(a.timeout, case.get("timeout", 0))
         )
