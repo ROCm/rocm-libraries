@@ -11,6 +11,15 @@ runs only; the knob reference is in `library/builders/common/README.md`.
   gfx950 with 256 compute units, one node per architecture, one allocation each. LLVM 22
   flavor, Python engine, torch imported first; code objects were exported on a login
   node and loaded on the measuring node.
+- Code: baseline is the exp2_fast stack this branch sits on (9b6c9272b4b); the knob code
+  was exported at the branch's knob commit and the later commits before the flip touch
+  tests only. The harness and the raw per-attempt data are not in the repository; they
+  are attached to the ticket.
+- Step 0 (the existing mask options `use_transposed_mask_once`, `use_transposed_invariant_hoist`
+  and `use_transposed_mask_limit`, enumerated per representative shape): the only
+  combination that was legal, off in the default and cheaper in static KV-loop VALU
+  (the invariant-hoist arm of two gfx950 D128 bodies) was timed and neutral, so no
+  existing option stands in for the knob.
 - Arms: each is the production factory spec of a paged unified request
   (`au._tiled_spec_from_problem(problem, arch)`). A is the default. B has
   `use_boundary_tile_mask` on and the arch's mask phase split off; the harness asserts that
@@ -29,27 +38,46 @@ runs only; the knob reference is in `library/builders/common/README.md`.
 - Ratio = t_default / t_knob, so above 1.0 means the knob is faster. Rule (the ticket's): a
   cohort flips only if the bootstrap 95% interval of the median of per-shape median ratios
   lies above 1.0 and no shape in it has a 95% interval wholly below 1.0, over at least
-  4 shapes. Flips are held to resolved bodies measured with at least 4 shapes, and a body
-  whose knob-on code object gains scratch, VGPR or SGPR spill (lane spill included) is
-  disqualified before timing.
+  4 shapes. (The ticket words the shape condition as "below 1.0"; the adopted bodies meet
+  both readings, every shape interval there is above 1.0.) Flips are held to resolved
+  bodies measured with at least 4 shapes, and a body whose knob-on code object gains
+  scratch, VGPR or SGPR spill (lane spill included) is disqualified before timing.
+- Counting unit: a "body" is the resolved kernel family, named without its block size
+  (the D6 reading: shapes of a body count across the block sizes it was measured at).
+  The shipped table is finer than the count: it is keyed by block size and group size,
+  so an adopted body is on only at the block sizes listed below. Shapes per adopted
+  body and block size, in the order of the table rows below: D64 bf16 and fp16 ring
+  16 -> 3, 32 -> 7 (each dtype); D128 fp16 ring 16 -> 9, 64 -> 1; D256 fp16 window
+  16 -> 8 (wide 4, narrow 4).
 - gfx942 gate before timing: one PMC pass per resolved body. A body was timed only if the
   knob-on `SQ_INSTS_VALU` is at most 0.98 of the default's and occupancy did not drop.
 
 ## gfx942: adopted bodies
+
+The shapes column is the shapes of the two cohorts (`single sequence + ragged`, or `wide
+window + narrow window`) measured on the body, over all block sizes; the median ratio
+and interval are the two cohorts' values, in that order.
 
 | body | mask | cohorts | shapes | median ratio | 95% CI | VALU (PMC) knob/default |
 |---|---|---|---|---|---|---|
 | bf16 D64 wide transposed K/V ring, 4 waves, tile 64 | causal | single sequence, ragged | 6 + 4 | 1.029 / 1.029 | [1.013, 1.033] / [1.017, 1.030] | 0.894 |
 | fp16 D64 wide transposed K/V ring, 4 waves, tile 64 | causal | single sequence, ragged | 6 + 4 | 1.049 / 1.045 | [1.033, 1.051] / [1.029, 1.049] | 0.860 |
 | fp16 D128 wide transposed K/V ring, 4 waves, tile 64 | causal | single sequence, ragged | 6 + 4 | 1.031 / 1.031 | [1.027, 1.038] / [1.024, 1.038] | 0.928 |
-| fp16 D256 sliding-window 16x16, 1 wave, tile 32 | window of 512 keys or more / 256 keys or fewer | 4 + 4 | 8 | 1.076 / 1.009 | [1.014, 1.152] / [1.007, 1.166] | 0.952 |
+| fp16 D256 sliding-window 16x16, 1 wave, tile 32 | sliding window | wide (512 keys or more), narrow (256 keys or fewer) | 4 + 4 | 1.076 / 1.009 | [1.014, 1.152] / [1.007, 1.166] | 0.952 |
+
+The fp16 D128 row counts one shape measured at block size 64 (single sequence, 4096
+queries); that block size is not adopted (see below), so the shipped D128 cells rest on
+the other nine shapes (block size 16).
 
 The default is on at these bodies' measured block sizes (16 and 32 at head size 64, 16 at
 head size 128 and 256) and group sizes (8 at head size 64; 1 and 4 at head size 128; 1 and
 8 at head size 256), and, for the windowed body, only at window widths of at most 256 or at
 least 512 keys. In every adopted body each shape is above 1.0 in every attempt
 (lowest per-attempt shape median 1.006); the per-attempt cohort medians are within a
-few tenths of a percent of each other.
+few tenths of a percent of each other. The D64 ring at block size 16 rests on three
+shapes per dtype, fewer than the four the per-body rule asks for at one block size; it is
+on because the body as a whole has ten, and the table is keyed by block size only to
+keep the single-shape D128 block-size-64 variant off.
 
 ## Resources and ISA (static probes, LLVM 22, adopted bodies)
 
@@ -63,10 +91,13 @@ few tenths of a percent of each other.
   taken around the mask only: it splits the scheduling region the `sched_group_barrier`
   groups act on, and the loop body is not duplicated. On the fp16 D128 body the interior
   path keeps four more `v_cndmask_b32` than the static allowance; the IR emit test pins
-  every element mask to the boundary branch, so those are not mask selects.
+  every element mask to the boundary branch, so those are most likely not mask selects
+  (the exact instructions were not disassembled).
 
 ## Not adopted
 
+- gfx942 fp16 D128 K ring at block size 64: the body name matches an adopted body, but
+  one measured shape does not show the cell, so the table holds it off.
 - gfx942 D128 sliding window with sinks (both dtypes) meets the timing rule, but the knob-on
   code object gains SGPR spill lanes and drops a wave per SIMD, so the pre-registered spill
   gate disqualifies it. The two bodies are the first candidates if that gate is relaxed.
