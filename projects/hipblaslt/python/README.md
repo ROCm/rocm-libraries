@@ -84,7 +84,9 @@ pref.set_attribute(hb.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
 
 with hb.Handle() as handle:
     results = hb.heuristic(handle, desc, lb, la, ld, ld, pref, max_results=8)
-    pick = results[2]  # the heuristic's third choice, pinned
+    if not results:
+        raise RuntimeError("no solution for this problem on this GPU")
+    pick = results[min(2, len(results) - 1)]  # the heuristic's third choice, if it has one
     workspace = hb.DeviceArray.empty([pick.workspace_size], hb.DataType.R_8I) if pick.workspace_size else None
     d = hb.DeviceArray.empty([m, n], t)
     hb.matmul(handle, desc, 1.0, hipblaslt.from_numpy(b), lb, hipblaslt.from_numpy(a), la,

@@ -6,7 +6,10 @@
 
 #include <hipblaslt/hipblaslt.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 
 namespace hipblaslt_py
 {
@@ -27,8 +30,32 @@ namespace hipblaslt_py
         Handle& operator=(const Handle&) = delete;
 
         // Raises HipblasLtError if hipblasLtDestroy fails; the handle is released either way,
-        // since the call consumes it.
+        // since the call consumes it. Waits for a call still using the handle without the GIL.
         void close();
+        // Marks the handle in use while a call waits on its stream without the GIL, so close()
+        // on another thread can't destroy it under queued work. Created with the GIL held.
+        class Use
+        {
+        public:
+            explicit Use(Handle& h)
+                : h_(h)
+            {
+                ++h_.in_use_;
+            }
+            ~Use()
+            {
+                {
+                    std::lock_guard<std::mutex> lock(h_.use_mu_);
+                    --h_.in_use_;
+                }
+                h_.use_cv_.notify_all();
+            }
+            Use(const Use&)            = delete;
+            Use& operator=(const Use&) = delete;
+
+        private:
+            Handle& h_;
+        };
         bool closed() const
         {
             return h_ == nullptr;
@@ -39,8 +66,11 @@ namespace hipblaslt_py
         static int live();
 
     private:
-        hipblasStatus_t   release() noexcept;
-        hipblasLtHandle_t h_ = nullptr;
+        hipblasStatus_t         release() noexcept;
+        hipblasLtHandle_t       h_ = nullptr;
+        std::atomic<int>        in_use_{0};
+        std::mutex              use_mu_;
+        std::condition_variable use_cv_;
     };
 
     class MatmulDesc

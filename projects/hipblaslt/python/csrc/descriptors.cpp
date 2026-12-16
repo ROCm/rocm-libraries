@@ -92,6 +92,13 @@ namespace hipblaslt_py
 
     void Handle::close()
     {
+        // Called with the GIL, which a Use is created under; wait without it.
+        while(in_use_ > 0)
+        {
+            nb::gil_scoped_release       release;
+            std::unique_lock<std::mutex> lock(use_mu_);
+            use_cv_.wait(lock, [this] { return in_use_ == 0; });
+        }
         check_status(release(), "hipblasLtDestroy");
     }
 

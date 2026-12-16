@@ -35,3 +35,16 @@ def test_mixed_types_are_refused():
 def test_shapes_must_multiply(shapes):
     with pytest.raises(ValueError, match="can't be multiplied"):
         hipblaslt.gemm(np.zeros(shapes[0], np.float32), np.zeros(shapes[1], np.float32))
+
+
+# gemm() answers an empty product before it opens a handle, so this runs on CPU lanes too.
+@pytest.mark.parametrize("shape", [(0, 3), (2, 0)])
+def test_gemm_of_an_empty_product_is_zeros(shape):
+    for dtype in (np.float32, np.float16, ml_dtypes.bfloat16, np.float64):
+        a = np.ones((shape[0], 4), dtype)
+        b = np.ones((4, shape[1]), dtype)
+        out = hipblaslt.gemm(a, b)
+        assert out.dtype == dtype and out.shape == shape
+        assert not out.any()
+    out = hipblaslt.gemm(np.ones((2, 0), np.float32), np.ones((0, 3), np.float32))
+    np.testing.assert_array_equal(out, np.zeros((2, 3), np.float32))

@@ -10,6 +10,8 @@ product in the accumulation type is within K * eps(acc) * (|A| @ |B|) of the exa
 storing it adds one rounding, eps(out) * |D|. fp16 and bf16 products are exact in fp32.
 """
 
+import fractions
+
 import ml_dtypes
 import numpy as np
 import pytest
@@ -138,6 +140,7 @@ def test_numbers_match_numpy(handle, dtype, ops):
 
 def test_heuristic_ranks_are_positions(handle):
     results = Problem(np.float32, 64, 64, 64).heuristic(handle, max_results=8)
+    assert results
     assert [r.algo.heuristic_rank for r in results] == list(range(len(results)))
 
 
@@ -455,18 +458,6 @@ def test_heuristic_needs_at_least_one_result(handle):
         p.heuristic(handle, max_results=0)
 
 
-@pytest.mark.parametrize("shape", [(0, 3), (2, 0)])
-def test_gemm_of_an_empty_product_is_zeros(shape):
-    for dtype in (np.float32, np.float16, ml_dtypes.bfloat16, np.float64):
-        a = np.ones((shape[0], 4), dtype)
-        b = np.ones((4, shape[1]), dtype)
-        out = hipblaslt.gemm(a, b)
-        assert out.dtype == dtype and out.shape == shape
-        assert not out.any()
-    out = hipblaslt.gemm(np.ones((2, 0), np.float32), np.ones((0, 3), np.float32))
-    np.testing.assert_array_equal(out, np.zeros((2, 3), np.float32))
-
-
 def test_gemm_copies_a_strided_input():
     a = np.random.default_rng(9).uniform(-1, 1, (16, 32)).astype(np.float32)[:, ::2]
     b = np.random.default_rng(10).uniform(-1, 1, (16, 16)).astype(np.float32)
@@ -494,7 +485,11 @@ def test_an_alpha_that_underflows_a_float32_is_refused(handle):
         p.run(handle, p.heuristic(handle)[0], alpha=1e-50)
 
 
-@pytest.mark.parametrize("value", [2.5, 2**40], ids=["fraction", "too-big"])
+@pytest.mark.parametrize(
+    "value",
+    [2.5, 2**40, fractions.Fraction(2**54 + 1, 2**54)],
+    ids=["fraction", "too-big", "fraction-a-double-rounds-to-1"],
+)
 def test_an_int32_scale_needs_an_int32(handle, value):
     p = Problem(
         np.float32, 8, 8, 8, compute=c.ComputeType.COMPUTE_32I, scale=c.DataType.R_32I
@@ -613,38 +608,141 @@ def test_row_order_operands_compute_correctly(handle, row):
     )
 
 
-def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
-    # A stream that's capturing refuses hipStreamSynchronize, so matmul() raises that error only
-    # if it synchronized that stream. And a GEMM queued on a capturing stream is recorded, not
-    # run, so D keeps its old contents only if the GEMM went to that stream too.
+def _stream():
     import ctypes
 
     hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    stream = ctypes.c_void_p()
+    assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0  # non-blocking
+    return hip, stream
+
+
+def _delay(hip, stream, seconds):
+    """Queue a host callback that sleeps, holding up everything queued on `stream` after it.
+    Returns the callback, which must outlive the wait."""
+    import ctypes
+    import time
+
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: time.sleep(seconds))
+    assert hip.hipLaunchHostFunc(stream, callback, None) == 0
+    return callback
+
+
+def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
+    # The stream zeroes A behind a delay, then matmul() queues the GEMM. Only a GEMM ordered
+    # after the zeroing, on that stream, gives an all-zero D, and only a matmul() that waited
+    # for that stream returns with D written (it starts as 7s).
+    import ctypes
+
     p = Problem(np.float32, 16, 16, 16)
     p.dd = hipblaslt.from_numpy(np.full((16, 16), 7, np.float32))
     r = p.heuristic(handle)[0]
     n = r.workspace_size
     ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
-    stream, graph = ctypes.c_void_p(), ctypes.c_void_p()
+    hip, stream = _stream()
+    hip.hipMemsetAsync.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+    ]
     try:
-        assert (
-            hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
-        )  # non-blocking
-        assert hip.hipStreamBeginCapture(stream, 2) == 0  # relaxed
-        with pytest.raises(hipblaslt.HipblasLtError, match="hipStreamSynchronize"):
+        callback = _delay(hip, stream, 0.3)
+        assert hip.hipMemsetAsync(p.da.ptr, 0, p.da.nbytes, stream) == 0
+        c.matmul(
+            handle, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
+            p.dd, p.ld, r, ws, stream.value,
+        )  # fmt: skip
+        assert not p.dd.to_numpy().any()
+        del callback
+    finally:
+        hip.hipStreamSynchronize(stream)
+        hip.hipStreamDestroy(stream)
+
+
+def test_a_capturing_stream_is_refused_before_anything_is_queued(handle):
+    # matmul() synchronizes its stream, which would invalidate the capture; refused first, the
+    # caller can still end the capture, and D is untouched.
+    import ctypes
+
+    p = Problem(np.float32, 16, 16, 16)
+    p.dd = hipblaslt.from_numpy(np.full((16, 16), 7, np.float32))
+    r = p.heuristic(handle)[0]
+    hip, stream = _stream()
+    graph = ctypes.c_void_p()
+    try:
+        assert hip.hipStreamBeginCapture(stream, 0) == 0  # global
+        with pytest.raises(ValueError, match="the stream is capturing"):
             c.matmul(
                 handle, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
-                p.dd, p.ld, r, ws, stream.value,
+                p.dd, p.ld, r, None, stream.value,
             )  # fmt: skip
+        assert hip.hipStreamEndCapture(stream, ctypes.byref(graph)) == 0
+        assert graph.value
     finally:
-        if stream.value:
-            hip.hipStreamEndCapture(stream, ctypes.byref(graph))
-            if graph.value:
-                hip.hipGraphDestroy(graph)
-            hip.hipStreamDestroy(stream)
+        if graph.value:
+            hip.hipGraphDestroy(graph)
+        hip.hipStreamDestroy(stream)
         hip.hipGetLastError()
-    assert hip.hipDeviceSynchronize() == 0
-    assert (p.dd.to_numpy() == 7).all(), "the GEMM ran outside the capturing stream"
+    assert (p.dd.to_numpy() == 7).all()
+
+
+def test_close_waits_for_a_matmul_on_another_thread():
+    # matmul() waits on its stream without the GIL; a close() meanwhile must not destroy the
+    # handle under the queued GEMM.
+    import threading
+    import time
+
+    h = c.Handle()
+    p = Problem(np.float32, 16, 16, 16, seed=17)
+    r = p.heuristic(h)[0]
+    n = r.workspace_size
+    ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+    hip, stream = _stream()
+    done = {}
+
+    def run():
+        c.matmul(
+            h, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
+            p.dd, p.ld, r, ws, stream.value,
+        )  # fmt: skip
+        done["matmul"] = time.monotonic()
+
+    try:
+        callback = _delay(hip, stream, 0.5)
+        worker = threading.Thread(target=run)
+        worker.start()
+        time.sleep(0.2)  # the matmul is waiting on its stream by now
+        h.close()
+        closed = time.monotonic()
+        worker.join()
+        del callback
+    finally:
+        hip.hipStreamSynchronize(stream)
+        hip.hipStreamDestroy(stream)
+    assert done["matmul"] <= closed, "close() returned before the matmul finished"
+    p.check(p.dd.to_numpy().T)
+
+
+def test_c_and_d_must_be_col_order(handle):
+    for operand in ("lc", "ld"):
+        p = Problem(np.float32, 16, 16, 16)
+        r = p.heuristic(handle)[0]
+        getattr(p, operand).set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+        _refused(handle, p, r, "C and D must be COL")
+
+
+def test_a_c_with_a_zero_leading_dimension_broadcasts_one_column(handle):
+    # Out of place, C's leading dimension can be 0: its one column is added to every column of D.
+    p = Problem(np.float32, 16, 8, 24, seed=18)
+    col = np.random.default_rng(19).uniform(-1, 1, 16).astype(np.float32)
+    p.lc = c.MatrixLayout(p.t, 16, 8, 0)
+    p.dc = hipblaslt.from_numpy(col)
+    out = p.run(handle, p.heuristic(handle)[0], beta=1.0)
+    a, b = p.a.astype(np.float64), p.b.astype(np.float64)
+    _assert_within_bound(
+        out, np.abs(a), np.abs(b), a @ b + col[:, None], np.float32, np.float32, 25
+    )
 
 
 def _batched(handle, m, n, k, batch, d_ld=None, d_stride=None, c_stride=None, beta=0.0):

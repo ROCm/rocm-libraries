@@ -307,6 +307,18 @@ namespace
                     (std::string("matmul: ") + name + " must be an int32 for an int32 scale type")
                         .c_str());
             s.i32 = static_cast<int32_t>(v);
+            // A Fraction, say, can be off an integer by less than a double can show.
+            if(!PyLong_Check(value.ptr()) && !PyFloat_Check(value.ptr()))
+            {
+                nb::object back = nb::steal(PyLong_FromLong(s.i32));
+                int        same = PyObject_RichCompareBool(value.ptr(), back.ptr(), Py_EQ);
+                if(same < 0)
+                    throw nb::python_error();
+                if(!same)
+                    throw nb::value_error((std::string("matmul: ") + name
+                                           + " must be an int32 for an int32 scale type")
+                                              .c_str());
+            }
             return s;
         }
         default:
@@ -339,11 +351,13 @@ namespace
                                    + "; matmul() supports only STRIDED batches")
                                       .c_str());
         int32_t order = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
-        if(order != HIPBLASLT_ORDER_COL && order != HIPBLASLT_ORDER_ROW)
-            throw nb::value_error((where + "has order "
-                                   + name_of(nb::cast(static_cast<hipblasLtOrder_t>(order)))
-                                   + "; matmul() supports only COL and ROW")
-                                      .c_str());
+        // hipBLASLt takes ROW order for A and B only.
+        bool c_or_d = output || std::string(name) == "C";
+        if(order != HIPBLASLT_ORDER_COL && (c_or_d || order != HIPBLASLT_ORDER_ROW))
+            throw nb::value_error(
+                (where + "has order " + name_of(nb::cast(static_cast<hipblasLtOrder_t>(order)))
+                 + (c_or_d ? "; C and D must be COL" : "; matmul() supports only COL and ROW"))
+                    .c_str());
         uint64_t rows   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
         uint64_t cols   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
         int64_t  ld     = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
@@ -361,7 +375,9 @@ namespace
             return;
         uint64_t outer = order == HIPBLASLT_ORDER_ROW ? rows : cols;
         uint64_t inner = order == HIPBLASLT_ORDER_ROW ? cols : rows;
-        if(outer > 1 && static_cast<uint64_t>(ld) < inner)
+        // A C with a leading dimension of 0 broadcasts one column to every column of D.
+        bool broadcast = ld == 0 && !output && std::string(name) == "C";
+        if(outer > 1 && static_cast<uint64_t>(ld) < inner && !broadcast)
             throw nb::value_error((where + "has a leading dimension of " + std::to_string(ld)
                                    + ", smaller than the " + std::to_string(inner)
                                    + " elements it spans")
@@ -492,17 +508,35 @@ namespace
                 DeviceArray*           workspace,
                 uintptr_t              stream_ptr)
     {
-        int32_t mode    = 0;
-        size_t  written = 0;
-        HIPBLASLT_CHECK(hipblasLtMatmulDescGetAttribute(
-            desc.raw(), HIPBLASLT_MATMUL_DESC_POINTER_MODE, &mode, sizeof(mode), &written));
-        if(mode != HIPBLASLT_POINTER_MODE_HOST)
-            throw nb::value_error(
-                "matmul: alpha and beta are Python numbers, so POINTER_MODE must be HOST");
+        // Converting alpha and beta can run Python code (a __float__, say), so they're converted
+        // before anything that code could change is checked. The compute and scale types are
+        // fixed when the descriptor is created.
         check_scale_type(desc, "matmul");
         Scalar alpha_s = scalar(alpha, desc.scale_type(), "alpha");
         Scalar beta_s  = scalar(beta, desc.scale_type(), "beta");
 
+        // Hold every buffer against free() from another thread until the GEMM is done, taking the
+        // locks in address order so two calls sharing buffers can't deadlock. Nothing waits for
+        // one of these locks while holding the GIL, so taking the GIL back while holding them is
+        // safe.
+        std::vector<const DeviceArray*> arrays{&a, &b, &c, &d};
+        if(workspace)
+            arrays.push_back(workspace);
+        std::sort(arrays.begin(), arrays.end());
+        arrays.erase(std::unique(arrays.begin(), arrays.end()), arrays.end());
+        std::vector<std::unique_lock<std::mutex>> held;
+        {
+            nb::gil_scoped_release release;
+            for(const DeviceArray* arr : arrays)
+                held.push_back(arr->hold());
+        }
+
+        // With the GIL and the locks held, nothing checked from here on can change before the
+        // launch: the descriptor and layouts change only under the GIL.
+        if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
+           != HIPBLASLT_POINTER_MODE_HOST)
+            throw nb::value_error(
+                "matmul: alpha and beta are Python numbers, so POINTER_MODE must be HOST");
         check_operand(a, la, "A");
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
@@ -520,7 +554,6 @@ namespace
                          + now[i].first + " has changed since; ask heuristic() again")
                             .c_str());
         }
-
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < result.workspace_size)
             throw nb::value_error(("matmul: this solution needs a workspace of "
@@ -528,38 +561,43 @@ namespace
                                    + (workspace ? "the one given has " + std::to_string(have)
                                                 : std::string("none was given")))
                                       .c_str());
-        // Hold every buffer against free() from another thread until the GEMM is done, taking the
-        // locks in address order so two calls sharing buffers can't deadlock.
-        std::vector<const DeviceArray*> arrays{&a, &b, &c, &d};
-        if(workspace)
-            arrays.push_back(workspace);
-        std::sort(arrays.begin(), arrays.end());
-        arrays.erase(std::unique(arrays.begin(), arrays.end()), arrays.end());
-        nb::gil_scoped_release                    release;
-        std::vector<std::unique_lock<std::mutex>> held;
-        for(const DeviceArray* arr : arrays)
-            held.push_back(arr->hold());
+        // matmul() synchronizes the stream, which would invalidate a capture in progress, so
+        // refuse before queueing anything.
+        auto                   stream  = reinterpret_cast<hipStream_t>(stream_ptr);
+        hipStreamCaptureStatus capture = hipStreamCaptureStatusNone;
+        HIP_CHECK(hipStreamIsCapturing(stream, &capture));
+        if(capture != hipStreamCaptureStatusNone)
+            throw nb::value_error("matmul: the stream is capturing, and matmul() synchronizes "
+                                  "its stream before returning");
         void* ws = workspace && have ? workspace->raw() : nullptr;
 
-        auto stream = reinterpret_cast<hipStream_t>(stream_ptr);
-        HIPBLASLT_CHECK(hipblasLtMatmul(handle.raw(),
-                                        desc.raw(),
-                                        alpha_s.ptr(),
-                                        a.raw(),
-                                        la.raw(),
-                                        b.raw(),
-                                        lb.raw(),
-                                        beta_s.ptr(),
-                                        c.raw(),
-                                        lc.raw(),
-                                        d.raw(),
-                                        ld.raw(),
-                                        &result.algo.algo,
-                                        ws,
-                                        have,
-                                        stream));
-        // Results are visible to the host when matmul returns.
-        HIP_CHECK(hipStreamSynchronize(stream));
+        Handle::Use     in_use(handle);
+        hipblasStatus_t launched = hipblasLtMatmul(handle.raw(),
+                                                   desc.raw(),
+                                                   alpha_s.ptr(),
+                                                   a.raw(),
+                                                   la.raw(),
+                                                   b.raw(),
+                                                   lb.raw(),
+                                                   beta_s.ptr(),
+                                                   c.raw(),
+                                                   lc.raw(),
+                                                   d.raw(),
+                                                   ld.raw(),
+                                                   &result.algo.algo,
+                                                   ws,
+                                                   have,
+                                                   stream);
+        // Wait even after a failed launch: part of the work may be queued, still using the
+        // buffers. The kernel arguments are set at launch, so a descriptor or layout changed while
+        // this waits doesn't affect it.
+        hipError_t synced;
+        {
+            nb::gil_scoped_release release;
+            synced = hipStreamSynchronize(stream);
+        }
+        check_status(launched, "hipblasLtMatmul");
+        check_hip(synced, "hipStreamSynchronize");
     }
 } // namespace
 
