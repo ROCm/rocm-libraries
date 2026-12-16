@@ -851,29 +851,12 @@ RppStatus crop_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDes
 
 // -------------------- crop_and_patch --------------------
 
-RppStatus crop_and_patch_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                     Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_and_patch_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptDescPtr srcDescPtr,
-                                     Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_and_patch_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2, RpptDescPtr srcDescPtr,
-                                     Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_and_patch_host_tensor(Rpp8s* srcPtr1, Rpp8s* srcPtr2, RpptDescPtr srcDescPtr,
-                                     Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus crop_and_patch_host_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
+                                     RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrDst,
+                                     RpptROIPtr cropRoiTensor, RpptROIPtr patchRoiTensor,
+                                     RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- crop_mirror_normalize --------------------
 

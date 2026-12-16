@@ -48,6 +48,8 @@ struct CropAndPatchParams {
     Rpp32u patchW = 0, patchH = 0;
     // Destination region; dstW == 0 means the full image.
     Rpp32u dstX = 0, dstY = 0, dstW = 0, dstH = 0;
+    // Pass all three ROI tensors as LTRB.
+    bool ltrb = false;
     std::string name() const {
         return tag;
     }
@@ -83,13 +85,22 @@ void run_crop_and_patch(const TestConfig& cfg, const CropAndPatchParams& op) {
         patchRoi[i].xywhROI.roiWidth = static_cast<int>(patchW);
         patchRoi[i].xywhROI.roiHeight = static_cast<int>(patchH);
     }
+    const RpptRoiType roiType = op.ltrb ? LTRB : XYWH;
+    if (op.ltrb)
+        for (Rpp32u i = 0; i < shape.n; ++i)
+            for (RpptROI* r : {&dstRoi[i], &cropRoi[i], &patchRoi[i]}) {
+                const RpptRoiXywh xywh = r->xywhROI;
+                r->ltrbROI.rb.x = xywh.xy.x + xywh.roiWidth - 1;
+                r->ltrbROI.rb.y = xywh.xy.y + xywh.roiHeight - 1;
+            }
+    const std::vector<RpptROI> roisBefore = {dstRoi[0], cropRoi[0], patchRoi[0]};
 
     std::vector<T> in1(count), in2(count), golden(count), actual(count);
     fill_input<T>(in1.data(), count, cfg.dtype);
     fill_input<T>(in2.data(), count, cfg.dtype, /*salt=*/1);
     golden = in2;
     crop_and_patch_reference<T>(in1.data(), in2.data(), golden.data(), desc, dstRoi.data(),
-                                cropRoi.data(), patchRoi.data(), XYWH);
+                                cropRoi.data(), patchRoi.data(), roiType);
 
     // dst is pre-filled with src2 to mirror the golden.
     DeviceTensor s1(cfg.backend, bytes), s2(cfg.backend, bytes), dst(cfg.backend, bytes);
@@ -98,13 +109,16 @@ void run_crop_and_patch(const TestConfig& cfg, const CropAndPatchParams& op) {
     dst.write(in2.data(), bytes);
 
     RppHandle handle(cfg.backend, shape.n);
-    ASSERT_EQ(rppt_crop_and_patch(s1.ptr(), s2.ptr(), &desc, dst.ptr(), &desc, dstRoi.data(),
-                                  cropRoi.data(), patchRoi.data(), XYWH, handle.get(), cfg.backend),
-              RPP_SUCCESS);
+    ASSERT_EQ(
+        rppt_crop_and_patch(s1.ptr(), s2.ptr(), &desc, dst.ptr(), &desc, dstRoi.data(),
+                            cropRoi.data(), patchRoi.data(), roiType, handle.get(), cfg.backend),
+        RPP_SUCCESS);
 
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
+    const RpptROI after[] = {dstRoi[0], cropRoi[0], patchRoi[0]};
+    EXPECT_TRUE(rois_unchanged(after, roisBefore));
     // Verbatim copy, so compare the full destination bit-exact.
     PinnedArray<RpptROI> fullRoi(cfg.backend, shape.n);
     const std::vector<RpptROI> fullVec = make_roi(desc, Roi::Full);
@@ -125,16 +139,20 @@ TEST_P(CropAndPatchTest, Correctness) {
 }
 
 // Full ROI only: the op's regions are the dstRoi/crop/patch params, varied directly below.
-// "patchextent" checks the patch extent is ignored in favour of the crop's. "dstroi" stays inside
-// the destination region to avoid the HOST over-hanging-patch underflow.
-INSTANTIATE_TEST_SUITE_P(Image_Geometric, CropAndPatchTest,
-                         ::testing::ValuesIn(with_params<CropAndPatchParams>(
-                             make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
-                                          {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full},
-                                          {presets::kDefaultSize, presets::kTailWidthSize}),
-                             {CropAndPatchParams{8, 6, 16, 12, 8, 6, "inplace"},
-                              CropAndPatchParams{8, 6, 16, 12, 24, 18, "moved"},
-                              CropAndPatchParams{8, 6, 16, 12, 8, 6, "patchextent", 4, 4},
-                              CropAndPatchParams{8, 6, 16, 12, 8, 6, "dstroi", 0, 0, 8, 6, 32,
-                                                 24}})),
-                         op_config_name<CropAndPatchParams>);
+// "patchextent" checks the patch extent is ignored in favour of the crop's, "overhang" clips a
+// patch that runs past the output window, and "narrow" starts and ends a patch inside one 8-pixel
+// group.
+INSTANTIATE_TEST_SUITE_P(
+    Image_Geometric, CropAndPatchTest,
+    ::testing::ValuesIn(with_params<CropAndPatchParams>(
+        make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
+                     {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full},
+                     {presets::kDefaultSize, presets::kTailWidthSize}),
+        {CropAndPatchParams{8, 6, 16, 12, 8, 6, "inplace"},
+         CropAndPatchParams{8, 6, 16, 12, 24, 18, "moved"},
+         CropAndPatchParams{8, 6, 16, 12, 8, 6, "patchextent", 4, 4},
+         CropAndPatchParams{8, 6, 16, 12, 8, 6, "dstroi", 0, 0, 8, 6, 32, 24},
+         CropAndPatchParams{8, 6, 16, 12, 24, 18, "overhang", 0, 0, 8, 6, 32, 24},
+         CropAndPatchParams{8, 6, 3, 12, 2, 6, "narrow"},
+         CropAndPatchParams{8, 6, 16, 12, 24, 18, "ltrb", 0, 0, 8, 6, 32, 24, true}})),
+    op_config_name<CropAndPatchParams>);

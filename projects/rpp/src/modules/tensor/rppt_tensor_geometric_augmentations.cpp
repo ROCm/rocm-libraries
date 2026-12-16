@@ -97,9 +97,9 @@ RppStatus rppt_crop_and_patch(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr sr
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return crop_and_patch_host_tensor(
-                    src1, src2, srcDescPtr, dst, dstDescPtr, roiTensorPtrDst, cropRoi, patchRoi,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return crop_and_patch_host_tensor(src1, src2, srcDescPtr, dst, dstDescPtr,
+                                                  roiTensorPtrDst, cropRoi, patchRoi, roiType,
+                                                  handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_crop_and_patch_tensor(
