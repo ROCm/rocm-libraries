@@ -306,7 +306,6 @@ def unit():
             "conv_fprop",
             "conv_dgrad",
             "conv_wgrad",
-            "sdpa_fwd",
         }
         <= set(lib),
         "operation library lists its operations (%s)" % ", ".join(sorted(lib)),

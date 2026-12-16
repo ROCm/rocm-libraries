@@ -129,7 +129,7 @@ The knowledge base. [`kb/AGENTS.md`](../kb/AGENTS.md) is the entry point and rou
 ## `ops/`
 
 The operation library: one JSON file per operation a kernel computes (`rmsnorm.json`, `conv2d_fwd.json`,
-`sdpa_fwd.json`, ...). Each gives the operation's roles (its scalars, and its tensors with their logical axes and
+`gemm.json`, ...). Each gives the operation's roles (its scalars, and its tensors with their logical axes and
 default layouts), the tolerance class and reduction length of each output, input ranges, the FLOP count, smoke
 problems, and the names of its float64 NumPy and PyTorch references (in `tools/jitkc_run/refs.py`). A kernel's
 descriptor names its operation and binds its parameters to the roles (`op`); `jitkc-tools run` reads both, so a kernel's
