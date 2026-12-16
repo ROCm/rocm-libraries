@@ -35,9 +35,12 @@ class SdpaBwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 {
 public:
     /// `postKernel` is std::nullopt when DQDKDV writes dQ directly.
+    /// `deviceOrdinal` is the device the kernels were loaded on. The plan executes only on
+    /// that device and refuses a stream from another one.
     SdpaBwdPlan(CachedModule odoKernel,
                 CachedModule dqdkdvKernel,
                 std::optional<CachedModule> postKernel,
+                int deviceOrdinal,
                 SdpaBwdParams params);
 
     ~SdpaBwdPlan() override = default;
@@ -58,6 +61,7 @@ private:
     CachedModule _odoKernel;
     CachedModule _dqdkdvKernel;
     std::optional<CachedModule> _postKernel;
+    int _deviceOrdinal;
     SdpaBwdParams _params;
 };
 
