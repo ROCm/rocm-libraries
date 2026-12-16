@@ -567,9 +567,10 @@ namespace rocsparse
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
             const bool  stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
+            const bool log_nrm_residual
+                = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool convergence_history
-                = (options_ & rocsparse_itilu0_option_convergence_history) > 0
-                  && (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
+                = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
             const bool use_coo_format = (options_ & rocsparse_itilu0_option_coo_format) > 0;
 
             const I nmaxiter = nmaxiter_[0];
@@ -588,7 +589,8 @@ namespace rocsparse
             floating_data_t<T>* p_nrm_matrix   = setup.info.nrm_matrix;
             floating_data_t<T>* p_nrm_residual = setup.info.nrm_residual;
             J*                  p_iter         = setup.info.iter;
-            floating_data_t<T>* log_mxresidual = setup.log_mxresidual;
+            floating_data_t<T>* log_mxresidual
+                = (log_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             RETURN_IF_ROCSPARSE_ERROR(
                 rocsparse::nrminf<BLOCKSIZE>(handle_, nnz_, val_, p_nrm_matrix, nullptr, false));
@@ -692,7 +694,7 @@ namespace rocsparse
                         p_nrm_residual,
                         p_nrm_matrix);
                 }
-                if(convergence_history)
+                if(convergence_history && log_nrm_residual)
                 {
                     //
                     // Log history of residual.
