@@ -4605,7 +4605,47 @@ class Solution(collections.abc.Mapping):
       if not state["DirectToVgprSparseMetadata"]:
         state["VectorWidthMetadata"] = state["VectorWidthA"] if state["ProblemType"]["Sparse"] == 1 else state["VectorWidthB"]
 
+    # ds_load_tr_b64_b8 always writes 2 VGPRs. When the MFMA/SWMMAC only consumes
+    # MIInputPerThreadMetadata // bpr < 2 VGPRs of metadata per unroll iteration (fp16/bf16
+    # inputs, where MIInputPerThreadMetadata is 4 bytes = 1 VGPR), the second VGPR is dead
+    # weight. widerLDSTrMetadata turns that waste into a saving, in two halves:
+    #   - LraTileAssignment points the lanes that feed the high VGPR one unroll iteration
+    #     further, so it holds the NEXT iteration's metadata instead of a duplicate of the
+    #     low VGPR (which is what multiplyBy == 2 would otherwise give).
+    #   - LocalRead then has the even iteration issue the read and move the high VGPR into
+    #     the next VALU buffer, and the odd iteration issues no read at all.
+    state["widerLDSTrMetadata"] = 0
     if state["enableLDSTrMetadata"]:
+      bpr = 4  # KernelWriter.bpr; not imported here because KernelWriter imports us
+      instVgprs = 2
+      # HasWMMA_V3 rather than the ds_load_tr capability that gates enableLDSTrMetadata:
+      # wider's premise is that the high VGPR is a bit-for-bit duplicate of the low one,
+      # which comes from SWMMAC's wave32 lane mapping (multiplyBy == 2 makes lane L and
+      # lane L+8 address the same metadata, and the LRA shift re-points the second half at
+      # the next unroll iteration). gfx950 reaches this code too -- it has the same
+      # ds_load_tr_b64_b8 -- but its SMFMAC takes 2 bytes of metadata per thread for 16-bit
+      # inputs and 4 for 8-bit, over wave64. MIInputPerThreadMetadata // bpr < instVgprs
+      # holds there for an unrelated reason, so the lane shift would move lanes that are not
+      # duplicates. Leave that path on one read per iteration until the mapping is derived
+      # and validated on the hardware.
+      # One ds_load_tr_b64_b8 delivers instVgprs VGPRs. Wider is the case where an unroll
+      # iteration consumes exactly one of them, so a single read covers exactly two
+      # iterations and the second VGPR -- a duplicate of the first under multiplyBy == 2 --
+      # can be re-pointed at the next iteration. Equality, not "fits in fewer than two":
+      # metadata narrower than a VGPR (gfx950's 2 bytes for 16-bit inputs) would put two
+      # iterations in the same register, and selecting between their halves is not something
+      # the SMFMAC/SWMMAC metadata operand can express -- it is emitted as a bare register.
+      # Such a layout could still pair up by spending one whole VGPR per iteration and
+      # wasting the rest, but that is a different read mapping than the one implemented here.
+      #
+      # This equality is the whole architecture test. gfx950 has the same ds_load_tr_b64_b8
+      # and lands here with 4 bytes for 8-bit inputs, which is the same shape as gfx1250's
+      # 16-bit case, and with 2 bytes for 16-bit inputs, which the equality turns away. What
+      # it does not check is the lane mapping: the shift in LraTileAssignmentTransposedMFMAB8
+      # assumes multiplyBy == 2 leaves the high VGPR a bit-for-bit duplicate of the low one,
+      # which is read off the wave32 transpose and uses WavefrontSize directly. Validate that
+      # on wave64 hardware before trusting the result there.
+      state["widerLDSTrMetadata"] = 1 if state["MIInputPerThreadMetadata"] == bpr else 0
       state["VectorWidthMetadata"] = 1
       # The metadata read and the sparse operand's read used to be required to share a
       # VectorWidth, which forced VectorWidthA=1 for Sparse==1 and VectorWidthB=1 for
@@ -9800,6 +9840,89 @@ class Solution(collections.abc.Mapping):
       if state["UseF32XEmulation"]:
         reject(state, printRejectionReason, "Currently HalfPLR does not support UseF32XEmulation")
         return
+
+    # widerLDSTrMetadata hands the upper half of the even iteration's ds_load_tr_b64_b8 to
+    # the *next* metadata VALU buffer, so it relies on the metadata reads for consecutive
+    # unroll iterations being issued in buffer order. ClusterLocalRead=0 with
+    # PrefetchLocalRead>1 reorders them, and the odd iteration would then read a buffer that
+    # has not been written yet. Checked here rather than next to where widerLDSTrMetadata is
+    # computed because ClusterLocalRead is not final until the HalfPLR block just above.
+    if state["widerLDSTrMetadata"] and not state["ClusterLocalRead"] and state["PrefetchLocalRead"] > 1:
+      reject(state, printRejectionReason, "widerLDSTrMetadata requires ClusterLocalRead=1 when PrefetchLocalRead > 1")
+      return
+
+    # The even iteration reads for itself and for the odd one, so the unroll iterations have
+    # to pair up inside one LDS buffer, and the shift that builds the pair has to survive the
+    # LDS padding. Three cases do not:
+    #
+    # - ForceUnrollSubIter is a different layout altogether: KernelWriter redefines LoopIters
+    #   as numSubTiles**2 and pins numVgprBuffer to 1, so every sub-iteration shares a single
+    #   ds_read buffer and the even/odd buffer hand-off this relies on does not exist. Gate on
+    #   the flag, not on LoopIters -- the LoopIters visible here is the pre-subiter value.
+    # - An odd LoopIters leaves the last iteration of a pass without a partner: its read would
+    #   reach past the end of the buffer into the other half of the double buffer, and the
+    #   parity flips on every pass.
+    # - The lane shift that makes the high VGPR hold the next iteration is added to the
+    #   unpadded lane offset, so it only lands on that iteration's real address when the LDS
+    #   padding divides an unroll iteration. LraTileAssignment owns that formula.
+    #
+    # Fall back to one read per iteration rather than rejecting: the kernel is still valid,
+    # just not wider.
+    if state["widerLDSTrMetadata"]:
+      # Imported here, not at module scope: Components imports SolutionStructs.
+      from ..Components.LraTileAssignment import LraTileAssignmentTransposedMFMAB8
+      # The metadata VALU buffer advances once per iteration PAIR (see
+      # KernelWriter.metadataBufferIdx). Pass k runs emitted loop copy (k % loopCopies) and
+      # wants buffer (k * pairsPerPass) % P, so one static mapping per copy exists exactly
+      # when (loopCopies * pairsPerPass) % P == 0. Mirrors KernelWriter.metadataPairBuffers.
+      #
+      # Every condition below falls back to one metadata read per iteration instead of
+      # rejecting: the kernel is still valid that way, just not wider.
+      numVgprBuffer = state["LoopIters"] if state["ClusterLocalRead"] else state["PrefetchLocalRead"] + 1
+      # ClusterLocalRead hoists every read of the pass, so it needs one buffer per pair;
+      # otherwise PrefetchLocalRead's single look-ahead needs at most two.
+      pairBuffers = (max(1, numVgprBuffer // 2) if state["ClusterLocalRead"]
+                     else min(numVgprBuffer, 2)) if numVgprBuffer > 0 else 0
+      pairsPerPass = state["LoopIters"] // 2
+      loopCopies = 3 if state["HalfPLR"] else 2 if state["ExpandPointerSwap"] else 1
+      if state["ForceUnrollSubIter"] or state["LoopIters"] % 2 != 0 or pairBuffers <= 0 \
+          or not LraTileAssignmentTransposedMFMAB8.widerMetadataPadFits(state):
+        state["widerLDSTrMetadata"] = 0
+      elif state["PrefetchLocalRead"] > 0 and pairBuffers < 2:
+        # A single pair buffer would be overwritten by the look-ahead read while still live.
+        state["widerLDSTrMetadata"] = 0
+      elif state.get("UseLoopModel", False):
+        # The loop model owns the Valu rings: sizeLoopModelValu writes its own buffer count
+        # back over numVgprBufferMetadata, so the macro emission would stop agreeing with
+        # the index mfmaIter computes from metadataPairBuffers. It also neutralises HalfPLR
+        # (_HalfPLR == 0) and can raise the emitted loop copy count on its own
+        # (loopModelSteadyBlocks), and the pair rotation is derived from both.
+        #
+        # Unreachable while the loop model's own sparse rule stands: it reads the
+        # unroll-major metadata image and rejects enableLDSTrMetadata outright, which wider
+        # requires. Kept anyway, and cheaply -- that rule is about the read leaf's stride,
+        # not about the pair rotation, so it could be lifted by work that knows nothing of
+        # this, and the three mismatches above would then be silent wrong answers rather
+        # than a build failure.
+        state["widerLDSTrMetadata"] = 0
+      elif state["ClusterLocalRead"] and state["PrefetchLocalRead"] == 0:
+        # Observed to miscompare on gfx1250 while the same shape passes with
+        # MetadataLayout=0, so keep this combination on the one-read-per-iteration path.
+        state["widerLDSTrMetadata"] = 0
+      elif (loopCopies * pairsPerPass) % pairBuffers != 0:
+        # The natural buffer count does not close the rotation. Rather than grow the loop body
+        # to lcm(loopCopies, pairBuffers) copies, give the metadata side its own count
+        # P = loopCopies (KernelWriter.metadataPairBuffers): (loopCopies * pairsPerPass) % P
+        # is then 0 by construction and the body is emitted exactly as often as it already is.
+        # HalfPLR already emits three copies and ExpandPointerSwap two.
+        if loopCopies < 2:
+          # Closing it with a single natural copy would mean emitting the unrolled loop twice
+          # so the copy index could carry the parity. Measured on
+          # gfx1250 at MIWaveTile 8x8 / DepthU 128 that costs more than the halved metadata
+          # read saves -- 4722.4 -> 4687.2 TFlops, -0.75% -- because the doubled loop body
+          # pressures the instruction cache. Not worth it; the same shape is served by HalfPLR
+          # (three copies already) or by DepthU >= 4 * MatrixInstK (no extra copies at all).
+          state["widerLDSTrMetadata"] = 0
 
     if state["EnableMatrixInstruction"]:
       # enable widerLocalRead
