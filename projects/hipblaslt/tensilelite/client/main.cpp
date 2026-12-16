@@ -222,8 +222,7 @@ namespace TensileLite
 
                 ("performance-metric",       po::value<PerformanceMetric>()->default_value(PerformanceMetric::DeviceEfficiency), "Metric for benchmarking results")
 
-                ("problem-identifier",       po::value<std::string>(), "Problem identifer (Einstein notation). Either "
-                                                                       "this or free/batch/bound must be specified.")
+                ("problem-identifier",       po::value<std::string>(), "Problem identifier (Einstein notation). Required.")
 
                 ("type",                     po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "Data type")
                 ("a-type",                   po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "A data type")

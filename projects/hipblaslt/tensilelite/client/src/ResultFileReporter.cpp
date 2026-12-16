@@ -260,10 +260,11 @@ namespace TensileLite
                 }
                 else if(key.compare(ResultKey::FastestGFlops) == 0)
                 {
-                    // if new row is better, update, dummy guard for -1 and empty str
-                    int64_t oldFastest
-                        = (oldRowIter.second.empty()) ? 0 : std::stoll(oldRowIter.second);
-                    int64_t newFastest = (newRow[key].empty()) ? 0 : std::stoll(newRow[key]);
+                    // if new row is better, update, dummy guard for -1 and empty str.
+                    // GFlops are fractional; compare them as such (10.7 beats 10.2).
+                    double oldFastest
+                        = (oldRowIter.second.empty()) ? 0.0 : std::stod(oldRowIter.second);
+                    double newFastest = (newRow[key].empty()) ? 0.0 : std::stod(newRow[key]);
                     if(newFastest > oldFastest)
                     {
                         oldRow[ResultKey::FastestGFlops]     = newRow[ResultKey::FastestGFlops];
@@ -276,7 +277,9 @@ namespace TensileLite
                 }
                 else if(key.compare(ResultKey::TimeUS) == 0
                         || key.compare(ResultKey::SolutionWinnerIdx) == 0
-                        || key.compare(ResultKey::SolutionWinner) == 0)
+                        || key.compare(ResultKey::SolutionWinner) == 0
+                        || key.compare(ResultKey::TilesPerCu) == 0
+                        || key.compare(ResultKey::TotalGranularity) == 0)
                 {
                     // skip, we update these together with FastestGFlops
                     continue;
@@ -293,9 +296,9 @@ namespace TensileLite
                 {
                     // these are gflops for each solution
                     // if new row is better, update. Dummy guard for -1 and empty str
-                    int64_t oldFastest
-                        = (oldRowIter.second.empty()) ? 0 : std::stoll(oldRowIter.second);
-                    int64_t newFastest = (newRow[key].empty()) ? 0 : std::stoll(newRow[key]);
+                    double oldFastest
+                        = (oldRowIter.second.empty()) ? 0.0 : std::stod(oldRowIter.second);
+                    double newFastest = (newRow[key].empty()) ? 0.0 : std::stod(newRow[key]);
                     if(newFastest > oldFastest)
                     {
                         oldRow[key] = newRow[key];
