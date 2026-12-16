@@ -127,6 +127,66 @@ Layer normalization supports only a single normalization node, not fused
 pointwise graphs (including `IDENTITY`, ReLU, and leaky ReLU). These restrictions
 describe the HIP MLops engines, not the kernel ingestor's other descriptor engines.
 
+### HIP MLops PReLU
+
+`hipkernel:PRelu` accepts standalone composed PReLU graphs as a whole, with
+`HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. It does not require graph splitting or add
+a new public pointwise mode. The supported patterns are:
+
+```text
+positive = CMP_GT(x, zero)
+y        = BINARY_SELECT(x, MUL(x, alpha), positive)
+dx       = BINARY_SELECT(dy, MUL(dy, alpha), positive)
+dalpha   = reduce_ADD(BINARY_SELECT(zero, MUL(dy, x), positive))
+```
+
+Submit the forward pattern (`positive`, multiply, `y`), the backward pattern
+(`positive`, two multiplies, `dx`, alpha terms, reduction), or both with a shared
+comparison. `BINARY_SELECT(a, b, condition)` chooses `a` when true. Multiply
+operands may be swapped. Intermediate tensors must be virtual; `y`, `dx` and
+`dalpha` must be nonvirtual. Backward includes both `dx` and `dalpha`.
+
+- Compute is FLOAT; all floating tensors use matching FLOAT, HALF, or BFLOAT16
+  storage. The comparison output is BOOLEAN. Multiplications retain the rounding
+  of their intermediate storage type; alpha gradients accumulate in FLOAT.
+- Logical dimensions have rank 1-5, with channels on axis 1 for rank 2-5.
+  Alpha is either scalar (all singleton dimensions) or `[1,C,1,...]` with the
+  input's rank; `dalpha` has alpha's shape. Rank 1 supports shared alpha.
+- Positive, nonoverlapping strides support channels-first, channels-last,
+  permuted and padded tensors. Floating pointwise intermediates and results
+  have `x`'s dimensions. Empty, ragged, stride-zero, overflowing and
+  override-shape tensors, aliased operand UIDs, extra graph nodes and observable
+  intermediates decline.
+- `zero` is a scalar device tensor of the same storage type, or a baked FLOAT
+  zero. Supply zero for PReLU semantics: at `x == 0`, `dx = dy * alpha`.
+  Alpha is always a device tensor, so updating it does not rebuild the plan.
+- Execution uses one fused pointwise launch and, for backward, a deterministic
+  alpha-reduction launch on the handle's stream, with no workspace or atomics.
+  Sources are compiled at plan creation; plan serialization is unsupported.
+
+Convolution followed by PReLU is not supported by this engine. Other algebraic
+decompositions (such as MIN/MAX/ADD) and normalization+PReLU are outside its
+pattern contract. This implements the standalone portion of
+[issue #16698](https://github.com/ROCm/rocm-libraries/issues/16698).
+
+Run the graph-contract and GPU correctness tests with:
+
+```sh
+build/bin/hip_kernel_provider_tests --gtest_filter='TestHipMlopsPrelu*'
+```
+
+The shared and per-channel FP32 forward/backward bundles also run through the
+engine-pinned integration lane, including graph-capture replay and first execute:
+
+```sh
+ctest --test-dir build/dnn-providers/hip-kernel-provider \
+  -R '^hip-kernel-provider-mlops-prelu-.*standard_suite$' -V
+```
+
+The two-case PReLU integration lane runs unsharded on each CI worker to avoid
+empty shards. The provider test binary and shared graph-capture lanes retain
+their normal sharding.
+
 ## Building
 
 This plugin is built as a standalone project outside of the main hipDNN build. It depends on the hipDNN SDK packages (`hipdnn_data_sdk` and `hipdnn_plugin_sdk`), which must be available on the system before building.

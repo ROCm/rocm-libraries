@@ -115,6 +115,13 @@ if(HKP_HIP_MLOPS_SHIPPED)
     )
 endif()
 
+# The PReLU pack is independently selectable as a production descriptor root.
+hkp_product_offers_engine(_hkp_prelu_shipped "hipkernel:PRelu")
+if(_hkp_prelu_shipped)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsPreluPack.cpp)
+endif()
+
 # Some host tests check the engine's C++ restatements of rocKE rules (admission, split
 # rule, kernel arguments) against tables rocKE itself answers. Each table is generated
 # here, in the build tree, from the rocKE source tree by one gen_*.py script under
