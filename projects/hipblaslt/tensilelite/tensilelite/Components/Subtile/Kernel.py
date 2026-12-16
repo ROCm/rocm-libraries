@@ -12,7 +12,7 @@ from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
       ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 from .SubtileLdsRing import ldsRingDepth
-from .SubtileRlp import rlpUso
+from .SubtileRlp import rlpIntraEpoch, rlpUso
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -1598,6 +1598,7 @@ def mainLoop(writer, kernel):
           pgr=schedulerPgr,
           ldsDepth=ldsRingDepth(kernel),
           usoRlp=rlpUso(kernel),
+          usoRlpIntra=rlpUso(kernel) and rlpIntraEpoch(kernel),
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,

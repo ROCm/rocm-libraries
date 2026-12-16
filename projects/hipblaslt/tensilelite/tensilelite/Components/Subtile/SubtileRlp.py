@@ -298,6 +298,25 @@ def rlpSliceBytes(ti, tc: str) -> int:
 _ENV_USO = "TENSILE_SUBTILE_RLP_USO"
 
 
+def _usoNeedsDeepPrefetch(kernel: dict) -> bool:
+  """Whether this USO flavour needs a prefetch deeper than 2 to be usable.
+
+  The slice-granular permutation moves a slice across an iteration boundary,
+  and the LR->GR dependency offset pays for that by naming the producer one
+  iteration nearer (section 4.1y).  At PGR2 the canonical offset is 1, so the
+  correction takes it to 0: the backward walk has no wrap left to count, every
+  inflight estimate comes back empty and the emitter spells that ``vmcnt(0)``.
+  MXF4 is wrong there as well, 54 runs of 54.
+
+  The epoch-pinned permutation reorders only inside the slices a single body
+  issues, so no slice changes iteration and no correction applies.  It is the
+  one flavour that holds at PGR2, which is the only prefetch depth the
+  production target has LDS for -- USO wants ``pgr + 2`` stages and four is
+  the whole 160 KB (section 4.2o).
+  """
+  return not rlpIntraEpoch(kernel)
+
+
 def rlpUso(kernel: dict) -> bool:
   """Whether to compute in canonical K order while loading in leader-early order.
 
@@ -322,6 +341,8 @@ def rlpUso(kernel: dict) -> bool:
     # mirror this one does not have yet.  Epoch-granular kernels load in
     # rotated order and compute in it too, so they are the tolerance check.
     return False
+  if _usoNeedsDeepPrefetch(kernel) and int(kernel["PrefetchGlobalRead"]) < 3:
+    return False
   return bool(rlpPeriod(kernel)) and ldsRingDepth(kernel) >= kernel["PrefetchGlobalRead"] + 2
 
 
@@ -337,6 +358,10 @@ def rlpUsoWantsExtraLdsBlk(state: dict) -> bool:
   if os.environ.get("TENSILE_SUBTILE_EXTRA_LDS", "0") != "0":
     return state.get("UseSubtileImpl", False)   # DEBUG: the depth on its own
   if os.environ.get(_ENV_USO, "0") == "0":
+    return False
+  if _usoNeedsDeepPrefetch(state) and int(state["PrefetchGlobalRead"]) < 3:
+    # Asking for a stage USO will then refuse is not free: the kernel builds
+    # without USO and a buffer short of occupancy.
     return False
   return (state.get("UseSubtileImpl", False) and bool(rlpPeriod(state))
           and not rlpByEpoch(state))

@@ -318,6 +318,11 @@ class SchedulerConfig:
     # occupied longer).  Both hazard directions lose a step -- section 4.4 --
     # and one program serves every phase, so both take the strict case.
     usoRlp: bool = False
+    # True when that USO is the epoch-pinned permutation, which reorders only
+    # within the slices one body issues and so moves nothing between
+    # iterations.  The lead/occupancy corrections above are the slice-granular
+    # flavour's and do not apply to it.
+    usoRlpIntra: bool = False
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
@@ -2663,7 +2668,16 @@ class LogicalScheduler:
                 # read as a wrap in the other direction and would loosen the
                 # wait instead of tightening it.  Load-bearing -- without it
                 # four of the MXF4 depth cases miscompare (section 4.1y).
-                return max(0, off - 1) if cfg.usoRlp else off
+                # The epoch-pinned permutation keeps both slices of a swap
+                # in the same iteration, so its producer is where it looks.
+                # Correcting it anyway is what made PGR2 unusable: the
+                # canonical offset there is 1, so this takes it to 0, the
+                # backward walk finds no wrap to count and every wait comes
+                # back empty -- which the emitter spells vmcnt(0).  Correct,
+                # and 2.3x slower than no RLP at all (section 4.2o).
+                if cfg.usoRlp and not cfg.usoRlpIntra:
+                    return max(0, off - 1)
+                return off
             # Fallback: partition+slot ordering decides.
             return _slot_offset(consumer_partition, consumer_slot, consumer_type, producer)
 
