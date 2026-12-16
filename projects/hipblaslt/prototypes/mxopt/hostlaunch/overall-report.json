@@ -1,0 +1,1136 @@
+{
+  "base_sha": "50f3f908dcbf9b231802f67c63a7c2a53bc1fea0",
+  "source_candidate": "ff6994f0c9fc91e213befbe47b13d766db902206",
+  "commits": [
+    {
+      "sha": "ff210b29f20cc2ae0dafd78b58ffb32f26039e3f",
+      "subject": "mxopt common: retain hack names for solution-index host launch gates"
+    },
+    {
+      "sha": "3fc52ee921b288c8fb9cddc2f76723ef13824631",
+      "subject": "mxopt common: prepare normal case libraries and check accepted source bytes"
+    },
+    {
+      "sha": "3f43f179e3e189d25857b4df3e617e8c77aa97d4",
+      "subject": "mxopt AIHPBLAS-5999-compact-scales.host: accept recorded compact weight scales"
+    },
+    {
+      "sha": "e1de3cfacd3732a26639c1410f6fabfe3841d0b8",
+      "subject": "mxopt kernarg-preload-loads.host: honor recorded Stream-K selector"
+    },
+    {
+      "sha": "89878c69e1e62c0b13e1f060accce06da3c550a0",
+      "subject": "mxopt common: preserve exact configs in normal hostlaunch logic"
+    },
+    {
+      "sha": "70b82507d43ea73f63ac5c948b3b20fce3c7579d",
+      "subject": "mxopt last-arrival-splitk.host: retain the accepted 144-worker schedule"
+    },
+    {
+      "sha": "65bb55327a8fbe23a2f86579348999daee75b208",
+      "subject": "mxopt splitk-xcd-colocation.host: pad physical launch to 160 and select XCC8"
+    },
+    {
+      "sha": "9a0aad189ba6706340912ae1add069d5df946eff",
+      "subject": "mxopt weight-sharing-xcd-map.host: retain the 192-worker physical grid"
+    },
+    {
+      "sha": "a4c3ef78d2d015f085fab278bc099f8c967e65ed",
+      "subject": "mxopt five-way-split-k.host: retain the 240-worker physical grid"
+    },
+    {
+      "sha": "0fb8911c3a747ca840b4ee657453d7e9339395b4",
+      "subject": "mxopt xcd-grouping.host: retain the n512 padded DP grid"
+    },
+    {
+      "sha": "e4650cbf5ae590c268263157f14dccce06b5c59d",
+      "subject": "mxopt common: distinguish normal hostlaunch code objects with shared symbols"
+    },
+    {
+      "sha": "bd8769b54fef740651b0df9fcff61d2c1a91a173",
+      "subject": "mxopt common: capture and validate complete solution-index calls with normal row code objects"
+    },
+    {
+      "sha": "86e6fabda4416b927c23b7adfae29e7500faae95",
+      "subject": "mxopt common: check colliding symbols across forward and reverse native calls"
+    },
+    {
+      "sha": "ff6994f0c9fc91e213befbe47b13d766db902206",
+      "subject": "mxopt common: retain paired row deltas and require chain drift checks"
+    }
+  ],
+  "rows": 484,
+  "launch_counts": {
+    "identical recorded fields": 484
+  },
+  "binary_identity_pass": 484,
+  "strict_validation_pass": 484,
+  "generator_roundtrip": {
+    "rows": 484,
+    "identical": 484,
+    "pass_": true
+  },
+  "cases": [
+    {
+      "case": "m1152-n128-k5120",
+      "row_modes": 60,
+      "launch_counts": {
+        "identical recorded fields": 60
+      },
+      "binary_identity_pass": 60,
+      "strict_validation_pass": 60,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 9.046811338454958,
+            "accepted_us": 9.002600982785225,
+            "tolerance_us": 0.1800520196557045,
+            "delta_us": 0.0442103556697333,
+            "within_tolerance": true,
+            "run_drift_pct": 0.2786615396837462
+          },
+          "row00-p0": {
+            "current_us": 9.400162242707752,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.23101962418003488
+          },
+          "row01-p1": {
+            "current_us": 13.738962203737291,
+            "accepted_us": 13.783391192555428,
+            "tolerance_us": 0.27566782385110855,
+            "delta_us": -0.04442898881813662,
+            "within_tolerance": true,
+            "run_drift_pct": 0.2137946156222309
+          },
+          "row01-p0": {
+            "current_us": 13.739589660886734,
+            "accepted_us": 13.77895250916481,
+            "tolerance_us": 0.2755790501832962,
+            "delta_us": -0.0393628482780759,
+            "within_tolerance": true,
+            "run_drift_pct": 0.18425178817905852
+          },
+          "row29-p1": {
+            "current_us": 5.351599625178745,
+            "accepted_us": 5.330976191908121,
+            "tolerance_us": 0.10661952383816242,
+            "delta_us": 0.020623433270624325,
+            "within_tolerance": true,
+            "run_drift_pct": 0.21589022354832774
+          },
+          "row29-p0": {
+            "current_us": 5.349855101297772,
+            "accepted_us": 5.33249257132411,
+            "tolerance_us": 0.1066498514264822,
+            "delta_us": 0.017362529973661722,
+            "within_tolerance": true,
+            "run_drift_pct": 0.22889350533258748
+          }
+        },
+        "physical_gpu": "6",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m1152-n2048-k5120",
+      "row_modes": 52,
+      "launch_counts": {
+        "identical recorded fields": 52
+      },
+      "binary_identity_pass": 52,
+      "strict_validation_pass": 52,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 26.43368473419776,
+            "accepted_us": 26.43171643453931,
+            "tolerance_us": 0.5286343286907862,
+            "delta_us": 0.0019682996584506895,
+            "within_tolerance": true,
+            "run_drift_pct": 0.18960929016307698
+          },
+          "row00-p0": {
+            "current_us": 27.160302033791176,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.2012288917444656
+          },
+          "row01-p1": {
+            "current_us": 26.327573794585007,
+            "accepted_us": 26.45521897536058,
+            "tolerance_us": 0.5291043795072116,
+            "delta_us": -0.1276451807755734,
+            "within_tolerance": true,
+            "run_drift_pct": 0.1445441227717012
+          },
+          "row01-p0": {
+            "current_us": 27.074072911189152,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.04859726756655351
+          },
+          "row25-p1": {
+            "current_us": 18.99583339691162,
+            "accepted_us": 19.138741493225098,
+            "tolerance_us": 0.38277482986450195,
+            "delta_us": -0.14290809631347656,
+            "within_tolerance": true,
+            "run_drift_pct": 0.11472321030899582
+          },
+          "row25-p0": {
+            "current_us": 18.98848872918349,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.0990989534975577
+          }
+        },
+        "physical_gpu": "7",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "row_modes": 42,
+      "launch_counts": {
+        "identical recorded fields": 42
+      },
+      "binary_identity_pass": 42,
+      "strict_validation_pass": 42,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": false,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 7.404976912907192,
+            "accepted_us": 7.408448628016881,
+            "tolerance_us": 0.1516963754381475,
+            "delta_us": -0.003471715109689022,
+            "within_tolerance": true,
+            "run_drift_pct": 0.19108542565601633
+          },
+          "row00-p0": {
+            "current_us": 7.683906044278826,
+            "accepted_us": 7.686149222510203,
+            "tolerance_us": 0.15372298445020405,
+            "delta_us": -0.0022431782313763193,
+            "within_tolerance": true,
+            "run_drift_pct": 0.11682217601976962
+          },
+          "row01-p1": {
+            "current_us": 10.738656691142491,
+            "accepted_us": 10.48041479928153,
+            "tolerance_us": 0.2096082959856306,
+            "delta_us": 0.2582418918609619,
+            "within_tolerance": false,
+            "run_drift_pct": 1.9513897435591425
+          },
+          "row01-p0": {
+            "current_us": 10.51972610609872,
+            "accepted_us": 10.348784923553467,
+            "tolerance_us": 0.20697569847106934,
+            "delta_us": 0.1709411825452527,
+            "within_tolerance": true,
+            "run_drift_pct": 2.269857598866707
+          },
+          "row20-p1": {
+            "current_us": 4.427969966615949,
+            "accepted_us": 4.423766817365373,
+            "tolerance_us": 0.1516963754381475,
+            "delta_us": 0.004203149250575855,
+            "within_tolerance": true,
+            "run_drift_pct": 0.40485176605725914
+          },
+          "row20-p0": {
+            "current_us": 4.435298953737531,
+            "accepted_us": 4.445681316511971,
+            "tolerance_us": 0.1516963754381475,
+            "delta_us": -0.010382362774439713,
+            "within_tolerance": true,
+            "run_drift_pct": 0.45633944324946385
+          }
+        },
+        "physical_gpu": "6",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m1152-n32-k5120-mt16x16",
+      "row_modes": 18,
+      "launch_counts": {
+        "identical recorded fields": 18
+      },
+      "binary_identity_pass": 18,
+      "strict_validation_pass": 18,
+      "control_gate": {
+        "pass_": true,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 7.41934026990618,
+            "accepted_us": 7.384726490293231,
+            "tolerance_us": 0.14769452980586462,
+            "delta_us": 0.034613779612949536,
+            "within_tolerance": true,
+            "run_drift_pct": 0.048917448035174026
+          },
+          "row00-p0": {
+            "current_us": 7.700155292238508,
+            "accepted_us": 7.664014611925397,
+            "tolerance_us": 0.15328029223850795,
+            "delta_us": 0.03614068031311035,
+            "within_tolerance": true,
+            "run_drift_pct": 0.001744995820866537
+          },
+          "row01-p1": {
+            "current_us": 7.666155440466744,
+            "accepted_us": 7.638850722994123,
+            "tolerance_us": 0.15277701445988245,
+            "delta_us": 0.027304717472620865,
+            "within_tolerance": true,
+            "run_drift_pct": 0.08382207505616066
+          },
+          "row01-p0": {
+            "current_us": 7.667169230324881,
+            "accepted_us": 7.637205464499337,
+            "tolerance_us": 0.15274410928998675,
+            "delta_us": 0.02996376582554472,
+            "within_tolerance": true,
+            "run_drift_pct": 0.07438887306201411
+          },
+          "row08-p1": {
+            "current_us": 5.199898566518511,
+            "accepted_us": 5.1965678589684625,
+            "tolerance_us": 0.10393135717936926,
+            "delta_us": 0.003330707550048828,
+            "within_tolerance": true,
+            "run_drift_pct": 0.2291956595321555
+          },
+          "row08-p0": {
+            "current_us": 5.199513605662754,
+            "accepted_us": 5.195011496543884,
+            "tolerance_us": 0.10390022993087769,
+            "delta_us": 0.004502109118869946,
+            "within_tolerance": true,
+            "run_drift_pct": 0.2931702858355984
+          }
+        },
+        "physical_gpu": "6",
+        "reason": null
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": true,
+      "chain_run_drift_pct": {
+        "row01-p1": 0.17262191538234606,
+        "row01-p0": 0.19873665039882044,
+        "row02-p1": 0.23829514815437222,
+        "row02-p0": 0.21820182759085793,
+        "row03-p1": 0.1643081572471007,
+        "row03-p0": 0.250112236479565,
+        "row04-p1": 0.13887355454467115,
+        "row04-p0": 0.074622705678705,
+        "row05-p1": 0.11527136752548574,
+        "row05-p0": 0.1574047667537267,
+        "row06-p1": 0.12358274113953964,
+        "row06-p0": 0.22532543317129233,
+        "row07-p1": 0.0864211672573896,
+        "row07-p0": 0.11003296110715652,
+        "row08-p1": 0.10448549350567048,
+        "row08-p0": 0.24192899251743874
+      }
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "row_modes": 46,
+      "launch_counts": {
+        "identical recorded fields": 46
+      },
+      "binary_identity_pass": 46,
+      "strict_validation_pass": 46,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 15.764938082013812,
+            "accepted_us": 15.734330415725708,
+            "tolerance_us": 0.3562596379494174,
+            "delta_us": 0.03060766628810363,
+            "within_tolerance": true,
+            "run_drift_pct": 0.16251399718303058
+          },
+          "row00-p0": {
+            "current_us": 15.776195331495636,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.19283905930575532
+          },
+          "row01-p1": {
+            "current_us": 16.997648258598485,
+            "accepted_us": 17.120426041739325,
+            "tolerance_us": 0.3562596379494174,
+            "delta_us": -0.12277778314084031,
+            "within_tolerance": true,
+            "run_drift_pct": 0.08340563033685792
+          },
+          "row01-p0": {
+            "current_us": 16.99606155862614,
+            "accepted_us": 17.12021730384048,
+            "tolerance_us": 0.3562596379494174,
+            "delta_us": -0.1241557452143418,
+            "within_tolerance": true,
+            "run_drift_pct": 0.09271049382926397
+          },
+          "row22-p1": {
+            "current_us": 10.263280722559715,
+            "accepted_us": 10.314783028193883,
+            "tolerance_us": 0.3562596379494174,
+            "delta_us": -0.05150230563416791,
+            "within_tolerance": true,
+            "run_drift_pct": 0.16230702225668664
+          },
+          "row22-p0": {
+            "current_us": 10.253141120988495,
+            "accepted_us": 10.304446366368508,
+            "tolerance_us": 0.3562596379494174,
+            "delta_us": -0.051305245380012465,
+            "within_tolerance": true,
+            "run_drift_pct": 0.19456347135875388
+          }
+        },
+        "physical_gpu": "5",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "row_modes": 40,
+      "launch_counts": {
+        "identical recorded fields": 40
+      },
+      "binary_identity_pass": 40,
+      "strict_validation_pass": 40,
+      "control_gate": {
+        "pass_": true,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 7.584955427381727,
+            "accepted_us": 7.529409991370307,
+            "tolerance_us": 0.20835995674133478,
+            "delta_us": 0.05554543601142026,
+            "within_tolerance": true,
+            "run_drift_pct": 0.11169583323274973
+          },
+          "row00-p0": {
+            "current_us": 7.859335607952541,
+            "accepted_us": 7.813939385943943,
+            "tolerance_us": 0.20835995674133478,
+            "delta_us": 0.045396222008598386,
+            "within_tolerance": true,
+            "run_drift_pct": 0.04638463583071172
+          },
+          "row01-p1": {
+            "current_us": 10.860592259301079,
+            "accepted_us": 10.846458805931938,
+            "tolerance_us": 0.21692917611863877,
+            "delta_us": 0.014133453369140625,
+            "within_tolerance": true,
+            "run_drift_pct": 1.3491054366541326
+          },
+          "row01-p0": {
+            "current_us": 10.66670258839925,
+            "accepted_us": 10.659928056928846,
+            "tolerance_us": 0.21319856113857694,
+            "delta_us": 0.006774531470403744,
+            "within_tolerance": true,
+            "run_drift_pct": 1.5936527504882094
+          },
+          "row19-p1": {
+            "current_us": 4.892140097088284,
+            "accepted_us": 4.867648283640543,
+            "tolerance_us": 0.20835995674133478,
+            "delta_us": 0.02449181344774054,
+            "within_tolerance": true,
+            "run_drift_pct": 0.26566778658925494
+          },
+          "row19-p0": {
+            "current_us": 4.876383807924059,
+            "accepted_us": 4.842227035098606,
+            "tolerance_us": 0.20835995674133478,
+            "delta_us": 0.03415677282545282,
+            "within_tolerance": true,
+            "run_drift_pct": 0.32995437915371156
+          }
+        },
+        "physical_gpu": "4",
+        "reason": null
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": true,
+      "chain_run_drift_pct": {
+        "row01-p1": 1.742295019376021,
+        "row01-p0": 1.9217569697367116,
+        "row02-p1": 0.09487491514744378,
+        "row02-p0": 0.2810089219180335,
+        "row03-p1": 0.07753612586452516,
+        "row03-p0": 0.293088559722704,
+        "row04-p1": 0.11559138642460048,
+        "row04-p0": 0.30859980491421213,
+        "row05-p1": 0.07344324981626593,
+        "row05-p0": 0.2381242761527818,
+        "row06-p1": 0.02741145790696445,
+        "row06-p0": 0.06837926018838633,
+        "row07-p1": 0.056245060242540834,
+        "row07-p0": 0.12833183061260198,
+        "row08-p1": 0.09905773174176509,
+        "row08-p0": 0.07452826295903416,
+        "row09-p1": 0.1669042077311616,
+        "row09-p0": 0.17880489491898732,
+        "row10-p1": 0.20899785106366675,
+        "row10-p0": 0.22645227086835726,
+        "row11-p1": 0.24482362599224883,
+        "row11-p0": 0.2982343934277745,
+        "row12-p1": 0.41927845377615636,
+        "row12-p0": 0.33743860605132375,
+        "row13-p1": 0.12653084152931826,
+        "row13-p0": 0.12772743466491884,
+        "row14-p1": 0.4153597660198467,
+        "row14-p0": 0.4304695146131271,
+        "row15-p1": 0.34282775433051743,
+        "row15-p0": 0.42689120031850014,
+        "row16-p1": 0.35576223590387257,
+        "row16-p0": 0.395955014728963,
+        "row17-p1": 0.4538655783588562,
+        "row17-p0": 0.473188691014291,
+        "row18-p1": 0.41408787637593786,
+        "row18-p0": 0.5063693281377923,
+        "row19-p1": 0.5279907306692135,
+        "row19-p0": 0.545446346175829
+      }
+    },
+    {
+      "case": "m1792-n32-k5120-mt16x16",
+      "row_modes": 18,
+      "launch_counts": {
+        "identical recorded fields": 18
+      },
+      "binary_identity_pass": 18,
+      "strict_validation_pass": 18,
+      "control_gate": {
+        "pass_": true,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 7.561928828557332,
+            "accepted_us": 7.534811629189385,
+            "tolerance_us": 0.1506962325837877,
+            "delta_us": 0.027117199367946654,
+            "within_tolerance": true,
+            "run_drift_pct": 0.013842363507717973
+          },
+          "row00-p0": {
+            "current_us": 7.839732302559746,
+            "accepted_us": 7.816123167673748,
+            "tolerance_us": 0.15632246335347497,
+            "delta_us": 0.023609134885997918,
+            "within_tolerance": true,
+            "run_drift_pct": 0.06813337953886592
+          },
+          "row01-p1": {
+            "current_us": 7.815664344363743,
+            "accepted_us": 7.784041563669841,
+            "tolerance_us": 0.15568083127339682,
+            "delta_us": 0.03162278069390201,
+            "within_tolerance": true,
+            "run_drift_pct": 0.07649265713216334
+          },
+          "row01-p0": {
+            "current_us": 7.813975678549872,
+            "accepted_us": 7.7872505452897816,
+            "tolerance_us": 0.15574501090579562,
+            "delta_us": 0.02672513326009085,
+            "within_tolerance": true,
+            "run_drift_pct": 0.07172563814114871
+          },
+          "row08-p1": {
+            "current_us": 5.289272334840563,
+            "accepted_us": 5.267028941048516,
+            "tolerance_us": 0.10534057882097032,
+            "delta_us": 0.02224339379204654,
+            "within_tolerance": true,
+            "run_drift_pct": 0.1463779335014534
+          },
+          "row08-p0": {
+            "current_us": 5.284116665522257,
+            "accepted_us": 5.258116059833103,
+            "tolerance_us": 0.10516232119666206,
+            "delta_us": 0.026000605689153744,
+            "within_tolerance": true,
+            "run_drift_pct": 0.05694535364701122
+          }
+        },
+        "physical_gpu": "7",
+        "reason": null
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": true,
+      "chain_run_drift_pct": {
+        "row01-p1": 0.08477300853731423,
+        "row01-p0": 0.01239908454583782,
+        "row02-p1": 0.11605493456018506,
+        "row02-p0": 0.07796348007967528,
+        "row03-p1": 0.039061546012931055,
+        "row03-p0": 0.05254744809611351,
+        "row04-p1": 0.2936207953730641,
+        "row04-p0": 0.19727279321586993,
+        "row05-p1": 0.2384334898132016,
+        "row05-p0": 0.11949627248036065,
+        "row06-p1": 0.1721672537485784,
+        "row06-p0": 0.14881605462531228,
+        "row07-p1": 0.16211161237564117,
+        "row07-p0": 0.17561643648416408,
+        "row08-p1": 0.10969151718601285,
+        "row08-p0": 0.2545180003326047
+      }
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "row_modes": 40,
+      "launch_counts": {
+        "identical recorded fields": 40
+      },
+      "binary_identity_pass": 40,
+      "strict_validation_pass": 40,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 29.672405868768692,
+            "accepted_us": 29.6206995844841,
+            "tolerance_us": 0.6785005331039429,
+            "delta_us": 0.051706284284591675,
+            "within_tolerance": true,
+            "run_drift_pct": 0.30244047002316327
+          },
+          "row00-p0": {
+            "current_us": 30.13240620493889,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.2931999226450215
+          },
+          "row01-p1": {
+            "current_us": 30.18139973282814,
+            "accepted_us": 29.91817444562912,
+            "tolerance_us": 0.6785005331039429,
+            "delta_us": 0.2632252871990204,
+            "within_tolerance": true,
+            "run_drift_pct": 0.6450387998130866
+          },
+          "row01-p0": {
+            "current_us": 30.46916127204895,
+            "accepted_us": 30.22967427968979,
+            "tolerance_us": 0.6785005331039429,
+            "delta_us": 0.23948699235916138,
+            "within_tolerance": true,
+            "run_drift_pct": 0.4656044565366378
+          },
+          "row19-p1": {
+            "current_us": 25.02862513065338,
+            "accepted_us": 25.689662992954254,
+            "tolerance_us": 0.6785005331039429,
+            "delta_us": -0.6610378623008728,
+            "within_tolerance": true,
+            "run_drift_pct": 0.021301934144469983
+          },
+          "row19-p0": {
+            "current_us": 25.019950419664383,
+            "accepted_us": 25.67715048789978,
+            "tolerance_us": 0.6785005331039429,
+            "delta_us": -0.6572000682353973,
+            "within_tolerance": true,
+            "run_drift_pct": 0.10597206200299439
+          }
+        },
+        "physical_gpu": "4",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "row_modes": 42,
+      "launch_counts": {
+        "identical recorded fields": 42
+      },
+      "binary_identity_pass": 42,
+      "strict_validation_pass": 42,
+      "control_gate": {
+        "pass_": true,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 6.343260556459427,
+            "accepted_us": 6.34642168879509,
+            "tolerance_us": 0.1269284337759018,
+            "delta_us": -0.003161132335662842,
+            "within_tolerance": true,
+            "run_drift_pct": 0.1237820694952201
+          },
+          "row00-p0": {
+            "current_us": 6.7719630897045135,
+            "accepted_us": 6.78205132484436,
+            "tolerance_us": 0.13564102649688722,
+            "delta_us": -0.010088235139846802,
+            "within_tolerance": true,
+            "run_drift_pct": 0.10766957368938339
+          },
+          "row01-p1": {
+            "current_us": 6.479423642158508,
+            "accepted_us": 6.486935913562775,
+            "tolerance_us": 0.1297387182712555,
+            "delta_us": -0.007512271404266357,
+            "within_tolerance": true,
+            "run_drift_pct": 0.12978666523890295
+          },
+          "row01-p0": {
+            "current_us": 6.908459514379501,
+            "accepted_us": 6.926002502441406,
+            "tolerance_us": 0.13852005004882814,
+            "delta_us": -0.017542988061904907,
+            "within_tolerance": true,
+            "run_drift_pct": 0.14099110460419073
+          },
+          "row20-p1": {
+            "current_us": 3.9238212257623672,
+            "accepted_us": 3.930060938000679,
+            "tolerance_us": 0.07860121876001358,
+            "delta_us": -0.006239712238311768,
+            "within_tolerance": true,
+            "run_drift_pct": 0.07010384199249191
+          },
+          "row20-p0": {
+            "current_us": 4.666440039873123,
+            "accepted_us": 4.689052477478981,
+            "tolerance_us": 0.09378104954957962,
+            "delta_us": -0.02261243760585785,
+            "within_tolerance": true,
+            "run_drift_pct": 0.18225953998129846
+          }
+        },
+        "physical_gpu": "5",
+        "reason": null
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": true,
+      "chain_run_drift_pct": {
+        "row01-p1": 0.0727016170933573,
+        "row01-p0": 0.04352672086377298,
+        "row02-p1": 0.09343233311302292,
+        "row02-p0": 0.016100558114485627,
+        "row03-p1": 0.10307997676011668,
+        "row03-p0": 0.04416198280041912,
+        "row04-p1": 0.09565582354259972,
+        "row04-p0": 0.16157861962859893,
+        "row05-p1": 0.14136272023048516,
+        "row05-p0": 0.10014103825271528,
+        "row06-p1": 0.0497448302657264,
+        "row06-p0": 0.04817637486437586,
+        "row07-p1": 0.06928039512223137,
+        "row07-p0": 0.08614738168130436,
+        "row08-p1": 0.10203437207399414,
+        "row08-p0": 0.09260572070139368,
+        "row09-p1": 0.11993805912594958,
+        "row09-p0": 0.13801555398159143,
+        "row10-p1": 0.10051160108700297,
+        "row10-p0": 0.07536515544275511,
+        "row11-p1": 0.08074177103215942,
+        "row11-p0": 0.09250042101038547,
+        "row12-p1": 0.22874579518221116,
+        "row12-p0": 0.21286860765794086,
+        "row13-p1": 0.16477420972899504,
+        "row13-p0": 0.046280420373229214,
+        "row14-p1": 0.15793369991293346,
+        "row14-p0": 0.1368177472502965,
+        "row15-p1": 0.1070380489391306,
+        "row15-p0": 0.16611722629765774,
+        "row16-p1": 0.028203483410737543,
+        "row16-p0": 0.06929343137153593,
+        "row17-p1": 0.1631885802730099,
+        "row17-p0": 0.16384841473139317,
+        "row18-p1": 0.14109456569509068,
+        "row18-p0": 0.0818346764859141,
+        "row19-p1": 0.14093454297694172,
+        "row19-p0": 0.10395145353220285,
+        "row20-p1": 0.0856685465446757,
+        "row20-p0": 0.07564526726818616
+      }
+    },
+    {
+      "case": "m4096-n32-k1280",
+      "row_modes": 44,
+      "launch_counts": {
+        "identical recorded fields": 44
+      },
+      "binary_identity_pass": 44,
+      "strict_validation_pass": 44,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 5.730207413434982,
+            "accepted_us": 5.7178303599357605,
+            "tolerance_us": 0.11435660719871521,
+            "delta_us": 0.012377053499221802,
+            "within_tolerance": true,
+            "run_drift_pct": 0.39510235385916354
+          },
+          "row00-p0": {
+            "current_us": 6.026946157217026,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 0.238687699442598
+          },
+          "row01-p1": {
+            "current_us": 6.005181521177292,
+            "accepted_us": 5.933811515569687,
+            "tolerance_us": 0.11867623031139374,
+            "delta_us": 0.07137000560760498,
+            "within_tolerance": true,
+            "run_drift_pct": 0.6150334406331689
+          },
+          "row01-p0": {
+            "current_us": 6.3524965941905975,
+            "accepted_us": 6.286669075489044,
+            "tolerance_us": 0.1257333815097809,
+            "delta_us": 0.06582751870155334,
+            "within_tolerance": true,
+            "run_drift_pct": 0.13658155673801328
+          },
+          "row21-p1": {
+            "current_us": 3.115292862057686,
+            "accepted_us": 3.089267760515213,
+            "tolerance_us": 0.06178535521030426,
+            "delta_us": 0.02602510154247284,
+            "within_tolerance": true,
+            "run_drift_pct": 0.04293814213730799
+          },
+          "row21-p0": {
+            "current_us": 3.6548084020614624,
+            "accepted_us": 3.6451321840286255,
+            "tolerance_us": 0.07290264368057252,
+            "delta_us": 0.009676218032836914,
+            "within_tolerance": true,
+            "run_drift_pct": 0.09787779221234637
+          }
+        },
+        "physical_gpu": "4",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "row_modes": 42,
+      "launch_counts": {
+        "identical recorded fields": 42
+      },
+      "binary_identity_pass": 42,
+      "strict_validation_pass": 42,
+      "control_gate": {
+        "pass_": true,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 6.51076003909111,
+            "accepted_us": 6.529563665390015,
+            "tolerance_us": 0.1305912733078003,
+            "delta_us": -0.01880362629890442,
+            "within_tolerance": true,
+            "run_drift_pct": 0.15790779063094648
+          },
+          "row00-p0": {
+            "current_us": 6.99268639087677,
+            "accepted_us": 7.01891615986824,
+            "tolerance_us": 0.14037832319736482,
+            "delta_us": -0.026229768991470337,
+            "within_tolerance": true,
+            "run_drift_pct": 0.07748687586289998
+          },
+          "row01-p1": {
+            "current_us": 7.350713759660721,
+            "accepted_us": 7.385268211364746,
+            "tolerance_us": 0.14770536422729494,
+            "delta_us": -0.03455445170402527,
+            "within_tolerance": true,
+            "run_drift_pct": 1.3724937229003416
+          },
+          "row01-p0": {
+            "current_us": 7.699940651655197,
+            "accepted_us": 7.747291177511215,
+            "tolerance_us": 0.15494582355022432,
+            "delta_us": -0.047350525856018066,
+            "within_tolerance": true,
+            "run_drift_pct": 0.3523446487289164
+          },
+          "row20-p1": {
+            "current_us": 4.28112305700779,
+            "accepted_us": 4.2871493101119995,
+            "tolerance_us": 0.08574298620224,
+            "delta_us": -0.0060262531042099,
+            "within_tolerance": true,
+            "run_drift_pct": 0.3815269541873364
+          },
+          "row20-p0": {
+            "current_us": 4.850975647568703,
+            "accepted_us": 4.886528179049492,
+            "tolerance_us": 0.09773056358098985,
+            "delta_us": -0.035552531480789185,
+            "within_tolerance": true,
+            "run_drift_pct": 0.5570963010346537
+          }
+        },
+        "physical_gpu": "5",
+        "reason": null
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": true,
+      "chain_run_drift_pct": {
+        "row01-p1": 0.02278490781399056,
+        "row01-p0": 0.15324277397056607,
+        "row02-p1": 0.753261266572729,
+        "row02-p0": 0.18542682907557673,
+        "row03-p1": 0.17605745585545418,
+        "row03-p0": 0.9440416554835195,
+        "row04-p1": 1.1722348464485888,
+        "row04-p0": 0.11047623643944708,
+        "row05-p1": 0.3157239653106367,
+        "row05-p0": 0.469248872636128,
+        "row06-p1": 0.13076372232362934,
+        "row06-p0": 0.18940532643955388,
+        "row07-p1": 0.12612014693440754,
+        "row07-p0": 0.28437247368236745,
+        "row08-p1": 0.2170686590009719,
+        "row08-p0": 0.04043192161971431,
+        "row09-p1": 0.05868913289795093,
+        "row09-p0": 0.10069185113395561,
+        "row10-p1": 0.0858365619075934,
+        "row10-p0": 0.038314405899905486,
+        "row11-p1": 0.07409992412409605,
+        "row11-p0": 0.13264384482478792,
+        "row12-p1": 0.17337121702180844,
+        "row12-p0": 0.14188901004803814,
+        "row13-p1": 0.030437026733652096,
+        "row13-p0": 0.13525945850917998,
+        "row14-p1": 0.046812410651198164,
+        "row14-p0": 0.0826750011285927,
+        "row15-p1": 0.023034078190851834,
+        "row15-p0": 0.05530117757969281,
+        "row16-p1": 0.14779862119413775,
+        "row16-p0": 0.04827294005554334,
+        "row17-p1": 0.07427112481580171,
+        "row17-p0": 0.07752119019368804,
+        "row18-p1": 0.2705885195203487,
+        "row18-p0": 0.3652468350637819,
+        "row19-p1": 0.27955061122341673,
+        "row19-p0": 0.2624768212655952,
+        "row20-p1": 0.2191664298015349,
+        "row20-p0": 0.39022514022518257
+      }
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "row_modes": 40,
+      "launch_counts": {
+        "identical recorded fields": 40
+      },
+      "binary_identity_pass": 40,
+      "strict_validation_pass": 40,
+      "control_gate": {
+        "pass_": false,
+        "available_controls_pass": true,
+        "numbers": {
+          "row00-p1": {
+            "current_us": 6.07598751783371,
+            "accepted_us": 6.050858199596405,
+            "tolerance_us": 0.15289276838302612,
+            "delta_us": 0.025129318237304688,
+            "within_tolerance": true,
+            "run_drift_pct": 1.3946025032209948
+          },
+          "row00-p0": {
+            "current_us": 6.5164099633693695,
+            "accepted_us": null,
+            "tolerance_us": null,
+            "delta_us": null,
+            "within_tolerance": null,
+            "run_drift_pct": 1.5795781118824996
+          },
+          "row01-p1": {
+            "current_us": 6.184731274843216,
+            "accepted_us": 6.13643616437912,
+            "tolerance_us": 0.15289276838302612,
+            "delta_us": 0.04829511046409607,
+            "within_tolerance": true,
+            "run_drift_pct": 0.6739008771047372
+          },
+          "row01-p0": {
+            "current_us": 6.54058501124382,
+            "accepted_us": 6.4805373549461365,
+            "tolerance_us": 0.15289276838302612,
+            "delta_us": 0.060047656297683716,
+            "within_tolerance": true,
+            "run_drift_pct": 0.36458334284415683
+          },
+          "row19-p1": {
+            "current_us": 3.8500449806451797,
+            "accepted_us": 3.8414730876684193,
+            "tolerance_us": 0.15289276838302612,
+            "delta_us": 0.00857189297676042,
+            "within_tolerance": true,
+            "run_drift_pct": 0.5735387953433901
+          },
+          "row19-p0": {
+            "current_us": 4.401623234152794,
+            "accepted_us": 4.396100044250488,
+            "tolerance_us": 0.15289276838302612,
+            "delta_us": 0.005523189902305603,
+            "within_tolerance": true,
+            "run_drift_pct": 0.6555704193719962
+          }
+        },
+        "physical_gpu": "4",
+        "reason": "missing accepted medians or control reproduction miss; chain remains gated"
+      },
+      "verified_controls": true,
+      "complete_chain_retimed": false,
+      "chain_run_drift_pct": {}
+    }
+  ],
+  "mechanical_gencheck": [
+    {
+      "case": "m1152-n128-k5120",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m1152-n2048-k5120",
+      "status": "FAIL",
+      "errors": [
+        " X 1152_2048_5120 row1: changes 0 things (added [], removed [], params {})"
+      ]
+    },
+    {
+      "case": "m1152-n32-k5120",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m1152-n32-k5120-mt16x16",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m1152-n512-k5120",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m1792-n32-k5120",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m1792-n32-k5120-mt16x16",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m4096-n32-k1280",
+      "status": "FAIL",
+      "errors": [
+        " X 4096_32_1280 row1: changes 0 things (added [], removed [], params None)"
+      ]
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "status": "PASS",
+      "errors": []
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "status": "FAIL",
+      "errors": [
+        " X 8192_32_1280 row1: changes 0 things (added [], removed [], params None)"
+      ]
+    }
+  ],
+  "source_identity": {
+    "branch": "mxopt-hostlaunch-squashed",
+    "source_revision": "ff6994f0c9fc91e213befbe47b13d766db902206",
+    "native_source_dirty": false,
+    "native_files": {
+      "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/mx_scale_setup.hpp": "b2a2ea38ddb6ca93e3148c949b6c59ac9fd012f1a0ccc69318d2257f6468983c",
+      "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp": "7c353ed8eb68807c88b39b3bbf3a4df8bed240272959798591e3fd1657337bb9",
+      "projects/hipblaslt/tensilelite/include/Tensile/ContractionSolution.hpp": "50dbcd5f5f7bf495103e04f77bcb60037ffe1fbb2706412ecde3b54887948624",
+      "projects/hipblaslt/tensilelite/include/Tensile/Serialization/ContractionSolution.hpp": "955ae7129d4c334a248647799275e483816e76b7347bb70a8fb69370b06c0e6f",
+      "projects/hipblaslt/tensilelite/src/ContractionSolution.cpp": "071522c493a760d95e79f0ce90815c394e2f5a84b7cb2540c9f350e0919eb996",
+      "projects/hipblaslt/tensilelite/src/hip/HipSolutionAdapter.cpp": "e586ef12fb0f5164203400c063ddd81b5f3e9551bb216c2a20db794dc20f5ba1",
+      "projects/hipblaslt/tensilelite/tensilelite/Contractions.py": "c2c78f6eaeb4da426cd9e558023465357d70dcdc179fff43493b3caf5c55031f"
+    },
+    "native_diff_sha256": "0cde045b0983cafca842711964dfd1090c955dbe83a95c7c5eddb7a7677b3d70",
+    "runtime_builds": {
+      "v1": "host-build-v1-identity.json",
+      "v2": "host-build-v2-identity.json"
+    },
+    "note": "v2 only corrects the N512 XCD padding gate from grouped-prefetch row17 to xcd-grouping row18 onward; all other tested overlays retain v1. No generator source changes."
+  },
+  "all_off_identical": true,
+  "accepted_outputs_identical": true
+}

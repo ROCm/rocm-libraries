@@ -1,0 +1,75 @@
+{
+  "branch": "mxopt-hostlaunch-squashed",
+  "source_revision": "ff6994f0c9fc91e213befbe47b13d766db902206",
+  "native_source_dirty": false,
+  "native_files": {
+    "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/mx_scale_setup.hpp": "b2a2ea38ddb6ca93e3148c949b6c59ac9fd012f1a0ccc69318d2257f6468983c",
+    "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp": "7c353ed8eb68807c88b39b3bbf3a4df8bed240272959798591e3fd1657337bb9",
+    "projects/hipblaslt/tensilelite/include/Tensile/ContractionSolution.hpp": "50dbcd5f5f7bf495103e04f77bcb60037ffe1fbb2706412ecde3b54887948624",
+    "projects/hipblaslt/tensilelite/include/Tensile/Serialization/ContractionSolution.hpp": "955ae7129d4c334a248647799275e483816e76b7347bb70a8fb69370b06c0e6f",
+    "projects/hipblaslt/tensilelite/src/ContractionSolution.cpp": "071522c493a760d95e79f0ce90815c394e2f5a84b7cb2540c9f350e0919eb996",
+    "projects/hipblaslt/tensilelite/src/hip/HipSolutionAdapter.cpp": "e586ef12fb0f5164203400c063ddd81b5f3e9551bb216c2a20db794dc20f5ba1",
+    "projects/hipblaslt/tensilelite/tensilelite/Contractions.py": "c2c78f6eaeb4da426cd9e558023465357d70dcdc179fff43493b3caf5c55031f"
+  },
+  "native_diff_sha256": "0cde045b0983cafca842711964dfd1090c955dbe83a95c7c5eddb7a7677b3d70",
+  "runtime_builds": {
+    "v1": "host-build-v1-identity.json",
+    "v2": "host-build-v2-identity.json"
+  },
+  "note": "v2 only corrects the N512 XCD padding gate from grouped-prefetch row17 to xcd-grouping row18 onward; all other tested overlays retain v1. No generator source changes.",
+  "remote_native_source_matches": true,
+  "libraries": {
+    "m1152-n128-k5120": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m1152-n2048-k5120": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m1152-n32-k5120": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m1152-n32-k5120-mt16x16": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m1152-n512-k5120": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "d2fff208666ff3f9af20d5a43901c7b1c731057ce6c68d934db582523d1feb7d"
+    },
+    "m1792-n32-k5120": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m1792-n32-k5120-mt16x16": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m25600-n32-k6144": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m4096-n128-k1280": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m4096-n32-k1280": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m5120-n32-k2048": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    },
+    "m8192-n32-k1280": {
+      "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+      "libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+    }
+  },
+  "v2_library_sha256": {
+    "libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+    "libtensilelite-host.so.1.0": "d2fff208666ff3f9af20d5a43901c7b1c731057ce6c68d934db582523d1feb7d"
+  }
+}

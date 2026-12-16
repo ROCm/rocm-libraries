@@ -1,0 +1,68 @@
+[
+  {
+    "case": "m1152-n128-k5120",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m1152-n2048-k5120",
+    "status": "FAIL",
+    "errors": [
+      " X 1152_2048_5120 row1: changes 0 things (added [], removed [], params {})"
+    ]
+  },
+  {
+    "case": "m1152-n32-k5120",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m1152-n32-k5120-mt16x16",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m1152-n512-k5120",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m1792-n32-k5120",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m25600-n32-k6144",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m4096-n128-k1280",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m4096-n32-k1280",
+    "status": "FAIL",
+    "errors": [
+      " X 4096_32_1280 row1: changes 0 things (added [], removed [], params None)"
+    ]
+  },
+  {
+    "case": "m5120-n32-k2048",
+    "status": "PASS",
+    "errors": []
+  },
+  {
+    "case": "m8192-n32-k1280",
+    "status": "FAIL",
+    "errors": [
+      " X 8192_32_1280 row1: changes 0 things (added [], removed [], params None)"
+    ]
+  }
+]

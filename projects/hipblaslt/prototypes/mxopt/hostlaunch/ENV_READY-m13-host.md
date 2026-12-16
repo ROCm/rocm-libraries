@@ -30,7 +30,9 @@ export ROCM_PATH="$shared_rocm" HIP_PATH="$shared_rocm" ROCM_HOME="$shared_rocm"
 export PATH="$task_root/runtime-venv/bin:$shared_rocm/bin:$shared_rocm/llvm/bin:$PATH"
 export LD_LIBRARY_PATH="$task_root/overlay/lib:$shared_rocm/lib:$shared_rocm/lib/rocm_sysdeps/lib:$shared_rocm/llvm/lib:$shared_rocm/lib/host-math/lib"
 unset CPATH CPLUS_INCLUDE_PATH AITER_HIPBLASLT_PATH HIPBLASLT_TENSILE_LIBPATH
-export PYTHONPATH=/dev/shm/rkayaith-m13env-20261215/shared/env/sources/aiter
+mkdir -p "$task_root/runtime-tools"
+# Copy overlay_sdk.py into runtime-tools when using a rebuilt hipBLASLt overlay.
+export PYTHONPATH="$task_root/runtime-tools:/dev/shm/rkayaith-m13env-20261215/shared/env/sources/aiter"
 export TMPDIR="$task_root/tmp"
 export AITER_JIT_DIR="$task_root/aiter-cache" TRITON_CACHE_DIR="$task_root/triton-cache"
 export FLYDSL_RUNTIME_CACHE_DIR="$task_root/flydsl-cache" AMD_COMGR_CACHE_DIR="$task_root/comgr-cache"

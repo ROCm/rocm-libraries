@@ -1,0 +1,21 @@
+{
+  "branch": "mxopt-hostlaunch-squashed",
+  "revision": "b15844038641e2cbca91726fe9e5c1ffeb71bf9c",
+  "working_tree": "",
+  "files": {
+    "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/mx_scale_setup.hpp": "b2a2ea38ddb6ca93e3148c949b6c59ac9fd012f1a0ccc69318d2257f6468983c",
+    "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp": "7c353ed8eb68807c88b39b3bbf3a4df8bed240272959798591e3fd1657337bb9",
+    "projects/hipblaslt/tensilelite/include/Tensile/ContractionSolution.hpp": "50dbcd5f5f7bf495103e04f77bcb60037ffe1fbb2706412ecde3b54887948624",
+    "projects/hipblaslt/tensilelite/include/Tensile/Serialization/ContractionSolution.hpp": "955ae7129d4c334a248647799275e483816e76b7347bb70a8fb69370b06c0e6f",
+    "projects/hipblaslt/tensilelite/src/ContractionSolution.cpp": "e1caa3c5618c32d6414143a48b56b21f3da465b5357e1964bf3fe69667ad0178",
+    "projects/hipblaslt/tensilelite/src/hip/HipSolutionAdapter.cpp": "e586ef12fb0f5164203400c063ddd81b5f3e9551bb216c2a20db794dc20f5ba1",
+    "projects/hipblaslt/tensilelite/tensilelite/Contractions.py": "c2c78f6eaeb4da426cd9e558023465357d70dcdc179fff43493b3caf5c55031f"
+  },
+  "diff_sha256": "83507774c76921c838ebc0ef5a380de19bdca03278f972c757077ab1a6ec69e2",
+  "remote_source_matches": true,
+  "host_libraries": {
+    "workspace/build-host-direct/library/libhipblaslt.so.1.5": "73c76d8c7f6f39d44b2f80cd946eaa9396d3e00ae10073b4c55a0ca1a1f46dcf",
+    "workspace/build-host-direct/tensilelite/libtensilelite-host.so.1.0": "c2667eba74f4934d1ce67eebf71a48931b150f61192e8f336bd7a6aa4cac05ae"
+  },
+  "overlay_host_identity_pass": true
+}
