@@ -56,7 +56,7 @@ Unit tests live in `test/00_unit/` and are built with the `add_hiptensor_unit_te
 | `logger_test` | Logger singleton identity, callback registration, log-level filtering, file-sink behavior |
 | `yaml_test` | YAML config parsing and round-trip correctness |
 | `elementwise_op_test` | CPU-side elementwise operator type traits and identity/scale op correctness |
-| `util_test` | Utility helpers (type conversion, scalar reads and writes per compute type, including at unaligned addresses, index math, stride and element-space calculation, and how log messages name a mode) |
+| `util_test` | Utility helpers (type conversion, scalar reads and writes per compute type, including at unaligned addresses, index math, stride, element-space and contiguity calculation, and how log messages name a mode) |
 | `hiptensor_options_test` | CLI/env option parsing (`--hot_runs`, `--cold_runs`, `-y`, `HIPTENSOR_*` env vars) |
 | `plan_lifetime_test` | Plan object lifetime: using a permutation plan after its descriptor or preference object is destroyed. Despite living in `00_unit/`, it allocates device memory and launches a real permute kernel, so it **requires a GPU** and is registered as a device tier test |
 | `plan_cache_lru_test` | Plan cache file round trip and LRU eviction: writing the cache to a file and then destroying the handle, a full cache evicting its least recently used line for a new problem, and updating an existing line without evicting. Also checks that the cache's internal priority queue is move-only. Launches a permute kernel to add a cache line, so it **requires a GPU** and is registered as a device tier test; skipped when `HIPTENSOR_DISABLE_PLAN_CACHE` is set |
@@ -198,6 +198,7 @@ Integration tests are device tests. They require a physical AMD GPU matching the
 | Reduction | `rank{1-6}_reduction_test` | All rank/type combinations |
 | Reduction — CPU impl | `reduction_cpu_impl_test` | CPU reference validation (host test) |
 | Reduction — output keeps every mode | `reduction_keep_all_modes_test` | A reduction whose output keeps every mode of A computes `D = alpha * opA(A) + beta * opC(C)` whatever the reduction operator, at rank 0 (a scalar), rank 1 and rank 8 with the output's modes reversed (the reduction epilogue), and rank 3 with the output's modes reversed and `HIPTENSOR_OP_MAX` (the elementwise kernels) (FP32, checked exactly), without reading C when beta is 0 (C full of NaNs, at rank 1 and 3), and logs a performance trace with `HIPTENSOR_LOG_LEVEL_PERF_TRACE`; an output of rank 9, or FP32 tensors with an FP16 compute type, returns `NOT_SUPPORTED` from `hiptensorCreatePlan` and `hiptensorEstimateWorkspaceSize`. Pins the Composable Kernel backend; launches kernels |
+| Reduction — output strides | `reduction_output_copy_test` | FP16, BF16, FP32 and FP64 sum reductions with `C != D` into a strided or padded output (rank 1 and 2, modes in A's order or reordered) and a packed reordered one: checks every element of D's buffer, the results and the gaps between the elements, which must stay untouched. Pins the Composable Kernel backend; launches kernels |
 
 All device tests compare GPU results against a CPU reference implementation using a per-type tolerance.
 

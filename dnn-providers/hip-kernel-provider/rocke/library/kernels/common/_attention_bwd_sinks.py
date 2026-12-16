@@ -3,7 +3,9 @@
 
 """dQ sinks of the attention backward tile step.
 
-Family glue for the backward kernels (Python-only, no C++ twin).  The tile
+Family glue for the backward kernels (C++ twin:
+``helper_rocke.instances.common._attention_bwd_sinks.h``, byte-identical by
+``tests/parity/attention_bwd_sinks_emit``).  The tile
 step hands each q step's partial ``dQ = dS K`` fragment to a sink:
 
     sink.begin_head(b, h)                  # i64 rebase when the head changes
@@ -287,7 +289,10 @@ class NullSink(DqSink):
         return None
 
     def consume(self, b, dq_frag, rows, h, *, clamp: bool = True) -> None:
-        raise RuntimeError("NullSink receives no dQ fragments (G4 is not emitted)")
+        raise ValueError(
+            "dQ sink consume failed - sink=NullSink, expected a sink that takes dQ "
+            "fragments (split-dQ mode emits no G4)"
+        )
 
     def finish(self, b: IRBuilder) -> None:
         return None

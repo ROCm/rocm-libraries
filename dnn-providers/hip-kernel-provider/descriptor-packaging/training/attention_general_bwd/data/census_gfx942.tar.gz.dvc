@@ -1,0 +1,6 @@
+outs:
+- md5: cd74c47fcbcb370243f41e33481acbc9
+  size: 88811
+  hash: md5
+  path: census_gfx942.tar.gz
+  remote: ingestor
