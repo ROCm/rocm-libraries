@@ -33,6 +33,7 @@
 
 #include <hiptensor/hiptensor_types.h>
 
+#include "hip_device.hpp"
 #include "logger.hpp"
 
 // No exception may leave a function of the C API: a C caller cannot catch it, and it would end
@@ -56,6 +57,11 @@ namespace hiptensor
     // from a catch handler.
     inline hiptensorStatus_t statusFromException(char const* apiFuncName) noexcept
     {
+        // The exception may come from a failed HIP call (CK throws on one), whose error HIP keeps
+        // until hipGetLastError() reads it: CK checks hipGetLastError() after every launch, so a
+        // later call would fail on it.
+        clearHipError();
+
         auto status = HIPTENSOR_STATUS_INTERNAL_ERROR;
         char msg[512];
         try
