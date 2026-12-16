@@ -156,11 +156,13 @@ namespace rocsparse
                 sum += diag;
             }
 
+            // A non-finite entry makes the residual infinite, not ignored.
             absum = std::abs(sum);
-            if(!std::isinf(absum) && !std::isnan(absum))
+            if(std::isinf(absum) || std::isnan(absum))
             {
-                *nrm_ = (*nrm_ > absum) ? *nrm_ : absum;
+                absum = std::numeric_limits<floating_data_t<T>>::infinity();
             }
+            *nrm_ = (*nrm_ > absum) ? *nrm_ : absum;
         }
 
         absum = std::abs(val);
@@ -595,6 +597,7 @@ namespace rocsparse
             //
             floating_data_t<T> nrm_residual_previous = static_cast<floating_data_t<T>>(0);
             bool               converged             = false;
+            bool               residual_overflow     = false;
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
 
@@ -722,17 +725,9 @@ namespace rocsparse
                 if(stopping_criteria)
                 {
 
-                    if(std::isinf(nrm_residual))
-                    {
-
-                        nmaxiter_[0] = iter + 1;
-                        converged    = false;
-
-                        RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
-                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-                        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
-                    }
-                    else
+                    // An infinite residual can be transient: only the last sweep's is a breakdown.
+                    residual_overflow = std::isinf(nrm_residual);
+                    if(!residual_overflow)
                     {
                         if((nrm_residual <= tol_))
                         {
@@ -768,6 +763,10 @@ namespace rocsparse
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
             // The copy reads the caller's nmaxiter or a local: finish it before returning.
             RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+            if(residual_overflow)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
+            }
             return rocsparse_status_success;
         }
     };

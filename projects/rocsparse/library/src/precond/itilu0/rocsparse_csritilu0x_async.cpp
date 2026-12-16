@@ -342,11 +342,13 @@ namespace rocsparse
                         }
 
                         {
+                            // A non-finite entry makes the residual infinite, not ignored.
                             auto tmp = std::abs(val_[k] - sum);
-                            if(!std::isinf(tmp) && !std::isnan(tmp))
+                            if(std::isinf(tmp) || std::isnan(tmp))
                             {
-                                nrm = (nrm > tmp) ? nrm : tmp;
+                                tmp = std::numeric_limits<decltype(tmp)>::infinity();
                             }
+                            nrm = (nrm > tmp) ? nrm : tmp;
                         }
 
                         //
@@ -678,6 +680,7 @@ public:
             //
             floating_data_t<T> nrm_residual_previous = static_cast<floating_data_t<T>>(0);
             bool               converged             = false;
+            bool               residual_overflow     = false;
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
 
@@ -818,17 +821,9 @@ public:
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_residual))
-                    {
-
-                        nmaxiter_[0] = iter + 1;
-                        converged    = false;
-
-                        RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
-                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-                        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
-                    }
-                    else
+                    // An infinite residual can be transient: only the last sweep's is a breakdown.
+                    residual_overflow = std::isinf(nrm_residual);
+                    if(!residual_overflow)
                     {
                         if((nrm_residual <= tol_))
                         {
@@ -870,6 +865,10 @@ public:
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
             // The copy reads the caller's nmaxiter or a local: finish it before returning.
             RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+            if(residual_overflow)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
+            }
             return rocsparse_status_success;
         }
     };

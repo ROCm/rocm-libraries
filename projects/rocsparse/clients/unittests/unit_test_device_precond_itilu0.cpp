@@ -1489,7 +1489,11 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
                 EXPECT_EQ(log[i], -1.0) << "entry " << i;
                 continue;
             }
-            EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
+            // An async_inplace sweep can overflow and recover: its residual is then +inf.
+            if(correction)
+                EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
+            else
+                EXPECT_FALSE(std::isnan(log[i])) << "entry " << i;
             EXPECT_GE(log[i], 0.0) << "entry " << i;
         }
         if(niter > 1)
@@ -1655,6 +1659,29 @@ TEST_F(PrecondItilu0, sync_split_infinite_correction_reports_a_zero_pivot)
     const auto out = r.compute(handle, 1.0e-6f);
     EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
     EXPECT_EQ(out.nmaxiter, 1);
+}
+
+// A non-finite residual entry of the asynchronous algorithms is not ignored: in float, from
+// A = [[1, 2e19], [2e19, 2e38]], L(1,0) U(0,1) = 4e38 overflows on every sweep, so the run
+// reports a zero pivot at the sweep limit instead of stopping after one sweep.
+TEST_F(PrecondItilu0, async_non_finite_residual_reports_a_zero_pivot)
+{
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0f, 2.0e19f, 2.0e19f, 2.0e38f};
+    for(const auto alg : {rocsparse_itilu0_alg_default,
+                          rocsparse_itilu0_alg_async_inplace,
+                          rocsparse_itilu0_alg_async_split})
+    {
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        itilu0_run<float> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, stopping, 20));
+        const auto out = r.compute(handle, 1.0e-6f);
+        EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+        EXPECT_EQ(out.nmaxiter, 20);
+    }
 }
 
 // With the correction norm alone, sync_split stops on the correction, not the residual:
