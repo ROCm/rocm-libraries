@@ -2965,23 +2965,41 @@ TEST(TestFlydslSdpaBwdMatcher, SK1SinkAcceptsInTheIoDtypeAndRecordsItsUids)
         const auto sinkOnly = accepted(withSink(spec, dtype), ACCEPT_DSINK);
         ASSERT_TRUE(sinkOnly.has_value());
         EXPECT_EQ(sinkOnly->sinkUid, sdpa_bwd_uid::SINK);
+        EXPECT_EQ(sinkOnly->sinkDtype, dtype);
         EXPECT_EQ(sinkOnly->dsinkUid, NO_UID);
         const auto both = accepted(withSinkAndDsink(spec, dtype), ACCEPT_DSINK);
         ASSERT_TRUE(both.has_value());
         EXPECT_EQ(both->sinkUid, sdpa_bwd_uid::SINK);
         EXPECT_EQ(both->dsinkUid, sdpa_bwd_uid::DSINK);
+        EXPECT_EQ(both->sinkDtype, dtype);
     }
     const auto plain = accepted(baseline(), ACCEPT_DSINK);
     ASSERT_TRUE(plain.has_value());
     EXPECT_EQ(plain->sinkUid, NO_UID);
 }
 
-TEST(TestFlydslSdpaBwdMatcher, SK1SinkDtypeOtherThanQsDeclines)
+TEST(TestFlydslSdpaBwdMatcher, SK1FloatSinkWithDsinkAcceptsOnSixteenBitAndInvalidSinkDtypesDecline)
 {
-    // With a dSink the sink twin reads the I/O dtype: a FLOAT sink declines.
-    declined(
-        withSinkAndDsink(baseline(), F32), "sink", "the kernels read the I/O dtype", ACCEPT_DSINK);
-    declined(withSink(baseline(), BF16), "sink", "BFLOAT16", ACCEPT_DSINK);
+    for(const auto ioDtype : {F16, BF16})
+    {
+        SCOPED_TRACE(static_cast<int>(ioDtype));
+        SdpaBwdSpec spec;
+        spec.dtype = ioDtype;
+        const auto problem = accepted(withSinkAndDsink(spec, F32), ACCEPT_DSINK);
+        ASSERT_TRUE(problem.has_value());
+        EXPECT_EQ(problem->sinkUid, sdpa_bwd_uid::SINK);
+        EXPECT_EQ(problem->dsinkUid, sdpa_bwd_uid::DSINK);
+        EXPECT_EQ(problem->sinkDtype, F32);
+    }
+    declined(withSink(baseline(), BF16), "sink", "neither FLOAT nor the I/O dtype", ACCEPT_DSINK);
+    declined(withSinkAndDsink(baseline(), BF16),
+             "sink",
+             "neither FLOAT nor the I/O dtype",
+             ACCEPT_DSINK);
+    declined(withSinkAndDsink(baseline(), data_objects::DataType::FP8_E4M3),
+             "sink",
+             "neither FLOAT",
+             ACCEPT_DSINK);
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SK1AFloatSinkWithoutDsinkAcceptsOnEveryEngine)
@@ -2993,17 +3011,24 @@ TEST(TestFlydslSdpaBwdMatcher, SK1AFloatSinkWithoutDsinkAcceptsOnEveryEngine)
         ASSERT_TRUE(problem.has_value());
         EXPECT_EQ(problem->sinkUid, sdpa_bwd_uid::SINK);
         EXPECT_EQ(problem->dsinkUid, NO_UID);
+        EXPECT_EQ(problem->sinkDtype, F32);
     }
 }
 
-TEST(TestFlydslSdpaBwdMatcher, SK1DsinkOnAFloatGraphDeclinesAndASinkAloneAccepts)
+TEST(TestFlydslSdpaBwdMatcher, SK1FloatGraphAcceptsFloatSinkWithAndWithoutDsink)
 {
-    declined(withSinkAndDsink(fp32Spec(), F32),
-             "sink",
-             "no sink twin",
-             flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+    const auto both
+        = accepted(withSinkAndDsink(fp32Spec(), F32), flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+    ASSERT_TRUE(both.has_value());
+    EXPECT_EQ(both->sinkUid, sdpa_bwd_uid::SINK);
+    EXPECT_EQ(both->dsinkUid, sdpa_bwd_uid::DSINK);
+    EXPECT_EQ(both->sinkDtype, F32);
     EXPECT_TRUE(accepted(withSink(fp32Spec(), F32), flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS));
     EXPECT_TRUE(accepted(fp32Spec(), flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS));
+    declined(withSinkAndDsink(fp32Spec(), F16),
+             "sink",
+             "neither FLOAT nor the I/O dtype",
+             flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SK2SinkMustBeADeviceTensorOfTheServedShapeStrideAndAlignment)
@@ -3094,6 +3119,20 @@ TEST(TestFlydslSdpaBwdMatcher, SK3DsinkMustHaveTheSinksDtype)
              "sink",
              "differs from the sink's",
              ACCEPT_DSINK);
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F16);
+        addDsink(g, F32);
+    }),
+             "sink",
+             "differs from the sink's",
+             ACCEPT_DSINK);
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F32);
+        addDsink(g, F16);
+    }),
+             "sink",
+             "differs from the sink's",
+             ACCEPT_DSINK);
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SK3DsinkMustHaveTheSinksDims)
@@ -3117,7 +3156,7 @@ TEST(TestFlydslSdpaBwdMatcher, SK4DsinkWithoutSinkDeclines)
              ACCEPT_DSINK);
 }
 
-TEST(TestFlydslSdpaBwdMatcher, SK5DsinkWithValueHeadDimBetween192And224Declines)
+TEST(TestFlydslSdpaBwdMatcher, SK5DsinkWithValueHeadDimBetween192And224Accepts)
 {
     const auto atDim = [](int64_t dim) {
         SdpaBwdSpec spec;
@@ -3125,11 +3164,11 @@ TEST(TestFlydslSdpaBwdMatcher, SK5DsinkWithValueHeadDimBetween192And224Declines)
         spec.headDimV = dim;
         return spec;
     };
-    declined(withSinkAndDsink(atDim(200)), "sink", "head_dim_v 200", ACCEPT_DSINK);
-    declined(withSinkAndDsink(atDim(224)), "sink", "head_dim_v 224", ACCEPT_DSINK);
     EXPECT_TRUE(accepted(withSinkAndDsink(atDim(192)), ACCEPT_DSINK));
+    EXPECT_TRUE(accepted(withSinkAndDsink(atDim(200)), ACCEPT_DSINK));
+    EXPECT_TRUE(accepted(withSinkAndDsink(atDim(208)), ACCEPT_DSINK));
+    EXPECT_TRUE(accepted(withSinkAndDsink(atDim(224)), ACCEPT_DSINK));
     EXPECT_TRUE(accepted(withSinkAndDsink(atDim(232)), ACCEPT_DSINK));
-    // A sink alone needs no twin.
     EXPECT_TRUE(accepted(withSink(atDim(200)), ACCEPT_DSINK));
 }
 

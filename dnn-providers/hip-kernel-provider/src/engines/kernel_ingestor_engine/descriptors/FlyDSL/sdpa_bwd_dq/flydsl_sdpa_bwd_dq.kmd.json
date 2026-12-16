@@ -89,11 +89,16 @@
       "type": "string"
     },
     {
-      "name": "grid",
+      "name": "u2_role",
       "type": "string"
     },
     {
-      "name": "u2_role",
+      "name": "split_kv",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "grid",
       "type": "string"
     }
   ]
