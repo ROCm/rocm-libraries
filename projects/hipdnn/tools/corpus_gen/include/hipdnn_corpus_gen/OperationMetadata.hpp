@@ -243,9 +243,18 @@ struct Neighbourhood
     std::vector<double> factors; ///< SCALE
     int64_t of = 0; ///< MULTIPLE: the alignment
     std::vector<int64_t> steps; ///< MULTIPLE: how many multiples to move
+    std::string alignTo; ///< MULTIPLE: parameter whose value combines with `of` via lcm
+    /// MULTIPLE with `alignTo`: keep a value strictly above `alignTo` strictly above it
+    /// (at least `2 * alignTo`, aligned), preventing grouped channels from collapsing to depthwise.
+    bool keepAboveAlign = false;
+    /// MULTIPLE with `alignTo`: when the anchor sets this parameter equal to `alignTo` (> 1),
+    /// track the perturbed `alignTo` value directly (e.g. depthwise `K == groups == C`).
+    bool tieWhenEqual = false;
     std::vector<int64_t> values; ///< VALUES
     std::string mirrors; ///< MIRROR: the parameter followed
     std::vector<double> ratios; ///< MIRROR: spreads applied to the anchor's proportion
+    /// MIRROR: follow only when the anchor holds `parameter == of`; leave alone otherwise.
+    bool whenEqual = false;
     /// Any kind: an anchor at one of these values holds it, a value that is a form rather than a
     /// size (a sequence's one-row height); a follower still mirrors it.
     std::vector<int64_t> hold;
@@ -1434,6 +1443,61 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
                 message += what;
                 load.errors.push_back(std::move(message));
             };
+            if(body.contains("align_to"))
+            {
+                if(!body.at("align_to").is_string()
+                   || body.at("align_to").get<std::string>().empty())
+                {
+                    complain("'align_to' must be a non-empty parameter name");
+                }
+                else
+                {
+                    hood.alignTo = body.at("align_to").get<std::string>();
+                }
+            }
+            if(body.contains("keep_above_align"))
+            {
+                if(!body.at("keep_above_align").is_boolean())
+                {
+                    complain("'keep_above_align' must be a boolean");
+                }
+                else
+                {
+                    hood.keepAboveAlign = body.at("keep_above_align").get<bool>();
+                }
+            }
+            if(body.contains("tie_when_equal"))
+            {
+                if(!body.at("tie_when_equal").is_boolean())
+                {
+                    complain("'tie_when_equal' must be a boolean");
+                }
+                else
+                {
+                    hood.tieWhenEqual = body.at("tie_when_equal").get<bool>();
+                }
+            }
+            if(body.contains("when_equal"))
+            {
+                if(!body.at("when_equal").is_boolean())
+                {
+                    complain("'when_equal' must be a boolean");
+                }
+                else
+                {
+                    hood.whenEqual = body.at("when_equal").get<bool>();
+                }
+            }
+            if(hood.kind != Neighbourhood::Kind::MULTIPLE
+               && (!hood.alignTo.empty() || hood.keepAboveAlign || hood.tieWhenEqual))
+            {
+                complain(
+                    "only 'multiple' accepts 'align_to', 'keep_above_align' or 'tie_when_equal'");
+            }
+            if(hood.kind != Neighbourhood::Kind::MIRROR && hood.whenEqual)
+            {
+                complain("only 'mirror' accepts 'when_equal'");
+            }
             switch(hood.kind)
             {
             case Neighbourhood::Kind::SCALE:
@@ -1450,6 +1514,26 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
                 if(hood.steps.empty())
                 {
                     complain("is 'multiple' with no steps");
+                }
+                if((hood.keepAboveAlign || hood.tieWhenEqual) && hood.alignTo.empty())
+                {
+                    complain("sets 'keep_above_align' or 'tie_when_equal' without 'align_to'");
+                }
+                if(!hood.alignTo.empty())
+                {
+                    const auto* target = metadata.find(hood.alignTo);
+                    if(target == nullptr)
+                    {
+                        complain("aligns to undeclared parameter '" + hood.alignTo + "'");
+                    }
+                    else if(target->type != ParameterType::INT64)
+                    {
+                        complain("aligns to non-integer parameter '" + hood.alignTo + "'");
+                    }
+                    else if(hood.alignTo == name)
+                    {
+                        complain("cannot align to itself");
+                    }
                 }
                 break;
             case Neighbourhood::Kind::VALUES:
@@ -1488,6 +1572,21 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             if(hood.kind == Neighbourhood::Kind::MIRROR && !hood.mirrors.empty())
             {
                 reads[name].push_back(hood.mirrors);
+            }
+            if(hood.kind == Neighbourhood::Kind::MULTIPLE && !hood.alignTo.empty())
+            {
+                // When the aligned-to parameter mirrors this one (e.g. groups mirrors C on
+                // depthwise anchors), this parameter moves first using the anchor's alignment and
+                // the mirror follows it; otherwise move after alignTo to read its perturbed value.
+                const auto aligned = metadata.neighbourhood.find(hood.alignTo);
+                const bool alignedMirrorsThis
+                    = aligned != metadata.neighbourhood.end()
+                      && aligned->second.kind == Neighbourhood::Kind::MIRROR
+                      && aligned->second.mirrors == name;
+                if(!alignedMirrorsThis)
+                {
+                    reads[name].push_back(hood.alignTo);
+                }
             }
         }
         std::string unresolved;

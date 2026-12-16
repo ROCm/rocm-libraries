@@ -517,4 +517,154 @@ TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
     }
 }
 
+TEST(TestWorkloadSampling,
+     AlignedMultipleAndConditionalMirrorKeepGroupedAndDepthwiseChannelsCoherent)
+{
+    // Group-coupled channel perturbation keeps dense layers dense, grouped layers divisible by
+    // groups (and strictly above groups), and depthwise layers moving C, K and groups together.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "grouped_conv",
+      "parameters": {
+        "C":      { "type": "int64", "range": [1, 4096] },
+        "K":      { "type": "int64", "range": [1, 4096] },
+        "groups": { "type": "int64", "range": [1, 4096] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "archetypes": [ { "name": "a", "values": { "C": [64], "K": [64], "groups": [1] } } ],
+      "neighbourhood": {
+        "C": {
+          "kind": "multiple", "of": 8, "steps": [-4, -2, -1, 0, 1, 2, 4],
+          "align_to": "groups", "keep_above_align": true
+        },
+        "K": {
+          "kind": "multiple", "of": 8, "steps": [-4, -2, -1, 0, 1, 2, 4],
+          "align_to": "groups", "tie_when_equal": true
+        },
+        "groups": { "kind": "mirror", "of": "C", "when_equal": true, "hold": [1] }
+      },
+      "mixture": { "archetypes": 0.2, "neighbourhood": 0.6, "exploration": 0.2 }
+    })");
+    std::mt19937_64 rng(17);
+
+    // Dense: C and K move independently in steps of 8, groups stays 1; small C=3 stays untouched.
+    const ProblemPoint dense{{"C", int64_t{64}}, {"K", int64_t{64}}, {"groups", int64_t{1}}};
+    bool sawDifferentCK = false;
+    for(int i = 0; i < 120; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(metadata, dense, rng);
+        EXPECT_EQ(at(moved, "groups"), 1);
+        EXPECT_EQ(at(moved, "C") % 8, 0);
+        EXPECT_EQ(at(moved, "K") % 8, 0);
+        sawDifferentCK = sawDifferentCK || (at(moved, "C") != at(moved, "K"));
+    }
+    EXPECT_TRUE(sawDifferentCK) << "dense C and K should move independently";
+
+    const ProblemPoint stem{{"C", int64_t{3}}, {"K", int64_t{64}}, {"groups", int64_t{1}}};
+    for(int i = 0; i < 40; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(metadata, stem, rng);
+        EXPECT_EQ(at(moved, "C"), 3);
+        EXPECT_EQ(at(moved, "groups"), 1);
+    }
+
+    // Grouped (groups=32 and groups=10): C and K stay multiples of lcm(8, groups), groups stays
+    // fixed, and C stays strictly above groups so grouped anchors never collapse into depthwise.
+    for(const auto& [anchorC, anchorK, anchorG] :
+        std::vector<std::tuple<int64_t, int64_t, int64_t>>{{128, 128, 32}, {240, 240, 10}})
+    {
+        const ProblemPoint grouped{{"C", anchorC}, {"K", anchorK}, {"groups", anchorG}};
+        std::set<int64_t> seenC;
+        bool sawGroupedDiffCK = false;
+        for(int i = 0; i < 160; ++i)
+        {
+            const auto moved = detail::perturbWithinNeighbourhood(metadata, grouped, rng);
+            const auto c = at(moved, "C");
+            const auto k = at(moved, "K");
+            const auto g = at(moved, "groups");
+            EXPECT_EQ(g, anchorG);
+            EXPECT_EQ(c % 8, 0);
+            EXPECT_EQ(c % g, 0);
+            EXPECT_EQ(k % 8, 0);
+            EXPECT_EQ(k % g, 0);
+            EXPECT_GT(c, g) << "grouped anchor collapsed into depthwise";
+            seenC.insert(c);
+            sawGroupedDiffCK = sawGroupedDiffCK || (c != k);
+        }
+        EXPECT_GE(seenC.size(), 4U) << "grouped C barely moved for groups=" << anchorG;
+        EXPECT_TRUE(sawGroupedDiffCK) << "grouped C and K stayed locked for groups=" << anchorG;
+    }
+
+    // Depthwise (small C=16 and large C=96): C moves in steps of 8, groups and K track C.
+    for(const int64_t width : {int64_t{16}, int64_t{96}})
+    {
+        const ProblemPoint depthwise{{"C", width}, {"K", width}, {"groups", width}};
+        std::set<int64_t> seen;
+        for(int i = 0; i < 120; ++i)
+        {
+            const auto moved = detail::perturbWithinNeighbourhood(metadata, depthwise, rng);
+            const auto c = at(moved, "C");
+            const auto k = at(moved, "K");
+            const auto g = at(moved, "groups");
+            EXPECT_EQ(c % 8, 0);
+            EXPECT_GT(g, 1);
+            EXPECT_EQ(g, c) << "depthwise anchor drifted into grouped";
+            EXPECT_EQ(k, c) << "depthwise K lost equality with C";
+            seen.insert(c);
+        }
+        EXPECT_GE(seen.size(), 4U) << "depthwise width barely moved from " << width;
+    }
+}
+
+TEST(TestWorkloadSampling, MalformedNeighbourhoodCouplingOptionsAreRefused)
+{
+    const auto expectError = [](const std::string& json, const std::string& fragment) {
+        const auto load = parseOperationMetadata(nlohmann::json::parse(json));
+        EXPECT_FALSE(load.ok());
+        bool found = false;
+        for(const auto& error : load.errors)
+        {
+            found = found || error.find(fragment) != std::string::npos;
+        }
+        EXPECT_TRUE(found) << "expected an error mentioning '" << fragment << "'";
+    };
+
+    const std::string head = R"({
+      "schema_version": "1.1", "operation": "bad_couple",
+      "parameters": {
+        "C": { "type": "int64" },
+        "G": { "type": "int64" },
+        "dtype": { "type": "enum", "values": ["fp32"] }
+      },
+      "stratification_axis": "working_set", "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },)";
+
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "Z" } } })",
+        "undeclared parameter 'Z'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "dtype" } } })",
+        "non-integer parameter 'dtype'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "C" } } })",
+        "cannot align to itself");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "keep_above_align": true } } })",
+        "without 'align_to'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "align_to": "G" } } })",
+        "only 'multiple'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "when_equal": true } } })",
+        "only 'mirror'");
+}
+
 } // namespace hipdnn_corpus_gen

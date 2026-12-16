@@ -19,9 +19,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -92,6 +95,33 @@ ExplorationRequest geometricForms(const OperationMetadata& metadata, int64_t poi
     return request;
 }
 
+constexpr std::array<const char*, 4> CONVOLUTION_OPERATIONS{
+    "conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"};
+
+struct SeededConvCorpus
+{
+    const char* operation;
+    OperationMetadata metadata;
+    ProblemCorpus corpus;
+};
+
+const std::vector<SeededConvCorpus>& geometricCorpora20Seed11()
+{
+    static const auto CORPORA = [] {
+        std::vector<SeededConvCorpus> out;
+        out.reserve(CONVOLUTION_OPERATIONS.size());
+        for(const auto* operation : CONVOLUTION_OPERATIONS)
+        {
+            auto metadata = test::shippedOperation(operation);
+            auto corpus = exploreProblemSpace(
+                metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING);
+            out.push_back({operation, std::move(metadata), std::move(corpus)});
+        }
+        return out;
+    }();
+    return CORPORA;
+}
+
 } // namespace
 
 TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNeverThe2dOne)
@@ -102,12 +132,10 @@ TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNever
     // the 2-D archetypes, whose depth is 1, filled the 3-D half of the corpus with the 2-D
     // problem in five-dimensional tensors. Every population is now anchored, and a 3-D problem
     // has a depth or a depth filter above 1.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto& entry : geometricCorpora20Seed11())
     {
-        const auto metadata = test::shippedOperation(operation);
-        const auto corpus
-            = exploreProblemSpace(metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING);
+        const std::string operation = entry.operation;
+        const auto& corpus = entry.corpus;
 
         size_t depthwise = 0;
         size_t grouped = 0;
@@ -141,8 +169,7 @@ TEST(TestShippedConvolutionCorpus, ExplorationStaysInsideTheConvolutionBounds)
     // minutes: the pilot's "hung" kernels; and padding past "same" left 82% of a swept MIOpen
     // corpus reading only padding. Anchored draws may pass the bounds (RepLKNet's 31x31 is a
     // real layer); exploration may not.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto* operation : CONVOLUTION_OPERATIONS)
     {
         const auto metadata = test::shippedOperation(operation);
         const auto corpus
@@ -182,8 +209,7 @@ TEST(TestShippedConvolutionCorpus, EveryProblemCarriesALabelItsDeclarationSpells
     // problem is filed under (manifest.csv's `regime`, which uhd_gen joins onto every collected
     // row) must be one of the declared ones, across anchored and explored problems alike, or a
     // floor asks for a population no row is filed under.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto* operation : CONVOLUTION_OPERATIONS)
     {
         const auto metadata = test::shippedOperation(operation);
         const auto declared = declaredRegimeLabels(metadata);
@@ -210,18 +236,28 @@ TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesA
     // graphs about twice as often as on dense 2-D ones. The engine models had been trained on
     // corpora whose generated draws were about 80% dense: four fifths of a combination's draws
     // follow the archetypes, and no declaration anchored a grouped 3-D or a patch 3-D layer (the
-    // forward and weight-gradient ones only two grouped 2-D layers). Every one of these
-    // populations must be drawn from a real layer, in every direction.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    // forward and weight-gradient ones only two grouped 2-D layers), while fixed-group channel
+    // perturbation starved grouped and depthwise anchors in the neighbourhood phase. Every one of
+    // these populations must be drawn from real layers, in every direction, and carry their share
+    // through the neighbourhood.
+    size_t allAnchoredTotal = 0;
+    size_t allAnchoredNonDense = 0;
+    size_t allNearbyTotal = 0;
+    size_t allNearbyNonDense = 0;
+    for(const auto& entry : geometricCorpora20Seed11())
     {
-        const auto metadata = test::shippedOperation(operation);
+        const auto& operation = entry.operation;
+        const auto& metadata = entry.metadata;
+        const auto& corpus = entry.corpus;
+
         std::set<std::string> anchored;
-        for(const auto& point :
-            exploreProblemSpace(metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING)
-                .anchoredPoints())
+        size_t anchoredTotal = 0;
+        size_t anchoredNonDense = 0;
+        for(const auto& point : corpus.anchoredPoints())
         {
             anchored.insert(regimeLabel(metadata, point));
+            ++anchoredTotal;
+            anchoredNonDense += at(point, "groups") > 1 ? 1U : 0U;
         }
         for(const std::string regime : {"small_grouped_2d",
                                         "small_depthwise_2d",
@@ -232,7 +268,79 @@ TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesA
         {
             EXPECT_EQ(anchored.count(regime), 1U) << operation << " anchors nothing in " << regime;
         }
+
+        // Per combination, the neighbourhood phase must deliver its fair share of non-dense
+        // neighbours proportional to the non-dense anchors drawn (not starve them when dense
+        // anchors have a higher acceptance rate).
+        size_t nearbyTotal = 0;
+        size_t nearbyNonDense = 0;
+        double expectedNearbyNonDense = 0.0;
+        for(const auto& combination : corpus.combinations)
+        {
+            const auto anchorCount = static_cast<size_t>(combination.fromArchetypes);
+            const auto nearbyCount = static_cast<size_t>(combination.fromNeighbourhood);
+            size_t combNonDenseAnchors = 0;
+            for(size_t i = 0; i < anchorCount && i < combination.problems.size(); ++i)
+            {
+                combNonDenseAnchors += at(combination.problems[i], "groups") > 1 ? 1U : 0U;
+            }
+            if(anchorCount > 0)
+            {
+                expectedNearbyNonDense += static_cast<double>(nearbyCount)
+                                          * static_cast<double>(combNonDenseAnchors)
+                                          / static_cast<double>(anchorCount);
+            }
+            const auto end = anchorCount + nearbyCount;
+            for(size_t i = anchorCount; i < end && i < combination.problems.size(); ++i)
+            {
+                ++nearbyTotal;
+                nearbyNonDense += at(combination.problems[i], "groups") > 1 ? 1U : 0U;
+            }
+        }
+        ASSERT_GT(anchoredTotal, 0U) << operation;
+        ASSERT_GT(nearbyTotal, 0U) << operation;
+        EXPECT_GE(static_cast<double>(nearbyNonDense), 0.80 * expectedNearbyNonDense)
+            << operation << " neighbourhood starved non-dense anchors (" << nearbyNonDense
+            << " actual vs " << expectedNearbyNonDense << " fair-share expected)";
+        allAnchoredTotal += anchoredTotal;
+        allAnchoredNonDense += anchoredNonDense;
+        allNearbyTotal += nearbyTotal;
+        allNearbyNonDense += nearbyNonDense;
+        // Deleting the added 2-D grouped, depthwise and patch archetypes must fail: count distinct
+        // admitted archetypes in each weak 2-D regime.
+        std::map<std::string, size_t> admittedByRegime;
+        std::mt19937_64 rng(7);
+        for(size_t i = 0; i < corpus.archetypes.size() && i < metadata.archetypes.size(); ++i)
+        {
+            if(corpus.archetypes[i].admitted == 0)
+            {
+                continue;
+            }
+            for(const std::string spatial : {"2d", "3d"})
+            {
+                const auto categorical
+                    = test::withDefaultCategoricals(metadata, {{"spatial", spatial}});
+                const auto sample
+                    = detail::drawFromArchetype(metadata, metadata.archetypes[i], categorical, rng);
+                if(sample.has_value() && detail::satisfiesConstraints(metadata, *sample))
+                {
+                    ++admittedByRegime[regimeLabel(metadata, *sample)];
+                    break;
+                }
+            }
+        }
+        EXPECT_GE(admittedByRegime["small_grouped_2d"], 6U) << operation;
+        EXPECT_GE(admittedByRegime["small_depthwise_2d"], 3U) << operation;
+        EXPECT_GE(admittedByRegime["large_depthwise_2d"], 4U) << operation;
+        EXPECT_GE(admittedByRegime["patch_dense_2d"], 5U) << operation;
     }
+    EXPECT_GE(static_cast<double>(allAnchoredNonDense) / static_cast<double>(allAnchoredTotal),
+              0.22)
+        << "convolution anchored non-dense share fell back toward the old dense skew ("
+        << allAnchoredNonDense << "/" << allAnchoredTotal << ")";
+    EXPECT_GE(static_cast<double>(allNearbyNonDense) / static_cast<double>(allNearbyTotal), 0.20)
+        << "convolution neighbourhood non-dense share fell back toward the old dense skew ("
+        << allNearbyNonDense << "/" << allNearbyTotal << ")";
 }
 
 } // namespace hipdnn_corpus_gen

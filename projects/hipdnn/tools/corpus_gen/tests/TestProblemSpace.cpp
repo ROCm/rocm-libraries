@@ -2522,4 +2522,79 @@ TEST(TestProblemSpace, AProgressReportThatThrowsStopsTheSearchAndReachesTheCalle
     EXPECT_THROW(exploreProblemSpace(modes(64), request, oracles), std::runtime_error);
 }
 
+TEST(TestProblemSpace, NeighbourhoodQuotaIsSharedAcrossAnchorsInsteadOfStarvingConstrainedOnes)
+{
+    // Two anchors: one passes every perturbation (100%), the other passes only 1 of 10 steps
+    // (10%). Under a single shared rejection loop the easy anchor takes ~91% of the neighbourhood;
+    // per-anchor allocation gives each anchor its share before spilling unfillable budget.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "uneven_neighbourhood",
+      "parameters": {
+        "kind": { "type": "int64", "range": [1, 2] },
+        "x":    { "type": "int64", "range": [1, 100] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "constraints": [
+        { "or": [ { "==": ["$q.kind", 1] }, { "==": [{ "%": ["$q.x", 10] }, 0] } ] }
+      ],
+      "archetypes": [
+        { "name": "easy", "values": { "kind": [1], "x": [20], "y": [50] } },
+        { "name": "hard", "values": { "kind": [2], "x": [20], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "x": { "kind": "multiple", "of": 1, "steps": [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5] },
+        "y": {
+          "kind": "multiple",
+          "of": 1,
+          "steps": [
+            -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+          ]
+        }
+      },
+      "mixture": { "archetypes": 0.2, "neighbourhood": 0.6, "exploration": 0.2 }
+    })");
+
+    ExplorationRequest request;
+    request.pointsPerCombination = 40;
+    request.seed = 5;
+
+    const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
+    ASSERT_EQ(corpus.combinations.size(), 1U);
+    const auto& combination = corpus.combinations.front();
+    ASSERT_EQ(combination.fromNeighbourhood, 24);
+
+    size_t easyNearby = 0;
+    size_t hardNearby = 0;
+    const auto start = static_cast<size_t>(combination.fromArchetypes);
+    const auto end = start + static_cast<size_t>(combination.fromNeighbourhood);
+    for(size_t i = start; i < end && i < combination.problems.size(); ++i)
+    {
+        const auto kind = std::get<int64_t>(combination.problems[i].at("kind"));
+        easyNearby += kind == 1 ? 1U : 0U;
+        hardNearby += kind == 2 ? 1U : 0U;
+    }
+    EXPECT_EQ(easyNearby + hardNearby, 24U);
+    EXPECT_GE(hardNearby, 10U) << "constrained anchor was starved: easy=" << easyNearby
+                               << " hard=" << hardNearby;
+    EXPECT_LE(easyNearby, 14U) << "unconstrained anchor took an unfair share: easy=" << easyNearby
+                               << " hard=" << hardNearby;
+
+    // When the constrained anchor has zero feasible neighbours, its share spills to the other
+    // anchor so the neighbourhood quota is still met.
+    const ProblemOracle refuseHard = [](const ProblemPoint& point) {
+        return std::get<int64_t>(point.at("kind")) == 1
+               || (std::get<int64_t>(point.at("x")) == 20
+                   && std::get<int64_t>(point.at("y")) == 50);
+    };
+    const auto spilled = exploreProblemSpace(metadata, request, refuseHard);
+    ASSERT_EQ(spilled.combinations.size(), 1U);
+    EXPECT_EQ(spilled.combinations.front().fromNeighbourhood, 24)
+        << "unfillable anchor share should spill to productive anchors";
+}
+
 } // namespace hipdnn_corpus_gen
