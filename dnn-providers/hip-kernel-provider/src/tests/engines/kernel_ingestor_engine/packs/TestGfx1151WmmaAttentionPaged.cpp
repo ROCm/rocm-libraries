@@ -811,6 +811,28 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.bias = true;
             s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
         });
+    // A key-broadcast bias does not set an unset max_seq_len_kv (it would clamp every
+    // sequence to one key): the table's 128 keys stay the bound, and the bias is declined.
+    add("a key-broadcast additive bias with max_seq_len_kv unset",
+        "attn_mask",
+        "with Sk = 128 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv.reset();
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 1};
+        });
+    add("an additive bias wider than the table with max_seq_len_kv unset",
+        "page_table",
+        "the key bound 129 from the attn_mask key extent",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv.reset();
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 129};
+        });
+    add("a max_seq_len_kv past the keys one table row maps",
+        "page_table",
+        "the key bound 129 from max_seq_len_kv must be in [1, 128]",
+        [](PagedSpec& s) { s.maxSeqLenKv = 129; });
     add("an additive bias with one row per K/V head",
         "attn_mask",
         "axis 1 must have extent 1 or 8",

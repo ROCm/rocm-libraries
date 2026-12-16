@@ -1346,22 +1346,33 @@ std::optional<BoundTokens>
     // The keys one table row maps. An unset max_seq_len_kv is inferred as cuDNN does
     // (SEM-009): from the attn_mask's key extent when the graph has one, else from the table
     // width. The kernels use it only as the bound on seq_len_kv; it is also the bias's Sk.
+    // A key extent of 1 is a key-broadcast mask, not a key count: inferring 1 would clamp
+    // every sequence to its first key, so the table width stays the bound and biasFor
+    // declines the mask (the kernels read the bias at unit key stride).
     const int64_t tableKeys = table->dims()->Get(2) * page;
     int64_t maxSeqLenKv = tableKeys;
+    std::string_view boundSource = "the page table width";
     if(attributes.max_seq_len_kv().has_value())
     {
         maxSeqLenKv = int64_t{attributes.max_seq_len_kv().value()};
+        boundSource = "max_seq_len_kv";
     }
     else if(const auto maskUid = attributes.attn_mask_tensor_uid(); maskUid.has_value())
     {
         const auto* mask = findTensor(context, *maskUid);
-        if(mask != nullptr && mask->dims() != nullptr && mask->dims()->size() == SDPA_RANK)
+        if(mask != nullptr && mask->dims() != nullptr && mask->dims()->size() == SDPA_RANK
+           && mask->dims()->Get(HEAD_SIZE_AXIS) > 1)
         {
             maxSeqLenKv = mask->dims()->Get(HEAD_SIZE_AXIS);
+            boundSource = "the attn_mask key extent (max_seq_len_kv unset)";
         }
     }
     if(maxSeqLenKv <= 0 || maxSeqLenKv > tableKeys || !fitsI32(maxSeqLenKv))
     {
+        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "page_table"})
+                               << "the key bound " << maxSeqLenKv << " from " << boundSource
+                               << " must be in [1, " << tableKeys
+                               << "], the keys one page table row maps, and fit in INT32");
         return std::nullopt;
     }
     const auto seqLenKv = attributes.seq_len_kv_tensor_uid();
@@ -2550,6 +2561,20 @@ public:
         }
         const float scaleLog2 = scale * 1.4426950408889634F;
         void* bias = p.attnBias ? find(binding.bias.uid) : nullptr;
+        // attn_bias_ptr is read with FLOAT or 16-bit loads: the matcher checks the declared
+        // alignment, this the pointer the variant pack binds.
+        if(bias != nullptr)
+        {
+            const bool f32 = binding.bias.kind == BiasKind::F32;
+            const uintptr_t align = f32 ? alignof(float) : alignof(uint16_t);
+            if(reinterpret_cast<uintptr_t>(bias) % align != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    f32 ? "gfx1151 WMMA attention FLOAT attn_mask must be 4-byte aligned"
+                        : "gfx1151 WMMA attention attn_mask must be 2-byte aligned");
+            }
+        }
         hipStream_t stream = handle.getStream();
         const auto& kernel = state.kernelForStream(stream);
 

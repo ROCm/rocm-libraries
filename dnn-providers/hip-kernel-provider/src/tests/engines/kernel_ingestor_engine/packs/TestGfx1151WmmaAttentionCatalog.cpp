@@ -144,10 +144,12 @@ std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_vie
         {
             std::string key = stringField(kernel, "dtype", "?") + " "
                               + stringField(kernel, "kind", "?") + " "
+                              + stringField(kernel, "mask_mode", "?") + " "
                               + stringField(kernel, "layout", "dense");
             for(const char* field : {"head_size",
                                      "head_size_v",
                                      "block_m",
+                                     "block_size",
                                      "dv_split",
                                      "page_block_size",
                                      "dense_q",
