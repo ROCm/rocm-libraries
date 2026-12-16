@@ -6,6 +6,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -26,8 +27,9 @@ from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstr
 from tensilelite.Toolchain.Component import Assembler
 
 isa = IsaVersion(9, 5, 0)
-assembler = Assembler(Path('/opt/rocm/llvm/bin/clang'), '4')
-caps = makeIsaInfoMap([isa], '/opt/rocm/llvm/bin/clang++')
+prefix = Path(os.environ['ROCM_PATH'])
+assembler = Assembler(prefix / 'llvm/bin/clang', '4')
+caps = makeIsaInfoMap([isa], str(prefix / 'llvm/bin/clang++'))
 root = args.checkout / 'projects/hipblaslt/prototypes/mxopt'
 all_checks = []
 accepted_hashes = json.loads(args.hashes.read_text()) if args.hashes else {}
@@ -42,6 +44,8 @@ for result in sorted(root.glob('*/results.json')):
     (out / 'generated').mkdir(exist_ok=True)
     fallback = args.records / case / 'drivers/specs/config.json'
     base = json.loads(fallback.read_text()) if fallback.exists() else None
+    spec_rows_path = args.records / case / 'drivers/specs/rows.json'
+    spec_rows = {r['label']: r for r in json.loads(spec_rows_path.read_text())} if spec_rows_path.exists() else {}
     groups = {}
     checks = []
     for row_number, row in enumerate(shape['rows']):
@@ -51,13 +55,21 @@ for result in sorted(root.glob('*/results.json')):
                 if base is None:
                     raise ValueError(f'{case}/{row_number}: missing exact config')
                 config = copy.deepcopy(base)
-                config.update(row.get('params') or {})
+                if case == 'm1152-n128-k5120' and row_number > 0:
+                    config.update(spec_rows[row['label']]['params'])
+                else:
+                    config.update(row.get('params') or {})
                 config.update(MxOpts=row.get('mxopts') or [], MxDescriptorM=shape['M'], MxDescriptorN=shape['N'])
             if mode == 0 and row.get('config_plsin0'):
                 config = copy.deepcopy(row['config_plsin0'])
+            if case == 'm1152-n2048-k5120' and any(x.startswith('AIHPBLAS-5999-compact-scales') for x in config.get('MxOpts', [])):
+                config['ProblemType']['MXBlockFreeA'] = 32
+            if case == 'm1152-n2048-k5120' and row_number >= 18:
+                config['NonTemporalD'] = 4
             config['PostLoopStoreInNll'] = mode
-            config.update(matrixInstructionToMIParameters(config['MatrixInstruction'], isa, 64,
-                ProblemType(config['ProblemType'], False), [16, 16, config.get('LocalSplitU', 1)], caps))
+            if len(config['MatrixInstruction']) == 9:
+                config.update(matrixInstructionToMIParameters(config['MatrixInstruction'], isa, 64,
+                    ProblemType(config['ProblemType'], False), [16, 16, config.get('LocalSplitU', 1)], caps))
             sol = Solution(config, False, True, False, assembler, caps, srcName='hostlaunch')
             if not sol.get('Valid'):
                 raise ValueError(f'{case}/{row_number}/{mode}: {sol.get("RejectReason")}')
@@ -81,16 +93,17 @@ for result in sorted(root.glob('*/results.json')):
             if not record['identical']:
                 print('BYTE_MISMATCH', case, row_number, mode, digest, expected, flush=True)
             # The normal serializer retains each solution's derived fields.
+            sol['PostLoopStoreInNll'] = bool(sol['PostLoopStoreInNll'])
             sol['SolutionIndex'] = len(checks) - 1
             key = json.dumps(config['ProblemType'], sort_keys=True)
             groups.setdefault(key, []).append(sol)
             print('GENERATED', case, row_number, mode, digest, record['identical'], flush=True)
     for group_number, solutions in enumerate(groups.values()):
-        logic = LibraryIO.createLibraryLogic('hostlaunch', 'gfx950', ['all'], 'Equality',
+        logic = LibraryIO.createLibraryLogic('hostlaunch', 'gfx950', [], 'FreeSize',
             (solutions[0]['ProblemType'], solutions, [2, 0, 1, 3], None, None, None, None, 'DeviceEfficiency'))
-        LibraryIO.writeYAML(str(out / 'logic' / f'group{group_number:02d}'), logic)
+        LibraryIO.writeYAML(str(out / 'logic' / f'gfx950-group{group_number:02d}.yaml'), logic)
     (out / 'generation.json').write_text(json.dumps(checks, indent=2, default=str) + '\n')
     all_checks.extend(checks)
-(args.out / 'generation-summary.json').write_text(json.dumps(dict(rows=len(all_checks), identical=sum(r['identical'] for r in all_checks), pass_=all(r['identical'] for r in all_checks)), indent=2) + '\n')
+(args.out / (args.case + '-generation-summary.json' if args.case else 'generation-summary.json')).write_text(json.dumps(dict(rows=len(all_checks), identical=sum(r['identical'] for r in all_checks), pass_=all(r['identical'] for r in all_checks)), indent=2) + '\n')
 if not all(r['identical'] for r in all_checks):
     sys.exit(1)
