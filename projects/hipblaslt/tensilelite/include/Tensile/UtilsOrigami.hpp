@@ -164,6 +164,8 @@ namespace TensileLite
                 .temporal_hint_b             = sm.hasTemporalHint ? sm.temporalHintB : -1,
                 .temporal_hint_d             = sm.hasTemporalHint ? sm.temporalHintD : -1,
                 .tdm_fuse                    = sm.TDMFuse,
+                .persistent                  = sm.isPersistent(),
+                .stream_k_spatial_cluster    = solution.usesStreamKSpatialCluster(),
             },
         };
     }

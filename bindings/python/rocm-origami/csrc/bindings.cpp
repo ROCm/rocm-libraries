@@ -176,7 +176,9 @@ NB_MODULE(_pyorigami, m) {
       .def_rw("temporal_hint_d", &origami::tensile_params_t::temporal_hint_d)
       .def_rw("tdm_fuse", &origami::tensile_params_t::tdm_fuse)
       .def_rw("stream_k_per_tile_extra_iters",
-              &origami::tensile_params_t::stream_k_per_tile_extra_iters);
+              &origami::tensile_params_t::stream_k_per_tile_extra_iters)
+      .def_rw("persistent", &origami::tensile_params_t::persistent)
+      .def_rw("stream_k_spatial_cluster", &origami::tensile_params_t::stream_k_spatial_cluster);
 
   nanobind::class_<origami::config_t>(m, "config_t")
       .def(nanobind::init<>())
